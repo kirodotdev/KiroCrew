@@ -652,10 +652,11 @@ def sky_click(
             focused, earlier = False, apps_macos.borrowed_fronts.get(int(pid))
             try:
                 focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+                served_call.check()
                 changed = apps_macos.window_changed(window_id, pid, rect)
                 if changed:
                     raise ComputerUseError(_REFUSALS_WINDOW_CHANGED[changed])
-                served_call.check()
+                served_call.check_over()
                 _post_recipe(spi, built, pid=pid)
             finally:
                 try:

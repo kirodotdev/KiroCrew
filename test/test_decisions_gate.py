@@ -252,6 +252,17 @@ class TestDisabledPerformsNoAwait:
         assert asyncio.run(decide(POINT, "hello", QUESTIONS, config=_config())) is None
         assert reads == [gate_mod._consented_for]
 
+    @pytest.mark.parametrize("wanted", [True, False])
+    def test_nothing_is_sent_once_the_caller_does_not_want_it_any_more(
+        self, install_impl, log_home, consent, wanted
+    ):
+        """Asked after all that is awaited here, so a pause during those checks still counts."""
+        consent(True)
+        oracle = install_impl(_RecordingOracle())
+        got = asyncio.run(decide(POINT, "hello", QUESTIONS, config=_config(), still=lambda: wanted))
+        assert (got is not None) is wanted is bool(oracle.calls)
+        assert bool(log_home()) is wanted
+
     def test_a_config_without_the_section_is_off(self, install_impl, log_home):
         install_impl(_ExplodingOracle())
         assert asyncio.run(decide(POINT, "hi", QUESTIONS, config=SimpleNamespace())) is None

@@ -26,6 +26,9 @@ export interface ComputerUseResponsibleApp {
 export interface ComputerUsePermissions {
   accessibility: string
   screen_recording: string
+  /** Whether the gateway itself may record the screen, which its pictures go by: a grant
+   *  turned on while it runs is not its own yet. Only on a Mac with Computer Use on. */
+  may_record?: boolean
   responsible: ComputerUseResponsibleApp
 }
 
@@ -100,21 +103,22 @@ export interface ComputerUseConfigSave {
   /** Merged key by key into `computer_use.live`, so either field may be sent alone. */
   live: Partial<Pick<ComputerUseLiveSetting, 'enabled' | 'max_fps'>>
   keep_screen_awake: boolean
-  /** Keystone leaf: the desktop agent may send screenshots. Only `true` turns it on. */
+  /** Keystone leaf: the desktop agent may send screenshots. On unless the owner turned it off. */
   desktop_agent_screenshots: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
 }
 
 /** What the desktop agent's run is doing (`State.run`). `reason` says why it
- *  last stopped or paused: the person, their own input to the target app, Computer
- *  Use turning off, its work ending, or nobody being able to tell whether its
- *  sub-agents still work. `target_app` names the app of the last mutating step, or
- *  the one a takeover took back. */
+ *  last stopped or paused: the person, Computer Use turning off, its work ending, or nobody
+ *  being able to tell whether its sub-agents still work. `target_app` names the app of the
+ *  last mutating step. */
 export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
-  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
+  reason: '' | 'person' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
+  /** The app a step waits in while the person types or clicks there. It goes on by itself. */
+  waits_in?: string
   /** The chat's turn is over and sub-agents of the run, or their report, still work, or an
    *  approval card of it is still open. */
   helpers?: boolean
@@ -171,6 +175,8 @@ export interface DuplexVoiceChoice {
   chosen: string
   /** The owner also lets the chosen one's model talk by itself. */
   converse?: boolean
+  /** And lets it use the apps itself. */
+  acts?: boolean
   /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
   missing?: string
   providers: unknown
@@ -340,7 +346,7 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
     resumeDesktopAgent: () => post('/api/computer-use/desktop-agent/resume', {}).then(j) as Promise<DesktopAgentState>,
     /** Tell the gateway the person just pressed a key or the pointer in the panel, so
-     *  the run does not read that input as a takeover of the app it drives. */
+     *  the run does not wait for that input as for input to the app it drives. */
     noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
     /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
     desktopAgentOpened: (id: string, opened: boolean) =>
@@ -348,8 +354,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
     /** *over*: the `presses` this choice was made over. The gateway writes nothing once there are more,
      *  and then answers with no `presses`. */
-    setDuplexVoiceChoice: (provider: string, converse = false, over?: number) =>
-      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
+    setDuplexVoiceChoice: (provider: string, converse = false, over?: number, acts = false) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse, ...(acts ? { acts } : {}) } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
   }
 
   return { hostAutomation }

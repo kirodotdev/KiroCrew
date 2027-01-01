@@ -50,6 +50,7 @@ from kiro_crew.computer_use.types import (
     OBS_SCREENSHOT,
     OBS_SUPPRESSED_DESKTOP_NOTE,
     OBS_SUPPRESSED_NOTE,
+    OBS_UNCHECKED_DESKTOP_NOTE,
     REFUSAL_POINTER_NOT_ENABLED,
 )
 from kiro_crew.platform.governance import (
@@ -265,9 +266,9 @@ def permitted_observation_channels(
 
     A desktop agent caller (:func:`kiro_crew.computer_use.desktop_agent.desktop_caller`,
     with whether the call running on this thread came with an attested key) gets no
-    screenshot unless the keystone ``desktop_agent_screenshots`` leaf is a literal
-    ``true``; every other caller gets every channel. A check that cannot be made
-    withholds the screenshot.
+    screenshot while the owner's switch (the keystone ``desktop_agent_screenshots`` leaf) is
+    off, or on by default with no Run check passed yet on a Mac; every other caller gets every
+    channel. A check that cannot be made withholds the screenshot.
 
     Kept as the one function the screenshot relay, the live view and the renderers ask,
     so they keep one shared answer.
@@ -280,8 +281,24 @@ def permitted_observation_channels(
 def withheld_screenshot_note(*, session_key: str = "") -> str:
     """The note a ``computer_get_state`` carries when its screenshot was withheld."""
     if _desktop_screenshots_withheld(session_key):
-        return OBS_SUPPRESSED_DESKTOP_NOTE
+        return (
+            OBS_UNCHECKED_DESKTOP_NOTE
+            if screenshots_wait_for_check()
+            else OBS_SUPPRESSED_DESKTOP_NOTE
+        )
     return OBS_SUPPRESSED_NOTE
+
+
+def screenshots_wait_for_check() -> bool:
+    """Whether a desktop agent's screenshots wait for the owner's Run check. Never raises."""
+    try:
+        from kiro_crew.computer_use import desktop_agent, enable_state
+
+        choice = enable_state.desktop_agent_screenshots_choice()
+        return desktop_agent.screenshots_need_check(choice)
+    except Exception:
+        logger.debug("desktop agent screenshot check failed", exc_info=True)
+        return False
 
 
 def _desktop_screenshots_withheld(session_key: str) -> bool:

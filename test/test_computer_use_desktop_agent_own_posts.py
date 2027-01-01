@@ -3,7 +3,7 @@
 A ``global`` click or drag tells the hold each event just before and just after it
 posts it, and nothing else the call does claims anything: the person's click while
 the call checks its target, between two of its events, while it refreshes the window
-after posting, or after it ended, is the person's, and pauses a desktop run. The hold
+after posting, or after it ended, is the person's, and a desktop run waits for it. The hold
 is driven with an injected clock, idle reader and frontmost probe; the posting seam
 runs over the shared fake frameworks.
 """
@@ -21,11 +21,7 @@ from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent.hold import (
     CG_EVENT_LEFT_MOUSE_DOWN,
     CG_EVENT_LEFT_MOUSE_DRAGGED,
-    PANEL_INPUT_SETTLE_SECS,
-    REASON_TAKEOVER,
     REFUSAL_PERSON_ACTIVE,
-    RUN_PAUSED,
-    RUN_RUNNING,
     Hold,
 )
 
@@ -62,7 +58,6 @@ def parts() -> tuple[Clock, Idle]:
 def held(parts, monkeypatch: pytest.MonkeyPatch) -> Hold:
     clock, idle = parts
     fresh = Hold(idle_reader=idle, frontmost=lambda _pid: True, clock=clock)
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     yield fresh
     fresh.reset()
@@ -96,13 +91,9 @@ def _post(clock: Clock, idle: Idle, *event_types: int, between: float = 0.0) -> 
             hid.post(event_type, sender(event_type))
 
 
-def _decides_takeover(held: Hold, clock: Clock, idle: Idle) -> bool:
-    """A poll notices the newest input and one the settle time later decides it."""
-    held.poll_once()
-    _later(clock, idle, PANEL_INPUT_SETTLE_SECS)
-    held.poll_once()
-    run = held.snapshot()
-    return (run.state, run.reason) == (RUN_PAUSED, REASON_TAKEOVER)
+def _person_there(held: Hold, clock: Clock, idle: Idle) -> bool:
+    _later(clock, idle, 0.1)
+    return held.person_there(501)
 
 
 def _running(held: Hold, clock: Clock) -> None:
@@ -111,7 +102,7 @@ def _running(held: Hold, clock: Clock) -> None:
     clock.now += 2
 
 
-def test_a_persons_click_during_the_refresh_after_a_global_click_pauses_the_run(
+def test_a_persons_click_during_the_refresh_after_a_global_click_is_the_persons(
     held: Hold, parts
 ) -> None:
     clock, idle = parts
@@ -121,7 +112,7 @@ def test_a_persons_click_during_the_refresh_after_a_global_click_pauses_the_run(
         # The call reads the window again after posting; the person clicks meanwhile.
         _later(clock, idle, 0.3)
         _person(idle)
-        assert _decides_takeover(held, clock, idle) is True
+        assert _person_there(held, clock, idle) is True
 
 
 def test_a_persons_click_after_the_call_ended_is_not_ignored(held: Hold, parts) -> None:
@@ -131,10 +122,10 @@ def test_a_persons_click_after_the_call_ended_is_not_ignored(held: Hold, parts) 
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_LEFT_MOUSE_UP)
     _later(clock, idle, 0.1)
     _person(idle)
-    assert _decides_takeover(held, clock, idle) is True
+    assert _person_there(held, clock, idle) is True
 
 
-def test_a_click_made_inside_the_call_still_pauses_once_the_call_has_ended(
+def test_a_click_made_inside_the_call_is_still_the_persons_once_it_has_ended(
     held: Hold, parts
 ) -> None:
     clock, idle = parts
@@ -143,23 +134,21 @@ def test_a_click_made_inside_the_call_still_pauses_once_the_call_has_ended(
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
         _later(clock, idle, 0.4)
         _person(idle)
-    # Read only after the call ended, however much later: still the person's.
-    _later(clock, idle, 2)
-    assert _decides_takeover(held, clock, idle) is True
+    # Read only after the call ended: still the person's.
+    _later(clock, idle, 1)
+    assert _person_there(held, clock, idle) is True
 
 
-def test_the_gateways_own_posted_click_does_not_pause_the_run(held: Hold, parts) -> None:
+def test_the_gateways_own_posted_click_is_not_the_persons(held: Hold, parts) -> None:
     clock, idle = parts
     _running(held, clock)
     with held.own_input():
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_LEFT_MOUSE_UP, between=0.05)
         _later(clock, idle, 0.3)
-    _later(clock, idle, 3)
-    assert _decides_takeover(held, clock, idle) is False
-    assert held.snapshot().state == RUN_RUNNING
+    assert _person_there(held, clock, idle) is False
 
 
-def test_a_persons_click_the_post_hides_from_the_idle_time_still_pauses(held: Hold, parts) -> None:
+def test_a_persons_click_the_post_hides_from_the_idle_time_counts(held: Hold, parts) -> None:
     clock, idle = parts
     _running(held, clock)
     with held.own_input():
@@ -169,10 +158,10 @@ def test_a_persons_click_the_post_hides_from_the_idle_time_still_pauses(held: Ho
         _person(idle)
         _later(clock, idle, 0.1)
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
-    assert _decides_takeover(held, clock, idle) is True
+    assert _person_there(held, clock, idle) is True
 
 
-def test_a_persons_button_down_in_the_middle_of_a_global_drag_pauses_the_run(
+def test_a_persons_button_down_in_the_middle_of_a_global_drag_is_the_persons(
     held: Hold, parts
 ) -> None:
     clock, idle = parts
@@ -182,7 +171,7 @@ def test_a_persons_button_down_in_the_middle_of_a_global_drag_pauses_the_run(
         _later(clock, idle, 0.15)
         _person(idle)
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DRAGGED, CG_EVENT_LEFT_MOUSE_UP, between=0.02)
-    assert _decides_takeover(held, clock, idle) is True
+    assert _person_there(held, clock, idle) is True
 
 
 def test_a_persons_click_during_the_refresh_trips_the_pointer_rule_after_the_call(
@@ -203,7 +192,7 @@ def test_an_own_call_that_posts_nothing_claims_nothing(held: Hold, parts) -> Non
     with held.own_input():
         _later(clock, idle, 0.1)
         _person(idle)
-    assert _decides_takeover(held, clock, idle) is True
+    assert _person_there(held, clock, idle) is True
 
 
 def test_a_post_outside_an_own_call_is_told_to_no_one(held: Hold, parts) -> None:
@@ -211,8 +200,8 @@ def test_a_post_outside_an_own_call_is_told_to_no_one(held: Hold, parts) -> None
     _running(held, clock)
     _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
     assert held._own_posts == ()
-    # Unclaimed, it reads as the person's, which pauses: the safe side.
-    assert _decides_takeover(held, clock, idle) is True
+    # Unclaimed, it reads as the person's: the safe side.
+    assert _person_there(held, clock, idle) is True
 
 
 # ── the posting seam ──
@@ -299,7 +288,7 @@ def test_the_hold_hears_a_real_global_click_through_the_seam(
         macos_ffi.post_mouse_global(10.0, 20.0)
     assert posted and held._own_posts
     _later(clock, idle, 1)
-    assert _decides_takeover(held, clock, idle) is False
+    assert _person_there(held, clock, idle) is False
 
 
 def test_an_event_whose_send_raised_is_never_told_as_posted(fakes: _Fakes) -> None:

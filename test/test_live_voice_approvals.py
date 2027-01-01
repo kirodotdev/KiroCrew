@@ -12,6 +12,7 @@ from test_live_voice import _run, _Talk, passes
 from kiro_crew import voice_reply
 from kiro_crew.dashboard import duplex_voice as duplex
 from kiro_crew.dashboard import live_voice as mod
+from kiro_crew.dashboard import live_voice_asking as asking
 from kiro_crew.dashboard import live_voice_cards as cards
 from kiro_crew.dashboard.live_voice_cards import Card
 from kiro_crew.dashboard.live_voice_tasks import News
@@ -176,7 +177,7 @@ def test_no_yes_counts_before_the_page_played_the_whole_question() -> None:
         await passes(2)
         assert talk.work.cards == []
         talk.model.says("Yes?")
-        await passes(2 * mod.HEARD_SECS)
+        await passes(2 * asking.HEARD_SECS)
         assert talk.told[-1] == "[event] waits for a click", (talk.told, talk.page.frames[-3:])
         talk.model.says("You have to click it.")
         await passes(3)
@@ -369,7 +370,7 @@ def test_the_end_of_the_hint_heard_back_answers_nothing() -> None:
 
     async def silent(talk: _Talk) -> None:
         await _read_out(talk)
-        await passes(6 + mod.HEARD_SECS)
+        await passes(6 + asking.HEARD_SECS)
         assert talk.told[-1] == "[event] waits for a click"
         await talk.said("approve it")
         await passes(2)
@@ -391,7 +392,7 @@ def test_a_yes_has_an_end(hinted: bool) -> None:
             talk.model.push(Speaking(True), Transcript("mm", True), Speaking(False))
             await passes(2)
             await _heard(talk)
-        await passes(mod.ANSWER_SECS)
+        await passes(asking.ANSWER_SECS)
         assert talk.told[-1] == "[event] waits for a click"
         talk.model.says("It waits for your click.")
         await passes(3)
@@ -407,7 +408,7 @@ def test_a_yes_that_begins_too_late_is_none_also_when_a_look_takes_long() -> Non
         await _read_out(talk)
         await passes(6)
         await _heard(talk)
-        await passes(mod.ANSWER_SECS - 1.5)
+        await passes(asking.ANSWER_SECS - 1.5)
 
         async def slow() -> list[News]:
             await passes(4)
@@ -427,11 +428,11 @@ def test_a_hint_that_is_late_does_not_open_the_card_again() -> None:
         await _read_out(talk)
 
         async def slow() -> list[News]:
-            await passes(mod.ANSWER_SECS + 2)
+            await passes(asking.ANSWER_SECS + 2)
             return []
 
         talk.work.look = slow  # type: ignore[method-assign]
-        await passes(mod.ANSWER_SECS + 5)
+        await passes(asking.ANSWER_SECS + 5)
         assert [r["text"] for r in talk.page.of("reply") if r["text"] == HINT] == []
 
     _run(story)
@@ -442,7 +443,7 @@ def test_a_yes_that_begins_in_time_counts_to_its_end() -> None:
         await _read_out(talk)
         await passes(6)
         await _heard(talk)
-        await passes(mod.ANSWER_SECS - 1)
+        await passes(asking.ANSWER_SECS - 1)
         talk.model.push(Speaking(True))
         await passes(2)
         talk.model.push(Transcript("yes, go ahead", True), Speaking(False))
@@ -540,7 +541,7 @@ def test_the_next_wish_is_not_lost_behind_the_receipt() -> None:
         await talk.said("write to Ada")
         go.set()
         await passes(0.3)
-        assert "error" not in await talk.call("create_task", wait=1, instruction="Write to Ada.")
+        assert "error" not in await talk.uses("create_task", wait=1, instruction="Write to Ada.")
 
     _run(story)
 

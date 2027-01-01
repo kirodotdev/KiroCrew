@@ -16,7 +16,7 @@ const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentSt
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', inView: true, cardUp: false, cardFace: false, summons: 0, attended: true, goesOn: false, waiting: false,
+  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', inView: true, cardUp: false, cardFace: false, left: false, summons: 0, attended: true, goesOn: false, waiting: false,
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {
@@ -431,6 +431,7 @@ describe('the island\'s rulings', () => {
     expect(ghostMood('desktopAgent.panel.status_listening', false)).toBe('listening')
     expect(ghostMood('desktopAgent.panel.status_speaking', false)).toBe('speaking')
     expect(ghostMood('desktopAgent.panel.status_paused', true)).toBe('paused')
+    expect(ghostMood('desktopAgent.panel.status_waiting_in', true)).toBe('idle')
     expect(ghostMood('desktopAgent.panel.status_stopping', true)).toBe('stopped')
     expect(ghostMood('desktopAgent.panel.status_stopped', false)).toBe('stopped')
     expect(ghostMood('desktopAgent.panel.status_working_in', true)).toBe('working')

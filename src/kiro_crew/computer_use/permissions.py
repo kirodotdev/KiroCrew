@@ -1,14 +1,22 @@
-"""macOS TCC permission probing — **ADVISORY ONLY, NEVER A GATE**.
+"""macOS TCC permission probing: **a hint, never a gate**.
 
-This module exists to put a helpful hint in the Settings panel and the doctor. It
-must never decide whether an action proceeds, and no caller may treat a ``missing``
-result as "unavailable": during live probing **both** grants reported ``missing``
-while a full-fidelity window capture and a complete accessibility tree came back
-successfully.
+This module puts a helpful hint in the Settings panel and the doctor. No answer of
+it decides whether an action proceeds, and no caller may treat its ``missing`` as
+"unavailable". The measured case (#644, native driver): ``kirocrew computer doctor
+--json``, which reads in a process of its own, reported **both** grants ``missing``
+while a full-fidelity window capture and a complete accessibility tree came back.
 
-The reason is how macOS attributes a TCC grant. The grant follows the process macOS
-holds **responsible** for the one that asks, not the program that asks, and so does
-each reading here: it answers for the responsible process of the process that reads.
+One gate reads the same macOS answer without this module: ``capture_macos`` asks
+``CGPreflightScreenCaptureAccess`` in the process that captures, and takes no picture
+while that is not a yes, since the capture would make macOS ask the person for the
+grant and only their own click on a setup step may do that. The case above was read by
+the doctor, not by the process that captures. Should this reading be wrong too, the
+agent works from the tree and is told so, and the owner's Run check still captures.
+
+The reason a reading can be wrong is how macOS attributes a TCC grant. The grant
+follows the process macOS holds **responsible** for the one that asks, not the program
+that asks, and so does each reading here: it answers for the responsible process of
+the process that reads.
 The gateway does every accessibility read and capture itself, so the grant belongs to
 whatever launched it: the desktop app when packaged, the terminal for a dev
 ``kirocrew gateway``, an IDE if launched from one. ``kirocrew computer doctor`` reads in

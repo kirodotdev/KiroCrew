@@ -191,6 +191,12 @@ class _ReleaseNotPosted(ComputerUseError):
         self.detail = detail
 
 
+class _PressRefused(ComputerUseError):
+    """A press that the call may not send any more, with none out."""
+
+
+#: After why a further press was not sent. What went out before it stays.
+_PARTLY_SENT = " A part of the click was already sent."
 #: Every button's down and up event types, for what a mouse plan step does to the
 #: button the gesture holds (:func:`_mouse_presses`).
 _MOUSE_DOWN_TYPES = frozenset(codes[1] for codes in MOUSE_EVENT_TYPES.values())
@@ -265,12 +271,20 @@ def _post_built(
     ``global`` drag's warp runs before its post. *pause* is seconds, or a function of
     the step. A release that cannot be posted while its press is out raises
     :class:`_ReleaseNotPosted`, whose reason names the held *control*.
+
+    Right before each press a call that has the question is asked whether it may still go to its
+    point (``served_call.ServedCall.press``): a no raises :class:`_PressRefused`, with no press out.
     """
+    from kiro_crew.computer_use import served_call
+
     *body, (last_step, last_event) = built
+    asked = served_call.current().press
     held = False
     finished = False
     try:
         for step, event in body:
+            if asked and presses(step) and (why := asked()):
+                raise _PressRefused(why if event is body[0][1] else why + _PARTLY_SENT)
             deliver(step, event)
             pressed = presses(step)
             if pressed is not None:
@@ -496,7 +510,7 @@ def post_text(
                 ended = served_call.current().refusal()
                 if ended:
                     raise ComputerUseError(_ERR_TEXT_REFUSED.format(refusal=ended, **where))
-                if not structured.may_type():
+                if not structured.may_type(typed, total):
                     raise ComputerUseError(_ERR_TEXT_STOPPED.format(**where))
                 _post_built(
                     built,
@@ -837,16 +851,19 @@ def post_mouse_global(
         warped = int(libs.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y))))
         if warped != 0:
             logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
-        _post_moving(
-            built,
-            lambda step, event: hid.post(
-                step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-            ),
-            presses=lambda step: _mouse_presses(step[0]),
-            pause=CLICK_PAIR_DELAY_SECS,
-            control=f"{button} mouse button",
-            gesture="click",
-        )
+        try:
+            _post_moving(
+                built,
+                lambda step, event: hid.post(
+                    step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+                ),
+                presses=lambda step: _mouse_presses(step[0]),
+                pause=CLICK_PAIR_DELAY_SECS,
+                control=f"{button} mouse button",
+                gesture="click",
+            )
+        except _PressRefused as exc:
+            raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
 
 
 def mouse_button_down() -> bool:
@@ -874,10 +891,10 @@ def seconds_since_input(event_type: int) -> float:
     """Seconds since the last event of *event_type*, at this Mac or over Screen Sharing.
 
     ``CGEventSourceSecondsSinceLastEventType`` on both tables of
-    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's takeover
-    poll and pointer rule and for a drawing's touch watch. Raises when the frameworks
-    cannot be bound or either answer is not a finite number of seconds, so a caller that
-    cannot read the clock treats the person as active.
+    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's
+    wait for the person and its pointer rule. Raises when the frameworks cannot be bound or
+    either answer is not a finite number of seconds, so a caller that cannot read the clock
+    treats the person as active.
     """
     libs = _frameworks()
     ages = [
@@ -889,16 +906,16 @@ def seconds_since_input(event_type: int) -> float:
     return min(ages)
 
 
-def inputs_so_far(event_type: int) -> int:
-    """How many events of *event_type* this login session has had.
+def inputs_so_far(event_type: int, table: int = K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION) -> int:
+    """How many events of *event_type* there have been, as *table* counts them.
 
-    ``CGEventSourceCounterForEventType`` on the combined session table, which has what is
-    done at this Mac and over Screen Sharing. A key that repeats counts once. What a gateway
-    posted to the HID event tap counts as well, and what it posted to a pid does not
-    (:data:`INPUT_SOURCE_STATES`). Raises when the frameworks cannot be bound.
+    ``CGEventSourceCounterForEventType``. Two readings tell how many came in between; an idle
+    time names the newest alone. The combined session table has what is done at this Mac and
+    over Screen Sharing. A key that repeats counts once. What a gateway posted to the HID event
+    tap counts as well, and what it posted to a pid does not (:data:`INPUT_SOURCE_STATES`).
+    Raises when the frameworks cannot be bound.
     """
-    count = _frameworks().cg.CGEventSourceCounterForEventType
-    return int(count(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, int(event_type)))
+    return int(_frameworks().cg.CGEventSourceCounterForEventType(table, int(event_type)))
 
 
 def post_mouse_drag_global(
@@ -1107,6 +1124,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_str,
         ax_switch_opt,
         ax_system_wide,
+        ax_text_or_number,
         ax_timed_out,
         ax_url,
         ax_visible_run,

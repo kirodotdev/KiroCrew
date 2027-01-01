@@ -18,16 +18,19 @@
  * | Computer Use off or  | Computer Use off (or not | screenshot <time>    |             |
  * | not allowed          | allowed here), Last live |                      |             |
  * |                      | picture <time>           |                      |             |
+ * | no Screen Recording  | the reason, Last picture | the reason, Last     | the reason  |
+ * |                      | <time>                   | picture <time>       |             |
  * | nothing to say       | Last live picture <time> | Agent's screenshot   | Read-only   |
  * |                      |                          | <time>               |             |
  *
  * A reason names the live view, never the work, and its verb says what comes next:
  * "paused", "waits" and "starts" end by themselves, "stopped" and "off" need the
  * person (what ends each is tabled in the computer use spec). A line whose cure is a
- * switch carries that switch, for the link beside it. A relayed screenshot is the
+ * switch carries that switch, for the link beside it; the one for Screen Recording is
+ * the step itself, and the link. A relayed screenshot is the
  * agent's newest look, not a live frame that stopped.
  */
-import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
+import { COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR, DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 import { fmtTimeNumeric } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import type { RelayedPicture } from '../../hooks/useComputerUseFrame'
@@ -49,6 +52,7 @@ const LIVE_REASON_KEY: Record<Exclude<NonNullable<ComputerUseLiveStatus['reason'
   blank: 'components.computerUseLive.reason_blank',
   denied_app: 'components.computerUseLive.reason_denied_app',
   observation_withheld: 'components.computerUseLive.reason_observation_withheld',
+  no_screen_recording: 'components.computerUseLive.reason_no_screen_recording',
   no_desktop_session: 'components.computerUseLive.reason_no_desktop_session',
   screen_locked: 'components.computerUseLive.reason_screen_locked',
   not_responding: 'components.computerUseLive.reason_not_responding',
@@ -70,6 +74,9 @@ export const COMPUTER_USE_SETTING_ID = 'computer-use.enable-computer-use'
 
 /** The screenshots switch of the desktop agent's setup, which only its Mac app shows. */
 export const SCREENSHOTS_SETTING_ID = `key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`
+
+/** The setup status, which has the step for Screen Recording: allow it, or open the app again. */
+export const SETUP_STATUS_ID = `key:${COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR}`
 
 /** The refusals of a visibility post that say a switch is off, as the reason the stream
  *  gives for the same switch: the post is refused from the beat after that reason on, and
@@ -100,6 +107,7 @@ const REASON_LINK: Partial<Record<NonNullable<ComputerUseLiveStatus['reason']>, 
   live_off: LIVE_VIEW_SETTING_ID,
   disabled: COMPUTER_USE_SETTING_ID,
   observation_withheld: SCREENSHOTS_SETTING_ID,
+  no_screen_recording: SETUP_STATUS_ID,
 }
 
 /** Why the stream paused or ended, as catalog text; null while live, with no reason, or
@@ -125,6 +133,8 @@ export function cardCaption(live: ComputerUseLiveView, relay: RelayedPicture): C
   const refused = live.status === null && live.refusal !== null ? REFUSED_AS[live.refusal] ?? null : null
   const reason = live.status === null ? refused : live.status.state === 'live' ? null : live.status.reason
   const link = reason === null ? null : REASON_LINK[reason] ?? null
+  // Beside a link that asks for the permission, a picture must not read as if there were one now.
+  const old = reason === 'no_screen_recording'
   if (live.paintedAt !== null && (live.live || !relayNewer)) {
     if (live.live) {
       return { canvas: true, app: live.app, taken: null, line: i18nT('components.computerUseLiveView.read_only'), link: null }
@@ -132,13 +142,13 @@ export function cardCaption(live: ComputerUseLiveView, relay: RelayedPicture): C
     return {
       canvas: true,
       app: live.app,
-      taken: i18nT('components.computerUseLive.last_live_picture', { time: clock(live.paintedAt) }),
+      taken: i18nT(old ? 'components.computerUseLive.old_picture' : 'components.computerUseLive.last_live_picture', { time: clock(live.paintedAt) }),
       line: reasonLine(reason),
       link,
     }
   }
   const taken = relay.frame !== null && relay.lastTs !== null
-    ? i18nT('components.computerUseLive.agent_screenshot', { time: clock(relay.lastTs) })
+    ? i18nT(old ? 'components.computerUseLive.old_picture' : 'components.computerUseLive.agent_screenshot', { time: clock(relay.lastTs) })
     : null
   return {
     canvas: false,

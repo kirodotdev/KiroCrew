@@ -69,6 +69,7 @@ export const COMPUTER_USE_LIVE_REASONS = [
   'blank',
   'denied_app',
   'observation_withheld',
+  'no_screen_recording',
   'no_desktop_session',
   'screen_locked',
   'not_responding',

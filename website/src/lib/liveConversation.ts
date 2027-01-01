@@ -46,6 +46,14 @@ export interface LiveTalk {
   tasks: readonly LiveTask[]
   /** The voice has something left to say. */
   speaking: boolean
+  /** What the voice did not press in the last wish and left to the person: the step's own result,
+   *  since the voice can say too early that it is done. */
+  left?: string
+  /** The app that it is in. */
+  leftIn?: string
+  /** The app in which the person paused the last wish, by hand or with the button, before all of it
+   *  was done. The run and its state are over a moment later. */
+  paused?: string
 }
 
 export const NOTHING_SAID: LiveTalk = { lines: [], tasks: [], speaking: false }
@@ -199,7 +207,7 @@ class Reader {
   }
 }
 
-interface Frame { type?: unknown; begins?: unknown; resumes?: unknown; id?: unknown; text?: unknown; audio?: unknown; sound?: unknown; asked?: unknown; spoken?: unknown; confirm?: unknown; reason?: unknown; keep?: unknown; tasks?: unknown }
+interface Frame { type?: unknown; what?: unknown; app?: unknown; paused?: unknown; begins?: unknown; resumes?: unknown; id?: unknown; text?: unknown; audio?: unknown; sound?: unknown; asked?: unknown; spoken?: unknown; confirm?: unknown; reason?: unknown; keep?: unknown; tasks?: unknown }
 function parse(data: unknown): Frame | null {
   if (typeof data !== 'string') return null
   try {
@@ -379,7 +387,7 @@ export class LiveConversation {
   forget(): void {
     this.personLine = null
     this.lineOf.clear()
-    this.set({ lines: [], tasks: [] })
+    this.set({ lines: [], tasks: [], left: undefined, paused: undefined })
   }
 
   close(): void {
@@ -398,10 +406,13 @@ export class LiveConversation {
       case 'ready':
         this.host.onReady()
         // It tells the tasks anew. What it does not remember is of a conversation that is over.
-        if (this.talk !== NOTHING_SAID) this.set({ tasks: [], ...(frame.resumes !== true && { lines: [] }) })
+        if (this.talk !== NOTHING_SAID) this.set({ tasks: [], ...(frame.resumes !== true && { lines: [], left: undefined, paused: undefined }) })
         return
       case 'final':
         if (typeof frame.text === 'string') this.heard(frame.text, frame.begins === true)
+        return
+      case 'left':
+        if (typeof frame.what === 'string') this.set(frame.paused === true ? { paused: frame.what } : { left: frame.what, leftIn: typeof frame.app === 'string' ? frame.app : '' })
         return
       case 'again': {
         // The person's last sentence is told once more, also when the voice spoke since: only what
@@ -440,6 +451,7 @@ export class LiveConversation {
   private heard(text: string, begins: boolean): void {
     // An answer in Chinese has to be read: the reader is there when it comes.
     if (scriptLanguage(text) === 'zh-CN') this.reader.warm()
+    if (begins && (this.talk.left || this.talk.paused)) this.set({ left: undefined, paused: undefined })
     const { lines } = this.talk
     const last = lines.at(-1)
     if (last && last.id === this.personLine && !begins) this.set({ lines: [...lines.slice(0, -1), { ...last, text: joinTranscript([last.text, text]) }] })

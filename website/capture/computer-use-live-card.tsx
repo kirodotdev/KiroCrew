@@ -108,8 +108,10 @@ const ts = () => `2026-12-20T09:00:${String(seq++).padStart(2, '0')}.000Z`
 const user = (text: string): ChatMessage => ({ role: 'user', content: text, cls: '', ts: ts() })
 const call = (id: string, tool: string, label: string): ChatMessage =>
   ({ role: 'tool', content: `🔧 ${label}`, cls: '', ts: ts(), meta: { tool_call_id: id, tool_name: tool } })
+// A row counts from here while its call runs, so it began a moment before the page did.
+const CALLED = Date.now() - 4_000
 const entry = (id: string, text: string, purpose: string, output: string | null) =>
-  ({ type: 'tool', tool_call_id: id, text, purpose, input: '{}', output, ts: 1_797_000_000_000 })
+  ({ type: 'tool', tool_call_id: id, text, purpose, input: '{}', output, ts: CALLED })
 
 const DESKTOP_ASK = user('Open TextEdit and write up the notes from this morning')
 const EARLIER = [

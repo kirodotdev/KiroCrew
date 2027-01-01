@@ -558,6 +558,29 @@ it('goes on from what was said before as long as the gateway remembers it, and h
   expect(next(false)).toEqual({ lines: [{ id: 5, who: 'person', text: 'Fix the link' }], tasks: [] })
 })
 
+it('keeps what was left to the person whatever the voice says, until their next wish', () => {
+  ws.get({ type: 'ready' }, { type: 'final', text: 'Send it', begins: true }, { type: 'left', what: 'Send', app: 'Mail' }, reply('1', 'Send is yours to press.', { sound: false }))
+  expect(talk).toMatchObject({ left: 'Send', leftIn: 'Mail' })
+  ws.get({ type: 'ready', resumes: true }, { type: 'final', text: 'to Dana' })
+  expect(talk.left).toBe('Send')
+  ws.get({ type: 'final', text: 'Open the calendar', begins: true })
+  expect(talk.left).toBeUndefined()
+  ws.get({ type: 'left', what: 'Pay now' }, { type: 'ready', resumes: false })
+  expect(talk.left).toBeUndefined()
+})
+
+it('keeps the app of a wish that the person paused until their next one, also when the voice says that it is done', () => {
+  ws.get({ type: 'ready' }, { type: 'final', text: 'Write the list', begins: true }, { type: 'left', what: 'TextEdit', paused: true }, reply('1', 'Done.', { sound: false }))
+  expect(talk).toMatchObject({ paused: 'TextEdit' })
+  expect(talk.left).toBeUndefined()
+  ws.get({ type: 'ready', resumes: true }, { type: 'final', text: 'and tea' })
+  expect(talk.paused).toBe('TextEdit')
+  ws.get({ type: 'final', text: 'Go on', begins: true })
+  expect(talk.paused).toBeUndefined()
+  ws.get({ type: 'left', what: 'TextEdit', paused: true }, { type: 'ready', resumes: false })
+  expect(talk.paused).toBeUndefined()
+})
+
 it('keeps the words from before a lost connection when a sentence after it is told once more', () => {
   const before: LiveTalk = { lines: [{ id: 0, who: 'person', text: 'Good morning' }], tasks: [], speaking: false }
   const conversation = new LiveConversation('amazon-nova-sonic', { onReady: () => {}, onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, before)

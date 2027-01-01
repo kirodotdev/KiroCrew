@@ -111,6 +111,26 @@ class TestConfigGet:
         assert body["platform"] == PLATFORM_MACOS
         assert body["permissions"] == _GRANTED
 
+    @pytest.mark.parametrize("platform_id", [PLATFORM_MACOS, PLATFORM_LINUX])
+    @pytest.mark.parametrize("enabled", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_mac_says_whether_this_gateway_may_record_the_screen(
+        self, state_file: Path, enabled: bool, platform_id: str
+    ):
+        """The probe's new process can have a grant that this one gets only after a restart."""
+        from kiro_crew.computer_use.types import BackendStatus
+
+        state_file.write_text(json.dumps({STATE_KEY_ENABLED: enabled}), encoding="utf-8")
+        backend = MagicMock()
+        backend.status.return_value = BackendStatus(supported=True, platform_id=platform_id)
+        backend.may_capture.return_value = False
+        with patch("kiro_crew.computer_use.backend.get_shared_backend", return_value=backend):
+            async with _client() as client:
+                body = await (await client.get("/api/computer-use/config")).json()
+        asked = enabled and platform_id == PLATFORM_MACOS
+        assert body["permissions"].get("may_record") is (False if asked else None)
+        assert backend.may_capture.call_count == (1 if asked else 0)
+
     @pytest.mark.asyncio
     async def test_reads_the_enable_from_the_keystone_not_config_json(
         self, state_file: Path, config_file: Path

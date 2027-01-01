@@ -7,8 +7,9 @@ a permission by itself. Core gives the instructions and the tools and does what 
 
 What is this model's own stays in this file. It hears Chinese and writes it, and has no sound for
 it, so it gets one more tool, ``say``: text of it, and any Chinese it speaks, goes to core as
-words with no sound. An English answer to a Chinese sentence is asked for once more in Chinese. In such a turn it also speaks an English remark about its own state, which is
-not told. No sound, no word and no text of the service is logged.
+words with no sound. An answer in the other language than the person's last sentence is asked for
+once more in theirs. In a Chinese turn it also speaks an English remark about its own state, which
+is not told. No sound, no word and no text of the service is logged.
 """
 
 from __future__ import annotations
@@ -57,12 +58,33 @@ sentence.
 """
 #: How a remark of the model to itself begins, and what it was measured to say for silence, in
 #: Chinese turns alone. In English either word can be an answer.
-_REMARKS = ("[note]", "[event]", "<", "\\", "{")
+_REMARKS = ("[note]", "[event]", "[check]", "<", "\\", "{", "[{")
 _NOTHINGS = frozenset({"empty", "ignore"})
+_IN_CHINESE = "[event] Say this in Chinese, with the tool say: "
+_IN_ENGLISH = (
+    "[event] The person did not speak Chinese. Say this in the language of their last sentence, "
+    "yourself, without the tool say: "
+)
+#: Words of a wish whose answer can be Chinese although it has none itself.
+_ABOUT_CHINESE = ("chinese", "mandarin", "cantonese", "japanese", "translat")
+#: Fewer words with no Chinese in them, as "OK", tell no language in a talk that had Chinese.
+_SURE_WORDS = 3
+
+
+def _signs(text: str) -> int:
+    """How many Chinese signs are in *text*."""
+    return sum("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
 def _chinese(text: str) -> bool:
-    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+    return _signs(text) > 0
+
+
+def _speaks_chinese(text: str) -> bool:
+    """Whether *text* is Chinese, and not another sentence with a Chinese name in it."""
+    first = next((ch for ch in text if ch.isalnum()), "")
+    others = [word for word in text.split() if not _chinese(word)]
+    return _chinese(first) and len(others) <= _signs(text)
 
 
 class NovaConversation(NovaSession):
@@ -81,11 +103,13 @@ class NovaConversation(NovaSession):
         self._heard = False
         #: The sentences told in this turn. After a tool it can say one a second time.
         self._told_now: set[str] = set()
-        #: The person's last sentence was Chinese; an English answer was asked for again.
-        self._to_chinese = self._asked_again = False
+        #: The person's last wish and whether it was Chinese; whether any of theirs was. An answer
+        #: in the other language was asked for again.
+        self._wish, self._to_chinese, self._asked_again = "", False, False
+        self._knows_chinese = any(who == "user" and _chinese(one) for who, one in setup.history)
         #: Something was said since their last words, so the next ones are another wish.
         self._answered, self._heard_at = True, 0.0
-        #: That answer, until it is asked for in Chinese.
+        #: What the model is told of that answer, until it was sent.
         self._again = ""
 
     def only_under(self, grant: "aws_consent.Grant | None") -> None:
@@ -141,8 +165,8 @@ class NovaConversation(NovaSession):
                 for told in self._means(kind, event.get(kind) or {}, roles):
                     yield told
                 if self._again:
-                    words, self._again = redact_via_context(self._again), ""
-                    await self._message(f"[event] Say this in Chinese, with the tool say: {words}")
+                    again, self._again = redact_via_context(self._again), ""
+                    await self._message(again)
             yield Ended("ended")
         except Refused:
             yield Ended("failed")
@@ -162,14 +186,13 @@ class NovaConversation(NovaSession):
             if role == "USER":
                 self._new_turn()
                 # One wish can come in parts, the last of them an app's English name.
-                now = asyncio.get_running_loop().time()
-                before = (
-                    self._to_chinese and not self._answered and now - self._heard_at < PART_SECS
-                )
-                self._heard_at = now
-                self._to_chinese = before or _chinese(body.get("content", ""))
-                self._answered = False
-                return [Transcript(body.get("content", ""), True)]
+                now, words = asyncio.get_running_loop().time(), body.get("content", "")
+                goes_on = not self._answered and now - self._heard_at < PART_SECS
+                self._wish = f"{self._wish} {words}" if goes_on else words
+                self._heard_at, self._answered = now, False
+                self._to_chinese = _chinese(self._wish)
+                self._knows_chinese |= self._to_chinese
+                return [Transcript(words, True)]
             if role == "ASSISTANT" and stage == "SPECULATIVE":
                 return self._speaks(body.get("content", ""), own_voice=True)
         elif kind == "audioOutput":
@@ -194,15 +217,28 @@ class NovaConversation(NovaSession):
         remark = remark or (self._to_chinese and plain in _NOTHINGS)
         if remark or text in self._told_now or (own_voice and not self._own_voice):
             return []
-        if own_voice and self._to_chinese and not (_chinese(text) or self._asked_again):
+        wrong = ""
+        if self._to_chinese:
+            wrong = _IN_CHINESE if own_voice and not _chinese(text) else ""
+        elif _speaks_chinese(text) and self._is_other():
+            wrong = _IN_ENGLISH
+        if wrong and not self._asked_again:
             # Once: what it says then is told, whatever the language.
-            self._asked_again, self._again = True, text
+            self._asked_again, self._again, self._own_voice = True, f"{wrong}{text}", True
             return []
         self._told_now.add(text)
         self._answered = True
         silent = not own_voice or _chinese(text)
         self._heard = not silent
         return [OwnSpeech(text, b"", 0 if silent else _RATE)]
+
+    def _is_other(self) -> bool:
+        """Whether their last wish is for sure in another language than Chinese."""
+        said = self._wish.casefold()
+        about = any(word in said for word in _ABOUT_CHINESE)
+        return not about and (
+            len(said.split()) >= _SURE_WORDS or bool(said and not self._knows_chinese)
+        )
 
     def _calls(self, body: "dict[str, Any]") -> "list[ConversationEvent]":
         call_id, name = str(body.get("toolUseId", "")), str(body.get("toolName", ""))

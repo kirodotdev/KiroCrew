@@ -202,10 +202,13 @@ class TestImportSafety:
             # Windows: the verified executable, alone.
             "launch_windows.py": "[executable],",
             # macOS: ``open -g -a <bundle>``. ``-a`` is what makes it an APPLICATION
-            # launch; ``open <path>`` would open a document with its handler. ``-g`` is
-            # fixed, not caller input: it keeps the new app behind the user's own.
-            "launch_macos.py": '[_OPEN_BIN, "-g", "-a", bundle_path],',
+            # launch; ``open <path>`` would open a document with its handler. ``behind`` is
+            # ``-g`` or nothing, not caller input: it keeps the new app behind the user's
+            # own, unless the person asked the live voice to open it.
+            "launch_macos.py": '[_OPEN_BIN, *behind, "-a", bundle_path],',
         }
+        macos = (_PACKAGE_ROOT / "launch_macos.py").read_text(encoding="utf-8")
+        assert macos.count('behind = [] if structured.comes_forward() else ["-g"]\n') == 1
         for name, argv_literal in expected.items():
             source = (_PACKAGE_ROOT / name).read_text(encoding="utf-8")
             assert argv_literal in source, f"{name}: launch argv is no longer {argv_literal}"

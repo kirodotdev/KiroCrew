@@ -406,6 +406,59 @@ class TestMacOSGlobalGestures:
             ("post drag", True),
         ]
 
+    @pytest.mark.parametrize("gesture", ["click", "drag"])
+    def test_what_can_wait_is_asked_before_whose_pixel_it_is(self, journal, gesture: str):
+        """The first look can wait for the app, and a sheet can open over the point meanwhile."""
+        from kiro_crew.computer_use import served_call
+
+        call = served_call.ServedCall(
+            refusal=lambda: journal.append(("may it still act", True)),
+            over=lambda: journal.append(("is it over", True)),
+        )
+        svc = _read_service(MacOSBackend())
+        with served_call.serving(call):
+            if gesture == "click":
+                svc.click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=_READER)
+            else:
+                svc.drag(FAKE_FILES_APP, _GLOBAL_DRAG, session_key=_READER)
+        assert [name for name, _held_then in journal] == [
+            "window rect",
+            "may it still act",
+            f"verdict {_POINT} in {FAKE_FILES_APP.window_id}",
+            "is it over",
+            f"post {gesture}",
+        ]
+
+    @pytest.mark.parametrize("gesture", ["click", "drag"])
+    def test_what_can_wait_is_asked_before_the_windows_over_a_posted_point(
+        self, journal, monkeypatch, gesture: str
+    ):
+        """The app can open a window of its own over the point while it answers."""
+        from kiro_crew.computer_use import served_call
+
+        def says(what: str, answer: object = None):
+            return lambda *_args, **_kwargs: journal.append((what, True)) or answer
+
+        granted = apps_macos.PointVerdict(True)
+        monkeypatch.setattr(apps_macos, "window_above_target", says("its windows", granted))
+        monkeypatch.setattr(macos_ffi, "post_mouse_drag", says("post app drag"))
+        call = served_call.ServedCall(refusal=says("may it still act"), over=says("is it over"))
+        svc = _read_service(MacOSBackend())
+        with served_call.serving(call):
+            if gesture == "click":
+                request = ClickRequest(method=CLICK_METHOD_APP_POST, point=_POINT)
+                svc.click(FAKE_FILES_APP, None, request, session_key=_READER)
+            else:
+                posted = replace(_GLOBAL_DRAG, method=CLICK_METHOD_APP_POST)
+                svc.drag(FAKE_FILES_APP, posted, session_key=_READER)
+        assert [name for name, _held_then in journal][-5:] == [
+            "may it still act",
+            "window rect",
+            "its windows",
+            "is it over",
+            f"post app {gesture}",
+        ]
+
     @pytest.mark.usefixtures("held_lane", "no_wait")
     def test_a_global_click_that_cannot_get_the_lane_asks_nothing_and_sends_nothing(self, journal):
         with pytest.raises(ComputerUseError) as raised:

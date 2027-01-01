@@ -45,7 +45,7 @@ import threading
 import time
 from dataclasses import replace
 from hashlib import sha256
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import credential_patterns as _cred
 from kiro_crew.config.sections import (
@@ -1356,6 +1356,7 @@ async def decide(
     images: Mapping[str, ImageAsset] | None = None,
     max_wait_s: float | None = None,
     unclipped: str = "",
+    still: Callable[[], bool] | None = None,
 ) -> Answers | None:
     """Ask *questions* about *state* at *point*, or return ``None``.
 
@@ -1402,6 +1403,9 @@ async def decide(
     *unclipped* is the text a point clipped to build *state*, usually the new
     message. It is scanned by :func:`scrub_reason` and never sent, so a credential
     the clip halved still refuses the request.
+
+    *still* is asked right before the request is sent, after all that is awaited here:
+    a no sends nothing and writes no row.
     """
     if receipt is not None:
         receipt["row_written"] = False
@@ -1659,6 +1663,8 @@ async def decide(
                 )
         raise AssertionError("unreachable")  # pragma: no cover
 
+    if still is not None and not still():
+        return None
     try:
         answers = await asyncio.wait_for(_ask(), timeout=budget)
     except asyncio.TimeoutError:

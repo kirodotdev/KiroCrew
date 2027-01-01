@@ -63,6 +63,7 @@ from kiro_crew.computer_use.macos_ffi_cf import (
     cf_bool_value,
     cf_false,
     cf_is,
+    cf_number_double,
     cf_number_int,
     cf_string,
     cf_string_value,
@@ -372,6 +373,16 @@ def ax_str(elem: Any, name: str) -> str:
         if not cf_is(value, type_ids().string):
             return ""
         return cf_string_value(value)
+
+
+def ax_text_or_number(elem: Any, name: str) -> "tuple[str, float | None]":
+    """An AX attribute as text, ``""`` as in :func:`ax_str`, and the number it is instead."""
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or value is None:
+            return "", None
+        if cf_is(value, type_ids().string):
+            return cf_string_value(value), None
+        return "", cf_number_double(value)
 
 
 def ax_url(elem: Any, name: str) -> str:

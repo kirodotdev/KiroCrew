@@ -265,3 +265,57 @@ async def test_what_it_has_read_can_begin_with_a_mark(monkeypatch: pytest.Monkey
     answer = json.dumps({"text": "<br> 是换行标签。"}, ensure_ascii=False)
     service.tell("toolUse", toolUseId="s", toolName="say", content=answer)
     assert OwnSpeech("<br> 是换行标签。", b"", 0) in await _told(session, service)
+
+
+def _hears(service: _Service, words: str) -> None:
+    service.part("u", "USER", "TEXT", "FINAL")
+    service.tell("textOutput", contentId="u", content=words)
+
+
+def _reads(service: _Service, words: str) -> None:
+    """It answers in Chinese, with its tool for that."""
+    content = json.dumps({"text": words}, ensure_ascii=False)
+    service.tell("toolUse", toolUseId="s", toolName="say", content=content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "before, heard, answer, asked",
+    [
+        ("", "add two at the end", "好了。", True),
+        ("把它写上", "add two at the end", "好了。", True),
+        ("", "thanks", "不客气。", True),
+        ("把它写上", "OK", "好的。", False),  # nobody can tell which language that is
+        ("", "how do you say thanks in Chinese", "谢谢。", False),
+        ("", "translate good morning", "早上好。", False),
+        ("", "open the chat app", "微信 is open now.", False),
+        ("", "add two at the end", "已打开 Visual Studio Code。", True),
+        ("", "在最后加上 two", "好了。", False),
+    ],
+)
+async def test_a_chinese_answer_to_another_language_is_asked_for_once_more(
+    monkeypatch: pytest.MonkeyPatch, before: str, heard: str, answer: str, asked: bool
+) -> None:
+    session, service = await _opened(monkeypatch)
+    if before:
+        _hears(service, before)
+        _reads(service, "写上了。")
+    _hears(service, heard)
+    _reads(service, answer)
+    _says(service, "It is added.")
+    told = [e.text for e in await _told(session, service) if isinstance(e, OwnSpeech) and e.text]
+    assert told == ["写上了。"] * bool(before) + (["It is added."] if asked else [answer])
+    texts = [b["content"] for b in service.asked("textInput")]
+    assert [text for text in texts if answer in text and "[event]" in text] == [
+        text for text in texts[3:] if asked
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_second_answer_in_chinese_is_told_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, service = await _opened(monkeypatch)
+    _hears(service, "add two at the end")
+    _reads(service, "好了。")
+    _reads(service, "加上了。")
+    told = [e.text for e in await _told(session, service) if isinstance(e, OwnSpeech) and e.text]
+    assert told == ["加上了。"]

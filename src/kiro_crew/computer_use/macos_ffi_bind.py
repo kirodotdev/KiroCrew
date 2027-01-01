@@ -476,7 +476,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
     # Seconds since the last event of one type on a source state, for the desktop
-    # agent's takeover poll. Read only, and it needs no Input Monitoring grant. The
+    # agent's wait for the person. Read only, and it needs no Input Monitoring grant. The
     # state is a ``CGEventSourceStateID`` (int32) and the type a ``CGEventType``
     # (uint32); the desktop agent never asks for the any-event type.
     (LIB_CG, "CGEventSourceSecondsSinceLastEventType", c_double, [c_int32, c_uint32]),

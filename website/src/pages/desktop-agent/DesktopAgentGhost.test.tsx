@@ -177,7 +177,7 @@ describe('SurfaceGhost', () => {
     }
   })
 
-  it.each(['needs', 'paused', 'done', 'stopped', 'notdone', 'warning', 'mic', 'speaking', 'draft'] as const)('the mark %s has a shape of its own, whole inside the icon, and is no word', mark => {
+  it.each(['needs', 'paused', 'waiting', 'done', 'stopped', 'notdone', 'warning', 'mic', 'speaking', 'draft'] as const)('the mark %s has a shape of its own, whole inside the icon, and is no word', mark => {
     render(<SurfaceGhost mood="idle" still mark={mark} light />)
     const badge = screen.getByTestId('desktop-agent-icon-mark')
     expect(badge).toHaveAttribute('data-mark', mark)

@@ -56,12 +56,14 @@ from kiro_crew.computer_use import (
     served_call,
     set_value_macos,
     snapshot_macos,
+    structured,
 )
 from kiro_crew.computer_use.types import (
     AX_FOCUSED_UI_ELEMENT,
     AX_ROLE,
     AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
+    AX_TEXT_ROLES,
     AX_VALUE,
     SURFACE_DOCUMENT,
     SURFACE_NATIVE,
@@ -89,8 +91,6 @@ PART_CHARS: Final = 200
 #: No new part starts when it would end later than this. The tool server's caller gives up
 #: after 90 s, and an answer it does not get invites a second try.
 TYPING_BUDGET_SECS: Final = 45.0
-#: Elements whose missing value is an empty text and not a value they do not have.
-TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
 #: Where a walk over the parents of an element ends.
 _TOP_ROLES: Final = ("AXWindow", "AXApplication")
 #: How long the window stays borrowed after a key.
@@ -126,7 +126,7 @@ ERR_KEYS_ELSEWHERE: Final = (
 _KEYS_NOT_CONFIRMED: Final = (
     "it is not confirmed that the keys still go to the window this call names"
 )
-_READ_FIRST: Final = "Read the field before you go on."
+READ_FIRST: Final = "Read the field before you go on."
 NOTE_NOT_VERIFIED: Final = (
     ", but the whole text could not be read back there, so check that all of it is there"
 )
@@ -139,13 +139,15 @@ _OTHER_SIGNS: Final = str.maketrans(
     "\u2018\u2019\u201a\u2039\u203a\u201c\u201d\u201e\u00ab\u00bb\r\u2028\u2029",
     "'" * 5 + '"' * 5 + "\n" * 3,
 )
-_REST: Final = "so the rest was NOT sent: check what is there, then type from character {next} on"
+REST_NOT_SENT: Final = "so the rest was NOT sent"
+_REST: Final = f"{REST_NOT_SENT}: check what is there, then type from character {{next}} on"
 NOTE_REST_TIME: Final = f". The time of this call was used up, {_REST}"
 NOTE_REST_MOVED: Final = (
     ". The focus went to another field, some text was selected, the window was closed, or the "
     f"user brought the app to the front, {_REST}"
 )
-_ERR_ENDED: Final = "{refusal} {sent} of {total} character(s) had been typed"
+HAD_BEEN_TYPED: Final = "character(s) had been typed"
+_ERR_ENDED: Final = f"{{refusal}} {{sent}} of {{total}} {HAD_BEEN_TYPED}"
 
 #: One keyboard call at a time: a second one would move the focus, or read the borrowed app
 #: as in front, between another's focus write and its last key.
@@ -165,7 +167,7 @@ class Reading(NamedTuple):
     length: int
     #: How often the typed text stands in it.
     shown: int
-    #: The same, whatever the capitals and the kind of the quotes (:func:`_plain`).
+    #: The same, whatever the capitals and the kind of the quotes (:func:`plain`).
     alike: int
 
 
@@ -297,7 +299,8 @@ def type_into(
         soft_breaks=soft_breaks,
     )
     if seen is None or seen.before is None:
-        post(text)
+        with _read_first(0):
+            post(text)
         return len(text), ""
     before, had, sent = seen.before, None, 0
     if seen.field is not None:
@@ -306,11 +309,12 @@ def type_into(
         # The text replaces a selection, which can hold the same text itself.
         had = before.alike if at_caret else 0
         if at_caret and text.startswith("\n"):
-            sent, goes_on = _break_first(app, seen, post)
+            with _read_first(sent):
+                sent, goes_on = _break_first(app, seen, post)
             if text[sent:] and not goes_on:
                 return sent, NOTE_REST_MOVED.format(next=sent + 1)
     if text[sent:]:
-        with _counted(sent, len(text)):
+        with _read_first(sent), _counted(sent, len(text)):
             post(text[sent:], done=sent)
     now = _once_shown(seen, text, before, had, ends)
     if _same(now, before):
@@ -318,6 +322,18 @@ def type_into(
     if apps_macos.is_frontmost(app.pid) is not True or _lacks(now, had):
         return len(text), NOTE_NOT_VERIFIED  # an app that is not in front may have lost a part
     return len(text), ""
+
+
+@contextmanager
+def _read_first(sent: int) -> "Iterator[None]":
+    """Have a stop in the middle of a text, of which *sent* characters went out before, say that
+    the field is to be read before anything else."""
+    try:
+        yield
+    except macos_ffi.TextCutShort as cut_short:
+        if not sent + cut_short.sent:
+            raise
+        raise ComputerUseError(f"{cut_short} {READ_FIRST}") from cut_short
 
 
 @contextmanager
@@ -477,7 +493,7 @@ def _send_parts(
                 raise
             # Its count is of what was sent, and that must arrive too.
             _await_taken(seen, before, part[: cut_short.sent])
-            raise ComputerUseError(f"{cut_short} {_READ_FIRST}") from cut_short
+            raise ComputerUseError(f"{cut_short} {READ_FIRST}") from cut_short
         sent, last = sent + len(part), part
         after, took_all = _await_taken(seen, before, part)
         whole = whole and took_all
@@ -570,8 +586,10 @@ def borrows(key: str, flags: int) -> bool:
 
 
 def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> None:
-    """Post one key where *app*'s focus is, and keep a borrowed window until it is taken."""
+    """Post one key where *app*'s focus is, and keep a borrowed window until it is taken. The run
+    is asked right before: a Stop can come while the app gives its focus."""
     check_keys(app)
+    structured.gate()
     served_call.check()
     macos_ffi.post_key(app.pid, keycode, flags, name=key)
     if borrowed:
@@ -616,7 +634,7 @@ def _once_more(now: "Reading | None", before: "Reading | None") -> bool:
     return now is not None and before is not None and now.shown > before.shown
 
 
-def _plain(text: str) -> str:
+def plain(text: str) -> str:
     """*text* without what an app changes in it by itself: TextEdit makes a capital of the
     first letter of a sentence, and a curly quote of a straight one. Two letters for one, as
     "ss" for a sharp s, are another spelling."""
@@ -626,13 +644,13 @@ def _plain(text: str) -> str:
 def _measure(parts: "Iterable[str]", typed: str) -> Reading:
     """The :class:`Reading` of *parts*, with *typed* looked for in them."""
     mark, length, shown, alike = hashlib.blake2b(digest_size=16), 0, 0, 0
-    plain = _plain(typed)
+    said = plain(typed)
     for part in parts:
         mark.update(f"{len(part)}:{part}".encode("utf-8", "surrogatepass"))
         length += len(part)
         if typed:
             shown += part.count(typed)
-            alike += _plain(part).count(plain)
+            alike += plain(part).count(said)
     return Reading(mark.digest(), length, shown, alike)
 
 
@@ -652,7 +670,7 @@ def _read_own(element: object, typed: str) -> "Reading | None":
             role = macos_ffi.ax_str(element, AX_ROLE)
             if scope.timed_out:
                 return None
-            if role in TEXT_ROLES:
+            if role in AX_TEXT_ROLES:
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE
@@ -716,6 +734,9 @@ __all__ = [
     "NOTE_REST_MOVED",
     "NOTE_REST_TIME",
     "PART_CHARS",
+    "HAD_BEEN_TYPED",
+    "READ_FIRST",
+    "REST_NOT_SENT",
     "QUIET_SECS",
     "TURN",
     "TYPING_BUDGET_SECS",
@@ -730,6 +751,7 @@ __all__ = [
     "is_native",
     "look",
     "parts",
+    "plain",
     "press",
     "surface",
     "type_unaddressed",

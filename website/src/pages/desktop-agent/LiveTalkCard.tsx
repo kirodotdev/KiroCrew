@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { AlertTriangle, AudioLines, Bell, Check, ChevronDown, CircleHelp, ExternalLink, Loader2, MessagesSquare, Pause, Square, X, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Bell, Check, ChevronDown, CircleHelp, ExternalLink, Loader2, MessagesSquare, MousePointerClick, Pause, Square, X, type LucideIcon } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import { api } from '../../api/client'
 import type { LiveLine, LiveTalk, LiveTask, TaskState } from '../../lib/liveConversation'
@@ -92,9 +92,10 @@ export function TalkingWords() {
 
 /** Under the panel's row, while the person points at it: the tasks the voice started, and, on a
  *  press, what was said. Nothing while nothing was said. *card*: a card waits above it and needs the
- *  room for its answer, so what was said is not shown then. *presses*: how many tasks were pressed,
+ *  room for its answer, so what was said is not shown then. *row*: the row above says already what is
+ *  left to the person. *presses*: how many tasks were pressed,
  *  which the page keeps, since this goes with the pointer while an earlier press is still answered. */
-export function LiveTalkCard({ said, told, card, presses }: { said: LiveTalk | null; told: boolean; card: boolean; presses: MutableRefObject<number> }) {
+export function LiveTalkCard({ said, row, told, card, presses }: { said: LiveTalk | null; row: boolean; told: boolean; card: boolean; presses: MutableRefObject<number> }) {
   const [open, setOpen] = useState(false)
   /** The conversations a press did not find any more: closed, or another one is in their chat. */
   const [gone, setGone] = useState<readonly string[]>([])
@@ -113,9 +114,23 @@ export function LiveTalkCard({ said, told, card, presses }: { said: LiveTalk | n
     if (press === presses.current) forwardToMain({ path: '/chat', slotKey: slot, slotIdentity: identity, leaveSplit: true })
   }
   const lines = card ? [] : said?.lines ?? []
-  if (!said || (lines.length === 0 && said.tasks.length === 0)) return null
+  const left = !row && said?.left
+  const paused = !row && !left && said?.paused
+  if (!said || (lines.length === 0 && said.tasks.length === 0 && !left && !paused)) return null
   return (
     <div className="flex w-full min-w-68 shrink-0 flex-col gap-1 border-t border-border px-2.5 py-1.5" data-testid="live-talk">
+      {left && (
+        <p className="m-0 flex items-start gap-1.5 px-1.5 py-1 text-[12px] leading-4 text-text-strong" data-testid="live-talk-left">
+          <MousePointerClick size={12} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{i18nT('desktopAgent.talk.left', { name: left, app: said.leftIn })}</span>
+        </p>
+      )}
+      {paused && (
+        <p className="m-0 flex items-start gap-1.5 px-1.5 py-1 text-[12px] leading-4 text-text-strong" data-testid="live-talk-paused">
+          <Pause size={12} className="mt-0.5 shrink-0 text-warn-text" aria-hidden="true" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{i18nT('desktopAgent.talk.paused', { app: paused })}</span>
+        </p>
+      )}
       <TalkTasks tasks={said.tasks.slice(-3).map(task => (gone.includes(task.identity) ? { ...task, state: 'closed' } : task))} told={told} onOpen={task => { void openInMain(task) }} />
       {lines.length > 0 && (
         <>

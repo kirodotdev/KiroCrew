@@ -97,7 +97,6 @@ def clock() -> list[float]:
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> Iterator[Hold]:
     fresh = Hold(idle_reader=lambda _t: 3600.0, frontmost=lambda _p: True, clock=lambda: clock[0])
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     monkeypatch.setattr(desktop_run_end, "WATCH_SECS", 0.0)
     monkeypatch.setattr(desktop_run_end, "STOP_RETRY_SECS", 0.0)
@@ -303,7 +302,7 @@ async def test_helpers_nobody_can_read_end_the_run_and_it_says_so(desk, when: st
     desk.tree.broken = when == "at the turn's end"
     await desktop_run_end.turn_over(desk.state, desk.slot)
     if when == "while paused":
-        desk.hold.pause(hold_mod.REASON_TAKEOVER)
+        desk.hold.pause()
     desk.tree.broken = True
     await _over(desk, REASON_UNREADABLE)
     assert desk.hold.refusal_for("computer_click", desk.key) == hold_mod.REFUSAL_NOT_RUNNING
@@ -378,7 +377,7 @@ async def test_another_chats_turn_and_helpers_move_nothing(desk) -> None:
 async def test_a_paused_run_stays_paused_until_its_helpers_are_gone(desk) -> None:
     desk.tree.runs["a"] = (desk.key, 0)
     await desktop_run_end.turn_over(desk.state, desk.slot)
-    desk.hold.pause(hold_mod.REASON_TAKEOVER)
+    desk.hold.pause()
     desk.tree.runs.clear()
     await async_wait_until(lambda: not desk.hold.snapshot().turn_open, describe=lambda: "the watch")
     assert desk.hold.snapshot().state == RUN_PAUSED

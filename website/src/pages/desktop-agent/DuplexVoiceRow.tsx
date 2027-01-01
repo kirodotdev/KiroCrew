@@ -23,11 +23,11 @@ let pressedOver: { chosen: string; presses?: number } = { chosen: '' }
 let writing: Promise<unknown> = Promise.resolve()
 let wrote = 0
 registerModuleStateReset(() => { choices = 0; pressedOver = { chosen: '' }; writing = Promise.resolve(); wrote = 0 })
-interface Write { name: string; converse?: boolean; press: number; /** It waited for AWS. */ late?: boolean }
+interface Write { name: string; converse?: boolean; acts?: boolean; press: number; /** It waited for AWS. */ late?: boolean }
 
 /** Write a press. One that goes out at once is the newest. One that waited for AWS writes nothing over
  *  a newer choice: this window drops its own, and the gateway refuses it over another window's. */
-async function write({ name, converse = false, press, late }: Write): Promise<void> {
+async function write({ name, converse = false, acts = false, press, late }: Write): Promise<void> {
   let over: number | undefined
   if (late) {
     // An earlier press of this window is none that came meanwhile.
@@ -35,7 +35,8 @@ async function write({ name, converse = false, press, late }: Write): Promise<vo
     if (choices !== press) return
     if (pressedOver.presses !== undefined) over = Math.max(pressedOver.presses, wrote)
   }
-  const sent = (over !== undefined ? api.setDuplexVoiceChoice(name, converse, over) : converse ? api.setDuplexVoiceChoice(name, true) : api.setDuplexVoiceChoice(name))
+  const how: [boolean?, number?, boolean?] = acts ? [true, over, true] : over !== undefined ? [converse, over] : converse ? [true] : []
+  const sent = api.setDuplexVoiceChoice(name, ...how)
     .then(answer => { wrote = Math.max(wrote, answer.presses ?? 0) })
   writing = sent.catch(() => {})
   await sent
@@ -168,7 +169,13 @@ export default function DuplexVoiceRow() {
           onChange={toggle}
         />
       </div>
-      {on && current && <p id={hears} className="m-0 pb-1 text-[12px] text-muted" data-testid="desktop-agent-live-voice-hears">{i18nT('desktopAgent.card.live_voice_hears')}</p>}
+      {on && current && (
+        <p id={hears} className="m-0 pb-1 text-[12px] text-muted" data-testid="desktop-agent-live-voice-hears">
+          {/* With a voice that talks, a spoken yes answers a card, whoever says it. */}
+          {works && current.converses ? i18nT('desktopAgent.talk.talks_anyone') : i18nT('desktopAgent.card.live_voice_hears')}
+          {works && current.converses && !own && <> {i18nT('desktopAgent.talk.sends_to', { provider: current.label || current.name })}</>}
+        </p>
+      )}
       {on && providers.length > 1 && (
         <SettingsSelect
           label={i18nT('desktopAgent.card.live_voice_service')}
@@ -180,7 +187,7 @@ export default function DuplexVoiceRow() {
         />
       )}
       {current && works && current.converses && (
-        <LiveVoiceMode provider={current.label || current.name} name={current.name} converses={data.converse === true} pending={save.isPending} onPick={converse => save.mutate({ name: current.name, converse, press: pressed() })} />
+        <LiveVoiceMode provider={current.label || current.name} converses={data.converse === true} acts={data.converse === true && data.acts === true} pending={save.isPending} onPick={(converse, acts) => save.mutate({ name: current.name, converse, acts, press: pressed() })} />
       )}
       {notice && <SpeechProviderNotice entry={notice} testId="desktop-agent-live-voice-status" askAgent={false} />}
       {asked && novaAsked && nova.data && (asked.available || granted) && (on || granted) && (

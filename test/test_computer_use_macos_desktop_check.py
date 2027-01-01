@@ -31,6 +31,8 @@ from kiro_crew.computer_use import (
     desktop_session,
     enable_state,
     floors,
+    live_source,
+    macos_driver,
     macos_ffi,
     permissions,
     session_macos,
@@ -39,9 +41,11 @@ from kiro_crew.computer_use import (
 from kiro_crew.computer_use.blank_frame import BlankFrame
 from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
+    IMAGE_OMITTED_NOTES,
     MIN_SCREENSHOT_MAX_PX,
     OMITTED_BLANK_FRAME,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_NO_GRANT,
     OMITTED_WINDOW_CHANGED,
     PLATFORM_MACOS,
     AppRef,
@@ -155,6 +159,29 @@ class TestTheCaptureIsMeasuredAndNeverKept:
         assert snap.image_path == "" and snap.image_omitted == ""
         # At the smallest encode size: only its size is read.
         assert captured == [{"window_id": 7, "max_px": MIN_SCREENSHOT_MAX_PX}]
+
+    @pytest.mark.parametrize("answer", [False, OSError("no framework")])
+    def test_without_the_grant_only_the_owners_check_captures(
+        self, captured: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, answer: Any
+    ) -> None:
+        """A capture without it makes macOS ask, which only the person's own click may do."""
+
+        def preflight() -> bool:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(macos_ffi, "preflight_screen_capture", preflight)
+        kept = capture_macos.capture_snapshot_image(_snap())
+        live = capture_macos.capture_window_frame(_snap(), max_px=800, quality=60)
+        assert captured == [], "no capture, so no question"
+        assert (kept.image_omitted, live.image_omitted) == (OMITTED_NO_GRANT, OMITTED_NO_GRANT)
+        assert "at most once" in IMAGE_OMITTED_NOTES[OMITTED_NO_GRANT]
+        # The live view names the permission, not a window that is gone, before a picture too.
+        assert macos_driver.MacOSBackend().may_capture() is False
+        assert floors.live_hold_reason(live) == live_source.REASON_NO_SCREEN_RECORDING
+        assert live_source.REASON_NO_SCREEN_RECORDING in live_source.PAUSE_REASONS
+        assert capture_macos.measure_snapshot_image(_snap()).image_jpeg == JPEG
 
     @pytest.mark.parametrize(
         "snap",

@@ -60,6 +60,7 @@ REASON_MINIMIZED = "minimized"
 REASON_BLANK = "blank"
 REASON_DENIED_APP = "denied_app"
 REASON_OBSERVATION_WITHHELD = "observation_withheld"
+REASON_NO_SCREEN_RECORDING = "no_screen_recording"
 REASON_NOT_DRIVING = "not_driving"
 REASON_NOT_WATCHED = "not_watched"
 REASON_CONSENT_PENDING = "consent_pending"
@@ -84,6 +85,7 @@ PAUSE_REASONS = frozenset(
         REASON_BLANK,
         REASON_DENIED_APP,
         REASON_OBSERVATION_WITHHELD,
+        REASON_NO_SCREEN_RECORDING,
         REASON_NO_DESKTOP_SESSION,
         REASON_SCREEN_LOCKED,
         REASON_NOT_RESPONDING,
@@ -113,7 +115,11 @@ LIVE_REASONS = PAUSE_REASONS | END_REASONS | {REASON_ANOTHER_WINDOW}
 #: What keeps every frame of a session from leaving whatever window it drives. The source
 #: asks for it between the session's calls and tells it to a watching card with no stream
 #: (:data:`Blocked`); a tick that meets one first pauses its stream instead.
-BLOCK_REASONS = frozenset({REASON_NO_DESKTOP_SESSION, REASON_OBSERVATION_WITHHELD})
+BLOCK_REASONS = frozenset(
+    {REASON_NO_DESKTOP_SESSION, REASON_OBSERVATION_WITHHELD, REASON_NO_SCREEN_RECORDING}
+)
+#: Those, and a wait for what lets the first picture be taken.
+_KEPT_BACK = BLOCK_REASONS | {REASON_CONSENT_PENDING}
 #: The ends that say a switch, or a policy over it, keeps the view off.
 _OFF_REASONS = frozenset({REASON_DISABLED, REASON_NOT_ALLOWED, REASON_LIVE_OFF})
 
@@ -1042,7 +1048,7 @@ class LiveSource:
                 reason = self._blocked(view)
                 if view.in_flight and reason == REASON_NO_DESKTOP_SESSION:
                     reason = before
-                self._blocks[key] = (self._clock(), reason if reason in BLOCK_REASONS else "")
+                self._blocks[key] = (self._clock(), reason if reason in _KEPT_BACK else "")
 
     # ── rules, called under the lock ──
 
@@ -1280,7 +1286,10 @@ class LiveSource:
             view = self._registry.view(session_key)
             if view is None or not (view.driving(now) or self._blocks.get(session_key, (0, ""))[1]):
                 last = self._reported.get(session_key)
-                if last is not None and last.reason in BLOCK_REASONS:
+                if last is not None and (
+                    last.reason in BLOCK_REASONS
+                    or (last.reason == REASON_CONSENT_PENDING and facts.consent_ready)
+                ):
                     # What kept its frames back is over, and it drives nothing now.
                     self._report(session_key, "", STATE_ENDED, REASON_NOT_DRIVING)
                 continue
@@ -1405,7 +1414,7 @@ class LiveSource:
         page keeps a state across a card's leaving, and may come back after it is over.
         """
         last = self._reported.get(session_key)
-        if last is not None and last.reason in BLOCK_REASONS:
+        if last is not None and last.reason in _KEPT_BACK:
             self._report(session_key, last.stream, STATE_ENDED, REASON_NOT_WATCHED)
         self._reported.pop(session_key, None)
 

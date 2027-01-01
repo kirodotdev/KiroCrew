@@ -7,7 +7,7 @@ import InfoTip from '../../components/InfoTip'
 import { SettingsLink } from '../../components/SettingsLink'
 import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
 import { i18nT } from '../../i18n/t'
-import { COMPUTER_USE_SETTING_ID, SCREENSHOTS_SETTING_ID, type CardCaption } from './computerUseLiveCaption'
+import { COMPUTER_USE_SETTING_ID, SCREENSHOTS_SETTING_ID, SETUP_STATUS_ID, type CardCaption } from './computerUseLiveCaption'
 import { LiveBadge } from './liveCardShell'
 
 /**
@@ -91,20 +91,24 @@ export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, on
  *  was taken while it is not live, and, for a view that is off or stopped because a
  *  switch went off, a link to that switch in Settings, flashed as a search hit is. The link
  *  names Computer Use when that is the switch, since it allows more than a live view, and
- *  screenshots when it is that one, which only the desktop agent's Mac app shows. The chat
- *  never turns the setting on itself. In a narrow card the row wraps, so the line keeps
+ *  screenshots when it is that one, which only the desktop agent's Mac app shows. The line
+ *  for Screen Recording says what to do, so it is the link. The chat never turns the setting
+ *  on itself. In a narrow card the row wraps, so the line keeps
  *  its words and the link and the time move under it. */
 export function CaptionLine({ caption }: { caption: CardCaption }) {
+  const { link } = caption
   const routed = useInRouterContext()
   const desktopAgent = useDesktopAgentOffered()
+  const linked = link !== null && routed && (link !== SCREENSHOTS_SETTING_ID || desktopAgent)
+  const step = linked && link === SETUP_STATUS_ID
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 border-t border-border text-[12px] text-muted">
-      {caption.line !== null && <span className="min-w-0" data-testid="cu-live-status">{caption.line}</span>}
-      {caption.link !== null && routed && (caption.link !== SCREENSHOTS_SETTING_ID || desktopAgent) && (
-        <SettingsLink tab="computer-use" highlight={caption.link} data-testid="cu-live-settings" className="min-w-0 underline underline-offset-2 hover:text-text focus-visible:text-text">
-          {caption.link === COMPUTER_USE_SETTING_ID
+      {caption.line !== null && !step && <span className="min-w-0" data-testid="cu-live-status">{caption.line}</span>}
+      {linked && (
+        <SettingsLink tab="computer-use" highlight={link} data-testid="cu-live-settings" className="min-w-0 underline underline-offset-2 hover:text-text focus-visible:text-text">
+          {step ? caption.line : link === COMPUTER_USE_SETTING_ID
             ? i18nT('components.computerUseLive.turn_on_computer_use_in_settings')
-            : caption.link === SCREENSHOTS_SETTING_ID
+            : link === SCREENSHOTS_SETTING_ID
               ? i18nT('components.computerUseLive.allow_screenshots_in_settings')
               : i18nT('components.computerUseLive.turn_on_in_settings')}
         </SettingsLink>

@@ -60,6 +60,7 @@ from kiro_crew.computer_use.types import (
     ComputerUseError,
     DriverResult,
     ElementRec,
+    Snapshot,
 )
 
 if TYPE_CHECKING:
@@ -138,13 +139,15 @@ class PointHit:
     ``role`` and ``title`` are spelled and clipped as the walk spells and clips them,
     and ``frame`` is window-local against the snapshot's origin, so each compares with
     an ``ElementRec`` field as it is. ``frame`` is ``None`` when the control reported
-    no usable rectangle. ``enabled`` is the control's state now.
+    no usable rectangle. ``enabled`` is the control's state now. ``texts`` is all that is
+    written at the point in it, its value and its description too, and is never shown.
     """
 
     role: str
     title: str
     frame: "tuple[float, float, float, float] | None"
     enabled: bool
+    texts: "tuple[str, ...]" = ()
 
 
 def describe(role: str, title: str) -> str:
@@ -201,10 +204,16 @@ def matches(elements: "tuple[ElementRec, ...]", hit: PointHit) -> "tuple[Element
 
 
 def resolve(
-    svc: "ComputerUseService", app: AppRef, req: ClickRequest, *, session_key: str
+    svc: "ComputerUseService",
+    app: AppRef,
+    req: ClickRequest,
+    *,
+    session_key: str,
+    snap: "Snapshot | None" = None,
 ) -> "tuple[ElementRec | None, ClickRequest] | None":
     """The control a coordinate ``auto`` click presses, and the request that presses it.
 
+    It is looked for in *snap*, by default in the session's snapshot at this moment.
     ``None`` when *req* is not such a click on this backend, so the caller keeps
     its own path: only the caller's own ``auto`` (``requested_method``) qualifies, so a
     named method keeps its route, and only a left single or double click, so any other
@@ -228,7 +237,8 @@ def resolve(
     if posts and req.count != 1:
         return None  # A press is one click, and the event can carry two.
     try:
-        rec = _control_at(svc, app, point, session_key=session_key)
+        snap = snap or svc.cached(app, session_key=session_key)
+        rec = _control_at(svc, app, point, snap)
     except NoControlThere as miss:
         if not posts:
             raise
@@ -238,10 +248,9 @@ def resolve(
 
 
 def _control_at(
-    svc: "ComputerUseService", app: AppRef, point: "tuple[float, float]", *, session_key: str
+    svc: "ComputerUseService", app: AppRef, point: "tuple[float, float]", snap: Snapshot
 ) -> ElementRec:
-    """The one record of the session's snapshot that is the control at *point* now."""
-    snap = svc.cached(app, session_key=session_key)
+    """The one record of *snap* that is the control at *point* now."""
     x, y = point
     label = app.bundle_id or app.name
     live = svc.window_bounds(app)
@@ -253,7 +262,7 @@ def _control_at(
     if isinstance(hit, str):
         raise NoControlThere(hit)
     at = (x - snap.window_bounds[0], y - snap.window_bounds[1])
-    if not holds(hit.frame, at):
+    if hit.role not in svc.point_click_roles() or not holds(hit.frame, at):
         raise NoControlThere(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
     found = matches(snap.elements, hit)
     if not hit.enabled:

@@ -1661,7 +1661,9 @@
     "computerUseLive": {
       "agent_screenshot": "Agent's screenshot {{time}}",
       "last_live_picture": "Last live picture {{time}}",
+      "old_picture": "Last picture {{time}}",
       "live_view_off": "Live view is off",
+      "reason_no_screen_recording": "Allow Screen Recording in Settings",
       "reason_another_window": "Live view paused: another window is busy. Resumes by itself.",
       "allow_screenshots_in_settings": "Allow screenshots in Settings",
       "turn_on_computer_use_in_settings": "Turn on Computer Use in Settings",

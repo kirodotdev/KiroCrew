@@ -44,7 +44,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 # so the bare module name is the form that always resolves.
 from test_computer_use_ffi import _H_ELEMENT, _TID_AX_VALUE, _Fakes
 
-from kiro_crew.computer_use import macos_ffi, render, snapshot_macos
+from kiro_crew.computer_use import macos_ffi, render, snapshot_macos, structured
 from kiro_crew.computer_use.types import AppRef
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
@@ -363,6 +363,21 @@ class TestFocusAndSelection:
         snap = snapshot_macos.build_snapshot(_APP, _req())
         assert snap.selected_text == "the quick brown fox"
         assert "Selected text: [the quick brown fox]" in render.render_tree(snap, text_limit=500)
+
+    @pytest.mark.parametrize("window_id", [_APP.window_id, 99])
+    def test_the_window_says_where_the_selection_lies(self, fakes: _Fakes, monkeypatch, window_id):
+        """Two "Monday" of a note are one text at two places. A place that the app does not tell, or
+        that is in another window, is not known."""
+        monkeypatch.setattr(macos_ffi, "_hit_window_id", lambda _element: window_id)
+        child, told = self._stage_focus(fakes, selection="Monday"), []
+        for at in (None, 0, 12):
+            if at is not None:
+                box = fakes.heap.new(_TID_AX_VALUE, (4, (at, 6)))
+                fakes.ax.attrs[(child, "AXSelectedTextRange")] = box
+            snap = snapshot_macos.build_snapshot(_APP, _req())
+            told.append((snap.selected_text, structured.export(snap).caret))
+        places = [None, (0, 6), (12, 6)] if window_id == _APP.window_id else [None] * 3
+        assert told == [("Monday", place) for place in places]
 
     def test_a_SECURE_focused_element_discloses_NO_selection(self, fakes: _Fakes):
         """A selected password is still a password.

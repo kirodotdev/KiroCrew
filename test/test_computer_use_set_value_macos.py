@@ -120,6 +120,7 @@ def _write(fakes: _Fakes, element: int, value: str = "new") -> tuple[int, Effect
     """
     live_before = collections.Counter(fakes.heap.live)
     result = set_value_macos.write(element, value)
+    assert result is not None
     staged = {v for v in fakes.ax.attrs.values() if isinstance(v, int) and v > 0}
     leaked = collections.Counter(h for h in fakes.heap.live if h not in staged) - live_before
     assert not leaked, f"references left unreleased: {sorted(leaked)}"
