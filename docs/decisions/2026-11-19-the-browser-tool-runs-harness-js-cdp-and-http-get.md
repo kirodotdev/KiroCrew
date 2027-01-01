@@ -1,5 +1,6 @@
 # The browser tool runs Browser Harness's own js, cdp and http_get, with a card on every call
 
+Summary: The `browser` tool offers Browser Harness's own `js`, `cdp` and `http_get` helpers as ops that ask on a card every call; no site grant, session trust or YOLO skips it (reverses the browser RFC's non-goal).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-19
 

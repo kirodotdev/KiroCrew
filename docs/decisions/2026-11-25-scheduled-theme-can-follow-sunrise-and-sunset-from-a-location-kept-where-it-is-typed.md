@@ -1,5 +1,6 @@
 # Scheduled theme mode can follow local sunrise and sunset, from a location kept only where it is typed
 
+Summary: Scheduled theme mode offers the two fixed times (the default) or local sunrise and sunset from a typed latitude and longitude; the method and location are kept only in the browser or app, at the address, where they were typed, and the workspace keeps only the two times.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

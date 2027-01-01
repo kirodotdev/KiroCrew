@@ -1,5 +1,6 @@
 # A Bot's Heartbeat can keep to active hours, set on the Schedules tab
 
+Summary: A Bot's Heartbeat has optional active hours, an "Only between" window of whole hours set on the Schedules tab's Heartbeat row (the whole day by default); outside them no Heartbeat wake is scheduled.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

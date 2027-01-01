@@ -1,5 +1,6 @@
 # A running chat turn shows no clock above the composer
 
+Summary: The "Running for {elapsed}" chip above the composer is removed, with its "Notify me when done" offer; the turn-done toast is turned on from Settings > Notifications (supersedes the 2026-12-04 running-turn clock entry).
 Decided by: @buluoray (maintainer)
 Date: 2026-12-15
 Supersedes: 2026-12-04-a-running-chat-turn-shows-its-clock-only-past-the-offer-threshold.md

@@ -1,5 +1,6 @@
 # A running chat turn shows its clock only once it passes the offer threshold
 
+Summary: Superseded by the 2026-12-15 running-turn clock removal entry. The "Running for {elapsed}" chip shows nothing until the turn passes one minute (or the turn-done toast's longer minimum), toast on or off; then it shows the clock and, with the toast off, the one-click offer as before (supersedes the 2026-11-30 entry).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-04
 Supersedes: 2026-11-30-a-running-chat-turn-shows-how-long-it-has-run-and-offers-the-turn-done-toast.md

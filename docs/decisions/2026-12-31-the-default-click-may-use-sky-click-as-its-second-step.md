@@ -1,5 +1,6 @@
 # The default click may use sky_click as its second step
 
+Summary: On macOS, when a click at a point has no control to press there, the default click method (`auto`) goes on to `sky_click` by itself as its second step; it still never moves the real mouse pointer by itself (`global`).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

@@ -1,5 +1,6 @@
 # A crew member's security-rule override card is allowed in that crew member's own chat
 
+Summary: On a crew member's security-rule override card, that crew member's own chat (main pane or Split View pane) offers Allow once, Allow for this session and Reject; the conductor's card and the Board rows offer Reject and say where to allow it. Supersedes, in part and for override cards only, the 2026-10-27 Crew Mode entry and the 2026-10-29 crew member approvals entry.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 Supersedes: 2026-10-27-crew-mode-is-a-composer-switch-to-the-conductor-template.md (in part: "A crew member's tool approval is decided by its conductor.", for security-rule override cards only)

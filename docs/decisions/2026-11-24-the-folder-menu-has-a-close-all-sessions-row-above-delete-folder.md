@@ -1,5 +1,6 @@
 # The folder menu has a Close all sessions row above Delete folder, and its confirmation panel always shows
 
+Summary: A folder's ⋮ menu has a **Close all sessions** row directly above **Delete folder**, in the same red group; it always opens a confirmation panel listing the sessions it closes, even when every session is idle.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

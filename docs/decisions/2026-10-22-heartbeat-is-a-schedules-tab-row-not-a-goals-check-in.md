@@ -1,5 +1,6 @@
 # The crewmate's Heartbeat is a row on the Schedules tab, not a check-in on the Goals tab
 
+Summary: The crewmate's Heartbeat switch is the first row of the Profile card's Schedules tab, not a check-in on the Goals tab.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-22
 
