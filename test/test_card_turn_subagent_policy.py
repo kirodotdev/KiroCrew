@@ -452,7 +452,8 @@ def test_a_card_turn_may_read_and_stop_cron_jobs_but_not_start_them(tool, marked
         patch("kiro_crew.dashboard.chat_handlers.sel", lambda: audit),
         patch.object(card_send, "_running_card_turns", {_PARENT: 1} if marked else {}),
     ):
-        refusal = card_send.card_turn_cron_tool_refusal(MagicMock(), _PARENT, tool)
+        request = MagicMock(path="/api/crons/tools")
+        refusal = card_send.card_turn_cron_tool_refusal(request, _PARENT, tool)
     assert (refusal is not None) is refused
     if refused:
         assert refusal.status == 403
@@ -470,6 +471,7 @@ def _delegation_app(internal: bool):
         return web.json_response({"ok": True})
 
     app = web.Application(middlewares=[_auth, card_send.card_turn_delegation_middleware])
+    app["state"] = SimpleNamespace(_slots={}, get_slot=lambda _key: None)
     app.router.add_post("/api/session-control/send", _ok)
     app.router.add_post("/api/session-control/stop", _ok)
     return app

@@ -372,9 +372,9 @@ async def remote_refusal(
     request: web.Request, name: str, cfg: Any, operation: str
 ) -> web.Response | None:
     """Why the ``owner_remote`` credential of *request* may not use the Bot *name* of *cfg*
-    now: it did not make that Bot (403), or its grant has stopped (401). ``None`` for
-    the machine owner. No await follows the look at the grant, so a caller that acts at once
-    acts while it works."""
+    now: it did not make that Bot (403), or its grant has stopped (401). Both are in the
+    security log. ``None`` for the machine owner. No await follows a grant that works, so a
+    caller that acts at once acts while it does."""
     remote = crew_api_owner_remote.admitted(request)
     if remote is None:
         return None
@@ -382,6 +382,7 @@ async def remote_refusal(
     if foreign is not None:
         return foreign
     if await crew_api_owner_remote.stopped_meanwhile(request):
+        await _audit_soon(request, operation, "denied", {"bot": name}, error="token-revoked")
         return _error(request, 401, "token_revoked", "the credential no longer works")
     return None
 

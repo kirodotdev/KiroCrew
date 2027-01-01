@@ -2125,7 +2125,9 @@ where the Stopped chip sits, from the row's `paused: true` (`GET /api/members`, 
 memory, omitted otherwise). The notice row Pause writes on the thread carries
 `meta.bot`, and its fallback text (for a linked channel's mirror and SSE readers)
 says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
-draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
+draws the Bot string from that meta wherever notice rows are drawn. When the end of a
+remote credential paused the Bot (`pause_for_ended_credential`), the meta carries
+`credential_ended` and the row says that the credential ended. The Bot's own
 chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
 only"), so there the card head, the roster chip and the identity pill's second line
 (in place of "Idle") say it is paused. A message sent to it draws no typing bubble and
