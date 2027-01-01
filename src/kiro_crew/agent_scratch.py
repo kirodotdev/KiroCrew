@@ -1765,9 +1765,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed = 0
     users: dict[str, int] | None = None
     hidden: list[tuple[int, float | None]] = []  # live, but not readable
-    grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
     from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
 
+    # An owned dir's idle wait. A kill has none: a write just made can read as ahead of the clock.
+    grace = -sweep_memo._STAMP_SLACK_SECONDS if only else _UNOWNED_GRACE_SECONDS
     # This sweep's holds, and what earlier ones read; a memo hit only ever keeps a tree.
     wake = sweep_memo.Wake(root, entries, reference, grace, only)
     for entry in entries:
