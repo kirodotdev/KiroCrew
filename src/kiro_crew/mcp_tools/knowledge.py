@@ -52,16 +52,14 @@ def _caller_scope(db: Any) -> knowledge_audience.Scope:
     """What this caller may not read: every leg of its search, and its counts.
 
     The gateway names the calling bot from the session it can vouch for
-    (``GET /api/knowledge/agent-scope``), never from an argument. A library
-    where no source is for one bot yet does not ask: the caller reads Global
-    only, which is all such a library holds, and a source made for any bot a
-    moment later is then hidden from it too. When the gateway cannot answer, the
-    caller reads Global only. When it refuses a shared turn (403), nothing is read:
-    ``_SharedTurnRefused`` carries the refusal to the tool. Each statement of the search reads the hidden
-    sources itself (``knowledge/audience.py``).
+    (``GET /api/knowledge/agent-scope``), never from an argument. It always
+    asks, even of a library with no bot's source: a shared turn is refused
+    there too, and owner knowledge (Global included) is never read on its
+    behalf. When the gateway cannot answer, the caller reads Global only. When
+    it refuses a shared turn (403), nothing is read: ``_SharedTurnRefused``
+    carries the refusal to the tool. Each statement of the search reads the
+    hidden sources itself (``knowledge/audience.py``).
     """
-    if not knowledge_audience.any_bot_source(db):
-        return knowledge_audience.scope_for(knowledge_audience.GLOBAL_ONLY)
     member = None
     try:
         payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)

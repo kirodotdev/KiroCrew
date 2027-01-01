@@ -293,12 +293,12 @@ def test_knowledge_dedup_never_names_another_bots_document(library):
     assert "B docs" not in text and "b note" not in text
 
 
-def test_the_gateway_is_not_asked_when_no_source_is_for_one_bot(library):
+def test_the_gateway_is_asked_once_even_when_no_source_is_for_one_bot(library):
     store, ids, _ = library
     store.db.execute("UPDATE sources SET audience = NULL")
     store.db.commit()
     text, calls = _tool(library, "knowledge_list_sources", {}, None)
-    assert calls == []
+    assert calls == ["/api/knowledge/agent-scope"]
     assert "B docs" in text
 
 
@@ -1113,3 +1113,56 @@ def test_a_shared_turn_is_refused_by_the_agent_scope_not_read_as_global_only(lib
         text = mcp_core._call_tool_inner(tool, args)
     assert text == SHARED_TURN_REFUSAL
     assert swept == []
+
+
+@pytest.fixture
+def global_only_home(tmp_path):
+    db = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+    db.parent.mkdir(parents=True)
+    store = KnowledgeStore(str(db))
+    store.add_source("Global docs", "local_folder", "/g")
+    store.db.commit()
+    store._close_all_for_tests()
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("knowledge_list_sources", {}),
+        ("knowledge_dedup", {}),
+        ("knowledge_dedup", {"apply": True}),
+    ],
+    ids=["list sources", "dedup preview", "dedup apply"],
+)
+def test_a_shared_turn_is_refused_even_when_the_library_has_only_global_sources(
+    global_only_home, tool, args
+):
+    """No bot-specific source still means one scope call: the 403 refuses every path."""
+    from kiro_crew import mcp_core
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    swept = []
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    with (
+        patch.object(mcp_core, "config_dir", return_value=global_only_home),
+        patch.object(mcp_core, "_get", return_value=refused),
+        patch.object(mcp_core, "dedup_sweep", lambda *_a, **_k: swept.append(1) or []),
+    ):
+        text = mcp_core._call_tool_inner(tool, args)
+    assert text == SHARED_TURN_REFUSAL
+    assert swept == []
+
+
+def test_an_owner_chat_still_lists_global_sources_of_a_global_only_library(global_only_home):
+    from kiro_crew import mcp_core
+
+    def scope(_path, **_k):
+        return {"member": None, "may_change": True}
+
+    with (
+        patch.object(mcp_core, "config_dir", return_value=global_only_home),
+        patch.object(mcp_core, "_get", scope),
+    ):
+        text = mcp_core._call_tool_inner("knowledge_list_sources", {})
+    assert "Global docs" in text

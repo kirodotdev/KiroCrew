@@ -293,7 +293,7 @@ giving an app the owner's view (1 red).
 
 - Every existing source is Global after the migration; every bot finds what it
   found before. A library where no source is for one bot runs exactly the old
-  queries (no filter is added) and the MCP tools never call the gateway.
+  queries (no filter is added); the MCP tools still ask the gateway once, so a shared turn is refused there too.
 - Apps that read the page's routes (`/api/knowledge` grants) keep working; once
   some source is for one bot (which the first `knowledge_add_document` from a bot
   also makes) they read the Global view.
