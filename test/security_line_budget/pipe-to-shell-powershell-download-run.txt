@@ -1,0 +1,6 @@
++30
+Two pipe-to-shell rows for the PowerShell spellings of download-and-run (#52466):
+a download cmdlet, alias or DownloadString call piped into iex or
+Invoke-Expression, and iex or Invoke-Expression applied to a download. The lines
+are the two catalog rows and the comment that says why the POSIX rows miss them
+and why the applied row needs iex to open a bracket.
