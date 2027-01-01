@@ -709,29 +709,19 @@ def _read_artifact(r: _Read) -> None:
         r.slot._artifact = artifact
 
 
-def _read_pinned(r: _Read) -> None:
-    if r.meta.get("pinned"):
-        r.slot.pinned = True
+def _read_true(key: str) -> Callable[[_Read], None]:
+    def read(r: _Read) -> None:
+        if r.meta.get(key):
+            setattr(r.slot, key, True)
+
+    return read
 
 
-def _read_crew_mode_offered(r: _Read) -> None:
-    if r.meta.get("crew_mode_offered"):
-        r.slot.crew_mode_offered = True
-
-
-def _read_mutes_opened(r: _Read) -> None:
-    if r.meta.get("mutes_opened"):
-        r.slot.mutes_opened = True
-
-
-def _read_muted(r: _Read) -> None:
-    if r.meta.get("muted"):
-        r.slot.muted = True
-
-
-def _read_source_links_off(r: _Read) -> None:
-    if r.meta.get("source_links_off"):
-        r.slot.source_links_off = True
+_read_pinned = _read_true("pinned")
+_read_crew_mode_offered = _read_true("crew_mode_offered")
+_read_mutes_opened = _read_true("mutes_opened")
+_read_muted = _read_true("muted")
+_read_source_links_off = _read_true("source_links_off")
 
 
 def _read_color_index(r: _Read) -> None:
