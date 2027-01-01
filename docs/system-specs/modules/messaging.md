@@ -5560,7 +5560,8 @@ messages reached an end and every earlier batch did too, so a turn still running
 crash comes back from iLink. Messages answered past the checkpoint are saved as
 16-hex-character id hashes and skipped when redelivered; restored ids stay saved until
 the replay drains. A `/stop` or `/new` whose sender still has an unfinished message
-in its batch or an earlier one is not saved as answered: when that prompt comes back
+that arrived before it (in its own batch, registered or not, or an earlier one) is not
+saved as answered: when that prompt comes back
 after a crash the command comes back after it; otherwise it is saved like any message.
 A steered message ends once its session is idle: the dispatcher returns the session key
 it steered into and the message is handed to that session's one idle waiter, which polls

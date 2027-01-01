@@ -34,7 +34,7 @@ import mimetypes
 import os
 import time
 import uuid
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -163,13 +163,14 @@ def _answered_key(msg_id: str) -> str:
 class _Batch:
     """One getupdates reply: its cursor, its turns still running, and the ids they answered.
 
-    ``senders`` counts, per sender, the messages of this batch not yet finished.
+    ``senders`` holds, per sender, the arrival numbers of this batch's messages
+    not yet finished.
     """
 
     cursor: str
     pending: set["asyncio.Task[None]"] = field(default_factory=set)
     answered: list[str] = field(default_factory=list)
-    senders: Counter[str] = field(default_factory=Counter)
+    senders: dict[str, set[int]] = field(default_factory=dict)
 
 
 class WeixinTransport(MessagingTransport):
@@ -220,7 +221,9 @@ class WeixinTransport(MessagingTransport):
         # follow-up steered there, and what it settles once the session is idle:
         # (batch, sender, answered key) per follow-up (see _settle_when_idle).
         self._idle_waiters: dict[str, asyncio.Task[None]] = {}
-        self._idle_entries: dict[str, list[tuple[_Batch, str, str]]] = {}
+        self._idle_entries: dict[str, list[tuple[_Batch, str, int, str]]] = {}
+        # Arrival number of the next dispatched message, across batches.
+        self._arrivals = 0
         # The getupdates cursor resumes from the last run's checkpoint (loaded in
         # connect()), so a restart does not poll with an empty cursor and replay
         # answered messages. ``_sync_buf`` is the live cursor; the checkpoint is
@@ -619,10 +622,12 @@ class WeixinTransport(MessagingTransport):
     def _spawn_dispatch(
         self, msg: InboundMessage, msg_id: str = "", batch: "_Batch | None" = None
     ) -> None:
-        task = asyncio.create_task(self._run_dispatch(msg, msg_id, batch))
+        self._arrivals += 1
+        arrival = self._arrivals
+        task = asyncio.create_task(self._run_dispatch(msg, msg_id, batch, arrival))
         if batch is not None:
             batch.pending.add(task)
-            batch.senders[msg.user_id] += 1
+            batch.senders.setdefault(msg.user_id, set()).add(arrival)
         self._track(task)
 
     def _track(self, task: "asyncio.Task[None]") -> None:
@@ -838,6 +843,7 @@ class WeixinTransport(MessagingTransport):
         msg: InboundMessage,
         msg_id: str = "",
         batch: "_Batch | None" = None,
+        arrival: int = 0,
     ) -> None:
         """One message's turn, on its own task so the poll keeps fetching.
 
@@ -891,31 +897,36 @@ class WeixinTransport(MessagingTransport):
         if isinstance(steered, str) and steered and self._session_busy is not None and me:
             # Folded into a running turn: the session's shared waiter finishes it
             # once that turn ends, and this task ends now.
-            self._settle_when_idle(steered, batch, me, user_id, msg_id)
+            self._settle_when_idle(steered, batch, me, user_id, arrival, msg_id)
             return
         if me is not None:
             batch.pending.discard(me)
-        self._sender_done(batch, user_id)
+        self._sender_done(batch, user_id, arrival)
         # A /stop or /new acts on its sender's earlier prompt. While one is still
         # unfinished its id is not saved as answered: if that prompt comes back
-        # after a crash, the command comes back after it.
-        if msg_id and not (command and self._sender_pending_through(batch, user_id)):
+        # after a crash, the command comes back after it. Later messages do not
+        # hold it back.
+        if msg_id and not (command and self._sender_pending_before(batch, user_id, arrival)):
             batch.answered.append(_answered_key(msg_id))
         await self._commit_checkpoint()
 
     @staticmethod
-    def _sender_done(batch: _Batch, user_id: str) -> None:
-        batch.senders[user_id] -= 1
-        if batch.senders[user_id] <= 0:
-            del batch.senders[user_id]
+    def _sender_done(batch: _Batch, user_id: str, arrival: int) -> None:
+        left = batch.senders.get(user_id)
+        if left is not None:
+            left.discard(arrival)
+            if not left:
+                del batch.senders[user_id]
 
-    def _sender_pending_through(self, batch: _Batch, user_id: str) -> bool:
-        """Whether *user_id* has an unfinished message in *batch* or an earlier one."""
-        for b in self._batches:
-            if b.senders.get(user_id):
+    def _sender_pending_before(self, batch: _Batch, user_id: str, arrival: int) -> bool:
+        """Whether *user_id* has an unfinished message that arrived before *arrival*.
+
+        *batch* is checked itself too: it joins ``_batches`` only once every
+        message of its poll was admitted, and a command can finish before that.
+        """
+        for b in (*self._batches, batch):
+            if any(n < arrival for n in b.senders.get(user_id, ())):
                 return True
-            if b is batch:
-                break
         return False
 
     def _settle_when_idle(
@@ -924,6 +935,7 @@ class WeixinTransport(MessagingTransport):
         batch: _Batch,
         task: "asyncio.Task[None]",
         user_id: str,
+        arrival: int,
         msg_id: str,
     ) -> None:
         """Hand a steered message to *session_key*'s one idle waiter, with no timeout.
@@ -942,14 +954,14 @@ class WeixinTransport(MessagingTransport):
         batch.pending.add(waiter)
         batch.pending.discard(task)
         entries = self._idle_entries.setdefault(session_key, [])
-        entries.append((batch, user_id, _answered_key(msg_id) if msg_id else ""))
-        keyed = [n for n, e in enumerate(entries) if e[2]]
+        entries.append((batch, user_id, arrival, _answered_key(msg_id) if msg_id else ""))
+        keyed = [n for n, e in enumerate(entries) if e[3]]
         if len(keyed) > SYNC_ANSWERED_IDS_CAP:
             # The same bound as the saved ids: the oldest is forgotten, which a
             # restart may answer again; its turn still holds the checkpoint back.
             oldest = keyed[0]
-            b, u, _ = entries[oldest]
-            entries[oldest] = (b, u, "")
+            b, u, a, _ = entries[oldest]
+            entries[oldest] = (b, u, a, "")
             logger.warning(
                 "weixin: %d answered ids wait on one running turn, over the %d cap; "
                 "forgetting the oldest, which a restart may answer again",
@@ -968,10 +980,10 @@ class WeixinTransport(MessagingTransport):
             if self._idle_waiters.get(session_key) is me:
                 del self._idle_waiters[session_key]
             entries = self._idle_entries.pop(session_key, [])
-        for batch, user_id, key in entries:
+        for batch, user_id, arrival, key in entries:
             if me is not None:
                 batch.pending.discard(me)
-            self._sender_done(batch, user_id)
+            self._sender_done(batch, user_id, arrival)
             if key:
                 batch.answered.append(key)
         await self._commit_checkpoint()

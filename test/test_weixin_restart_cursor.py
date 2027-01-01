@@ -910,6 +910,37 @@ def test_a_stop_from_a_sender_with_nothing_unfinished_is_saved_as_answered(
     assert turns2 == ["slow job"]
 
 
+def test_a_new_is_saved_when_only_its_senders_later_message_is_unfinished(
+    tmp_path, monkeypatch
+) -> None:
+    """Messages after a /new do not hold it back: a restart must not reset the chat again."""
+    monkeypatch.setattr(
+        _ILink,
+        "script",
+        {
+            "": ([_msg(1, "slow job", sender="userB")], "c1"),
+            "c1": ([_msg(2, "/new"), _msg(3, "hello")], "c2"),
+        },
+    )
+
+    _, turns1 = _life(str(tmp_path), monkeypatch, slow="slow job", saved=("", [_h("2"), _h("3")]))
+    assert turns1 == ["slow job", "/new", "hello"]
+
+    _, turns2 = _life(str(tmp_path), monkeypatch, saved=("c2", []))
+    assert turns2 == ["slow job"]
+
+
+def test_a_stop_in_the_same_poll_as_its_prompt_is_not_saved(tmp_path, monkeypatch) -> None:
+    """The batch is checked before it is registered, so the stop comes back with its prompt."""
+    monkeypatch.setattr(_ILink, "script", {"": ([_msg(1, "slow job"), _msg(2, "/stop")], "c1")})
+    _, turns1 = _life(str(tmp_path), monkeypatch, slow="slow job", until=lambda t: len(t) >= 2)
+    assert turns1 == ["slow job", "/stop"]
+    assert client_mod.SyncCursorStore(str(tmp_path)).load("acct1") == ("", [])
+
+    _, turns2 = _life(str(tmp_path), monkeypatch, until=lambda t: len(t) >= 2)
+    assert turns2 == ["slow job", "/stop"]
+
+
 def test_follow_ups_steered_into_one_session_share_one_waiter_and_end_their_tasks(
     tmp_path, monkeypatch
 ) -> None:
