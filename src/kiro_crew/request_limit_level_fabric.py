@@ -79,9 +79,10 @@ def turn_level(turn: Any) -> int:
     task = _current_task()
     claim = _LEVELS.get(task, normal) if task else normal
     # A chat reopened from history has only the saved stamp of the agent that opened it.
-    opened = turn.slot._created_by or turn.slot._saved_created_by
+    slot = turn.slot
+    opened = getattr(slot, "_created_by", "") or getattr(slot, "_saved_created_by", "")
     worker = claim == request_limit.PRIORITY_BACKGROUND
-    fleet = turn._turn_start_background and (worker or opened)
+    fleet = getattr(turn, "_turn_start_background", False) and (worker or opened)
     if turn._directive_user_origin and not fleet:
         return level_for(True)
     if getattr(turn, "_turn_provenance_restored", False):
