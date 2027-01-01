@@ -713,8 +713,10 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+    from kiro_crew.config.load_memo import own_copy
+
     async with _get_config_lock():
-        cfg = KiroCrewConfig.load()
+        cfg = own_copy(KiroCrewConfig.load())
         # The config key is an id and the name the user typed is its label
         # (`members.key_new_crew`, shared with `kirocrew agent create`).
         keyed = key_new_crew(name, display_name, cfg.agents)

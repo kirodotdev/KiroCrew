@@ -612,11 +612,12 @@ def adopt_own_file(name: str) -> str:
     ``copied``, ``no_binding``, ``no_source`` or ``already_owned``; raises
     :class:`MateConfigError` when it cannot write.
     """
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
     from kiro_crew.memory_stores import persist_member_config
 
     _invalidate_config_cache()
-    cfg = KiroCrewConfig.load()
+    cfg = own_copy(KiroCrewConfig.load())
     binding = cfg.agents.get(name)
     if binding is None:
         return "no_binding"

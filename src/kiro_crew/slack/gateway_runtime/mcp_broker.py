@@ -984,8 +984,10 @@ async def _refresh_mcp_resolutions(self: GatewayOrchestrator) -> dict:
     instead of only that something was attempted.
     """
 
+    from kiro_crew.config.load_memo import own_copy
+
     # A torn config.json keeps the settings in force, as the live watcher does.
-    self._cfg = live.load_last_valid(self._cfg)
+    self._cfg = own_copy(live.load_last_valid(self._cfg))
     target_env = dict(self._mcp_target_env)
     if not target_env:
         # No broker start has computed a target set, so there is nothing this
@@ -1128,6 +1130,7 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     in-flight tool calls of every session attached to the old daemon. With the Runtime
     Fabric on, Kiro Crew's own servers are the exception (``mcp_broker_fabric``).
     """
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.mcp_gateway.launch_approval import target_stem
     from kiro_crew.mcp_gateway.live_manager import adopted_target_stems
@@ -1144,7 +1147,7 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         # the served set under it, and restarting a set read before the wait
         # would put back the one that apply just replaced. A torn config.json keeps
         # the settings in force, as the live watcher does.
-        self._cfg = live.load_last_valid(self._cfg)
+        self._cfg = own_copy(live.load_last_valid(self._cfg))
         serving = self._mcp_stub_servers_started
         configured = frozenset(self._cfg.mcp_gateway.stub_servers)
         fabric = runtime_fabric_on()
@@ -1261,10 +1264,12 @@ async def _apply_mcp_stub(
     *in_place_only* (an agent change whose preview named no broker restart) never
     restarts it: a change the in-place pass refused is reported as not applied.
     """
+    from kiro_crew.config.load_memo import own_copy
+
     # A torn config.json keeps the settings in force, as the live watcher does: its
     # empty default routed set would stop the broker and reset every open chat. The
     # read (and its torn-file probe) runs off the loop.
-    self._cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
+    self._cfg = own_copy(await asyncio.to_thread(live.load_last_valid, self._cfg))
     if not restart and (servers or not launch_approved):
         in_place = await self._replace_mcp_targets(servers)
         if in_place.get("applied"):
@@ -1290,7 +1295,7 @@ async def _apply_mcp_stub(
         # Read again under the lock: an apply that held it first (an Unshare) may
         # have changed the roster since the read above, and acting on that read
         # would serve again what it removed.
-        self._cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
+        self._cfg = own_copy(await asyncio.to_thread(live.load_last_valid, self._cfg))
         configured = frozenset(self._cfg.mcp_gateway.stub_servers)
         serving = frozenset(getattr(self, "_mcp_stub_servers_started", frozenset()) or ())
         running = self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None

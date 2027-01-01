@@ -285,6 +285,7 @@ async def _add_script_crons(
 
 async def _set_avatar(key: str, ext: str, blob: bytes) -> str:
     """Stage, promote and commit the picture through the profile editor's own path."""
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.crewmate_carried import avatar_token
     from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
@@ -310,7 +311,7 @@ async def _set_avatar(key: str, ext: str, blob: bytes) -> str:
             tmp.unlink(missing_ok=True)
 
     async with _get_config_lock():
-        cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        cfg = own_copy(await asyncio.to_thread(KiroCrewConfig.load))
         agent = cfg.agents.get(key)
         if agent is None:
             raise _Refused(404, "member_not_found", "no Bot with that name")

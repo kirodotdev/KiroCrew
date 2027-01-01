@@ -733,6 +733,7 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
     _forget_session_vector_legs,
 )
 from conftest_resets_session_usage import _forget_session_usage  # noqa: E402,F401
+from conftest_resets_shared_config import _shared_config_is_read_only  # noqa: E402,F401
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_crew_access_set,
     _forget_unadmitted_turns,

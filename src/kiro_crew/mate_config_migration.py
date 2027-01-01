@@ -39,6 +39,7 @@ from kiro_crew.agent_files import AGENT_FILENAME, is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.build_reuse import one_build
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.config.load_memo import own_copy
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.hook_event_governance import CARRIED_NAME_KEY
 from kiro_crew.mate_config import (
@@ -1500,7 +1501,7 @@ def _migrate(cfg: KiroCrewConfig | None) -> MigrationReport:
     # Before the moves, so only a Bot an earlier start moved is read.
     _repair_moved(cfg)
     try:
-        cfg = cfg or KiroCrewConfig.load()
+        cfg = own_copy(cfg or KiroCrewConfig.load())
         paths_mod.mate_agents_dir().mkdir(parents=True, exist_ok=True)
         # Each row asks which spec declares a name, so one block reads each spec once. The
         # scan alone: a move below grants tools by governance answers it must read fresh.
@@ -1798,7 +1799,7 @@ def _repoint(name: str, *, source: str, store: str | None) -> None:
     """
     from kiro_crew.memory_stores import persist_member_config
 
-    cfg = KiroCrewConfig.load()
+    cfg = own_copy(KiroCrewConfig.load())
     binding = cfg.agents.get(name)
     if binding is None:
         raise MateConfigError(f"{name!r} is no longer a configured agent")

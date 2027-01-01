@@ -81,9 +81,11 @@ def __init__(
         raise ValueError(
             "headless=True requires no_dashboard=False; " "drop --headless or --slack-only."
         )
+    from kiro_crew.config.load_memo import own_copy
+
     # NOTE: test_heartbeat_prompt_deliver.py creates instances via __new__
     # (bypassing __init__). Update that fixture if new attributes are added.
-    self._cfg = cfg
+    self._cfg = own_copy(cfg)  # live settings applies write into it
     # Before any cron runs: the script and command cron pool is built at this size.
     from kiro_crew.executors import size_cron_pool_for_gateway
 

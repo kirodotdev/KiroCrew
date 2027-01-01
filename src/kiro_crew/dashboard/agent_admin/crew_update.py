@@ -552,6 +552,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                 )
     harness_changed = False
     harness_refreshed = False
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.dashboard.bot_chat_follow import (
         clear_tab_on_line,
         follow_bot_save,
@@ -563,7 +564,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     # this mark means the chat is already on the saved value.
     follow_since = follow_mark()
     async with _get_config_lock():
-        cfg = KiroCrewConfig.load()
+        cfg = own_copy(KiroCrewConfig.load())
         if name not in cfg.agents:
             return web.json_response({"error": f"Agent '{name}' not found"}, status=404)
         from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable

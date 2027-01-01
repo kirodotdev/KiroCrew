@@ -222,6 +222,7 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
     tmp_path, monkeypatch, fault
 ):
     """A completed owner change must invalidate an in-flight, read-only reopen."""
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
     from kiro_crew.dashboard.handlers import agents
     from kiro_crew.member_memory_auth import read_private_session_store
@@ -335,7 +336,7 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
                     client.delete(f"/api/agents/{CREW}"), "the DELETE /agents response"
                 )
                 assert deleted.status == 200, await deleted.text()
-                current = await asyncio.to_thread(KiroCrewConfig.load)
+                current = own_copy(await asyncio.to_thread(KiroCrewConfig.load))
                 assert CREW not in current.agents
                 if fault == "member_recreated":
                     current.agents[CREW] = KiroCrewAgentConfig(kiro_agent=CREW)
@@ -395,6 +396,7 @@ async def test_private_thread_reopen_rechecks_running_after_slot_lock(
     tmp_path, monkeypatch, initial_running, final_running, fault
 ):
     """A queued idle opener cannot reuse an unchecked running identity."""
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.handlers import agents, members
     from kiro_crew.member_memory_auth import read_private_session_store
@@ -448,7 +450,7 @@ async def test_private_thread_reopen_rechecks_running_after_slot_lock(
                         client.delete(f"/api/agents/{CREW}"), "the DELETE /agents response"
                     )
                     assert deleted.status == 200, await deleted.text()
-                    current = await asyncio.to_thread(KiroCrewConfig.load)
+                    current = own_copy(await asyncio.to_thread(KiroCrewConfig.load))
                     assert CREW not in current.agents
                     if fault == "member_recreated":
                         current.agents[CREW] = KiroCrewAgentConfig(kiro_agent=CREW)

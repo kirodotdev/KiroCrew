@@ -2708,7 +2708,8 @@ validator per schema object (`validation._schema_validator`), so the fixed
 schema is checked against its meta-schema once, not on every load. On a cache hit, `load()` still builds
 **fresh dataclasses from a deep copy** (`user_json.copy_json_document`), so the many callers that mutate the
 returned config in place (settings handlers, the write-back migration) never
-corrupt the shared cache. The cache is mtime-keyed (not a blind TTL), so a
+corrupt the shared cache (with the Runtime Fabric on, every caller shares one object
+instead, below). The cache is mtime-keyed (not a blind TTL), so a
 runtime edit is reflected on the next `load()`; `save()` also invalidates it
 eagerly via `_invalidate_config_cache()`. The defaults-only path (neither file
 present) is not cached, and neither is a load in which a present file could not
@@ -2758,6 +2759,27 @@ With the Runtime Fabric on, `lesson_triggers_runtime.configured_mode` reads
 `permission_floor` keeps there: the approval of a tool call asks for the mode on the
 event loop, and with the config files unchanged it rebuilds nothing. Pinned by
 `test_lesson_trigger_mode_memo_fabric.py`.
+
+**One object for every caller, with the Runtime Fabric on**
+(`config/shared_config_fabric.py`). With it on, `load()` answers every caller with one
+object until something a build reads changes: the identity of the two files (their paths
+carry the data home), the document the cache holds for them and its invalidation generation,
+the connections upgrade marker, the sections this process saw broken, the harnesses a policy
+leaves selectable, and the registered speech services with the edition's default. The next
+`load()` after a change builds again, so an answer is always what a fresh build gives. The
+load that read the files, a missing or broken file and an upgrade still to be written are
+not kept: each of those loads builds, as with the fabric off, and the object is its caller's
+own. Nobody may change the shared object, so code that assigns to a loaded configuration, or
+to a list or table under it, takes its own first with `load_memo.own_copy(cfg)`, which hands
+*cfg* itself back when nobody shares it or the fabric is off. A write that forgets this
+still lands in a gateway; it is logged once per code place as an error that names the place,
+never a setting, and the next `load()` builds again. Under
+`KIROCREW_STRICT_SHARED_CONFIG=1`, which `test/conftest_resets_shared_config.py` sets for
+every test, the same write raises and fails the test; what a test's own code loads there is
+an object of its own, which it may change to set its scene. Pinned by
+`test_config_shared_load_fabric.py`, `test_config_shared_writes_fabric.py`, the two
+`test_config_writers_fabric*.py` (one case for each place that changes what it loaded) and,
+for a whole message, `test/integration/test_config_builds_per_message.py`.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.

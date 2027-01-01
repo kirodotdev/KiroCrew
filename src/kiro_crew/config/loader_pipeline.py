@@ -1788,6 +1788,12 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
             pending.add(_migration.MIGRATE_SKILLS_LAZY_LOAD)
 
         needs_migration = bool(pending)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.config import shared_config_fabric  # noqa: PLC0415 -- on only
+
+            shared_config_fabric.note_settled(cfg, doc, needs_migration)
 
         persisted = True
         # Tracked SEPARATELY from ``persisted``, which starts True so the

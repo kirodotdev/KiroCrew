@@ -585,10 +585,11 @@ def repair_legacy_member_stores() -> list[str]:
     loader could not fully read would be a guess.
     """
     try:
+        from kiro_crew.config.load_memo import own_copy
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 
-        config = KiroCrewConfig.load()
+        config = own_copy(KiroCrewConfig.load())
         if not any(
             (
                 getattr(record, "memory_version", 1) == 2

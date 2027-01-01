@@ -208,7 +208,9 @@ def _handle_agent(args: argparse.Namespace) -> None:
 
         agent_validate(args)
         return
-    cfg = KiroCrewConfig.load()
+    from kiro_crew.config.load_memo import own_copy
+
+    cfg = own_copy(KiroCrewConfig.load())  # create and update write their record into it
 
     if action == "list":
         default = cfg.default_agent

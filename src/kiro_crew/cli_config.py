@@ -1532,7 +1532,10 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
                 file=sys.stderr,
             )
         sys.exit(1)
-    cfg = KiroCrewConfig.load()
+    from kiro_crew.config.load_memo import own_copy
+
+    # ``d`` holds ``hooks`` and the unmodelled sections themselves, and the key is set in it.
+    cfg = own_copy(KiroCrewConfig.load())
     d = cfg.to_dict()
     drop_unserved_fabric_keys(d, main_kept=False)
     # ``to_dict()`` re-emits keys a modelled section does not declare, so a

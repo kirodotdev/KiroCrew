@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
 from kiro_crew.cold_start_sizing import cached_cold_start_concurrency, configure_runtime_spawn_width
 from kiro_crew.config import live
+from kiro_crew.config.load_memo import own_copy
 from kiro_crew.config.loader import published_autocompact_pct
 from kiro_crew.config.resolution import degraded_now
 from kiro_crew.session_allocation import resize_cold_start_semaphore, widen_cold_start_semaphore
@@ -187,6 +188,7 @@ def _sync_autocompact_pct(self: SessionManager) -> None:
     published = published_autocompact_pct()
     if published != self._adopted_autocompact_pct:
         self._adopted_autocompact_pct = published
+        self._cfg = own_copy(self._cfg)  # the watcher's snapshot after a live apply
         self._cfg.session.autocompact_pct = published
 
 

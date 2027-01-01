@@ -192,10 +192,11 @@ def _self_target(member: str, expected_store: str):
     the same key with any other store (a crewmate deleted and created again
     while the old thread still ran) is refused.
     """
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 
     _invalidate_config_cache()
-    cfg = KiroCrewConfig.load()
+    cfg = own_copy(KiroCrewConfig.load())
     agent = cfg.agents.get(member)
     default_crew = getattr(cfg, "default_agent", "") or ""
     if agent is None or member == "default" or member == default_crew:

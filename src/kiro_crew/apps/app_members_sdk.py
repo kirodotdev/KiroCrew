@@ -354,6 +354,7 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
     """
     from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.change_card_catalog_kinds import DEFAULT_CREWMATE_TEMPLATE
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.sections import KiroCrewAgentConfig
     from kiro_crew.crew_avatar_seed import default_icon_avatar
     from kiro_crew.mate_config import (
@@ -379,7 +380,7 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
     refused = grant_refusal(app_name) or _name_refusal(name)
     if refused:
         raise AppMemberRefused(refused)
-    cfg = _load_roster()
+    cfg = own_copy(_load_roster())
     keyed = key_new_crew(name, "", cfg.agents)
     if keyed.taken:
         raise AppMemberRefused(NAME_TAKEN)

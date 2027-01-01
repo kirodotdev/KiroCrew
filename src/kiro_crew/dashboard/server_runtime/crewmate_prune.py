@@ -173,10 +173,11 @@ def _kick_crewmate_prune(state: DashboardState) -> None:
     """
 
     async def _remove_leftovers(removed: list[str]) -> None:
+        from kiro_crew.config.load_memo import own_copy
         from kiro_crew.config.loader import KiroCrewAgentConfig
         from kiro_crew.dashboard.handlers.agents import _remove_member_leftovers
 
-        cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        cfg = own_copy(await asyncio.to_thread(KiroCrewConfig.load))
         # A name back in the config is a crewmate made since the pass; its
         # avatar and worktrees are its own.
         gone = [name for name in removed if name not in cfg.agents]
