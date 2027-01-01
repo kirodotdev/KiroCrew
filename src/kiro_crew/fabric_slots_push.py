@@ -5,9 +5,9 @@ runs inline in ``slots_push._do_slots_broadcast``, exactly as on main.
 
 A pass over a long list builds its bare rows on a task, :data:`SLOT_PASS_SLICE_S`
 at a time, letting a waiting person's turn take the loop between slices; then every
-frame is still sent in one step by ``slots_push.broadcast(state, rows, ...)``. The frames a
-slot-patch or a sub-agent patch re-states while a pass runs are noted here, so the
-pass builds those rows again (:func:`note_restated`, :func:`note_subagent_rows`).
+frame is still sent in one step by ``slots_push.broadcast(state, rows, ...)``. The rows
+another frame re-states while a pass runs are noted here, so the pass builds those rows
+again (:func:`note_frame`, :func:`note_restated`, :func:`note_subagent_rows`).
 The window after a pass is stretched by the pass's own time
 (:func:`pass_interval`).
 
@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cpu_lane import person_frame_wait
@@ -192,6 +192,35 @@ def note_restated(self: DashboardState, keys: Iterable[str]) -> None:
     patched = self._slots_pass_patched
     if patched is not None:
         patched.update(keys)
+
+
+#: The typed frames a page puts on one chat's row, or reads the list again for
+#: (``slot_agent_switch``). A slot or sub-agent patch leaves by its own door and notes
+#: its rows there.
+_ROW_FRAMES = frozenset(
+    {
+        "mcp_report_update",
+        "queue_push",
+        "slot_agent_switch",
+        "slot_title",
+        "steer_push",
+        "todo_update",
+    }
+)
+
+#: The ``chat_message`` rows that move their chat in a page's list. An agent's own rows do
+#: not: every running chat sends those, and the pass builds the noted rows in one step.
+_ROW_ROLES = frozenset({"inject", "user"})
+
+
+def note_frame(self: DashboardState, msg_type: str, data: Mapping[str, Any]) -> None:
+    """A frame on its way to the pages: note its chat when it re-states that chat's row.
+
+    Most of them have no list after them, so the older row of a pass in flight would stay.
+    """
+    if msg_type in _ROW_FRAMES or (msg_type == "chat_message" and data.get("role") in _ROW_ROLES):
+        # A title names its chat in ``key``, every other frame in ``slot``.
+        note_restated(self, (data.get("slot", data.get("key", "")),))
 
 
 def note_subagent_rows(self: DashboardState, rows: list[dict[str, Any]]) -> None:

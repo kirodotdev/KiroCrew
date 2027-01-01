@@ -1059,3 +1059,133 @@ async def test_a_rename_with_nobody_connected_is_built_again_by_a_pass_in_flight
     assert not state._has_slot_patch_clients()
     state.push_slot_patch(key, ["title"])
     assert state._slots_pass_patched == {key}
+
+
+#: The chat's first row and the change, as fixed instants: no clock decides which is newer.
+EARLIER, LATER = "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:01+00:00"
+
+
+def _plan_moves(state: DashboardState, slot: Any) -> None:
+    task = {"id": "1", "text": "read the files", "completed": True}
+    slot.set_todo({"description": "plan", "tasks": [task]})
+    state.broadcast_ws("todo_update", {"slot": slot.key, "todo": slot.todo_payload()})
+
+
+def _report_arrives(state: DashboardState, slot: Any) -> None:
+    state.sessions.get_provider.return_value.session_id = "session-1"
+    slot.set_mcp_report({"connected": ["files"]}, "session-1")
+    report = slot.mcp_report_payload()
+    state.broadcast_ws("mcp_report_update", {"slot": slot.key, "mcp_report": report})
+
+
+def _person_steers(state: DashboardState, slot: Any) -> None:
+    slot.append("user", "look there first", "msg msg-u", ts=LATER, meta={"steer": True})
+    frame = {"slot": slot.key, "content": "look there first", "ts": LATER}
+    state.broadcast_ws("steer_push", frame)
+
+
+def _person_queues(state: DashboardState, slot: Any) -> None:
+    slot.queue_append("then test it")
+    slot._last_enqueue_ts = LATER
+    state.broadcast_ws("queue_push", {"slot": slot.key, "content": "then test it", "ts": LATER})
+
+
+def _note_lands(state: DashboardState, slot: Any) -> None:
+    slot.append("inject", "the build is green", "reconcile-note", ts=LATER)
+
+
+def _channel_row_lands(state: DashboardState, slot: Any) -> None:
+    slot.append("user", "how is it going?", "msg msg-u", ts=LATER, broadcast_user=True)
+
+
+def _agent_switches(state: DashboardState, slot: Any) -> None:
+    slot.agent = "kirocrew-plan"
+    state.broadcast_ws("slot_agent_switch", {"slot": slot.key, "agent": slot.agent})
+
+
+_TIMES = ("last_ts", "last_turn_ts", "last_activity_ts")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frame, change, busy, fields",
+    [
+        ("todo_update", _plan_moves, True, ("todo",)),
+        ("mcp_report_update", _report_arrives, True, ("mcp_report",)),
+        ("steer_push", _person_steers, True, _TIMES),
+        ("queue_push", _person_queues, True, ("last_turn_ts", "last_activity_ts")),
+        ("chat_message", _note_lands, False, _TIMES),
+        ("chat_message", _channel_row_lands, True, _TIMES),
+        ("slot_agent_switch", _agent_switches, True, ("agent",)),
+    ],
+    ids=["todo", "mcp-report", "steer", "queued-send", "note", "channel-row", "agent"],
+)
+async def test_the_list_never_undoes_a_chats_own_frame_sent_while_it_was_built(
+    monkeypatch, built, clock, frame, change, busy, fields
+):
+    """A page puts these frames on the chat's row, and no list may follow for a long time."""
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    slot = state._slots["chat-0"]
+    slot.messages[0]["ts"] = EARLIER
+    slot._turn_admission_reserved = busy  # before and after: its turn neither starts nor ends
+    older = state.serialize_slot(slot)
+    built.clear()
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert "chat-0" in built, "the pass has not built chat-0 yet"
+    change(state, slot)
+    newer = state.serialize_slot(slot)
+    assert all(newer[field] != older[field] for field in fields), "the change moved no field"
+    await _settle(state)
+    assert [m["type"] for _n, m in sent] == [frame, "slots"]
+    (listed,) = _slots_lists(sent)
+    row = listed["data"][0]
+    assert {field: row[field] for field in fields} == {field: newer[field] for field in fields}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change, field", [(_plan_moves, "todo"), (_note_lands, "last_ts")], ids=["typed", "appended"]
+)
+async def test_a_page_opened_while_the_list_is_built_keeps_a_change_made_before_it_opened(
+    monkeypatch, built, clock, change, field
+):
+    """Its first list has the change; the list of the pass in flight comes after that one."""
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    slot = state._slots["chat-0"]
+    slot.messages[0]["ts"] = EARLIER
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert "chat-0" in built, "the pass has not built chat-0 yet"
+    change(state, slot)  # no page is connected
+    state.register_ws(_Ws("owner"), owner=True)
+    opened_with = state.serialize_slots()[0]
+    await _settle(state)
+    (listed,) = _slots_lists(sent)
+    assert listed["data"][0][field] == opened_with[field] is not None
+
+
+@pytest.mark.asyncio
+async def test_an_agents_own_frames_build_no_row_again(monkeypatch, built, clock):
+    """Every running chat sends these: with them, the last step would build a fleet's whole list."""
+    state = _state(monkeypatch, built, clock)
+    _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    slot = state._slots["chat-0"]
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert "chat-0" in built, "the pass has not built chat-0 yet"
+    slot.append("assistant", "reading the files", "msg")
+    state.broadcast_ws("chat_chunk", {"slot": "chat-0", "content": "now"})
+    state.broadcast_ws("tool_call", {"slot": "chat-0", "tool_call_id": "tc-1"})
+    await _settle(state)
+    assert built.count("chat-0") == 1 and len(built) == SLOTS

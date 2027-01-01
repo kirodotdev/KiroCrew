@@ -896,12 +896,6 @@ def push_slot_title(self: DashboardState, key: str, title: str, *, full: bool = 
     call once.
     """
     self._broadcast({"_type": "slot_title", "key": key, "title": title})
-    if runtime_fabric_on():
-        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
-            note_restated,
-        )
-
-        note_restated(self, (key,))
     if full:
         self.push_slots_update()
 
@@ -1074,6 +1068,11 @@ def clear_update_progress(self: DashboardState, *, announce: bool = False) -> No
 
 def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
     """Send a message to all connected SSE and WS clients."""
+    # A sliced pass in flight builds the row this note re-states again (see broadcast_ws).
+    if self._slots_pass_patched is not None and runtime_fabric_on():
+        from kiro_crew.fabric_slots_push import note_frame  # noqa: PLC0415 -- on only
+
+        note_frame(self, note.get("_type", ""), note)
     for q in self._sse_queues:
         try:
             q.put_nowait(note)
@@ -1236,6 +1235,12 @@ def _send_ws_owners(
 
 
 def broadcast_ws(self: DashboardState, msg_type: str, data: WsPayload) -> None:
+    # A sliced pass in flight builds the row this frame re-states again, whoever is
+    # connected: a page that opens before the pass ends has the newer row already.
+    if self._slots_pass_patched is not None and runtime_fabric_on():
+        from kiro_crew.fabric_slots_push import note_frame  # noqa: PLC0415 -- on only
+
+        note_frame(self, msg_type, data)
     _websocket_for(self).broadcast_ws(msg_type, data)
     # A chat's own Crew API stream reads its tool and plan frames here, after the
     # frame is sent: a type check first, no await and nothing raised.

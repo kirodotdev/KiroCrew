@@ -165,6 +165,30 @@ def test_off_a_leading_edge_push_after_a_long_pass_broadcasts_inline(monkeypatch
     assert "kiro_crew.fabric_slots_push" not in sys.modules
 
 
+def test_off_a_chats_own_frame_is_sent_and_noted_nowhere(monkeypatch) -> None:
+    """Main builds the list in one step: no frame leaves inside it, so no row is noted."""
+    import sys
+
+    from kiro_crew.dashboard.state_parts import slots_push
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    monkeypatch.delitem(sys.modules, "kiro_crew.fabric_slots_push", raising=False)
+    sent: list[str] = []
+    fake = SimpleNamespace(
+        _slots_pass_patched=set(),  # even with a pass's own set there
+        _sse_queues=[],
+        _notify_event=threading.Event(),
+        _ws_clients=[object()],
+        _send_ws_all=lambda kind, data, text: sent.append(kind),
+    )
+    slots_push._broadcast(fake, {"_type": "slot_title", "key": "chat-1", "title": "Titled"})
+    slots_push.broadcast_ws(fake, "queue_push", {"slot": "chat-1"})
+    assert sent == ["slot_title", "queue_push"]
+    assert fake._slots_pass_patched == set()
+    assert "kiro_crew.fabric_slots_push" not in sys.modules
+
+
 # -- resource_status -------------------------------------------------------------
 
 

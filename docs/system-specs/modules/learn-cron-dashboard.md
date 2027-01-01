@@ -4458,10 +4458,20 @@ The owners, lowest layer first:
   runs at a time; a broadcast due while it runs makes exactly one more. The list it
   sends is the slots registered when it is sent, in their order, as the inline pass
   gives it: a row is built again when its slot was created, replaced, or re-stated
-  by a `slot_patch` or `slot_title` frame during the pass, or its turn started or
+  by another frame during the pass, or its turn started or
   ended since the row was built (its `running` no longer matches), and every row when the
   display redaction moved; a sub-agent patch sent meanwhile has its two counts copied
-  onto the rows already built. A sliced pass that an inline pass overtook never sends
+  onto the rows already built. A row is re-stated by a `slot_patch` and by the frames
+  `fabric_slots_push.note_frame` names, those a page puts on one chat's row or, for an
+  agent switch, reads the list again for: `slot_title`, `todo_update`,
+  `mcp_report_update`, `steer_push`, `queue_push`, `slot_agent_switch`, and a
+  `chat_message` of a `user` or `inject` row. Most of the named frames have no list
+  after them, so an older row sent later would stay on the page. They all leave by
+  `_broadcast` or `broadcast_ws`, which note the chat for the pass whoever is connected:
+  a page that opens before the pass ends has read the newer row. An agent's own
+  `chat_message` rows are left out, because every running chat sends them and the rows
+  to build again are built in one step. A new frame that a page puts on a chat's row
+  joins that table. A sliced pass that an inline pass overtook never sends
   the rows it built: it builds again and sends once. So no frame carries a row older
   than one an earlier frame carried. Its failure is logged, as a trailing
   flush's is, because the push that started it has returned. Off the serving loop,
