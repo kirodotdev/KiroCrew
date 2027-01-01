@@ -1601,6 +1601,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         "dashboard/mcp_sign_in_elsewhere_fabric.py",
         # The fabric's create-rate exemption reads one item; identity is server-resolved.
         "fabric_session_create.py",
+        # The fabric's path checks ask the store where a path really lies, so that the crew
+        # log and the session ledger share its one memo of settled folders. They read no
+        # record, take no identity and write nothing.
+        "resolved_pass_fabric.py",
         # Worker recovery (``worker_recovery``, ``worker_orphans``) reads the binding
         # and the bound item of the gateway's own interrupted slot, and files its
         # resume trace as the gateway's report, the memory guard's recording path. No

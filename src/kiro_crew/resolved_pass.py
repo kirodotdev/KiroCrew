@@ -59,6 +59,12 @@ def resolved_pass() -> Iterator[None]:
         yield
         return
     running = _Pass()
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- stdlib only at load
+
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import OneThreadPass  # noqa: PLC0415 -- on only
+
+        running = OneThreadPass()
     token = _current.set(running)
     try:
         yield

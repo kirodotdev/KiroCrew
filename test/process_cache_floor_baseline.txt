@@ -754,7 +754,6 @@ wecom/attachments.py::_INGEST_GATE
 whatsapp/media.py::_DERIVED_CARRIERS
 work_ledger_store.py::_LISTING_MEMO
 work_ledger_store.py::_READ_MEMO
-work_ledger_store.py::_RESOLVED_MEMO
 work_ledger_store.py::_change_marks
 work_ledger_undelivered.py::_cleared_at
 work_ledger_undelivered.py::_pending

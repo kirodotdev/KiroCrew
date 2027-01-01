@@ -1275,11 +1275,19 @@ class CrewLogWriter:
         to find; a class object has no frames at all. :func:`_is_refusal` needs only the
         type, and the report above has already used the exception.
         """
+        from kiro_crew.edition_locks import runtime_fabric_on
+
         me = threading.get_ident()
         with self._lock:
             self._inflight[me] = (self._clock(), what)
         try:
-            run()
+            if runtime_fabric_on():
+                from kiro_crew.resolved_pass import resolved_pass  # noqa: PLC0415 -- on only
+
+                with resolved_pass():
+                    run()
+            else:
+                run()
         except Exception as exc:
             self._warnings.report(what, exc, op="queued-write")
             return type(exc)

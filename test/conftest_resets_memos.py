@@ -97,6 +97,7 @@ _CONTAINERS = (
     ("kiro_crew.session_scratch_fabric", "_FOLDERS"),
     ("kiro_crew.session_scratch_fabric", "_PARENTS"),
     ("kiro_crew.turn_timing_probe", "_samples"),
+    ("kiro_crew.work_ledger_store", "_RESOLVED_MEMO"),
 )
 
 #: ``(module, name)``: a dict whose every key is put back to ``None``; turn timing's

@@ -332,6 +332,12 @@ def resolved_within_once(base: Path, name: str) -> Path | None:
     found = held(key)
     if isinstance(found, Path):
         return found
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not served by a facade
+
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import within_once  # noqa: PLC0415 -- on only
+
+        return within_once(key, base, name)
     resolved = resolved_within(base, name)
     if resolved is not None:
         hold(key, resolved)

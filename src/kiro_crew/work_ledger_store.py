@@ -263,7 +263,10 @@ def binding_path(worker_slot_key: str) -> Path:
         raise WorkLedgerError(
             f"invalid worker slot key: {worker_slot_key!r}", code=CODE_INVALID_VALUE
         )
-    resolved = resolved_within(bindings_dir(), f"{_store_name(worker_slot_key)}.json")
+    if runtime_fabric_on():
+        resolved = _contained(bindings_dir(), f"{_store_name(worker_slot_key)}.json")
+    else:
+        resolved = resolved_within(bindings_dir(), f"{_store_name(worker_slot_key)}.json")
     if resolved is None:
         raise WorkLedgerError(
             f"path traversal blocked for worker key: {worker_slot_key!r}",
@@ -282,7 +285,12 @@ def undelivered_path(worker_slot_key: str) -> Path:
         raise WorkLedgerError(
             f"invalid worker slot key: {worker_slot_key!r}", code=CODE_INVALID_VALUE
         )
-    resolved = _contained(undelivered_dir(), f"{_store_name(worker_slot_key)}.json")
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import undelivered_record  # noqa: PLC0415 -- on only
+
+        resolved = undelivered_record(f"{_store_name(worker_slot_key)}.json")
+    else:
+        resolved = _contained(undelivered_dir(), f"{_store_name(worker_slot_key)}.json")
     if resolved is None:
         raise WorkLedgerError(
             f"path traversal blocked for worker key: {worker_slot_key!r}",
