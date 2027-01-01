@@ -2413,6 +2413,22 @@ in `_KNOWN_SECOND_BOOT_CHANGES` fails there. When startup grows a home-derived
 global, that test names it; put it on the reset list, or on the known list
 with its reason, in the same PR.
 
+The witness only sees what its own host and timing reach, so a green CI run does
+not prove the list complete. A Linux host whose namespace sandbox works creates
+the sealed keystone files (`denied_commands.json` as `{}`) at a boot's first
+spawn, and a global that caches one changes there and nowhere else. A module
+whose globals the unit suite already resets per test shares one list with the
+harness instead of a copy of it:
+
+```python
+# WRONG: the unit suite's per-test guard gains a global, this copy does not.
+bots_missing._known = bots_missing._seen = None
+
+# RIGHT: both layers read the list (test/conftest_resets_config_history.py).
+for module, name, value in config_history_fresh_values():
+    setattr(module, name, value)
+```
+
 A global that startup fills from a job it hands to an executor and never joins
 (`loop.run_in_executor`, `asyncio.to_thread` it does not await) needs both: the
 reset, and a teardown wait until no such job is queued or running. Reset alone
