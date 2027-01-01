@@ -173,15 +173,18 @@ class TestFall:
         host.grow[211] = 400.0
         manager = FakeManager({"chat-a": 100, "chat-b": 200})
         asked_at: list[int] = []
+        on_loop: list[bool] = []
 
         def levelled() -> bool:
             asked_at.append(host.scans)
+            on_loop.append(threading.current_thread() is threading.main_thread())
             return False
 
         manager._memory_guard.fall_continues = levelled
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 3.4, "fall"))
         assert stops == [] and manager.told == []
         assert asked_at == [2]  # asked after the second scan, not before
+        assert on_loop == [False]  # it reads procfs: never on the event loop
         # Unknown, not "found nothing": the idle pressure recycle must not read a
         # pass whose trigger went away as leave to reset an idle session.
         assert manager._memory_guard.last_found is None

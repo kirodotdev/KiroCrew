@@ -726,14 +726,15 @@ class ResourcePressureNotifier:
             self._fall_sample = asyncio.get_running_loop().create_task(self.maybe_sample())
 
     def fall_continues(self) -> bool:
-        """False once the free-memory watch shows the fall levelled off
-        (``MemoryFallWatch.levelled_off``); then the watch is re-armed, so a fall
+        """False once a fresh read shows the fall slowed
+        (``MemoryFallWatch.fall_goes_on``); then the watch is re-armed, so a fall
         that resumes signals at its next reading instead of after the cool-down.
 
-        True with no watch running: the guard then acts as it would without this check.
+        Reads procfs, so the guard calls it off the loop. True with no watch
+        running: the guard then acts as it would without this check.
         """
         watch = self._fall_watch
-        if watch is None or not watch.levelled_off:
+        if watch is None or watch.fall_goes_on():
             return True
         watch.rearm()
         return False

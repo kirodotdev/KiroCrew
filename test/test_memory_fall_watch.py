@@ -6,8 +6,9 @@ slow fall, or a fall far from the threshold signals nothing; a crossing below th
 tight threshold signals ``sample``; ``resource_critical_gb = 0`` turns it off; one
 ``fall`` signal per cool-down. On a large host a parallel build that takes tens of GB
 and levels off signals nothing, while a runaway signals with the guard's time left;
-``levelled_off`` tells the guard the fall stopped during its re-measure, and
-``rearm`` lets a fall that goes on signal at the next reading.
+``fall_goes_on`` reads free memory fresh after the guard's re-measure and goes on only
+when the newest second still reaches critical within the horizon, and ``rearm`` lets
+a fall that goes on signal at the next reading.
 Every reading is injected: nothing reads the host.
 """
 
@@ -200,50 +201,76 @@ def test_a_build_taking_back_what_a_compiler_batch_gave_up_signals_nothing() -> 
     flat = values + [34.0, 34.0, 34.0]
     later = _series([(float(t), flat[t]) for t in range(5, 11)])
     assert mfw.verdict(later, None, 0.0, BIG_HOST[1]) is not None
-    assert mfw.levelled_off(later, critical_gb=BIG_HOST[1])
+    assert not mfw.fall_goes_on((10.0, 34.0), (11.2, 34.0), BIG_HOST[1])
 
 
-def test_compiler_batches_turning_over_with_55_gb_free_signal_nothing() -> None:
-    # A batch exits (60 -> 72 GB), the next grows past where the last one was. The
-    # last 2 s fall 16 GB, but the window lost only 4 GB, so the rate is 2 GB/s and
-    # critical is 25 s away, not the 6 s that 8 GB/s would give.
-    values = [60.0, 60.0, 72.0, 64.0, 56.0, 55.0]
-    assert _first_fall(values, BIG_HOST) is None
-    readings = _series([(float(t), values[t]) for t in range(5)])
-    assert mfw.fall_rate_gb_per_sec(readings) == 2.0
-    # A guard pass that reads the watch at 55 GB finds the fall levelled off.
-    assert mfw.levelled_off(_series([(float(t), values[t]) for t in range(6)]), BIG_HOST[1])
+def test_batches_turning_over_and_a_runaway_signal_alike_and_the_next_second_parts_them() -> None:
+    # A batch exits (60 -> 72 GB) and the next grows past where the last one was;
+    # a runaway after a batch exit starts the same way. Both signal at the same
+    # reading: no rule on those five readings can tell them apart.
+    harmless = [60.0, 60.0, 72.0, 64.0, 56.0]
+    runaway = [90.0, 90.0, 103.0, 95.0, 87.0]
+    assert _first_fall(harmless, BIG_HOST) == 4
+    assert _first_fall(runaway, BIG_HOST) == 4
+    # The confirm's fresh read does: 56 -> 55 GB is 49 s from critical, 87 -> 79 is 9.
+    assert not mfw.fall_goes_on((4.0, 56.0), (5.0, 55.0), BIG_HOST[1])
+    assert mfw.fall_goes_on((4.0, 87.0), (5.0, 79.0), BIG_HOST[1])
 
 
-def test_levelled_off_needs_a_measured_window_that_stopped_falling() -> None:
-    going = _series([(float(t), 50.0 - 3.0 * t) for t in range(6)])  # critical in ~10 s
-    assert not mfw.levelled_off(going, critical_gb=6.15)
-    # The same window, but the last 2 s are flat: the fall has levelled off.
-    levelled = _series(
-        [(0.0, 40.0), (1.0, 35.0), (2.0, 30.0), (3.0, 25.0), (4.0, 25.0), (5.0, 25.0)]
+def test_the_confirm_measures_over_the_real_time_between_reads() -> None:
+    # Polls 1.25 s apart: 64, 64, 76, 68, 55.5 signals; the fresh 55 GB is 0.4 GB/s
+    # over the 1.25 s since the last reading, not 0.5 over a second.
+    times = [1.25 * i for i in range(5)]
+    feed = _Feed([64.0, 64.0, 76.0, 68.0, 55.5, 55.0])
+    got: list[float] = []
+    watch = MemoryFallWatch(
+        lambda kind, _rate: got.append(feed.t) if kind == SIGNAL_FALL else None,
+        read_free_gb=feed.read,
+        clock=feed.clock,
+        poll_secs=1.25,
     )
-    assert verdict(levelled, None, 0.0, 6.15) is not None
-    assert mfw.levelled_off(levelled, critical_gb=6.15)
-    # Far from critical: the rule does not call for ``fall``.
-    far = _series([(float(t), 120.0 - 1.0 * t) for t in range(6)])
-    assert mfw.levelled_off(far, critical_gb=6.15)
-    # Nothing measured, or the guard off: nothing is shown, so the guard goes on.
-    assert not mfw.levelled_off(_series([(0.0, 10.0)]), critical_gb=6.15)
-    assert not mfw.levelled_off(levelled, critical_gb=0.0)
-
-
-def test_levelled_off_follows_each_reading_and_never_outlives_one() -> None:
-    feed = _Feed([60.0 - 5.0 * t for t in range(6)] + [35.0, 35.0, 35.0, None, 35.0])
-    watch = MemoryFallWatch(lambda *_a: None, read_free_gb=feed.read, clock=feed.clock)
-    watch.thresholds = (4.0, 2.0)
-    seen: list[bool] = []
-    for t in range(11):
-        feed.t = float(t)
+    watch.thresholds = BIG_HOST
+    for t in times:
+        feed.t = t
         watch.step()
-        seen.append(watch.levelled_off)
-    # Set once the last 2 s are flat (t=7); an unread reading clears it, and one
-    # reading after the gap is no window, so a runaway is never let go on old data.
-    assert seen == [False] * 7 + [True, True, False, False]
+    assert got == [5.0]
+    feed.t = 6.25
+    assert not watch.fall_goes_on()
+
+
+def test_the_confirm_reads_from_the_newest_reading_at_least_a_second_old() -> None:
+    feed = _Feed([50.0 - 3.0 * t for t in range(5)])
+    watch = MemoryFallWatch(lambda *_a: None, read_free_gb=feed.read, clock=feed.clock)
+    watch.thresholds = (18.45, 6.15)
+    for t in range(5):
+        feed.t = float(t)
+        watch.step()  # the newest reading is 38 GB at t=4
+    # Half a second after it: measured from 41 GB at t=3, so 3 GB/s over 1.5 s.
+    feed.values = [36.5]
+    feed.t = 4.5
+    assert watch.fall_goes_on()
+    # The same fresh read with the fall slowed to nothing in the newest second.
+    feed.values = [38.0]
+    feed.t = 5.0
+    assert not watch.fall_goes_on()
+
+
+def test_the_confirm_goes_on_when_it_shows_nothing() -> None:
+    # No reading old enough, a failed fresh read, an unread gap or the guard's off
+    # switch: the guard acts as it would without the check.
+    feed = _Feed([40.0, 40.0, None, None, 40.0])
+    watch = MemoryFallWatch(lambda *_a: None, read_free_gb=feed.read, clock=feed.clock)
+    watch.thresholds = (18.45, 6.15)
+    assert watch.fall_goes_on()  # no readings at all; reads 40
+    feed.t = 0.0
+    watch.step()  # 40 at t=0
+    assert watch.fall_goes_on()  # fresh read None
+    feed.t = 1.0
+    watch.step()  # None: the gap clears the window
+    feed.t = 2.0
+    assert watch.fall_goes_on()  # nothing left to measure from; reads 40
+    assert mfw.fall_goes_on((0.0, 40.0), (1.0, 39.0), 0.0)
+    assert mfw.fall_goes_on((1.0, 40.0), (1.0, 20.0), 6.15)
 
 
 def test_an_unreadable_reading_clears_the_window() -> None:

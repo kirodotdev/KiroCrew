@@ -13,8 +13,14 @@ once a second, off the loop, and hands the notifier one of two signals:
   the last :data:`FALL_WINDOW_SECS`, and at that rate it reaches the critical
   threshold within :data:`FALL_HORIZON_SECS`. The guard then stops the tree that is
   growing, not the largest one (``session_memory_guard``, trigger ``fall``), once
-  :attr:`MemoryFallWatch.levelled_off` does not say the fall stopped during its
-  re-measure.
+  :meth:`MemoryFallWatch.fall_goes_on` confirms it after the guard's re-measure.
+
+The signal comes early, from the last seconds; it cannot tell a compiler batch that
+takes back the memory the one before it gave up (60, 60, 72, 64, 56) from a runaway
+that started the same way (90, 90, 103, 95, 87). Only the next second can, so the
+guard's confirm reads free memory fresh and goes on only when the newest second
+still falls fast enough to reach the critical threshold within the horizon: 56 to 55
+GB is 49 s away and stops nothing, 87 to 79 GB is 9 s away and stops the tree.
 
 The thread only reads one procfs file and calls back; it decides nothing about which
 process to stop. Linux only: elsewhere no tree is stopped, so an early wake buys
@@ -54,9 +60,12 @@ RECENT_SECS = 2.0
 FALL_HORIZON_SECS = 12.0
 #: The least time between two ``fall`` signals; the guard pass is single-flight, so
 #: this keeps the loop from being woken every second while one runs. A pass that
-#: stopped nothing because the fall levelled off re-arms it (:meth:`rearm`): if
-#: the fall goes on, the retry comes at the next reading.
+#: stopped nothing because its confirm found the fall slowed re-arms it
+#: (:meth:`rearm`): if the fall goes on, the retry comes at the next reading.
 SIGNAL_COOLDOWN_SECS = 5.0
+
+#: The confirm measures from the newest reading at least this old to a fresh read.
+CONFIRM_SECS = 1.0
 
 SIGNAL_SAMPLE = "sample"
 SIGNAL_FALL = "fall"
@@ -78,12 +87,8 @@ def fall_rate_gb_per_sec(readings: "deque[tuple[float, float]]") -> float | None
     The average over the window, or the last :data:`RECENT_SECS` when they fall
     faster and the window itself falls at least :data:`FALL_MIN_GB_PER_SEC`: a build
     that takes back memory one compiler batch just gave up shows no loss over the
-    window, so its two-second step is not a rate. The last :data:`RECENT_SECS` claim
-    no more than the whole window lost: free memory at 60, 60, 72, 64, 56 GB lost
-    4 GB, not the 16 GB of its last two seconds. A fall after a flat spell loses all
-    of the window's loss in those seconds, so it reads at its full speed. None until the
-    readings span most of :data:`FALL_WINDOW_SECS`, so one fast step on the first two
-    reads is not a rate.
+    window, so its two-second step is not a rate. None until the readings span most
+    of :data:`FALL_WINDOW_SECS`, so one fast step on the first two reads is not a rate.
     """
     if len(readings) < 2:
         return None
@@ -93,29 +98,22 @@ def fall_rate_gb_per_sec(readings: "deque[tuple[float, float]]") -> float | None
     window = _rate_since(readings, t1 - t0)
     if window < FALL_MIN_GB_PER_SEC:
         return window
-    # shortcut: a fall that starts right after free memory rose inside the window
-    # reads slower until the rise leaves it (about 1 s); measure the fall from the
-    # window's highest reading if such a late signal is ever seen to matter.
-    recent = min(_rate_since(readings, RECENT_SECS), window * (t1 - t0) / RECENT_SECS)
-    return max(window, recent)
+    return max(window, _rate_since(readings, RECENT_SECS))
 
 
-def levelled_off(readings: "deque[tuple[float, float]]", critical_gb: float) -> bool:
-    """Whether *readings* show the fall has levelled off. Pure.
+def fall_goes_on(base: tuple[float, float], fresh: tuple[float, float], critical_gb: float) -> bool:
+    """Whether the fall from *base* to *fresh* ``(clock, free GB)`` still calls for ``fall``.
 
-    True only on a measured window (:func:`fall_rate_gb_per_sec` is not None) that
-    does not call for ``fall``, or whose last :data:`RECENT_SECS` fall slower than
-    :data:`FALL_MIN_GB_PER_SEC`. Too few readings, an unread gap or the guard's off
-    switch show nothing, so they read False: the guard then acts as it would
-    without the check. The guard asks this after its 1 s re-measure: a fall that
-    has levelled off by then is no reason to stop the tree that grew in that second.
+    Pure. The rate is over the real time between the two reads, so a slow poll is
+    not read as a fast fall. ``critical_gb <= 0`` (the guard's off switch) and a
+    base no older than *fresh* show nothing, so they read True: the guard then acts
+    as it would without the check.
     """
-    if critical_gb <= 0 or fall_rate_gb_per_sec(readings) is None:
-        return False
-    found = verdict(readings, None, 0.0, critical_gb)
-    if found is None or found[0] != SIGNAL_FALL:
+    (t0, gb0), (t1, gb1) = base, fresh
+    if critical_gb <= 0 or t1 <= t0:
         return True
-    return _rate_since(readings, RECENT_SECS) < FALL_MIN_GB_PER_SEC
+    rate = (gb0 - gb1) / (t1 - t0)
+    return rate >= FALL_MIN_GB_PER_SEC and (gb1 - critical_gb) / rate <= FALL_HORIZON_SECS
 
 
 def verdict(
@@ -161,9 +159,9 @@ class MemoryFallWatch:
         self._last_fall = float("-inf")
         # (pressure_gb, critical_gb), written on the loop, read here: a tuple swap.
         self.thresholds: tuple[float, float] = (0.0, 0.0)
-        #: :func:`levelled_off` at the newest reading, written here, read by the
-        #: guard after its re-measure: a bool swap.
-        self.levelled_off = False
+        #: The readings as of the newest one, written here, read by
+        #: :meth:`fall_goes_on` off this thread: a tuple swap.
+        self._snapshot: tuple[tuple[float, float], ...] = ()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -181,10 +179,30 @@ class MemoryFallWatch:
     def rearm(self) -> None:
         """Let the next ``fall`` reading signal at once, past the cool-down.
 
-        Called when a guard pass stopped nothing because the fall levelled off, so
-        a fall that resumes is retried at the next reading. A float swap.
+        Called when a guard pass stopped nothing because its confirm found the fall
+        slowed, so a fall that resumes is retried at the next reading. A float swap.
         """
         self._last_fall = float("-inf")
+
+    def fall_goes_on(self) -> bool:
+        """The guard's confirm: read free memory now and judge the newest second.
+
+        :func:`fall_goes_on` from the newest reading at least :data:`CONFIRM_SECS`
+        old to a fresh read. Reads procfs, so the guard calls it off the loop.
+        True when there is no such reading or the read fails: the guard then acts
+        as it would without the check.
+        """
+        # shortcut: a runaway that pauses for exactly the second this reads is let
+        # go until the next reading retries it, one pass later; confirm over two
+        # seconds if such a pause is ever seen on a real host.
+        gb = self._read()
+        if gb is None:
+            return True
+        now = self._clock()
+        base = next((r for r in reversed(self._snapshot) if now - r[0] >= CONFIRM_SECS), None)
+        if base is None:
+            return True
+        return fall_goes_on(base, (now, gb), self.thresholds[1])
 
     def _run(self) -> None:
         while not self._stop.wait(self._poll):
@@ -197,14 +215,14 @@ class MemoryFallWatch:
             if gb is None:
                 self._readings.clear()
                 self._previous = None
-                self.levelled_off = False
+                self._snapshot = ()
                 return
             now = self._clock()
             self._readings.append((now, gb))
             while len(self._readings) > 2 and now - self._readings[1][0] >= FALL_WINDOW_SECS:
                 self._readings.popleft()
+            self._snapshot = tuple(self._readings)
             pressure_gb, critical_gb = self.thresholds
-            self.levelled_off = levelled_off(self._readings, critical_gb)
             found = verdict(self._readings, self._previous, pressure_gb, critical_gb)
             self._previous = gb
             if found is None:

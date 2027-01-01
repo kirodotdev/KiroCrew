@@ -167,3 +167,43 @@ def test_a_tree_that_keeps_growing_is_stopped_before_critical(
     replay.run(45)
     assert len(replay.stops) == 1
     assert replay.lowest > CRITICAL_GB
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_compiler_batches_turning_over_with_55_gb_free_are_not_stopped(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Read from 1 s: 60, 60, 72, 64, 56, 55, then flat. The watch signals at 56 GB,
+    # and the pass's fresh read finds the newest second 49 s from critical.
+    batches = _shape(60.0, [(2.0, 0.0), (1.0, -12.0), (2.0, 8.0), (1.0, 1.0)])
+    replay = _Replay(batches, scan_secs, monkeypatch)
+    replay.run(30)
+    assert replay.scans >= 2  # the pass ran
+    assert replay.stops == []
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_runaway_after_a_batch_exit_is_stopped_before_critical(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Read from 1 s: 90, 90, 103, then 8 GB/s. The same shape as the batches above
+    # until the next second.
+    runaway = _shape(90.0, [(2.0, 0.0), (1.0, -13.0), (20.0, 8.0)])
+    replay = _Replay(runaway, scan_secs, monkeypatch)
+    replay.run(30)
+    assert len(replay.stops) == 1
+    assert replay.lowest > CRITICAL_GB
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_runaway_that_pauses_a_second_at_the_confirm_is_stopped_on_the_retry(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 5 GB/s from 110 GB, flat for the one second the fast pass re-reads in: that
+    # pass stops nothing and re-arms the watch, and the next reading retries.
+    replay = _Replay(
+        _shape(110.0, [(3.0, 0.0), (9.5, 5.0), (1.0, 0.0), (30.0, 5.0)]), scan_secs, monkeypatch
+    )
+    replay.run(45)
+    assert len(replay.stops) == 1
+    assert replay.lowest > CRITICAL_GB

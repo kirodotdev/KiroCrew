@@ -86,13 +86,14 @@ def test_fall_continues_reads_the_watch_and_is_true_without_one() -> None:
     notifier, _calls = _notifier([], [0.0])
     assert notifier.fall_continues() is True
     rearmed: list[bool] = []
-    watch = SimpleNamespace(levelled_off=False, rearm=lambda: rearmed.append(True))
+    goes_on = [True]
+    watch = SimpleNamespace(fall_goes_on=lambda: goes_on[0], rearm=lambda: rearmed.append(True))
     notifier._fall_watch = watch  # type: ignore[assignment]
     assert notifier.fall_continues() is True
     assert rearmed == []
-    # Levelled off: the guard stops nothing and the watch is re-armed, so a fall
-    # that resumes signals at its next reading.
-    watch.levelled_off = True
+    # The fresh read shows the fall slowed: the guard stops nothing and the watch is
+    # re-armed, so a fall that resumes signals at its next reading.
+    goes_on[0] = False
     assert notifier.fall_continues() is False
     assert rearmed == [True]
 

@@ -199,8 +199,9 @@ class MemoryGuardState:
     #: Whether the last pass chose a tree or job to stop; None while one runs or
     #: after one failed. The idle pressure recycle acts only on False.
     last_found: bool | None = None
-    #: Whether free memory still falls, read after a ``fall`` pass's re-measure
-    #: (``ResourcePressureNotifier.fall_continues``); None when not wired: act anyway.
+    #: Whether free memory still falls, read fresh after a ``fall`` pass's re-measure
+    #: (``ResourcePressureNotifier.fall_continues``). It reads procfs, so the pass
+    #: calls it on the guard executor. None when not wired: act anyway.
     fall_continues: Callable[[], bool] | None = None
 
 
@@ -1124,9 +1125,11 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         )
         items = {**fresh, **items}
         remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
-        if state.fall_continues is not None and not state.fall_continues():
-            # The fall levelled off during the re-measure: the tree that grew in that
-            # second is not what made free memory fall, so nothing is stopped. The
+        confirm = state.fall_continues
+        if confirm is not None and not await loop.run_in_executor(executor, confirm):
+            # A fresh read shows the fall slowed during the re-measure: the tree that
+            # grew in that second is not what made free memory fall, so nothing is
+            # stopped. The
             # pass's trigger is gone, so its verdict stays unknown (None): the idle
             # pressure recycle acts only on a pass that still held and found nothing.
             state.last_found = None
