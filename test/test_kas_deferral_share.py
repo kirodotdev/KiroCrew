@@ -221,6 +221,17 @@ def test_the_spawn_opens_a_deferring_engine_only_with_the_fabric_on(
     assert rt.chat_joinable is joinable
 
 
+def test_a_bots_chat_counts_its_session_level_dashboard_among_what_stays_direct():
+    """As the handshake does: the spec file never names that server, the chat mounts it."""
+    spec = {"tools": ["read", "@kirocrew-core", "@kirocrew-work"]}
+
+    def own(agent: str) -> set[str]:
+        return set(share._own_list(agent, spec, (), {}.get, defers=False))
+
+    job = "kirocrew-dashboard::work_dispatch"
+    assert job in own("kirocrew-mate-conductor") and job not in own("kirocrew-mate-worker")
+
+
 class _Admitted(_Specs):
     """``resolve_chat_share`` on real agent files, as a chat's start asks it."""
 

@@ -43,6 +43,7 @@ from kiro_crew.agent_sdk.tool_search import (
     kas_client_meta_settings,
     kas_engine_loader_survives,
     loaderless_never_defer_ids,
+    session_server_job_ids,
     spec_grants_tool_search,
 )
 
@@ -546,7 +547,7 @@ def _own_list(
         return kas_engine_loader.never_defer_ids(agent, spec, added)
     if added:
         return custom_agent_never_defer_ids(spec, tools, added)
-    return loaderless_never_defer_ids(spec, tools)
+    return sorted({*loaderless_never_defer_ids(spec, tools), *session_server_job_ids(agent, spec)})
 
 
 def _patterns(spec: dict[str, Any]) -> tuple[str, ...]:
