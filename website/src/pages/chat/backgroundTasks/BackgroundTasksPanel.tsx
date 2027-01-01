@@ -175,7 +175,7 @@ const TaskCard = memo(function TaskCard({ slot, task, now, command, prompt, appr
  *  `onClose`: the host's own panel close, used by Show in chat in place of the
  *  store's `closeActivityPanel`, which the Members page's overlay does not follow
  *  (and the chat page's own close toggles, so the two together reopen it). */
-export default function BackgroundTasksPanel({ slot, coversChat = false, onClose }: { slot: string | null; coversChat?: boolean; onClose?: () => void }) {
+export default function BackgroundTasksPanel({ slot, coversChat = false, onClose, hasBar = true }: { slot: string | null; coversChat?: boolean; onClose?: () => void; /** False on a Bot's page, whose chat draws no bar to show again. */ hasBar?: boolean }) {
   void useLanguageGeneration()
   const dispatch = useAppDispatch()
   const jump = useCallback((toolCallId: string) => {
@@ -217,7 +217,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
   const focusActive = useFocusMode().enabled && focusOffered
   // And only while the bar would list a task once shown (one ended over ten
   // minutes ago leaves it empty), or the click would bring back nothing.
-  const restorable = dockRestore.hidden && !(focusActive && !approval) && dockTasks(tasks, NO_IDS, Date.now()).length > 0
+  const restorable = hasBar && dockRestore.hidden && !(focusActive && !approval) && dockTasks(tasks, NO_IDS, Date.now()).length > 0
   const loadedCalls = useMemo(() => new Set(messages.map(m => m.meta?.tool_call_id).filter((id): id is string => typeof id === 'string')), [messages])
   if (readFailed && !list) {
     return (

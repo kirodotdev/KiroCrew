@@ -176,14 +176,15 @@ export function TaskRunFigure({ task, now }: { task: BackgroundTask; now: number
 export const smallBtn = 'shrink-0 gap-1 text-[11px] px-1.5 py-0.5 rounded'
 
 /** Stop one task. The `cancelled` end arrives on the live channel; until then
- *  the button reads as asked. */
-export function useStopTask(slot: string) {
+ *  the button reads as asked. *onFailed* names the task whose Stop failed, also
+ *  once the caller has unmounted. */
+export function useStopTask(slot: string, onFailed?: (taskId: string) => void) {
   const client = useBgQueryClient()
   // Held here, not read off the mutation: a second Stop pressed before the
   // first settles replaces the observed mutation, and its success would hide
   // the first one's failure.
   const [failed, setFailed] = useState(false)
-  const m = useMutation({ mutationFn: async (taskId: string) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)), onError: () => setFailed(true) }, client)
+  const m = useMutation({ mutationFn: async (taskId: string) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)), onError: (_e, taskId) => { setFailed(true); onFailed?.(taskId) } }, client)
   const stop = useCallback((taskId: string) => m.mutate(taskId), [m])
   const { reset: resetMutation } = m
   const reset = useCallback(() => { setFailed(false); resetMutation() }, [resetMutation])

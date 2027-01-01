@@ -14,17 +14,22 @@ const crewWorkers = vi.fn()
 const crewWorkerRecap = vi.fn()
 const sessionSummary = vi.fn()
 const generateSessionSummary = vi.fn()
+const backgroundTasks = vi.fn()
+const backgroundTaskCancel = vi.fn()
 vi.mock('../../api/client', () => ({
   api: {
     crewWorkers: (root: string) => crewWorkers(root),
     crewWorkerRecap: (root: string, worker: string) => crewWorkerRecap(root, worker),
     sessionSummary: (slot: string) => sessionSummary(slot),
     generateSessionSummary: (slot: string) => generateSessionSummary(slot),
+    backgroundTasks: (slot: string) => backgroundTasks(slot),
+    backgroundTaskCancel: (slot: string, id: string) => backgroundTaskCancel(slot, id),
   },
 }))
 
 import MateSessionsList, { MateSessionRecap, RecapBody } from './MateSessionsList'
 import { ApiError } from '../../api/apiError'
+import { appendSlotMessage } from '../../store/chatSlice'
 import { browserLiveStore } from '../../hooks/useBrowserLive'
 
 const MATE = 'dm-ada'
@@ -68,6 +73,8 @@ beforeEach(() => {
   crewWorkerRecap.mockReset()
   sessionSummary.mockReset()
   generateSessionSummary.mockReset()
+  backgroundTasks.mockReset()
+  backgroundTaskCancel.mockReset()
 })
 
 describe('MateSessionsList', () => {
@@ -291,5 +298,102 @@ describe('RecapBody', () => {
     const r = screen.getByTestId('mate-recap')
     expect(within(r).getByTestId('mate-recap-empty')).toBeTruthy()
     expect(r.textContent).toContain('Waiting for approval')
+  })
+})
+
+describe('MateSessionsList background tasks', () => {
+  const COMMAND = 'cd /work/site && npm run test -- --run'
+  const job = (id: string, over: Record<string, unknown> = {}) => ({
+    id, slot: MATE, backend: 'kas', kind: 'shell', description: 'Run the site tests', status: 'running', stop_reason: null,
+    started_at: '2026-12-20T19:00:00Z', ended_at: null, duration_ms: null, exit_code: null,
+    tool_call_id: null, can_cancel: true, can_read_output: true, updated_at: '', ...over,
+  })
+  const answer = (...tasks: unknown[]) => backgroundTasks.mockResolvedValue({ slot: MATE, enabled: true, backend: 'kas', actions: { cancel: true }, tasks, wake_paused_until: null })
+
+  function mountTasks(onStopFailed = vi.fn()) {
+    const store = createTestStore()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const ui = (hidden = false) => (
+      <QueryClientProvider client={qc}>
+        <Provider store={store}>
+          <MateSessionsList root={MATE} taskSlot={MATE} mateName="Ada" liveSlots={[]} slotsLoaded hidden={hidden} onStopFailed={onStopFailed}
+            empty={<p data-testid="empty">empty</p>} onOpen={() => {}} />
+        </Provider>
+      </QueryClientProvider>
+    )
+    const view = render(ui())
+    return { store, view, hide: () => view.rerender(ui(true)), onStopFailed }
+  }
+
+  beforeEach(() => {
+    // 200 seconds after the tasks started. Only the clock: timers stay real.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-20T19:03:20Z') })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('adds the running ones to Working after the sessions, and leaves ended ones out', async () => {
+    crewWorkers.mockResolvedValue({ workers: [worker('m1', { status: 'working', group: 'working' })] })
+    answer(job('a'), job('b', { status: 'failed', exit_code: 1, can_cancel: false, description: 'Build the site' }))
+    mountTasks()
+    const row = await screen.findByTestId('bot-task-row')
+    const working = screen.getByTestId('mate-sessions-group-working')
+    await within(working).findByTestId('mate-session-row')
+    expect(working).toContainElement(row)
+    expect(working.textContent).toContain('Working · 2')
+    expect(row.textContent).toContain('Run the site tests')
+    // Whole minutes: no seconds that move.
+    expect(row.textContent).toMatch(/task3\s?mStop$/)
+    expect(screen.queryByText('Build the site')).toBeNull()
+  })
+
+  it('shows Working for a task alone, with no session', async () => {
+    crewWorkers.mockResolvedValue({ workers: [] })
+    answer(job('a'))
+    mountTasks()
+    expect(await screen.findByTestId('mate-sessions-group-working')).toContainElement(screen.getByTestId('bot-task-row'))
+    expect(screen.queryByTestId('empty')).toBeNull()
+  })
+
+  it('calls a task the agent did not name "Shell command", with the command under it', async () => {
+    crewWorkers.mockResolvedValue({ workers: [] })
+    answer(job('a', { description: COMMAND, tool_call_id: 'tc1' }))
+    const { store } = mountTasks()
+    act(() => { store.dispatch(appendSlotMessage({ slot: MATE, message: { role: 'tool', content: 'shell', cls: '', meta: { tool_call_id: 'tc1', input: JSON.stringify({ command: COMMAND }) } } })) })
+    expect(await screen.findByText('Shell command')).toBeTruthy()
+    expect(screen.getByText(COMMAND)).toBeTruthy()
+  })
+
+  it('Stop asks for that task alone, and a failure is said above the list', async () => {
+    crewWorkers.mockResolvedValue({ workers: [] })
+    answer(job('a'), job('b', { description: 'Build the site' }))
+    backgroundTaskCancel.mockResolvedValue({ timed_out: true })
+    const { onStopFailed } = mountTasks()
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop Build the site' }))
+    expect(await screen.findByTestId('bot-task-stop-error')).toHaveTextContent('Couldn\'t stop "Build the site"')
+    expect(backgroundTaskCancel.mock.calls).toEqual([[MATE, 'b']])
+    expect(onStopFailed).not.toHaveBeenCalled()
+  })
+
+  it.each(['closed', 'hidden'] as const)('hands a failure to the page once the list is %s', async how => {
+    crewWorkers.mockResolvedValue({ workers: [] })
+    answer(job('a'))
+    let fail: (e: Error) => void = () => {}
+    backgroundTaskCancel.mockReturnValue(new Promise((_r, reject) => { fail = reject }))
+    const { view, hide, onStopFailed } = mountTasks()
+    fireEvent.click(await screen.findByTestId('background-task-stop'))
+    await vi.waitFor(() => expect(backgroundTaskCancel).toHaveBeenCalled())
+    if (how === 'closed') view.unmount()
+    else hide()
+    await act(async () => { fail(new Error('offline')) })
+    expect(onStopFailed.mock.calls).toEqual([['Couldn\'t stop "Run the site tests"']])
+  })
+
+  it('says a task list that could not be read, with Try again', async () => {
+    crewWorkers.mockResolvedValue({ workers: [] })
+    backgroundTasks.mockRejectedValueOnce(new Error('offline'))
+    answer(job('a'))
+    mountTasks()
+    fireEvent.click(within(await screen.findByTestId('bot-task-list-error')).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByTestId('bot-task-row')).toBeTruthy()
   })
 })
