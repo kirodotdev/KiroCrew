@@ -37,20 +37,20 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "2f91fedd8928a33328adca2ceb7a890d50ddfa15c32dce00d3a161f6148782fe",
-        "2cb57ad9e132ed7c8b7a76f063e8110b5efecaf960abdc6cc2dd4b33c94bfb39",
+        "5fcaa3f6ca3cca48bcc44f936589e0a07e5c4fec1376a4f4f8f6660c2bfcecac",
+        "473bc1e471d86bc2aeff41bd987411016418a7a0f23d0d6be1be712594cbd537",
     ),
     "team_lead_spec": (
-        "07fda5e6e5f3463fe4db174322a16b6328fe25f888945c6cd9b2199640fd99bb",
-        "449e1d595fda65ad0552719df78f644191f2882ed33103efafc08b41e028d6be",
+        "65b511ed79232c572a37a737c14c02c7a71783ef46c2c5589784038ea2d3c388",
+        "043053d19347244c4444d3ae6e1f5c9673a9a14210907fd74f52d9a2a7a271ec",
     ),
     "worker_spec": (
         "18a9ba2a0b4516e2b9d7259dbdc03c773dd0ce796240c6b6e229a0b88993ccda",
         "d9718eb81a183cebd1e6ea7395e1c76838755032c926b915d562a80e1a5d8074",
     ),
     "member:conductor.patrol": (
-        "f570fcf28886b45473c8d2a5022ad9c7f616eb7f94b70c80e1cc51e8447c2fb3",
-        "df301c7f6d404f9355b1337bd3f878f240a866cd9d1b4948294f8ef54dba97f6",
+        "e33837a46c718c10dc450c863ba592661530a298cda41e6367ca3e593c61ab80",
+        "11b698886c8c3aef0b2958d215b3a7563878980188e67309286f199ec6a5236f",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
@@ -61,12 +61,12 @@ HASHES = {
         "ff53f87722fd9a8f0424b9ed27b129d16a3348e5c9c38fce502104a4b12e2831",
     ),
     "crewmate:conductor.patrol": (
-        "8645f407f7c3af8b8e73fd5cf62097fa2b452a5b24fe539ce3a69fdb0b0411f3",
-        "49a4f53ce8e4749e508069b2777dc351f8d820c86d10603118bc4b1ecfb00032",
+        "b5e1cefad918a4950a2c77f1f027276af0fa43cf2716488d3dc61fa5a09efebf",
+        "4aea87e762cb02637c515b962018eae5acffa22055e141ef685b0d45909d6564",
     ),
     "crewmate:worker.conducts": (
-        "f44e59e95622f07d2d97fccd8ea8abae8fc5f8305f8e1a5174f84150f2326d15",
-        "4889987047334dd23ed1954e0929f105d2505e52e3eabf90eb6805c5b4e8d0c2",
+        "2468b4205f9eb96e0bff2067b9d4683b7eb1bb949a80eb7fc9d48e7b8945689b",
+        "8bc05782ca7b39396d877aa8ada8648bcf4be47341a236532ecf5494e3e652c8",
     ),
     "crewmate:worker.principles": (
         "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
@@ -101,8 +101,8 @@ RECORDED = {
 #: Main's own text of each wrapped name, by sha256, as read when its fabric text was
 #: last brought up to date (``test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against``).
 MAINS_TEXT_SHAS = {
-    "crewmate:conductor.patrol": "8645f407f7c3af8b8e73fd5cf62097fa2b452a5b24fe539ce3a69fdb0b0411f3",
-    "crewmate:worker.conducts": "f44e59e95622f07d2d97fccd8ea8abae8fc5f8305f8e1a5174f84150f2326d15",
+    "crewmate:conductor.patrol": "b5e1cefad918a4950a2c77f1f027276af0fa43cf2716488d3dc61fa5a09efebf",
+    "crewmate:worker.conducts": "2468b4205f9eb96e0bff2067b9d4683b7eb1bb949a80eb7fc9d48e7b8945689b",
     "crewmate:worker.principles": "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
@@ -111,10 +111,11 @@ MAINS_TEXT_SHAS = {
     "desc:work_ledger_read.compact": "46083d15808fc81b02c46841250b50224d84b4bf4bccc871da2f513cfc5a78f3",
     "patrol_message": "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
     "rule:act_by_status": "07c459fe468de14be5b981b0f4bbd0b246d5ed76057e6fc61e8ddc3100be6901",
+    "rule:dispatch_in_one_call": "3e8e5f5c85bc37887273a77c23141483ed7fa57c57bad50f5aed0862ea98bbf2",
     "rule:read_message_detail": "2954ee955bfbbb3ce84b4d54bc0a157a9d80a238710aa65186e799bdd4b1dc2e",
     "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
     "section:conductor:act_by_status": "07c459fe468de14be5b981b0f4bbd0b246d5ed76057e6fc61e8ddc3100be6901",
-    "section:conductor:dispatch_in_one_call": "55de5d60863bcbf9d58bb9ea084a4ca60a3cc880eb9cdf3b42ac952c56bf0079",
+    "section:conductor:dispatch_in_one_call": "3e8e5f5c85bc37887273a77c23141483ed7fa57c57bad50f5aed0862ea98bbf2",
     "section:conductor:read_message_detail": "2954ee955bfbbb3ce84b4d54bc0a157a9d80a238710aa65186e799bdd4b1dc2e",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",
     "section:conductor:tracker": "3d7205d480b7a02f28d5554f3e6051279a7f19511fbbce55eb4fb0791c4ac4a3",
