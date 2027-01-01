@@ -3,4 +3,8 @@
  *  fold's two-pane form (lib/touchLayoutForm.ts); a drift between two
  *  spellings is exactly how "two drawers for one gesture" would come back. Kept in lib so code outside the shell reads it without importing a
  *  shell owner; shell/nav/routeActive.ts re-exports it. */
-export const isChatRoute = (pathname: string) => pathname === '/chat' || pathname.startsWith('/chat/') || pathname === '/'
+// The router matches paths case-insensitively (React Router's default), so this does too.
+export const isChatRoute = (pathname: string) => {
+  const path = pathname.toLowerCase()
+  return path === '/chat' || path.startsWith('/chat/') || path === '/'
+}

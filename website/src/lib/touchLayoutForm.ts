@@ -83,10 +83,11 @@ export function isTouchFirst(): boolean {
  * for everything else, including the Desktop choice and a desktop-mode browser:
  * both get the desktop form from 768px up and keep the phone form below it.
  */
-export function touchFirstForm(pathname: string = appPathname()): boolean | null {
+export function touchFirstForm(pathname?: string): boolean | null {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
   if (isTouchFirst() && readTouchLayoutChoice() === 'phone') return true
-  if (isChatRoute(pathname) && window.matchMedia(FOLD_TWO_PANE_QUERY).matches) return false
+  // The path is read only past the browser guard: appPathname() reads window.location.
+  if (isChatRoute(pathname ?? appPathname()) && window.matchMedia(FOLD_TWO_PANE_QUERY).matches) return false
   return touchFirstUnfoldedForm()
 }
 
