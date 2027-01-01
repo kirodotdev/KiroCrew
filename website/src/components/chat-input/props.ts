@@ -377,6 +377,10 @@ export interface ChatInputProps {
    *  "compacting" state instead of Send: a Stop here would cancel the
    *  compaction, not a turn, and the backend declines it. */
   compacting?: boolean
+  /** Sends this chat's own `/compact` for the context popover's Compact control,
+   *  leaving the draft, the staged files and the quote in the composer. Without
+   *  it the popover offers no manual compaction. */
+  onCompact?: () => void
   /** A cooperative Stop was declined moments ago because the session was
    *  compacting; the next press is the force stop and the armed Stop says so. */
   stopDeclined?: boolean
@@ -613,6 +617,12 @@ export interface ChatInputProps {
    * composer's shape itself.
    */
   inlineToolbarWhileFits?: boolean
+  /**
+   * This chat's transcript draws the row that says why Kiro's safety check left a
+   * call to the person, so while that row is loaded the approval card says only that
+   * the check flagged it. Only the main chat draws it: in any other the card says why.
+   */
+  safetyReasonAbove?: boolean
   /**
    * Persisted prompt stash. Defaults on for ordinary on-record composers.
    * Off-record composers whose drafts intentionally live only in memory must

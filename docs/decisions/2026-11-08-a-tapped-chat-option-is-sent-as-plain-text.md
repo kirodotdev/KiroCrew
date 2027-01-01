@@ -1,5 +1,6 @@
 # A tapped option in a chat channel is always sent to the agent as plain text
 
+Summary: A tapped option in a chat channel is always sent to the agent as plain text: it never runs as a command and never loads a saved prompt or a skill, so no option is refused; typed messages are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-08
 

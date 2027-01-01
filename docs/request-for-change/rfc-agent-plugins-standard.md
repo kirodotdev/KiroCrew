@@ -1,5 +1,6 @@
 ---
 title: Agent Plugins standard support on every harness
+summary: "Phases 1, 1b and 1c landed through [#33621](https://github.com/kirodotdev/KiroCrew/pull/33621): `src/kiro_crew/agent_plugins/` and `GET /api/agent-plugins` in `dashboard/routes/system.py`. The draft stack [#28461](https://github.com/kirodotdev/KiroCrew/pull/28461) / [#28686](https://github.com/kirodotdev/KiroCrew/pull/28686) is still open and Phase 2 onward is held. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: zezhexu
 created: 2026-11-02

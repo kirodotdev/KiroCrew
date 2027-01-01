@@ -332,18 +332,157 @@ unchanged. The option is set at construction and a theme change only swaps
    serialized so staging never clobbers a live pack. **Re-install overwrites**
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
+5. **Record** — under the same per-slug lock, right before the swap, the install
+   writes a promotion journal, `.sources/<slug>.json.swap` (the backup name the
+   old pack directory is about to be renamed to, `.<slug>.old-<token>`, and that
+   directory's identity: `st_dev` and `st_ino`, on Windows the volume serial and
+   the file id `os.stat` reports, plus its creation time when it can be read), and
+   then sets the slug's older record aside (it names the previous source) by
+   renaming it to `.sources/<slug>.json.prior`. Neither file is ever read as a
+   record or served, and the journal is owner-only like the record. If either
+   cannot be written or set aside, or a real `.sources/` will not open (for example under
+   `EMFILE`), the install is refused with `503 theme_source_record_stuck` and
+   the old pack and record are left as they were. The message says the theme
+   records directory is the cause; the gateway log names the directory, its
+   mode and whether this account owns it, since a directory that never opens
+   (mode `000`, another owner) refuses every install until it is fixed. A
+   missing `.sources/`, or a link or file in its place, counts as no record.
+   Right after the swap it
+   writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
+   (`dashboard/theme_sources.py`; file `0600`, and on Windows an owner-only
+   DACL set on the staged file before it is written; a read or write takes
+   group and other access off the directory but never adds an owner bit, so a
+   `.sources/` the operator made read-only stays read-only): schema `1`, the `type` (`github`, `local` or `zip`),
+   the `url` exactly as accepted or the resolved local `path`, the commit the
+   clone checked out (`git rev-parse HEAD` through the same sandbox chokepoint;
+   `null` when it cannot be read, which never fails the install), a SHA-256 of
+   the validated snapshot, the install time, and a random `generation` per
+   promotion (added within schema 1: older records lack it), which is what lets
+   refresh's under-lock re-read tell two same-second installs of the same bytes
+   apart. A zip upload records no
+   locator: its unpacked folder is temporary. The record sits beside the pack,
+   not in it, because the swap replaces `<slug>/` whole and an in-pack file
+   would be served by the asset route; the list skips dot-prefixed entries and a
+   slug cannot start with `.`. Records are read, written and removed only
+   through a descriptor for `.sources/` opened as a real directory (no link
+   followed; the leaf is reached relative to it on POSIX), so a link or file in
+   its place means "no record" and nothing is written or removed through it. A
+   record that cannot be written leaves the install in place with no record
+   for the slug (the older one was set aside before the swap and is removed), and adds
+   `"source_recorded": false` to the response; the pack then reads as not
+   recorded until it is installed again. Once the new pack has landed the
+   set-aside record is removed right after the landing rename, and the journal
+   after the new record is written. A swap that fails before the new pack lands
+   moves the old pack back and, still under the lock, renames its set-aside
+   record back, byte for byte, whatever identity the filesystem reports after
+   the renames. A process that stops at any step leaves the journal and the
+   set-aside record, and recovery reads no pack file: when nothing is at the
+   slug and the journal's own backup (`.<slug>.old-<12 hex>`, the only name a
+   journal can give) is a directory, the backup is renamed back by that name, so
+   the theme is listed again; then the journal's identity decides the record
+   alone. The directory at the slug has it, so the record is renamed back;
+   another directory is there, so the record is removed, and the backup with it
+   only when its identity matches the journal's (one that proves neither keeps
+   every file, below). A record is therefore never put back onto another
+   directory, however alike its bytes, and on a filesystem whose identity changes
+   across a rename a pack recovered after a crash is listed but unrecorded. A
+   journal with no identity, one this code did not write (a link, another shape,
+   a backup name other than the swap's own), or none at all, proves no
+   directory: the record is removed and the pack stays unrecorded, never
+   mis-recorded. A read that fails for a reason other than absence (an `lstat`,
+   a creation time, the journal, the set-aside record), an identity read that
+   gives less than the journal holds (a journal written without a creation time
+   is compared by device and inode alone), or something other than a directory at
+   the slug while the backup is still there, is inconclusive: every file stays,
+   a later read finishes the job, and an install meanwhile is refused with `503
+   theme_source_record_stuck`. The list takes one listing of `.sources/` and
+   runs recovery only for the slugs it names, including a slug whose directory
+   is missing, so a pack left only in its backup is listed again; refresh
+   recovers before it looks for the pack. Both read without the per-slug lock
+   and take it for recovery without waiting; while a promotion holds it they read
+   the record as it stands and leave its files alone. A live record always wins
+   over a set-aside one. `DELETE` removes the record, the set-aside record and
+   the journal; when one cannot be removed it answers `500
+   theme_delete_incomplete` (the pack is gone, the record stays), and a retried
+   `DELETE` clears them under the same lock although the pack is gone. Editor
+   create, install and `DELETE` settle a cut-short promotion of the slug under its
+   lock before they claim or remove it, so an old pack left in its backup is put
+   back first (and `DELETE` removes it with the rest); while that is inconclusive,
+   or a real `.sources/` will not open so nothing proves the slug free, they answer
+   `503 theme_source_record_stuck` and change nothing. A record whose fields have the wrong JSON type (a list as
+   `type`, `true` as `schema`), a `content_sha256` that is not 64 lower-case hex
+   digits (every install writes one; refresh compares it when no commit is
+   recorded), a `commit` other than `null` or a full lower-case SHA-1 or
+   SHA-256 object name (what the installer records; refresh compares two of
+   them), or JSON nested past the decoder's limit, reads
+   as no record. **Who sees the recorded source.** The recorded `url` or `path`
+   reaches a caller only when it is the owner or a teammate
+   (`is_owner_dashboard_request`, the predicate the theme write gate asks) and
+   the request did not come through the pane relay (`_may_see_install_locator`).
+   The rule is the same for the list and for refresh. `GET /api/themes` gives
+   every installed row `refreshable` and `install_source.type`, and adds the
+   locator only for such a caller. Refresh, for any other caller (a relayed
+   pane, an app token, an internal caller), leaves `url` and `path` out of its
+   `refresh` block and replaces an install refusal that is not one of the
+   module's fixed messages (a source check can quote the path, a clone failure
+   the URL) with a fixed message, keeping its status and code. Install, detail
+   and delete never read the record, so they cannot echo it; install's errors
+   quote only the caller's own input.
+   `DELETE` removes the record with the pack. A pack installed before records
+   existed has none until it is installed again; nothing is migrated.
+
+### Refresh from source
+
+`POST /api/themes/{slug}/refresh` re-runs the install of an installed pack from
+its record: the Display panel's **Refresh** button on an installed row whose
+list entry says `refreshable` (a `github` or `local` record). It is the same
+install, not a second path:
+
+- It asks the same owner gate as the other theme writes first (the owner or a
+  teammate; another dashboard session gets `403 owner_only`), then the same
+  governance admission (`capabilities.theme_install`, fail-closed), audited
+  with `tool_name: "api_themes_refresh"`. It is in no internal-path list.
+- It accepts no body (an empty object at most): the locator comes only from the
+  server-side record, which only a successful install writes. The URL re-enters
+  `_clone_github` and the path `_resolve_local_source`, so a record edited by
+  hand is refused exactly where an install request naming it would be.
+- Inside the promotion lock it refuses an upstream whose manifest now derives a
+  different slug (`409 theme_refresh_slug_changed`, no twin is forked) and a
+  pack deleted or re-installed since its record was read
+  (`409 theme_refresh_conflict`, no resurrection).
+- `404 theme_not_found` when no pack is installed under the slug, `409
+  theme_source_not_recorded` for a pack with no record, `409
+  theme_source_not_refreshable` for a zip upload. Every install error passes
+  through with its own status, and with its own code where it has one, else
+  `theme_refresh_failed` (an old record that cannot be cleared is `503
+  theme_source_record_stuck`). Every refusal happens before the swap, so the
+  old pack and its old record stay.
+- Success answers as install does, plus `refresh: {type, url | path,
+  previous_commit, commit, changed}`; `url` / `path` only for the owner or a
+  teammate, not through the pane relay (see "Who sees the recorded source"
+  above), and the same rule decides whether a refusal may quote the source.
+  `changed` compares commits when both are known, else the snapshot digests;
+  an unchanged source still re-installs.
+- The UI refetches the catalog and keeps the current selection. A list request
+  landing between the swap's two renames can still miss the pack and reset the
+  selection to the default; that window is the same one any reinstall has, and
+  it is accepted rather than closed with more lock work.
 
 ## HTTP Routes
 
 Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/boot`, which `dashboard/routes/realtime.py` registers. The validation/parsing core lives in
 `dashboard/theme_validate.py` (constants, CSS tokenizer, `_validate_*`,
-`_theme_asset_descriptor`, path/slug helpers); the HTTP handlers below live in
-`dashboard/handlers/themes.py`:
+`_theme_asset_descriptor`, path/slug helpers); the HTTP handlers below are reached
+through `dashboard/handlers/themes.py`, a facade over its owners: `themes_gates.py`
+(the owner write gate, who sees a recorded source, install admission),
+`themes_recovery.py` (the per-slug lock and promotion recovery), `themes_install.py`
+(`_do_install`) and `themes_refresh.py` (the refresh route and a Delete's removal):
 
 | Method | Route | Purpose |
 |---|---|---|
 | `POST` | `/api/themes/install` | Install from local dir or GitHub (overwrite on re-install) |
 | `POST` | `/api/themes/install-zip` | Install from an uploaded `.zip` body (overwrite on re-install) |
+| `POST` | `/api/themes/{slug}/refresh` | Re-install a pack from its recorded GitHub or local source (no body) |
 | `DELETE` | `/api/themes/{slug}` | Remove an installed theme |
 | `GET` | `/api/themes` | List official, custom and installed themes (the frontend adds built-ins) |
 | `GET` | `/api/themes/{slug}` | Theme detail + resolved `level` |
@@ -709,6 +848,10 @@ there. They use the same read routes, checks and CSP as an installed pack.
   and the list with **Edit** and **Delete** leaves them out.
 - They are read-only: `DELETE` answers `400` `theme_official_read_only`, and the
   editor cannot create a theme under their slug (`409`).
+- They have no source record: their rows carry `refreshable: false` and
+  `install_source: null`, and `POST /api/themes/{slug}/refresh` answers `404`
+  `theme_not_found`, since refresh acts only on `themes/<slug>/`. A pack the person
+  installs under an official slug is theirs: it records its source and refreshes.
 - A pack or theme the person already has under the same slug wins, and the official
   one is not listed. Deleting theirs brings the official one back.
 - Their files may be hard links, because an installer such as uv makes them. The

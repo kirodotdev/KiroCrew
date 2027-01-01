@@ -691,8 +691,18 @@ describe('DecisionTray', () => {
     expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
     expect(labels()).toEqual(['Which page?', 'Second card'])
     await waitFor(() => expect(screen.getByTestId('decision-tray-count-n')).toHaveTextContent('2'))
-    const again = await openCard()
-    // Said once, in the card itself: open, it covers the line over the tray.
+    // Beside another open card it names its own, and a press on it leaves that one open.
+    await openCard('Second card')
+    const said = screen.getByTestId('decision-tray-notices')
+    expect(said).toHaveTextContent('Which page?')
+    const close = within(said).getByRole('button')
+    fireEvent.pointerDown(close)
+    expect(screen.getByTestId('decision-card-open')).toHaveTextContent('Second card')
+    // With the focus on its close button, an arrow still goes to the card beside the open one.
+    act(() => close.focus())
+    fireEvent.keyDown(close, { key: 'ArrowLeft' })
+    const again = screen.getByRole('article', { name: 'Which page?' })
+    // Said once, in the card itself.
     expect(within(again).getByText(NOT_SENT)).toBeInTheDocument()
     expect(screen.getAllByText(NOT_SENT)).toHaveLength(1)
     expect(within(again).getByRole('radio', { name: /Use A/ })).toBeChecked()
@@ -948,6 +958,31 @@ describe('DecisionTray', () => {
       await act(async () => { applyDecisionCardsFrame(qc, body([second()], 2)) })
       expect(await screen.findByText('“Which page?” from ada expired.')).toBeInTheDocument()
       await waitFor(() => expect(labels()).toEqual(['Second card']))
+    })
+
+    it('comes back in full for a card that arrives just as its last one has gone', async () => {
+      flags.add(PREVIEW_DECISION_CARDS)
+      motion.reduced = false
+      listing([card()], 1)
+      const { qc } = mount()
+      await screen.findByRole('button', { name: 'Which page?' })
+      const box = document.querySelector<HTMLElement>('[data-tray-box]')!
+      const tray = screen.getByTestId('decision-tray')
+      let faded: string | null = null
+      // The new card comes on the first frame of the tray's own exit: its last card has gone by then.
+      const mo = new MutationObserver(() => {
+        if (faded !== null || Number(tray.style.opacity || 1) >= 1) return
+        faded = box.style.opacity
+        applyDecisionCardsFrame(qc, body([second()], 3))
+      })
+      await waitFor(() => expect(Number(tray.style.opacity || 1)).toBe(1))
+      mo.observe(tray, { attributes: true, attributeFilter: ['style'] })
+      await act(async () => { applyDecisionCardsFrame(qc, body([], 2)) })
+      await waitFor(() => expect(faded).toBe('0.000'), { timeout: WITHDRAW_MS * 10 })
+      await screen.findByRole('button', { name: 'Second card' })
+      expect(document.querySelector('[data-tray-box]')).toBe(box)
+      await waitFor(() => expect(box.style.opacity).toBe(''))
+      mo.disconnect()
     })
 
     it('closes the open card it took away without flying it, and keeps the 1 on the last card', async () => {

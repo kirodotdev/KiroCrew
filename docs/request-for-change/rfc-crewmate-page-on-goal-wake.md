@@ -1,5 +1,6 @@
 ---
 title: Crewmate page on a goal wake -- the goal-loop wakes build a crewmate's first Dashboard page, and offer once on a card before replacing a template
+summary: "Implemented by [#22533](https://github.com/kirodotdev/KiroCrew/pull/22533) (`dashboard_line` / `DASHBOARD_BUILD_LINE` in `dashboard/goal_reminder.py`) and [#22560](https://github.com/kirodotdev/KiroCrew/pull/22560) (`dashboard/page_offer.py` and the `crewmate.dashboard_page` card). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: rayrayxu, with kirocrew-worker
 created: 2026-10-21

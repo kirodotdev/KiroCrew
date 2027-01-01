@@ -1,5 +1,6 @@
 # The whole-install import names the apps this machine has not set up and installs none
 
+Summary: A whole-install export records the apps its notice names, and the import names each one this machine does not have, or has off though it was on where the export was made, and says the archive holds no app data; an app that was off there and is installed here is not named, and the import installs no app.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-23
 Date: 2026-11-23
 

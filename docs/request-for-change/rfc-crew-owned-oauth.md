@@ -1,5 +1,6 @@
 ---
 title: Crew-owned OAuth for Connections -- the gateway runs OAuth and holds the tokens, harnesses get a stdio bridge
+summary: "Phases 1, 1b and 2 and the DCR cards of phase 4 are on main behind the default-off `crew_oauth` Feature Preview: `connections/crew_oauth.py`, `crew_oauth_proxy.py`, `crew_oauth_dcr.py` (#29543, #33039, #33077 and the rest of `implementation-prs`). The phase 3 default-on flip is not done. Maintainer bolichen97 signed the direction and MVP shape on #29517 on 2026-11-04. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: zejiangg, with kirocrew agent session
 created: 2026-11-04

@@ -54,7 +54,7 @@ export function TaskRunnerSetting() {
       <SettingsToggle
         configKey="taskrunner.enabled"
         label={i18nT('pages.settings.displayPanel.task_runner')}
-        hint={i18nT('pages.settings.displayPanel.task_runner_hint')}
+        description={i18nT('pages.settings.displayPanel.task_runner_hint')}
         checked={on}
         onChange={change}
         disabled={mut.isPending}

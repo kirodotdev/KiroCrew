@@ -523,6 +523,26 @@ class TestEagerSpawn:
         state.sessions.release.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_removes_a_session_whose_use_workflows_pick_changed_mid_handshake(self):
+        """The start reads the chat's pick once, so one made after that would be answered
+        as kept while the session ran the older value: the first message starts it anew."""
+        slot = _ChatSlot("t1")
+        slot.workflow_launch = "when-asked"
+        state = _mock_state(slot)
+        state.sessions.remove = AsyncMock()
+
+        async def _create_then_pick(*a, **kw):
+            slot.workflow_launch = "large-tasks"
+            return (MagicMock(), True, False)
+
+        state.sessions.get_or_create = AsyncMock(side_effect=_create_then_pick)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await _eager_spawn(state, slot)
+        key = state.sessions.get_or_create.await_args.args[0]
+        state.sessions.remove.assert_awaited_once_with(key, forget_unused_start=True)
+        state.sessions.release.assert_not_called()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(("before", "after"), [("default", ""), ("", "default")])
     async def test_keeps_session_when_the_global_store_is_respelled_mid_handshake(
         self, before, after

@@ -1,5 +1,6 @@
 ---
 title: Conductor rolling reset -- a conductor drops its chat after a turn that closes an item or fills a free seat
+summary: "Superseded before acceptance by [rfc-conductor-context-cap.md](rfc-conductor-context-cap.md) on 2026-10-19: a prompt rule cannot bound the conductor's context, so the gateway bounds it. Nothing was built, and its amendment of `rfc-conductor-round-reset` never took effect. Verified at `c3f2b27de7`: `_CONDUCTOR_SYSTEM_PROMPT` in `src/kiro_crew/agent.py` and the goal-conductor skill still reset only once the next round is dispatched."
 status: superseded
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-19

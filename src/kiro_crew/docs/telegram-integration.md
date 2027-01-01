@@ -48,14 +48,15 @@ log.
 > **Kiro Crew runs on your machine, with your files and credentials.** So it only
 > talks to people you name — and only in private chats.
 
-- Trusted numeric IDs go in `allowed_user_ids`; an empty list means nobody.
+- Trusted numeric IDs go in `allowed_user_ids`; an empty list means nobody. Anyone on
+  Telegram can find a bot by its @username, so the list is what keeps others out.
 - **Everyone on `allowed_user_ids` runs your tools.** Their turns follow
   `agent.approval_mode`: under the default `auto`, their tool calls run without a
   prompt, as yours do. The deny rules, sensitive-path checks, governance ceiling
   and OS sandbox still apply to them as they do to you. Only add people you would
   let run your tools. To have their calls that need approval denied, set
   `agent.approval_mode` to `interactive` and `telegram.owner_user_id` to your own
-  ID, then restart the gateway: you get the prompt for your own calls, and theirs
+  ID. Both apply with no restart: you get the prompt for your own calls, and theirs
   are denied (see [Approving a tool](#approving-a-tool)).
 - Direct messages always work. A **group** is served only when it is a supergroup
   with Topics on, `allow_forum` is `true`, AND its `chat_id` is in
@@ -300,7 +301,7 @@ Everything lives in the `telegram` section of `config.json`:
 |---|---|---|
 | `enabled` | `false` | Turns the channel on |
 | `allowed_user_ids` | `[]` | Numeric IDs allowed to use this Crew; they run your tools (empty = nobody) |
-| `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
+| `soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact |
 | `show_thinking` | `false` | Post the model's reasoning after each answer as a collapsed, expandable quote. Off by default: Telegram's rate limit is per chat and shared with the streaming edits the answer already spends, so this costs one extra message per turn |
 | `voice_replies` | `false` | Speak each answer as a voice/audio message alongside the text, using the global `voice_reply` provider settings. The default for a new conversation; toggle one conversation with `/voice on\|off`. Off because it costs a second message per turn and TTS may not be installed |
 | `allow_forum` | `false` | Serve a supergroup's Topics as per-Topic conversations |

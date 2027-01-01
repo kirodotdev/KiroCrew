@@ -196,21 +196,17 @@ def page_mark(session_key: str) -> str:
     return get_live_hub().page_mark(browser_session_key(session_key)) if session_key else ""
 
 
-def _eligible(event: Any, client: Any, state: Any) -> bool:
-    """Whether *event* is the chat's own ``browser`` call, by an identity the client proved.
-
-    Not when an operator ``hooks.confirm_tools`` pattern names the tool: such a
-    call is always put to a person, so no card offers a grant for it either.
-    """
+def chats_own_call(event: Any, client: Any, server: str, *, or_helpers: bool = False) -> bool:
+    """Whether *event* is the chat's own call of *server*, by an identity the client proved. With
+    *or_helpers* also one of a sub-agent that the engine runs inside the chat's session."""
     if not (
         getattr(event, "mcp_identity_trusted", False)
         and getattr(event, "raw_params_trusted", False)
         and not getattr(event, "mcp_identity_unreadable", False)
         and not getattr(event, "is_shell", False)
         and not getattr(event, "sub_session_id", "")
-        and not getattr(event, "native_child_call", False)
-        and getattr(event, "mcp_server_name", "") == BROWSER_SERVER
-        and getattr(event, "tool_name", "") == BROWSER_TOOL
+        and (or_helpers or not getattr(event, "native_child_call", False))
+        and getattr(event, "mcp_server_name", "") == server
         and isinstance(getattr(event, "raw_tool_params", None), dict)
     ):
         return False
@@ -219,7 +215,18 @@ def _eligible(event: Any, client: Any, state: Any) -> bool:
     # The client's own capabilities, never the unknown-backend default, whose
     # backend id is Kiro CLI's empty string.
     caps = getattr(client, "capabilities", None)
-    if not isinstance(caps, SessionCapabilities) or caps.backend not in _host_trust_backends():
+    return isinstance(caps, SessionCapabilities) and caps.backend in _host_trust_backends()
+
+
+def _eligible(event: Any, client: Any, state: Any) -> bool:
+    """Whether *event* is the chat's own ``browser`` call.
+
+    Not when an operator ``hooks.confirm_tools`` pattern names the tool: such a
+    call is always put to a person, so no card offers a grant for it either.
+    """
+    if getattr(event, "tool_name", "") != BROWSER_TOOL or not chats_own_call(
+        event, client, BROWSER_SERVER
+    ):
         return False
     # The runner is the one import path of its owners' functions.
     from kiro_crew.dashboard.chat_runner import _operator_confirms_call
@@ -231,13 +238,23 @@ def page_url_for(event: Any, session_key: str, client: Any, state: Any) -> str |
     """The chat's current page for a host key, ``""`` when it has none, ``None`` if ineligible.
 
     ``None`` means the call gets no host key at all. ``""`` still lets a call
-    that opens a page (``navigate``, ``tabs new``) get one from its own URL.
+    that opens a page (``navigate``, ``tabs new``) get one from its own URL. For an
+    ``upload`` into a cross-origin frame it names that frame's site, as the last snapshot
+    read it: the files go there, not to the page around it.
     """
     if not _eligible(event, client, state):
         return None
     from kiro_crew.browser_harness.live_hub import get_live_hub
 
     sess = get_live_hub().get(browser_session_key(session_key))
+    call = browser_call(event.raw_tool_params)
+    if call is not None and call[0] == "upload":
+        from kiro_crew.browser_harness.frames import split_frame_ref
+
+        if (framed := split_frame_ref(call[1].get("ref"))) is not None:
+            frames = getattr(getattr(sess, "stream", None), "frames", None)
+            host = frames.seen.get(framed[0], "") if frames is not None else ""
+            return f"https://{host}/" if host else ""
     return str(getattr(sess, "url", "") or "") if sess is not None else ""
 
 
@@ -340,6 +357,7 @@ async def recheck(
     op: str,
     args: dict[str, Any],
     helper: Callable[..., Awaitable[Any]],
+    frame: str | None = None,
 ) -> dict[str, Any] | None:
     """Refuse the op when its approval rested on a host grant for another host.
 
@@ -348,12 +366,15 @@ async def recheck(
     run: no host grant approved this call, or the tab (for ``navigate`` and
     ``tabs new``, the page it opens) is on
     the granted host. The tab's address
-    is read from the browser itself; a read that fails refuses.
+    is read from the browser itself; a read that fails refuses. *frame* is the address of
+    the frame an ``upload`` goes to, which is then the one judged, not the tab's.
     """
     if host is None:
         return None
     if opens_page(op, args):
         now = page_host(args.get("url"))
+    elif frame is not None:
+        now = page_host(frame)
     else:
         try:
             tab = await helper("current_tab")

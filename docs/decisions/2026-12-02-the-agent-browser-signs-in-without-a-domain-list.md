@@ -1,5 +1,6 @@
 # The agent's browser signs a site in without a domain list
 
+Summary: A per-origin sign in the agent's browser is not narrowed by the edition's `domains()` or `browser.credentials.domains`; the sign-in host stays unreachable, the provider starts at the host's own origin with no page-built sign-in URL, cookies stay host-only, and the switch, URL gate and ceiling still apply; the lists still scope the bulk cookie pull and the sweep. Supersedes the domain-list condition of the 2026-12-01 page-request entry and of the 2026-12-02 page-move entry.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 Supersedes: 2026-12-01-a-page-request-signs-the-listed-origin-it-names.md, 2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md

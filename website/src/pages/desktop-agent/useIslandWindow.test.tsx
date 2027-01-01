@@ -7,10 +7,10 @@
  * A face larger than the room is held while the window answers, and kept to
  * the room when the window says no or does not answer in time.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { useLayoutEffect, useRef } from 'react'
-import { ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, roomStyle, useClearCorners, useIslandDocument, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
+import { ICON_ROOM_ATTR, ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, besideIcon, roomStyle, useClearCorners, useIslandDocument, useIslandFit, useRoomBeside, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
 
 /** A ResizeObserver whose callback the test fires. */
 const observers: { fire: () => void; disconnected: boolean }[] = []
@@ -527,10 +527,146 @@ describe('useClearCorners', () => {
     }
   })
 
+  it('finds the pointer again as the window moved under it', () => {
+    const { corner, face } = shown()
+    const left = vi.spyOn(window, 'screenX', 'get').mockReturnValue(700)
+    fireEvent.pointerMove(corner, { clientX: 135, clientY: 1 })
+    left.mockReturnValue(644)
+    const at = vi.fn(() => face)
+    document.elementFromPoint = at
+    try {
+      act(() => observers.at(-1)!.fire())
+      expect(at).toHaveBeenCalledWith(191, 1)
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
+  it('reads what is under the pointer as a drag ends, not what was dragged', () => {
+    const { corner, face } = shown()
+    face.hasPointerCapture = () => true
+    document.elementFromPoint = vi.fn(() => corner)
+    try {
+      fireEvent.pointerUp(face, { buttons: 0, clientX: 35, clientY: 1 })
+      expect(passClicks.mock.calls).toEqual([[true]])
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
   it('does nothing on an app that cannot let clicks through', () => {
     const frame = { current: document.body }
     const { unmount } = renderHook(() => useClearCorners(frame, true, undefined))
     fireEvent.pointerMove(document.documentElement)
     unmount()
+  })
+})
+
+describe('retell: the window is told its size again', () => {
+  it('has the size once the newest one told was answered, not with the no to the one it took the place of', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    const has = vi.fn()
+    void fit.retell().then(has)
+    void fit.retell()
+    expect(report).toHaveBeenCalledTimes(2)
+    await answer(false)
+    expect(has).not.toHaveBeenCalled()
+    await answer(true)
+    expect(has).toHaveBeenCalledOnce()
+  })
+})
+
+describe('besideIcon: the window holds the icon and the pill beside it', () => {
+  /** The icon as the page draws it, 112 pt. */
+  beforeEach(() => {
+    const icon = document.createElement('div')
+    icon.setAttribute('data-desktop-agent-icon', '')
+    icon.getBoundingClientRect = () => new DOMRect(0, 0, 112, 112)
+    document.body.appendChild(icon)
+    onTestFinished(() => { icon.remove() })
+  })
+
+  it.each([
+    ['a pill that has drawn back is the icon alone', { width: 1, height: 44 }, { width: 112, height: 112 }],
+    ['a pill lower than the icon adds its width and the way', { width: 272, height: 44 }, { width: 392, height: 112 }],
+    ['a taller one gives the window its height', { width: 352, height: 160 }, { width: 472, height: 160 }],
+  ])('%s', (_what, pill, size) => {
+    const set = vi.fn()
+    void besideIcon(pill, set)
+    expect(set).toHaveBeenCalledExactlyOnceWith({ ...size, icon: 112 })
+  })
+
+  it.each([
+    ['a pill that has drawn back', { width: 1, height: 44 }],
+    ['the widest pill', { width: 352, height: 160 }],
+  ])('while the icon changes its size the window has the room of the largest one and the widest pill, whatever is beside it: %s', async (_what, pill) => {
+    document.querySelector('[data-desktop-agent-icon]')!.setAttribute(ICON_ROOM_ATTR, '224')
+    const set = vi.fn(() => ({ width: 500, height: 300 }))
+    const room = await besideIcon(pill, set)
+    expect(set).toHaveBeenCalledExactlyOnceWith({ width: 584, height: 360, icon: 224 })
+    expect(room).toEqual({ width: 268, height: 300 })
+  })
+
+  it('asks for no more than the display has right of the icon while that changes its size, so the window stays', () => {
+    // From the icon's middle at 56 to the display's edge: 112 for the largest icon, the way and 72.
+    vi.stubGlobal('screen', { availLeft: 0, availWidth: 248 })
+    document.querySelector('[data-desktop-agent-icon]')!.setAttribute(ICON_ROOM_ATTR, '224')
+    const set = vi.fn()
+    void besideIcon({ width: 272, height: 44 }, set)
+    expect(set).toHaveBeenCalledExactlyOnceWith({ width: 304, height: 360, icon: 224 })
+  })
+
+  it.each([
+    ['no', false, false],
+    ['a plain yes', true, true],
+    ['less room than asked', { width: 300, height: 100 }, { width: 180, height: 100 }],
+    ['no room beside the icon', { width: 90, height: 90 }, { width: 1, height: 90 }],
+  ])('answers what is left for the pill: %s', async (_what, answer, room) => {
+    expect(await besideIcon({ width: 352, height: 160 }, () => answer)).toEqual(room)
+  })
+})
+
+describe('useRoomBeside: a pill keeps to the room right of the icon', () => {
+  beforeEach(() => {
+    const icon = document.createElement('div')
+    icon.setAttribute('data-desktop-agent-icon', '')
+    icon.getBoundingClientRect = () => new DOMRect(0, 0, 112, 112)
+    document.body.appendChild(icon)
+    // At 200 %, the icon's left edge at 528 points.
+    vi.spyOn(window, 'screenX', 'get').mockReturnValue(528)
+    vi.stubGlobal('outerWidth', 224)
+    vi.stubGlobal('innerWidth', 112)
+    onTestFinished(() => { icon.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  })
+  const on = (availWidth: number) => vi.stubGlobal('screen', { availLeft: 0, availWidth })
+
+  it.each([
+    ['1,280 points wide leaves 256', 1280, true, { '--da-room-w': '256px' }],
+    ['with room for the widest pill has no limit', 1600, true, undefined],
+    ['with no room for Stop has none either: the window moves', 900, true, undefined],
+    ['on a window that keeps its center has none', 1280, false, undefined],
+  ])('a display %s', (_what, avail, stays, style) => {
+    on(avail)
+    expect(renderHook(() => useRoomBeside(stays)).result.current).toEqual(style)
+  })
+
+  it('is what the largest icon leaves while the size changes, wherever in the window the icon is', () => {
+    on(1280)
+    const icon = document.querySelector('[data-desktop-agent-icon]')!
+    icon.setAttribute(ICON_ROOM_ATTR, '144')
+    expect(renderHook(() => useRoomBeside(true)).result.current).toEqual({ '--da-room-w': '240px' })
+    // The window took its room: its left edge moved 32 points, the icon's middle did not.
+    vi.spyOn(window, 'screenX', 'get').mockReturnValue(496)
+    icon.getBoundingClientRect = () => new DOMRect(16, 0, 112, 112)
+    expect(renderHook(() => useRoomBeside(true)).result.current).toEqual({ '--da-room-w': '240px' })
+  })
+
+  it('is read again as the page hears of another size or place', () => {
+    on(1600)
+    const { result } = renderHook(() => useRoomBeside(true))
+    on(1280)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(result.current).toEqual({ '--da-room-w': '256px' })
   })
 })

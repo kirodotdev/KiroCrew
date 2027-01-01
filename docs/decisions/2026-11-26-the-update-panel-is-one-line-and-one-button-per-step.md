@@ -1,5 +1,6 @@
 # The update panel is one line and one button per step
 
+Summary: The update panel, the update dialog and the pill show one short line and one button per step ("Update to vX", "Installing vX...", "Restart to use vX"), every explanatory sentence sits in an info button, the installer fold-out and the approval countdown are gone, and a step that needs the host approval shows one line, the command and Copy.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-26
 

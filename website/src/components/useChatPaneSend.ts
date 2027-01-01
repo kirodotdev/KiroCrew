@@ -266,6 +266,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // An embedded pane offline sends nothing, whichever gesture asked (Enter,
     // Send, a follow-up chip's double-click): the draft stays in the composer.
     if (!paneOnline) { onOutcome?.('refused'); return }
+    const typed = optionText ? undefined : composerRef.current?.ownText(input)
+    const typedDraft = optionText ? undefined : composerRef.current?.typedText(input)
     const text = (optionText || input).trim()
     // A staged quote alone is a sendable message. An option pill's send is its
     // own text and leaves the stage untouched, as it leaves files and pastes.
@@ -339,7 +341,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // queued receipt keeps it, and the queue entry takes its place in the
     // thread. Ordinary Sessions keep their busy-send bubble policy and
     // correlated server echo.
-    const meta = { ...turn.meta, sendId }
+    const typedOnly = typedDraft?.trim() === llm
+    const meta = { ...turn.meta, sendId, ...(typedOnly ? { typedOnly } : {}) }
     const bubbleMinted = (!!crewmate || !busy) && (text || files.length || sentQuote)
     if (bubbleMinted) {
       if (crewmate) {
@@ -389,7 +392,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // entry go. This pane's recovery lives in component state, so a refusal
     // or an unconfirmed send must leave that entry stored for a reload to find.
     if (recovered?.ids.length) markSendRecoveryResent(slotKey, recovered.ids, sendId)
-    return sendTurn({ message: llm, slot: slotKey, meta, ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
+    return sendTurn({ message: llm, slot: slotKey, meta, ...(typed ? { typed } : {}), ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
       // Read before the rulings below settle the bubble: an echo that already
       // proved this send landed outranks a lost or refused answer.
       onOutcome?.(paneSendOutcome(receipt.status, selectSendConfirmed(store.getState(), slotKey, sendId) || (!!crewmate && selectSendAccepted(store.getState(), slotKey, sendId))))

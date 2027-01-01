@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -255,6 +256,36 @@ class TestFileSearch:
             names = {r["name"] for r in (await resp.json())["results"]}
             assert "files.py" in names
             assert "readme.md" not in names
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("word", ["Übersicht", "J\u030cournal"])
+    @pytest.mark.parametrize(("stored", "typed"), [("NFD", "NFC"), ("NFC", "NFD")])
+    async def test_a_name_is_found_in_either_unicode_form(
+        self, tmp_path, mock_sel, stored, typed, word
+    ):
+        """A Mac often stores ``Ü`` as two characters; a keyboard types one. The path stays as is.
+
+        ``J`` and a caron have a single character in lower case only.
+        """
+        root = tmp_path.resolve()
+        made = root / unicodedata.normalize(stored, word)
+        made.mkdir()
+        (made / "a.md").write_text("x")
+        (root / unicodedata.normalize(stored, f"{word}.md")).write_text("x")
+        # Read back, as a file system may store another form than the one it was given.
+        folder, named = sorted(root.iterdir(), key=lambda p: p.suffix)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/file-search",
+                params={
+                    "q": unicodedata.normalize(typed, word.lower()),
+                    "project": str(root),
+                    "kinds": "files",
+                },
+            )
+            results = (await resp.json())["results"]
+        # The name first, then what lies in the folder of that name.
+        assert [r["path"] for r in results] == [str(named), str(folder / "a.md")]
 
     @pytest.mark.asyncio
     async def test_exact_name_beats_substring(self, tmp_path, mock_sel):

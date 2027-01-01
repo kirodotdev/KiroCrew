@@ -144,6 +144,9 @@ PREDICATE_SITES = {
     "dashboard/messaging_api/webex_settings.py": 2,
     "dashboard/messaging_api/wecom_settings.py": 2,
     "dashboard/slack_shared_access.py": 1,
+    # A change card's channel press: the token-auth arm runs after the SSM listener
+    # decided its own requests, and it also needs the in-process press token.
+    "dashboard/change_card_press_gate.py": 1,
 }
 
 #: ``is_loopback(request.remote ...)`` call sites per file, and why each is safe.

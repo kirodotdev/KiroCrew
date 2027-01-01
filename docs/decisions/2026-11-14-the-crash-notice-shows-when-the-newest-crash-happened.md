@@ -1,5 +1,6 @@
 # The crash notice shows when the newest new crash happened
 
+Summary: The crash notice shows when the newest new crash happened, in one muted "Latest crash: {date}" line under the count in the app's language; the renderer receives it as one ISO 8601 UTC `lastCrashAt` (or `null`), and the payload never carries a path, file name, module name, exception code or logs directory.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-14
 

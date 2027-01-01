@@ -1,5 +1,6 @@
 # An edition-signed-in remote MCP server is reached over one shared session
 
+Summary: A remote MCP server an edition sign-in provider serves is reached by every runtime eligible for shared backends (not a session confined beyond `standard`) over one upstream session the gateway keeps, bound to the signed-in account; other remote servers stay per chat, and the sharing switches keep the per-chat bridge. Supersedes in part the 2026-11-27 sharing entry (its remote-server sentence).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-29
 Supersedes: 2026-11-27-mcp-server-sharing-has-no-launch-approval.md (in part: the "a remote server stays per chat" sentence, for edition-signed-in remote servers only)

@@ -1,5 +1,6 @@
 ---
 title: Optimize Before Sending — a send-as-typed chord, and text the optimizer must leave alone (suggested prompts, paste blocks, fenced code, block quotes)
+summary: "Nothing built; it changes no code. Verified at `a2d7d28328`: `useOptimizeBeforeSend` intercepts every first Send of a non-empty draft that does not start with `/`, nothing but an emptied draft clears `reviewedRef`, and the only send-as-typed route today is Enter, Escape, Enter. Proposes the Cmd/Ctrl+Shift+Enter chord sending as typed while Optimize Before Sending is on, and skipping the optimize for a draft filled from a suggested follow-up or made of paste blocks. Paste block content is already preserved by the optimizer; the RFC says so and adds a measuring phase. Also proposes that the optimizer never rewrite fenced code or block quotes, checked on the server like the paste placeholders (today the prompt and the response checks do not mention them). Proposes mask-first protection through the paste-placeholder machinery, and, as a last separable phase, a separate opt-in setting that sends the optimized rewrite without a second press. Tracks [#39145](https://github.com/kirodotdev/KiroCrew/issues/39145)."
 status: draft
 author: tmack8001
 created: 2026-11-25

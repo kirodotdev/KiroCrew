@@ -748,9 +748,9 @@ def _signal_orphaned_runtime_group(
 ) -> dict[int, str | None]:
     """The ACP teardown's view of :func:`_vouch_and_signal_orphaned_group`.
 
-    Returns only what was SIGNALLED, which is all this caller acts on: an ACP
-    teardown clears its own state and prunes its PID entries whatever the kernel
-    answered, so a refused signal changes nothing it does next. A caller that must
+    Returns only what was SIGNALLED, which is what the escalation acts on. The ACP
+    teardown reads the group once more for its PID entries, so a member whose signal
+    was refused keeps one. A caller that must
     tell "the group is empty" apart from "every signal was refused" -- because it
     is deciding whether to keep a record that is an orphan's only handle -- needs
     the vouched census too and calls the implementation through

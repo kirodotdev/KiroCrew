@@ -139,7 +139,6 @@ export function GeneralSettings() {
               the desktop app the locale comes from the OS. */}
           <SettingsSelect
             label={i18nT('settings.display.language.label')}
-            hint={i18nT('settings.display.language.description')}
             value={language}
             options={[AUTO_LANGUAGE, ...PICKABLE_LANGUAGES.map(l => l.code)]}
             optionLabels={[
@@ -169,7 +168,6 @@ export function GeneralSettings() {
           <SettingsToggle
             /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.displayPanel.show_topbar_search')}
-            hint={i18nT('pages.settings.displayPanel.show_topbar_search_desc')}
             checked={topbarSearch}
             onChange={setTopbarSearch}
           />
@@ -179,7 +177,6 @@ export function GeneralSettings() {
             <SettingsToggle
               /* no-config-key: browser-local preference */
               label={i18nT('pages.settings.displayPanel.reopen_last_page')}
-              hint={i18nT('pages.settings.displayPanel.reopen_last_page_desc')}
               checked={reopenLastPage}
               onChange={setReopenLastPage}
             />
@@ -191,7 +188,6 @@ export function GeneralSettings() {
             <SettingsToggle
               /* no-config-key: browser-local preference */
               label={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe')}
-              hint={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe_desc')}
               checked={reverseTrackpadSwipe}
               onChange={setReverseTrackpadSwipe}
             />
@@ -210,7 +206,6 @@ export function GeneralSettings() {
           <SettingsToggle
             configKey="dashboard.command_bar_enabled"
             label={i18nT('pages.settings.displayPanel.command_bar')}
-            hint={i18nT('pages.settings.displayPanel.command_bar_desc')}
             checked={shownCommandBar}
             onChange={v => commandBarMut.mutate(v)}
             disabled={commandBarMut.isPending || !mcQ.isSuccess}
@@ -225,7 +220,6 @@ export function GeneralSettings() {
           <SettingsToggle
             configKey="dashboard.focus_mode_default"
             label={i18nT('pages.settings.displayPanel.focus_mode_default')}
-            hint={i18nT('pages.settings.displayPanel.focus_mode_default_desc')}
             checked={shownFocusModeDefault}
             onChange={v => focusModeDefaultMut.mutate(v)}
             disabled={focusModeDefaultMut.isPending || !mcQ.isSuccess}
@@ -236,7 +230,6 @@ export function GeneralSettings() {
             <SettingsToggle
               configKey="dashboard.milestones_enabled"
               label={i18nT('pages.settings.displayPanel.milestones')}
-              hint={i18nT('pages.settings.displayPanel.milestones_hint')}
               checked={shownMilestones}
               onChange={v => milestonesMut.mutate(v)}
               disabled={milestonesMut.isPending || !mcQ.isSuccess}
@@ -256,7 +249,6 @@ export function GeneralSettings() {
               /* no-config-key: desktop app store, not config.json */
               settingId="display.keep-running-in-the-background-after-closing-the-window"
               label={i18nT('pages.settings.displayPanel.keep_running_when_window_closed')}
-              hint={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_desc')}
               checked={closeAction === 'background'}
               disabled={closeActionPending}
               onChange={on => setCloseAction(on ? 'background' : 'quit')}
@@ -275,7 +267,6 @@ export function GeneralSettings() {
                 /* no-config-key: desktop app store, not config.json */
                 settingId="display.show-tray-icon"
                 label={i18nT('pages.settings.displayPanel.show_tray_icon')}
-                hint={i18nT('pages.settings.displayPanel.show_tray_icon_desc')}
                 checked={trayIcon.show}
                 disabled={trayIconPending || !trayIcon.canHide}
                 describedBy={trayIcon.canHide ? undefined : TRAY_ICON_LOCKED_NOTE_ID}
@@ -300,7 +291,6 @@ export function GeneralSettings() {
                 /* no-config-key: desktop app store, not config.json */
                 settingId="display.minimize-to-tray"
                 label={i18nT('pages.settings.displayPanel.minimize_to_tray')}
-                hint={i18nT('pages.settings.displayPanel.minimize_to_tray_desc')}
                 checked={minimizeToTray.on}
                 disabled={minimizeToTrayPending || !minimizeToTray.canEnable}
                 describedBy={minimizeToTray.canEnable ? undefined : MINIMIZE_TO_TRAY_LOCKED_NOTE_ID}
@@ -324,7 +314,6 @@ export function GeneralSettings() {
                 /* no-config-key: desktop app store, not config.json */
                 settingId="general.hide-pets-from-screen-capture"
                 label={i18nT('pages.settings.displayPanel.hide_pets_from_screen_capture')}
-                hint={i18nT('pages.settings.displayPanel.hide_pets_from_screen_capture_desc')}
                 checked={petContentProtection}
                 disabled={petContentProtectionPending}
                 onChange={setPetContentProtection}

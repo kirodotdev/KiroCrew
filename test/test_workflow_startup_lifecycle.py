@@ -350,7 +350,7 @@ async def test_shared_shutdown_gate_prevents_publication_before_app_shutdown(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("flag", "mode"), [(None, "interactive"), ("reads", "reads")])
+@pytest.mark.parametrize(("flag", "mode"), [(None, ""), ("reads", "reads")])
 async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, flag, mode):
     import kiro_crew.dashboard as dashboard
     from kiro_crew.config import KiroCrewConfig
@@ -375,6 +375,7 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, f
         _owner_id="",
         _test_mode=True,
         _boot_kiro_service=None,
+        _skills_sync_task=None,
         conv_log=None,
         _schedule_memory_preparation=lambda: None,
         _agent_specs_ready=AsyncMock(),
@@ -384,7 +385,8 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, f
     )
     await GatewayOrchestrator._init_api_server(host)
     assert start.await_args.kwargs["context_builder"] is builder
-    # The CLI flag wins, else the config; the server sets it on its state, never boot after.
+    # Only the CLI flag is passed: with none, a start reads ``agent.approval_mode`` live.
+    # The server sets it on its state, never boot after.
     assert start.await_args.kwargs["gateway_approval_mode"] == mode
     assert not hasattr(state, "gateway_approval_mode")
 

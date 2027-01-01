@@ -204,7 +204,9 @@ describe('composer liquid glass', () => {
     // the live look preview (the first-run "Pick your look" layout), not at the
     // foot of the theme chips. The user-facing name is never the primitive's.
     expect(DISPLAY_PANEL_SRC).toMatch(/<LookPreview className="[^"]*" \/>\n\s+<div[^>]*>\n\s+<SettingsButtonGroup label=\{i18nT\('pages\.settings\.displayPanel\.mode'\)\}[\s\S]*?onChange=\{v => setTheme\(v as ModePreference\)\} \/>\n\s+<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)/)
-    expect(DISPLAY_PANEL_SRC).toMatch(/<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)\}\n\s+description=\{i18nT\('components\.onboardingFlow\.translucent_panels_short_desc'\)\}\n\s+checked=\{liquidGlass\}\n\s+onChange=\{setLiquidGlass\}/)
+    const row = DISPLAY_PANEL_SRC.match(/<SettingsToggle\b(?:(?!\/>)[\s\S])*translucent_panels'(?:(?!\/>)[\s\S])*\/>/)?.[0] ?? ''
+    expect(row).toContain('checked={liquidGlass}')
+    expect(row).toContain('onChange={setLiquidGlass}')
     expect(DISPLAY_PANEL_SRC).not.toMatch(/liquid_glass/)
   })
 

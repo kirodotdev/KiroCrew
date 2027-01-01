@@ -1,5 +1,6 @@
 # A Remote Crew pane's Pop out opens a desktop window that frames the crew's pop-out page
 
+Summary: In the desktop app, Pop out from a Remote Crew's pane opens a hub window that frames the crew's own pop-out page, for chat, artifact, terminal and file pop-outs; relay crews are not covered.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

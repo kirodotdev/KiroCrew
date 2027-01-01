@@ -767,6 +767,25 @@ class TestTheKitAlone:
         # The piece is appended by each call; the projection calls it once.
         assert again["prompt"].count("You may conduct.") == 2
 
+    def test_it_teaches_one_call_dispatch_only_for_a_bot_in_trust(self, monkeypatch):
+        """Outside Trust ``work_dispatch`` waits for an approval, so a conducting
+        worker keeps the four calls there; an unreadable Bot record does too."""
+        from types import SimpleNamespace
+
+        from kiro_crew import mate_worker_conducts
+
+        one = " ".join(conducting_worker_kit(dict(BASE))["prompt"].split())
+        four = " ".join(conducting_worker_kit(dict(BASE), one_call=False)["prompt"].split())
+        assert "`work_dispatch` runs the four steps below in one call" in one
+        assert "use these four calls, not `work_dispatch`" in four
+        assert "`work_dispatch` runs the four steps below in one call" not in four
+        for mode, expected in (("", True), ("normal", False), ("trust_reads", False)):
+            record = SimpleNamespace(approval_mode=mode)
+            monkeypatch.setattr(mate_worker_conducts, "_bot_record", lambda _m, r=record: r)
+            assert mate_worker_conducts.bot_dispatches_in_one_call("cove") is expected
+        monkeypatch.setattr(mate_worker_conducts, "_bot_record", lambda _m: None)
+        assert mate_worker_conducts.bot_dispatches_in_one_call("cove") is False
+
     def test_the_piece_exists_and_names_only_shared_rules(self):
         assert CONDUCTS_PIECE in crewmate_prompts.keys()
         assert crewmate_prompts.placeholders(CONDUCTS_PIECE) <= set(agent._LEDGER_CONDUCTOR_RULES)

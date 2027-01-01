@@ -1540,6 +1540,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   reconcile and waits for one already running): one stat per transcript, and a read and a new
   row only for the transcripts whose stamp moved. Another process's append, a new chat and a
   deleted one show on the next call (past the index's bounds, see `list_sessions_current()`).
+  A chat that was never used, with no title and no message, is left out (`_has_user_content`).
   `search_chat_history` takes its scan window from the
   same reconciled index (`_ScanListedLog`), so a repeat search builds no row for an unchanged
   transcript and opens only the ones it returns. This holds past `_METADATA_CACHE_MAX`
@@ -1631,6 +1632,9 @@ chat is archived. A delete and private replacement therefore cannot change the
 chat between its header check and companion export. Each file is opened with
 its ancestors pinned and checked for containment, regular-file type and a single
 link; the header and archived transcript bytes come from the same descriptor.
+A chat with a sandbox floor (`chat_sandbox_floor`, or a record that cannot be looked
+for) is withheld as well, with its name and the reason in the gateway log: the archive
+carries no floor, so an import would start that chat at the gateway's looser tier.
 The manifest records `session_count` and `sessions_withheld`. A bell note an
 `incognito` or `temporary` chat published, or one that names such a chat, is
 marked `restricted` when delivered, and the archive's `notifications.jsonl` leaves
@@ -1829,7 +1833,14 @@ A row's window load reads that window through the page index
 `read_messages_chained_page`, the older row count from its total, and the durable
 prefix count proved equal to it by a byte search for transient roles. A hit, a
 page read that fails, or an archive the chat's record does not vouch for takes the
-full chained read instead. The async paths that act on an existing tab await
+full chained read instead. A resume from History (`POST /api/chat/slots/{slot}/resume`)
+of a chain larger than `slot_window_tail.TAIL_WINDOW_THRESHOLD_BYTES` (16 MiB) reads
+the same way (`slot_window_tail.restored_tail`): its 500-row window comes from the page
+read, and the rows before it are counted into the frozen prefix and the position base
+(`RestoredRows.skipped`, `skipped_durable`), never parsed. A line that holds a local-turn
+marker or held notes, a smaller chain, and every case the page read refuses read in
+full, as the open-tab restore does. Pinned by `test/test_resume_reads_newest_window.py`
+and the `resume_newest_window` load of `test/test_restored_row_positions.py`. The async paths that act on an existing tab await
 `state.load_window_off_loop` first, which reads on a worker thread: every
 `/api/chat/slots/{slot}` route but the close and a bounded open (`slot_ownership.load_routed_slot_window`),
 a send, a session-control send, retry, read, fork or generate-title, a message, file card, MCP app
@@ -3050,7 +3061,8 @@ no longer destroy older turns.
   running drops the target, and the previous reply stays.
   A row made of nothing but backend control notices (the Claude adapter's
   `Compacting...`, streamed as assistant text and flagged
-  `AcpEvent.control_notice`) is not a reply: the target records each notice
+  `AcpEvent.control_notice`; a proven one, `AcpEvent.notice_proven`, is dropped
+  once its compaction reports an end) is not a reply: the target records each notice
   chunk (`note_regenerate_notice`), and a row whose text is blank once they are
   removed (`is_regenerate_answer`) is neither recorded as the reply nor given
   the stashed variants. So a notice-only turn that dies leaves the previous
@@ -5348,8 +5360,10 @@ Contract:
   the same method ahead of its append, because a resumed turn also shows the row in a live dashboard
   window, which re-serializes its rows on every flush: both of its writers get the
   stored text, and a failed store leaves them the text as it came in. Discord's
-  `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
-  pictures its turn downloaded, after its restricted-session check. The other
+  question write (`discord.transport_dispatch_ledger._write_question`, when the
+  owner's own turn is admitted) does the same with the pictures its turn
+  downloaded, after its restricted-session check, as does its `record` adapter
+  (`_record_turn`) for a turn that wrote no question first. The other
   channels still persist the temp path.
 - **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
   copied user row names in the attachments directory of a transcript the fork

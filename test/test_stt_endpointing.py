@@ -707,6 +707,57 @@ async def test_a_vad_judge_marks_no_next_utterance_when_the_decoder_has_caught_u
 
 
 @pytest.mark.asyncio
+async def test_a_vad_judge_says_where_in_the_stream_the_sound_of_the_words_begins() -> None:
+    """From the first final whose words the frame ends, a cut one too, and once. Not from a
+    later one where that one's place is not known."""
+    ws = _fake_ws()
+    ep = stt_stream._VadEndpointer(ws, silence_ms=0)
+    ep.note_audio_final("", cut=True, began_at_ms=0)  # no words of it stay
+    ep.note_audio_final("the first part", cut=True, began_at_ms=30_000)
+    ep.note_audio_final("and the rest", began_at_ms=60_000)
+    await ep.after_audio_final()
+    ep.note_audio_final("next", began_at_ms=90_000)
+    await ep.after_audio_final()
+    ep.note_audio_final("of no known place", cut=True)
+    ep.note_audio_final("and the rest", began_at_ms=120_000)
+    await ep.after_audio_final()
+    end = {"type": "endpoint", "complete": True}
+    assert [call.args[0] for call in ws.send_json.await_args_list] == [
+        {**end, "began_at_ms": 30_000},
+        {**end, "began_at_ms": 90_000},
+        end,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_voice_heard_too_softly_for_a_while_counts_from_its_first_sound(monkeypatch):
+    """The local recogniser keeps a voice its detector does not hear, and gives all of its
+    words once a louder one comes: the frame then says where the first of it was."""
+    stream = _LocalEndpointStream(monkeypatch)
+    stream.release_second_decode.set()
+    task = stream.start(endpointing=False, query={"endpoint": "vad"})
+    try:
+        await stream.next_frame("ready")
+        loud = _endpoint_utterance()
+        room = np.random.default_rng(7).normal(0, 33, 20 * stt_stream.STREAM_SAMPLE_RATE_HZ)
+        # A long line of the same voice, about 9 dB over the room.
+        soft = np.frombuffer(_endpoint_utterance(speech_seconds=19.0), dtype="<i2")
+        soft = (soft * 0.012 + room[: soft.size]).astype("<i2").tobytes()
+        hush = room[: 2 * stt_stream.STREAM_SAMPLE_RATE_HZ].astype("<i2").tobytes()
+        told = []
+        for audio in (soft + loud, hush + loud, loud):
+            stream.send_audio(audio, chunk_bytes=len(audio))
+            await stream.next_frame("final")
+            told.append((await stream.next_frame("endpoint")).get("began_at_ms"))
+        # 32 bytes a ms, and the loud part opens with 300 ms of a quiet room: too little ahead
+        # of the last speech to tell its place.
+        place = len(soft + loud + hush) // 32 + 300
+        assert told[0] == 0 and abs(told[1] - place) <= 60 and told[2] is None, (told, place)
+    finally:
+        await stream.cleanup(task)
+
+
+@pytest.mark.asyncio
 async def test_a_vad_judge_holds_a_cut_local_final_while_the_decoder_lags() -> None:
     """A final the length ceiling forced is not silence: its frame waits for the
     decoder as well as the quiet."""

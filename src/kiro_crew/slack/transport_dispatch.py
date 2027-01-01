@@ -1283,6 +1283,9 @@ async def handle_message_transport(
             stops it mid-turn."""
             return is_yolo_mode() or channel_yolo.live(channel)
 
+        def _stopped() -> bool:
+            return session_stop_generation(sessions, session_key) != _stop_gen_at_entry
+
         driver = TurnDriver(
             client,
             TeeRenderer(renderer, _live) if _live is not None else renderer,
@@ -1326,13 +1329,17 @@ async def handle_message_transport(
             ),
             audit_session_key=session_key,
             audit_agent=_agent or "kirocrew",
-            closing_gate=turn_ceiling.gate(session_key, lambda: sessions.begin_turn(session_key)),
+            closing_gate=turn_ceiling.gate(
+                session_key,
+                lambda: sessions.begin_turn(session_key),
+                person=not from_trusted_bot,
+            ),
             undelivered_watch_key=session_key,
             event_tap=_live.observe if _live is not None else None,
             script_hooks=hook_turn,
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
-            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            stopped=_stopped,
             gateway_exiting=lambda: process_shutdown_requested(sessions),
             turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
@@ -1398,7 +1405,8 @@ async def handle_message_transport(
             )
 
         renderer.stamp_options = _persist_and_stamp
-        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+        renderer.turn_stopped = _stopped
+        if _stopped():
             # A Stop while the prompt was being built had no provider turn to
             # cancel, and a sender without script hooks has nothing else that
             # reads the count before the prompt goes out. Nothing ran: the turn

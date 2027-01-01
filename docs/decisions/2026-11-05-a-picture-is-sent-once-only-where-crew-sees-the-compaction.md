@@ -1,5 +1,6 @@
 # A picture a session already holds is sent once only on harnesses whose compaction Crew sees
 
+Summary: A picture a session already holds is sent once, then as its path with a note, only on harnesses whose compaction Crew sees (kiro, kas, codex, claude); every other harness sends a named picture on every turn.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-05
 

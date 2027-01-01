@@ -1,5 +1,6 @@
 # One out-of-date fields preview marks the fields and wakes the Bot
 
+Summary: The `dashboard_stale_fields` Feature Preview both marks a Bot's out-of-date Dashboard fields and wakes the Bot to rewrite them; there is no separate `dashboard_stale_wake` switch, its card says it uses model credits, and a saved `dashboard_stale_wake` value is ignored.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 
