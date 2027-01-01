@@ -546,7 +546,7 @@ def test_a_dialog_in_a_part_that_was_scrolled_away_is_reported_missing(
     desk = new_desk(objects=web_page(field=at.ROLE_TEXT), toolkit=toolkit)
     snap = read(desk)
     assert (snap.image_jpeg, snap.has_secure, snap.truncated) == (JPEG, False, True)
-    assert questions(desk) == 1
+    assert questions(desk) == 2, "not one for what was left out and one for the page"
     assert NOT_LISTED in render(snap)
 
 
@@ -558,7 +558,7 @@ def test_a_page_with_nothing_on_the_screen_left_out_is_complete(
     desk = new_desk(objects=scrolled_past(field=role), toolkit=toolkit)
     snap = read(desk)
     assert (snap.image_jpeg, snap.has_secure, snap.truncated) == (JPEG, False, False)
-    assert questions(desk) == 1
+    assert questions(desk) == 2, "not one for what was left out and one for the page"
 
 
 def test_an_app_that_does_not_give_its_name_may_be_a_browser(
@@ -603,11 +603,15 @@ def test_a_part_is_missing_when_it_has_a_size_and_what_holds_it_is_visible(
 
 
 def test_a_part_that_came_after_the_walk_is_not_a_missing_one(new_desk: NewDesk) -> None:
-    objects = scrolled_past()
-    objects["/new"] = FakeAccessible(role=at.ROLE_LABEL)
-    objects["/new"].overrides["Get:Parent"] = ("v", (dbus_wire.Variant("(so)", (BUS, "/web")),))
-    objects[FRAME].overrides["GetMatches"] = ("a(so)", ([(BUS, "/web"), (BUS, "/new")],))
-    snap = read(new_desk(objects=objects, toolkit=CHROMIUM))
+    objects = {**scrolled_past(), "/new": FakeAccessible(role=at.ROLE_LABEL)}
+    desk = new_desk(objects=objects, toolkit=CHROMIUM)
+
+    def comes(call: Call) -> None:
+        if call.member == "GetMatches":
+            desk.node("/web").children[1:] = ["/new"]
+
+    desk.bus.on_call = comes
+    snap = read(desk)
     assert (snap.image_jpeg, snap.truncated) == (JPEG, False)
 
 

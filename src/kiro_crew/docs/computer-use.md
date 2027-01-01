@@ -577,6 +577,19 @@ On an X11 desktop:
   outline says so, and the agent finds them in a screenshot. A password field
   anywhere on a page that scrolls in a GTK 3 app means that the window is not
   captured, also when the field is out of view.
+- Firefox, and a Chromium-based browser that lists its pages, is captured only
+  once the page in view is listed. Right after it starts or opens a page, and while
+  a dialog or the search bar of a Chromium-based browser is in front of the page,
+  the agent gets the outline without a screenshot and can look again a moment
+  later. There is no screenshot either while the page, or a frame that it shows, has
+  nothing that the browser can list: a blank page, a drawing alone, or the empty
+  place of an advertisement. In Firefox this holds for the frames that are out of
+  view as well. An app that shows its pages with WebKitGTK or Qt WebEngine is not
+  checked for any of this.
+- A Chromium-based browser or an Electron app that was started without
+  accessibility for its pages lists its window and no page. It is captured all the
+  same, also with a password field on the screen. Started with
+  `--force-renderer-accessibility`, it lists its pages.
 - A Flatpak app's controls cannot be read, because it reaches the
   accessibility bus through a proxy. Clicks at a point still work.
 - A scaled desktop (a scale factor above 1) is not supported yet.
