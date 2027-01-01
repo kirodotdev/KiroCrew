@@ -666,6 +666,29 @@ def test_the_words_after_a_filled_in_word_belong_to_its_command(command, word):
     assert command_asks(command.replace("{}", word))
 
 
+@pytest.mark.parametrize("word", ["$(cat a)", "`cat a`", '"$(cat a)"', "$X", '"$X"', "${X}"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "kubectl {} pod x",
+        "kubectl -n web {} pod x",
+        "kubectl rollout {} deploy/x",
+        "docker {} web",
+        "docker compose -p a {}",
+        "systemctl --user {} web",
+        "npm {} x",
+        "gcloud {} x",
+        "gh api -X {} repos/a/b/issues/1",
+        "gh api -X{} repos/a/b/issues/1",
+        "gh api --method {} repos/a/b/issues/1",
+        "gh api --method={} repos/a/b/issues/1",
+        "gh api graphql -f query={}",
+    ],
+)
+def test_a_filled_in_word_that_says_what_a_command_does_asks(command, word):
+    assert command_asks(command.replace("{}", word))
+
+
 @pytest.mark.parametrize("word", FILLED_IN[:6])
 @pytest.mark.parametrize(
     "command",

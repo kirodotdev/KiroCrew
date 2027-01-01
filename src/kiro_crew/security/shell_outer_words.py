@@ -15,7 +15,7 @@ from . import shell_commands as _commands
 from . import shell_normalizer as _shell
 
 #: What stands for a span: a word that is no option, no address and no program's own word.
-_SPAN = "_"
+SPAN = "_"
 #: How deep one span may stand in another. No everyday line comes near it.
 _MAX_DEPTH = 8
 #: What a backslash keeps as it is inside a backtick span.
@@ -73,7 +73,7 @@ def _one_reading(line: str, inner: "list[str]") -> str:
             else:
                 continue
             if live:
-                out += line[copied:at], _SPAN
+                out += line[copied:at], SPAN
                 copied = end
             pos, state = end, 0 if live else 2
             break

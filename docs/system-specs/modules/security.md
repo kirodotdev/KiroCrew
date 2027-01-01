@@ -6636,7 +6636,7 @@ card it shows with the mode off. Kiro Crew tells such a call by what it runs:
 
 | Call | Asks when |
 |---|---|
-| A shell command | A program, a subcommand or inline code in it deletes, uploads, sends or terminates, wherever it stands in the line (every `curl` and `wget` call does, and so does a program given an address on another machine, since an address can carry data); a shipped deny rule or cloud confirm row names it, on or off; or it cannot be read (a program named by a variable, input that a shell, `xargs` or a program whose use of it is not known runs, deep nesting) |
+| A shell command | A program, a subcommand or inline code in it deletes, uploads, sends or terminates, wherever it stands in the line (every `curl` and `wget` call does, and so does a program given an address on another machine, since an address can carry data); a shipped deny rule or cloud confirm row names it, on or off; or it cannot be read (a program named by a variable, or the subcommand of `docker`, `kubectl` and the like, or the method or query of `gh api`, that the shell fills in, input that a shell, `xargs` or a program whose use of it is not known runs, deep nesting) |
 | A built-in tool | It is the delete tool, or it says neither which tool it is nor that it reads, searches or edits |
 | An MCP tool | Its name has no reading word (`get`, `list`, `search`), or has one that acts (`send`, `delete`, `run`) |
 

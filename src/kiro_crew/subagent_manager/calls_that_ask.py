@@ -29,7 +29,7 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
-from kiro_crew.security.shell_outer_words import outer_readings
+from kiro_crew.security.shell_outer_words import SPAN, outer_readings
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,19 @@ _ASKS_ANYWHERE = frozenset(
 _VERBS = frozenset(
     "delete destroy terminate remove rmi uninstall purge prune drop wipe publish upload push"
     " send deploy apply stop restart down".split()
+)
+#: Programs whose own subcommand says what they do, so one that the shell fills in
+#: (``docker $X web``) cannot be read.
+_BY_SUBCOMMAND = frozenset(
+    "apt apt-get az brew bun cargo docker docker-compose flyctl gcloud gem glab helm heroku"
+    " kubectl launchctl netlify npm pip pip3 pnpm podman pulumi systemctl terraform tofu vercel"
+    " yarn".split()
+)
+#: A subcommand of theirs that takes one of its own (``docker compose down``).
+_GROUPS = frozenset("builder buildx compose container image network rollout system volume".split())
+#: Options of theirs that stand before it and take no value.
+_TAKES_NO_VALUE = frozenset(
+    "-D -q -y --debug --global --no-pager --quiet --silent --system --user --verbose --yes".split()
 )
 #: Programs whose words name files or text, so no word of theirs is a program or a subcommand
 #: (``mkdir -p build/ssh``), but for what :func:`_options_ask` reads.
@@ -754,7 +767,27 @@ def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> 
         return True
     if at is None or known:
         return False
+    if name in _BY_SUBCOMMAND and _hides_its_subcommand(rest):
+        return True
     return any(w.lower().partition("-")[0] in _VERBS or _ADDRESS.match(w) for w in rest)
+
+
+def _hides_its_subcommand(rest: list[str]) -> bool:
+    """Whether the shell fills in the subcommand in *rest*. The word after an option may be its
+    value (``kubectl -n $X get pods``), so it is not read as one."""
+    after = ""
+    for word in rest:
+        is_value = after[:1] == "-" and "=" not in after and after not in _TAKES_NO_VALUE
+        after = word
+        if word[:1] == "-" or is_value or word in _GROUPS:
+            continue
+        return _is_filled(word)
+    return False
+
+
+def _is_filled(word: str) -> bool:
+    """Whether the shell fills in all of *word*, or what comes after its ``=``."""
+    return isinstance(word, _Filled) or word.rpartition("=")[2] == SPAN
 
 
 def _runs_its_input(
@@ -1171,6 +1204,11 @@ def _gh_asks(words: list[str]) -> bool:
         elif not (form and word in _GH_NESTED):
             form.append(word)
     if form[:1] == ["api"]:
+        for before, word in zip(words, words[1:]):
+            # The method, or the query, decides whether it writes.
+            if before in ("-X", "--method") or re.match(r"-X|--method=|query=", word):
+                if _is_filled(word) or word == "-X" + SPAN:
+                    return True
         return cli_writes(["gh", *words[1:]])
     if form[:1] and form[0] in _GH_COMMANDS:
         return False
