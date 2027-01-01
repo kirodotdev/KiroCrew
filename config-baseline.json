@@ -4109,7 +4109,7 @@
       "sensitive": false,
       "tags": [],
       "label": "History Idle Hours",
-      "help": "Hours of inactivity before history consolidation.",
+      "help": "Hours of inactivity before history consolidation. A chat that never goes idle that long is consolidated once its oldest unread message is that old.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 3.0

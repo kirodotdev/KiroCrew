@@ -20,7 +20,8 @@ sibling owners, and the class binds each of their methods under its own name:
   back;
 * ``history_consolidation_skills`` -- auto-skill detection, dedupe, staging and
   publication;
-* ``history_consolidation_pass`` -- one pass end to end and the LLM turn it runs on.
+* ``history_consolidation_pass`` -- one pass end to end and the LLM turn it runs on;
+* ``history_consolidation_busy`` -- when a chat that never goes idle gets its history pass.
 
 This module stays the import path and the patch surface. It installs
 :mod:`kiro_crew._facade_mirror`, so a patch of ``kiro_crew.history_consolidation.<name>``
@@ -52,6 +53,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import _facade_mirror
+from kiro_crew import history_consolidation_busy as _busy_chats
 from kiro_crew import history_consolidation_lease as _lease
 from kiro_crew import history_consolidation_memory as _memory
 from kiro_crew import history_consolidation_pass as _pass
@@ -189,6 +191,7 @@ class _CountClaim:
 #: The owner modules whose functions :class:`HistoryConsolidator` binds as its members.
 _MEMBER_OWNERS = frozenset(
     {
+        "kiro_crew.history_consolidation_busy",
         "kiro_crew.history_consolidation_lease",
         "kiro_crew.history_consolidation_memory",
         "kiro_crew.history_consolidation_pass",
@@ -202,12 +205,20 @@ class HistoryConsolidator:
 
     Two consolidation paths:
     - Preferences/projects: triggered by message count (30 messages)
-    - Daily history: triggered by idle time (3h default) or end of day
+    - Daily history: triggered by idle time (3h default), by the age of the oldest
+      unread row in a chat that never goes idle, or by the session's end
     """
 
     # ── One consolidation pass (history_consolidation_pass) ──
     _consolidate = _pass._consolidate
     _call_llm = _pass._call_llm
+
+    # ── History passes of a chat that never goes idle (history_consolidation_busy) ──
+    _sweep_in_flight = _busy_chats._sweep_in_flight
+    _start_busy_checks = _busy_chats._start_busy_checks
+    _rotated_at = _busy_chats._rotated_at
+    _pending_head = _busy_chats._pending_head
+    _busy_pass = _busy_chats._busy_pass
 
     # ── Auto-skill extraction (history_consolidation_skills) ──
     _run_skill_detection = _skills._run_skill_detection
@@ -333,6 +344,11 @@ class HistoryConsolidator:
         # consolidate; check_idle_sessions skips the key while the stamp is unchanged.
         # _forget_key drops it with the key, so it never holds more than _last_activity.
         self._idle_clean: dict[str, tuple[CacheIdentity, int]] = {}
+        # key → wall time before which the sweep does not read a busy chat again
+        # (history_consolidation_busy). _forget_key drops it with the key.
+        self._busy_check_at: dict[str, float] = {}
+        # Busy chats being checked or drained.
+        self._busy_active: set[str] = set()
         # Separate offset for prefs-only consolidation (doesn't advance main offset).
         # Each completed window is also recorded on the metadata line
         # (``prefs_consolidated``), which the first pass after a restart reads back.
@@ -376,6 +392,7 @@ class HistoryConsolidator:
         skills = getattr(cfg, "skills")
         memory = getattr(cfg, "memory")
         self._history_idle_secs = float(getattr(memory, "history_idle_hours")) * 3600
+        self._busy_check_at.clear()  # computed from the window that just changed
         self._migrated = bool(getattr(memory, "migrated"))
         self._auto_skills_enabled = bool(getattr(skills, "auto_create_from_sessions"))
         self._auto_refine_enabled = bool(getattr(skills, "auto_refine_on_deviation"))
@@ -743,6 +760,7 @@ class HistoryConsolidator:
         self._seeded_keys.discard(key)
         self._history_consolidated.pop(key, None)
         self._idle_clean.pop(key, None)
+        self._busy_check_at.pop(key, None)
 
     def _scan_unconsolidated_transcripts(self) -> dict[str, float]:
         """Map each transcript's LIVE session key to its file mtime, for unconsolidated tails.
@@ -1107,7 +1125,11 @@ class HistoryConsolidator:
             self._history_consolidated[key] = now
 
     def check_idle_sessions(self, *, persistence_disabled: bool | None = None) -> None:
-        """Check tracked sessions for idle consolidation; ``None`` reads the write switch here."""
+        """Start the history passes that are due; ``None`` reads the write switch here.
+
+        An idle session is due once it has been quiet for the idle window, a busy one
+        once its oldest unread row is that old (:meth:`_start_busy_checks`).
+        """
         if _persistence_disabled() if persistence_disabled is None else persistence_disabled:
             return
         if not self._activity_seeded:
@@ -1122,13 +1144,13 @@ class HistoryConsolidator:
         examine_budget = _IDLE_EXAMINED_PER_SWEEP
         probing = self._idle_probe is not None and not self._idle_probe.done()
         examined: list[str] = []
-        for key, last in list(self._last_activity.items()):
+        tracked = list(self._last_activity.items())
+        busy = [key for key, last in tracked if now - last < self._history_idle_secs]
+        self._start_busy_checks(busy, now, _IDLE_MAX_IN_FLIGHT)
+        for key, last in tracked:
             if now - last < self._history_idle_secs:
                 continue
-            if (
-                examine_budget < 1
-                or len(self._running) + len(self._counting) >= _IDLE_MAX_IN_FLIGHT
-            ):
+            if examine_budget < 1 or self._sweep_in_flight() >= _IDLE_MAX_IN_FLIGHT:
                 break
             seeded = key in self._seeded_keys
             if seeded:
@@ -1221,7 +1243,7 @@ class HistoryConsolidator:
             last = self._last_activity.get(key)
             if last is None or now - last < self._history_idle_secs:
                 continue  # forgotten, or active again, while the thread ran
-            if len(self._running) + len(self._counting) >= _IDLE_MAX_IN_FLIGHT:
+            if self._sweep_in_flight() >= _IDLE_MAX_IN_FLIGHT:
                 break
             # Re-queue at the end, so the next sweep starts with the keys this one did not reach.
             self._last_activity[key] = self._last_activity.pop(key)
@@ -1368,15 +1390,24 @@ class HistoryConsolidator:
         total = self._log._count_messages(key, hold_writer_lock=hold_writer_lock)
         return max(0, total - marker), total, (generation, marker, sub_offset)
 
-    async def _drain_history(self, key: str) -> _ConsolidationRefusedSentinel | None:
+    async def _drain_history(
+        self, key: str, *, live: bool = False
+    ) -> _ConsolidationRefusedSentinel | None:
         """Run up to :data:`_HISTORY_PASSES_PER_TRIGGER` history passes for *key*.
 
         A later pass runs while the cursor moves, rows are left and none was
         appended, so the session-end sensitive check covers every prompted row.
+        *live* is a busy chat's drain, which makes no such check and always sees
+        rows appended: it runs until fewer than :data:`_CONSOLIDATION_THRESHOLD`
+        rows are left. Moving the marker also lets a save archive the rows before
+        it, which shifts every index and discards the answer of a pass in flight,
+        so a live drain goes on from the shifted marker instead of stopping there.
+        An edit discards the answer too, but archives nothing, and ends the drain.
         The caller's ``_running`` claim is held throughout. Returns the first
         pass's outcome, which the caller's throttle reads.
         """
         try:
+            archived = await asyncio.to_thread(self._rotated_at, key) if live else None
             before = await asyncio.to_thread(self._history_position, key, hold_writer_lock=False)
         except Exception:
             before = None  # no baseline to compare against: one pass, as before
@@ -1386,7 +1417,8 @@ class HistoryConsolidator:
         try:
             while before is not None and passes < _HISTORY_PASSES_PER_TRIGGER:
                 # ``_consolidate`` released the claim; take it again before awaiting.
-                if _no_pass_ran(outcome) or self._busy(key):
+                stale = live and outcome is _CONSOLIDATION_STALE
+                if (_no_pass_ran(outcome) and not stale) or self._busy(key):
                     break
                 self._running.add(key)
                 proceed = False
@@ -1394,11 +1426,18 @@ class HistoryConsolidator:
                     after = await asyncio.to_thread(
                         self._history_position, key, hold_writer_lock=False
                     )
-                    proceed = (
-                        _cursor_moved(before[2], after[2])
-                        and after[0] > 0
-                        and after[1] == before[1]
-                    )
+                    if live:
+                        seen, archived = archived, await asyncio.to_thread(self._rotated_at, key)
+                        rotated = archived != seen
+                        proceed = after[0] >= _CONSOLIDATION_THRESHOLD and (
+                            rotated or (not stale and _cursor_moved(before[2], after[2]))
+                        )
+                    else:
+                        proceed = (
+                            _cursor_moved(before[2], after[2])
+                            and after[0] > 0
+                            and after[1] == before[1]
+                        )
                 finally:
                     if not proceed:
                         self._running.discard(key)
@@ -1585,6 +1624,7 @@ _OWNERS = (
     "kiro_crew.history_consolidation_memory",
     "kiro_crew.history_consolidation_skills",
     "kiro_crew.history_consolidation_pass",
+    "kiro_crew.history_consolidation_busy",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -1597,7 +1637,8 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
-_SURFACE -= {"_ask_and_stage"}  # a helper the split file lacked: private to its owner
+# Names the split file lacked: each is private to its owner.
+_SURFACE -= {"_ask_and_stage", "_BUSY_MAX_IN_FLIGHT", "_BUSY_RETRY_SECS", "_PendingHead"}
 # Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
 # the name holds however the class is first imported (that facade loads this on first use).
 HistoryConsolidator.__module__ = "kiro_crew.history"

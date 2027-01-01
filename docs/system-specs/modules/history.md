@@ -181,7 +181,7 @@ use:
 - `history_consolidation.py` defines `HistoryConsolidator` (construction,
   `reconfigure`, retry accounting, off-loop counting and every scheduling entry
   point through `consolidate_now`) and is a mirrored facade
-  (`kiro_crew._facade_mirror`) over six sibling owners; `history.py`
+  (`kiro_crew._facade_mirror`) over seven sibling owners; `history.py`
   re-exports the class unchanged. The class binds each moved method under its
   own name, so `HistoryConsolidator._consolidate` and its peers keep their
   names, signatures and `__qualname__`; a moved method's `__module__` and
@@ -198,8 +198,9 @@ use:
   `history_consolidation_memory.py` (the semantic snapshot and the
   unseen-delete fence, lesson and structured-memory writers, the embed budget),
   `history_consolidation_skills.py` (auto-skill eligibility, detection,
-  dedupe, staging and publication) and `history_consolidation_pass.py`
-  (`_consolidate` and its `_call_llm` turn). New code for a stage goes to that
+  dedupe, staging and publication), `history_consolidation_pass.py`
+  (`_consolidate` and its `_call_llm` turn) and `history_consolidation_busy.py`
+  (when a chat that never goes idle gets its history pass). New code for a stage goes to that
   stage's owner.
 
 Every `ConversationLog` component is constructed with only the same owner; there
