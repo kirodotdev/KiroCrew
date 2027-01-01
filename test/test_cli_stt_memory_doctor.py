@@ -862,6 +862,32 @@ class TestDoctorEmbeddings:
         assert "Missing native libs" not in out
         assert "reinstall Kiro Crew" not in out
 
+    def test_doctor_says_a_refused_override_loads_nothing(self, tmp_path, capsys, monkeypatch):
+        """A refused override is not where the libs load from; the row says so."""
+        import logging
+
+        def refusing_loader():
+            logging.getLogger("kiro_crew.embeddings").warning(
+                "Refusing LLAMA_CPP_LIB_PATH=/work/checkout/gpu: directory is inside the "
+                "agent-writable tree /work/checkout. Move the llama.cpp build outside it; "
+                "memory falls back to keyword search."
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path,
+            monkeypatch,
+            runtime_ok=False,
+            model_present=False,
+            lib_path_override="/work/checkout/gpu",
+            loader=refusing_loader,
+        )
+        out = capsys.readouterr().out
+        assert "LLAMA_CPP_LIB_PATH is set but refused" in out
+        assert "directory is inside the agent-writable tree /work/checkout" in out
+        assert "the libs load from" not in out
+        assert "Verify that directory" not in out
+
     @pytest.mark.parametrize("value_source", ["environment", "startup-record"])
     def test_doctor_does_not_mistake_an_inherited_bundled_path_for_an_override(
         self, tmp_path, capsys, monkeypatch, value_source: str

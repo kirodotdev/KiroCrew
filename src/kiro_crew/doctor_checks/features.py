@@ -208,6 +208,13 @@ def _doctor_vector_memory(issues: list[str]) -> None:
             print("               This install's vendored llama.cpp is incomplete (packaging")
             print("               defect, not an unsupported platform) — reinstall Kiro Crew")
             print("               from a current release to restore vector memory.")
+        elif _lib_path_override and any(
+            # The loader's own refusal of the override (agent-writable tree).
+            r.getMessage().startswith(f"Refusing {cli_doctor._LIB_PATH_ENV}=")
+            for r in refusals.buffer
+        ):
+            print(f"               {cli_doctor._LIB_PATH_ENV} is set but refused, so nothing")
+            print("               loads from it and memory falls back to keyword search:")
         elif _lib_path_override:
             print(f"               {cli_doctor._LIB_PATH_ENV} is set — the libs load from")
             print(f"               {_lib_path_override}, not the bundled tree.")
