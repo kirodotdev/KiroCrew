@@ -8946,6 +8946,7 @@ install record are not concerned. Each row of `EDITS` is one change:
 | `tool-index-on-first-use` | every model request indexes the description of every tool for a text search, while the engine finds its tools by id | the index is built when something first reads it |
 | `server-changes-sent-together` | every change of one of a chat's MCP servers sends the state and the tools of all its servers, and makes the tool list, the context breakdown and the slash commands from all of them | changes that come close together are sent once |
 | `model-connection-kept` | a model request (`/v1/responses`) that goes through no proxy gets Node's default agent, which closes a connection after 5 idle seconds, so nearly every message first waits for a new one | the connection is kept for 240 idle seconds, and asked before a message goes over it |
+| `garbage-returned-when-quiet` | V8 collects the garbage of a burst of turns once the engine is quiet, but not after every burst, and then the engine keeps it | an engine that has been quiet for a minute and holds 80 MiB more than the least since the last time collects once and gives the memory back |
 
 A row holds the exact text it replaces and the other texts that make the change mean the
 same. It is in force only when the file has each of them exactly once. Otherwise that row
@@ -8983,6 +8984,15 @@ connection. The message had not left, so the server never gets it twice. Most de
 connections are gone before that, because TCP probes start after 30 idle seconds. A server
 whose first answer to the question is not a `100` is not asked again, and its connections are
 kept for 5 seconds, as Node does.
+
+`garbage-returned-when-quiet` looks at the engine every 10 seconds. The engine is quiet when
+its own list of work (`activeWork`) has no turn, sub-agent, job or queued message, and the
+process used less than 2 % of a core since the last look. With 60 chats a collection stops the
+engine for 0.1 to 0.2 seconds, and the first word of the next message comes about 45 ms later,
+once. Only the `last-resort` kind of collection gives the memory back to the system. The V8
+flag for it is on only while the function is made, because Node's compile cache is good only
+for the V8 flags it was written with. Each collection is a line in the log, with the memory
+before and after it and the time it took.
 
 The preload writes one line to the engine's stderr, which the gateway logs:
 `kirocrew.engine.edits` with the rows in force and the rows it did not find. The `edits:` row

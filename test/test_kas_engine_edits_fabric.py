@@ -42,12 +42,15 @@ def _texts(edit: EngineEdit) -> tuple[str, ...]:
 #: a history's context holds and how many copies that took, and the same for a context that held
 #: two messages before; what two searches of a tool index answer and how often it was built before
 #: and after each; what each chat sent while its servers changed; how long the agent of each model
-#: request keeps an idle connection.
+#: request keeps an idle connection; at which of its looks, one every 10 s, the engine collected
+#: its garbage.
 _ENGINE = Template("""
 import { readFileSync } from 'node:fs';
+import { setImmediate as turn } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 const a = () => undefined;
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const out = { contexts: [], copies: [], built: [], sent: [], kept: [] };
+const out = { contexts: [], copies: [], built: [], sent: [], kept: [], collected: [] };
 
 let copies = 0, built = 0;
 const Message = class t { static { a$message'made';
@@ -92,6 +95,11 @@ globalThis.clearTimeout = (timer) => timers.delete(timer);
 globalThis.setTimeout = (run, ms) => {
   const timer = { run, at: clock + ms, unref: () => timer };
   timers.add(timer);
+  return timer;
+};
+globalThis.clearInterval = globalThis.clearTimeout;
+globalThis.setInterval = (run, ms) => {
+  const timer = globalThis.setTimeout(() => { timer.at += ms; timers.add(timer); run(); }, ms);
   return timer;
 };
 const goTo = (time) => {
@@ -158,16 +166,50 @@ for (const [url, agent] of [['https://model/'], ['https://model/', proxy], ['htt
 }
 const isSentAgain = (e, r = '') => { $reset return !1; };
 const Reset = class { get labels() { $again;
+
+// An engine that becomes quiet. A look finds the processor time of the last 10 s and the memory:
+// what is held, and, when it collects, what is left.
+clock = 0;
+let used = 0, memory = [200], running = false;
+process.cpuUsage = (since = { user: 0 }) => ({ user: used - since.user, system: 0 });
+process.memoryUsage.rss = () => 2 ** 20 * memory.shift();
+const Agent = class {
+  connection = { closed: new Promise(() => {}) };
+  controller = {
+    getActiveSubAgentExecutions: () => [],
+    hasQueuedExecution: () => false,
+    hasRunningTurn: () => { if (running === 'throws') throw new Error('cannot say'); return running; },
+  };
+  constructor() { $made
+  $closes out.collected.push('its client is gone'); }
+  $active for (const r of [{ sessionId: 'a chat' }]) { const i = r.sessionId; (r.busy$turns 0; }
+    return e; }
+};
+new Agent();
+const garbage = () => new WeakRef({});
+let looks = 0;
+for (const { times = 1, cpu = 100, held = 300, left = 250, turn: runs = false } of input.looks) {
+  for (let n = 0; n < times; n += 1) {
+    const dropped = garbage();
+    await turn();
+    [used, memory, running] = [used + 1000 * cpu, [held, left], runs];
+    goTo(clock + 10_000);
+    looks += 1;
+    if (!memory.length) out.collected.push(dropped.deref() === undefined ? looks : 'nothing');
+  }
+}
+out.gc = runInNewContext('typeof gc');
 out.url = import.meta.url;
 process.stdout.write(JSON.stringify(out) + '\\n');
 """)
 
 
 def _engine_source() -> str:
-    history, index, servers, model = EDITS
+    history, index, servers, model, garbage = EDITS
     texts = {"history": history.find, "servers": servers.find}
     texts |= dict(zip(("index", "filled", "searched"), _texts(index), strict=True))
     texts |= dict(zip(("posted", "reset", "again"), _texts(model), strict=True))
+    texts |= dict(zip(("closes", "made", "active", "turns"), _texts(garbage), strict=True))
     names = ("context", "with_messages", "dedupe", "copied", "message")
     texts |= dict(zip(names, history.needs, strict=True))
     texts |= dict(zip(("status_of", "merged", "listed", "connecting"), servers.needs, strict=True))
@@ -238,9 +280,15 @@ def run(node, tmp_path):
     played = tmp_path / "input.json"
 
     def start(
-        engine: Path, *, changed: bool = True, chats: list[dict] | None = None, **env: str
+        engine: Path,
+        *,
+        changed: bool = True,
+        chats: list[dict] | None = None,
+        looks: list[dict] | None = None,
+        **env: str,
     ) -> SimpleNamespace:
         given = {"histories": _histories(), "chats": _chats() if chats is None else chats}
+        given["looks"] = _A_QUIET_MINUTE if looks is None else looks
         played.write_text(json.dumps(given), encoding="utf-8")
         argv = [node, str(engine), str(played)]
         done = subprocess.run(
@@ -259,6 +307,10 @@ def run(node, tmp_path):
     return start
 
 
+_A_QUIET_MINUTE = [{"times": 6}]
+_COLLECTED = '[INFO] kirocrew.engine.edits {"collected":{"rssMiB":[300,250],"ms":0}}'
+
+
 def _write(path: Path, source: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
@@ -275,7 +327,7 @@ def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tm
     shipped, changed = run(engine, changed=False), run(engine)
 
     assert changed.out["contexts"] == shipped.out["contexts"]
-    assert changed.said == [_line(_NAMES, [])]
+    assert changed.said == [_line(_NAMES, []), _COLLECTED]
     sizes = [len(history) for history in _histories()]
     assert shipped.out["copies"] == [size * (size + 1) // 2 for size in sizes]
     assert changed.out["copies"] == sizes
@@ -285,6 +337,9 @@ def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tm
     # A request through a proxy brings an agent, and one to an http address needs none.
     assert shipped.out["kept"] == ["as Node does", "its own", "as Node does"]
     assert changed.out["kept"] == [240_000, "its own", "as Node does"]
+    assert (shipped.out["collected"], changed.out["collected"]) == ([], [6])
+    # V8's flag for it is off again, or the next start could not use this one's compile cache.
+    assert changed.out["gc"] == "undefined"
 
 
 @pytest.mark.parametrize("edit", ["reworded", "doubled"])
@@ -304,8 +359,9 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
 
     assert changed.out["contexts"] == shipped.out["contexts"]
     left_out = [row.name for row in hit]
-    assert changed.said == [_line([name for name in _NAMES if name not in left_out], left_out)]
-    for name, work in zip(_NAMES, ("copies", "built", "sent", "kept"), strict=True):
+    said = _line([name for name in _NAMES if name not in left_out], left_out)
+    assert changed.said == [said, *[_COLLECTED] * ("garbage-returned-when-quiet" not in left_out)]
+    for name, work in zip(_NAMES, ("copies", "built", "sent", "kept", "collected"), strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
     line = kas_engine_edits_fabric.doctor_line(engine)
     assert line.startswith("⚠️") and line.endswith(", ".join(left_out))
@@ -382,7 +438,43 @@ def test_a_closed_chat_and_a_send_that_throws_end_nothing_else(run, tmp_path):
     )
     assert closed == [0]
     assert broken == [0, *[150] * 3, *[200] * 3]
-    assert [line.split("] ")[0] for line in ran.said] == ["[INFO", "[WARN", "[WARN"]
+    assert [line.split("] ")[0] for line in ran.said] == ["[INFO", "[WARN", "[WARN", "[INFO"]
+
+
+@pytest.mark.parametrize(
+    ("looks", "collected"),
+    [
+        pytest.param(
+            [{"times": 30, "held": 279}], [], id="less than 80 MiB more than at the start"
+        ),
+        pytest.param(
+            [{"times": 6, "cpu": 199}, {"times": 30, "held": 329}, {"held": 330}],
+            [6, 37],
+            id="once, and again after 80 MiB more than it left",
+        ),
+        pytest.param(
+            [{"times": 9, "held": 150}, {"held": 229}, {"held": 230}],
+            [11],
+            id="80 MiB more than the least it held",
+        ),
+        pytest.param(
+            [{"times": 5}, {"turn": True}, {"times": 7}], [12], id="a turn starts the minute anew"
+        ),
+        pytest.param(
+            [{"times": 5}, {"cpu": 200}, {"times": 7}], [12], id="so does work outside a turn"
+        ),
+    ],
+)
+def test_when_a_quiet_engine_collects_its_garbage(run, tmp_path, looks, collected):
+    engine = _write(tmp_path / "acp-server.mjs", _engine_source())
+    assert run(engine, chats=[], looks=looks).out["collected"] == collected
+
+
+def test_a_look_that_throws_is_the_last_and_ends_nothing_else(run, tmp_path):
+    engine = _write(tmp_path / "acp-server.mjs", _engine_source())
+    ran = run(engine, chats=[], looks=[{"turn": "throws"}, {"times": 9}])
+    assert ran.out["collected"] == []
+    assert ran.said[1:] == ['[WARN] kirocrew.engine.edits {"collectWhenQuiet":"Error: cannot say"}']
 
 
 def test_any_path_to_the_engine_is_found_and_only_its_own_file_is_changed(run, tmp_path):
@@ -418,7 +510,7 @@ def test_only_the_first_load_of_the_engine_in_its_main_thread_is_changed(run, tm
     )
     engine = _write(tmp_path / "acp-server.mjs", _engine_source() + later)
     ran = run(engine)
-    assert ran.said == [_line(_NAMES, [])]
+    assert ran.said == [_line(_NAMES, []), _COLLECTED]
     assert ran.out["copies"][-1] == 40
     (again,) = ran.others
     assert (again["url"], again["copies"][-1]) == (engine.resolve().as_uri(), 820)

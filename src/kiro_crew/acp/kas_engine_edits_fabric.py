@@ -131,6 +131,22 @@ EDITS = (
             'return["serverConnectionReset"]}get retryErrorType(){return"TRANSIENT"}}',
         ),
     ),
+    # V8 collects the garbage of a burst of turns once the engine is quiet, but not after every
+    # burst, and then the engine keeps it. `activeWork` is the engine's own answer to whether it
+    # may be stopped.
+    EngineEdit(
+        "garbage-returned-when-quiet",
+        find="async runTeardownOnClose(){await this.connection.closed;",
+        put="async runTeardownOnClose(){__kiroCrew.collectWhenQuiet(()=>this.activeWork());"
+        "await this.connection.closed;",
+        needs=(
+            "this.disposalComplete=this.runTeardownOnClose()}",
+            "activeWork(){let e=new Set;"
+            'this.controller.getActiveSubAgentExecutions().length>0&&e.add("turn");',
+            '||this.controller.hasQueuedExecution(i))&&e.add("turn"),'
+            'this.controller.hasRunningTurn(i)&&e.add("turn"),',
+        ),
+    ),
 )
 
 _PRELOAD = """'use strict';
@@ -139,6 +155,8 @@ _PRELOAD = """'use strict';
 const { realpathSync } = require('node:fs');
 const { registerHooks } = require('node:module');
 const { pathToFileURL } = require('node:url');
+const { setFlagsFromString } = require('node:v8');
+const { runInNewContext } = require('node:vm');
 const { isMainThread } = require('node:worker_threads');
 
 // A thread the engine starts runs this file too, and the engine is not what it loads.
@@ -184,7 +202,44 @@ Object.defineProperty(globalThis, '__kiroCrew', { value: {
   },
 
   keptConnection,
+
+  // Looks every 10 s, and collects all garbage once when the engine has had no turn and used
+  // less than 2 % of a core for a minute and holds 80 MiB more than the least since the last
+  // time. Only the last-resort kind of collection gives the memory back to the system.
+  collectWhenQuiet(activeWork) {
+    const { rss } = process.memoryUsage, MIB = 2 ** 20;
+    let spent = process.cpuUsage(), least = rss(), calm = 0, collect;
+    const look = () => {
+      const { user, system } = process.cpuUsage(spent), held = rss(), start = performance.now();
+      spent = process.cpuUsage();
+      least = Math.min(least, held);
+      calm = user + system < 200_000 && !activeWork().has('turn') ? calm + 1 : 0;
+      if (calm < 6 || held < least + 80 * MIB) return;
+      collect ??= collector();
+      collect({ type: 'major', flavor: 'last-resort' });
+      least = rss();
+      const rssMiB = [held, least].map((bytes) => Math.round(bytes / MIB));
+      say('INFO', { collected: { rssMiB, ms: Math.round(performance.now() - start) } });
+    };
+    const looks = setInterval(() => {
+      try {
+        look();
+      } catch (error) {
+        clearInterval(looks);
+        say('WARN', { collectWhenQuiet: String(error) });  // from a timer it would end the engine
+      }
+    }, 10_000).unref();
+  },
 } });
+
+// V8's gc(). Its flag is on only while the function is made, because Node's compile cache is
+// good only for the V8 flags it was written with.
+function collector() {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc');
+  setFlagsFromString('--no-expose-gc');
+  return collect;
+}
 
 // Of each open session: the servers its last status showed as connecting, when that went out,
 // and the timers of what is due.
