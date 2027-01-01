@@ -472,3 +472,4 @@ src/kiro_crew/late_imports.py	L0
 src/kiro_crew/security/clean_text_fabric.py	L7b
 src/kiro_crew/security/redaction.py	L7b
 src/kiro_crew/redaction_seams.py	L3
+src/kiro_crew/process_identity.py	L7b
