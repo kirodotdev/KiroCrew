@@ -2801,7 +2801,13 @@ on it nothing below is said.
   launch is read when its window appears and then on each `LAUNCH_POLL_INTERVAL_SECS`
   poll through `focus_guard.LAUNCH_ACTIVATION_SETTLE_SECS` (0.5 s), stopping at the
   first `True` (`focus_guard.watch_launch`). A launch with no window and a read verb
-  are not read after. A refusal is read after the same settle only when the driver
+  are not read after. Nor is the launch of an app that already was in front, which a
+  macOS app with no window can be: just before the spawn, `apps_macos.launched_is_front`
+  asks whether the system-wide `AXFocusedApplication` is the launched identity and reads
+  `AXFrontmost`, and the result carries the answer (`DriverResult.was_front`). An
+  answer it cannot read leaves the launch watched. The read comes before the spawn, so a
+  launch is not watched either when the person leaves that app between the read and its
+  new window. A refusal is read after the same settle only when the driver
   gave it (`ActionRefused`, so the driver ran), by `service.refused_take`, and its
   take is recorded with `cause=action`; a refusal from before the driver ran sent
   nothing and is not read.

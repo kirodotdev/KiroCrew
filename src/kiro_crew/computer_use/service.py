@@ -450,8 +450,10 @@ class ComputerUseService:
             raise AlreadyRunning(result.text, fact=result.fact, running=result.running)
         self._require_ok(result)
         launched = result.app
-        if launched is not None and focus_guard.watch_launch(
-            lambda: self.frontmost(launched), self._wait
+        if (
+            launched is not None
+            and not result.was_front
+            and focus_guard.watch_launch(lambda: self.frontmost(launched), self._wait)
         ):
             # The app came to the front as it finished starting, which a background
             # launch does not prevent: said here, and recorded by the dispatcher as a

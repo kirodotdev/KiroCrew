@@ -454,6 +454,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 resolve=launch_macos.resolve_target,
                 find=lambda name: _running_app(LaunchIdentity(display=name)),
                 find_launched=_running_app,
+                in_front=apps_macos.launched_is_front,
                 spawn=launch_macos.spawn_detached,
                 permit=permit,
                 identity=launch_macos.target_identity,
