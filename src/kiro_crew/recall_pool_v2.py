@@ -761,6 +761,28 @@ def in_child(
     pool = pool_for(tier, store_name)
     if pool is None or _space_stale(tier):
         return None
+    # A/B arm b: embed the query before taking a seat, so a child is held for its
+    # search only; the child's embed request for the same text is answered from it.
+    from kiro_crew.embeddings_settings import PRIORITY_INTERACTIVE
+
+    embed = recall_pool._serve_embed(tier)
+    pre: dict[str, Any] | None = None
+    if query.strip() and cap > 0 and tier.embed_fn is not None:
+        _pre_t0 = time.monotonic()
+        pre = embed({"text": query, "priority": PRIORITY_INTERACTIVE, "query": True})
+        logger.warning(
+            "PROBE pre-embed ok=%s ms=%.0f",
+            pre.get("vector") is not None,
+            (time.monotonic() - _pre_t0) * 1000,
+        )
+        if left() < MIN_JOB_SECS or (attempt is not None and attempt.expired()):
+            return None
+
+    def serve_embed(frame: dict[str, Any]) -> dict[str, Any]:
+        if pre is not None and frame.get("query") is True and frame.get("text") == query:
+            return pre
+        return embed(frame)
+
     _probe_t0 = time.monotonic()
     child = pool.acquire(max(0.0, min(WAIT_FOR_CHILD_SECS, left() - MIN_JOB_SECS)))
     _probe_t1 = time.monotonic()
@@ -786,7 +808,7 @@ def in_child(
             "keep": keep is not None,
         },
     }
-    serve: dict[str, Callable] = {"embed": recall_pool._serve_embed(tier)}
+    serve: dict[str, Callable] = {"embed": serve_embed}
     if keep is not None:
         serve["keep"] = _serve_keep(keep)
     try:
