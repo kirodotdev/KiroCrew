@@ -51,6 +51,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_GLOBAL,
+    CLICK_METHOD_SKY_CLICK,
     DRAG_SHAPE_NOTE,
     ERR_ACTION_FAILED,
     ERR_APP_NOT_FOUND,
@@ -582,7 +583,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
                     ),
                 )
             return DriverResult(ok=True, text=f"pressed element {rec.index}", app=app)
-        if req.method not in (CLICK_METHOD_APP_POST, CLICK_METHOD_GLOBAL):
+        if req.method not in (CLICK_METHOD_APP_POST, CLICK_METHOD_SKY_CLICK, CLICK_METHOD_GLOBAL):
             return DriverResult(ok=False, text=ERR_UNKNOWN_CLICK_METHOD.format(method=req.method))
         if req.point is None:
             return DriverResult(ok=False, text=ERR_POINT_REQUIRED.format(method=req.method))

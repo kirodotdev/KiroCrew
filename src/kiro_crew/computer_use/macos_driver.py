@@ -68,6 +68,7 @@ from kiro_crew.computer_use import (
     other_space_macos,
     permissions,
     point_click,
+    point_guard_macos,
     point_hit_macos,
     point_refusals_macos,
     pointer_toolkit_macos,
@@ -98,6 +99,7 @@ from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the impo
     _REASON_UNSUPPORTED_TARGET,
     _REFUSAL_PAGE_NEVER_DRAWN,
     _REFUSAL_PAGE_TAKES_NO_PRESS,
+    _SECOND_STEP,
     LAUNCH_STAYED,
     _action_failed,
     _ancestor_pressed_text,
@@ -432,6 +434,36 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         result = _guarded("click", run)
         return found[0] if found else result.text
 
+    def under_sky_click(
+        self, app: AppRef, point: "tuple[float, float]"
+    ) -> "tuple[AppRef, ...] | None":
+        """The other apps' windows over *point*, on a macOS that has ``sky_click``, where *app* says
+        that nothing is to press there (:func:`point_hit_macos.nothing_at`).
+
+        The window list has no titles without Screen Recording, and shortens long ones. So such a
+        window is asked for its own, and one that does not say it is a list that cannot be read.
+        """
+        if app.off_screen or not macos_skylight.available().is_available:
+            return None
+
+        def asked() -> DriverResult:
+            return DriverResult(ok=point_hit_macos.nothing_at(app, point))
+
+        if not _guarded("click", asked).ok:
+            return None
+        over = point_guard_macos.windows_over(app.pid, app.window_id, point)
+        if over is None:
+            return None
+        refs: list[AppRef] = []
+        for info in over:
+            title: "str | None" = info.title
+            if info.layer == 0 and (not title or other_space_macos.ELIDED in title):
+                title = other_space_macos.title_of(info.window_id, info.pid)
+            if title is None:
+                return None
+            refs.append(AppRef(name=info.owner_name, pid=info.pid, window_title=title))
+        return tuple(refs)
+
     def window_bounds_refusal(self, app: AppRef) -> "str | None":
         """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
         return point_refusals_macos.modal_dialog(app)
@@ -596,9 +628,10 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     note = _POSTED_ANOTHER if req.another_there else _POSTED_NO_CONTROL
                 return DriverResult(ok=True, text=_click_text(req, app) + note, app=app)
             if req.method == CLICK_METHOD_SKY_CLICK:
-                # The PRIVATE background-window path. Reached only when the model
-                # NAMED it (``auto`` never resolves here), and implemented entirely
-                # in the quarantined ``macos_skylight`` module.
+                # The PRIVATE background-window path. Reached when the model NAMED it, and
+                # as the second step of ``auto`` where nothing is to press at the point
+                # (``point_click``). Implemented entirely in the quarantined
+                # ``macos_skylight`` module.
                 #
                 # No ``point_verdict`` check, and that is correct rather than an
                 # omission: this path carries the TARGET pid and window id in the
@@ -623,7 +656,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 if refused:
                     return DriverResult(ok=False, text=refused)
                 macos_skylight.click_at(app, req.point, bounds, count=req.count, button=req.button)
-                return DriverResult(ok=True, text=_click_text(req, app), app=app)
+                note = _SECOND_STEP if req.requested_method == CLICK_METHOD_AUTO else ""
+                return DriverResult(ok=True, text=_click_text(req, app) + note, app=app)
             if req.method == CLICK_METHOD_GLOBAL:
                 # THE pointer-moving path. Both permits were checked upstream; this
                 # driver must not re-derive or relax them.

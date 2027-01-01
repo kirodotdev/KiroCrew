@@ -1,13 +1,13 @@
 ---
 title: Bot-owned MCP subscriptions, Channels and authorization in Kiro Crew
-summary: "Accepted 2026-12-31 by the repository owner, Zezhen (@CrysisDeu), in chat, as written at `1da3e737a31`; no signed review records it. The reactions default added after it is ours, not a ruling. The Bot's permanent `bot_id`, which stays the same across a rename, a move and a change of owner, replaced the `member_id`-plus-generation key on the owner's ruling later that day. Nothing built; it changes no code. Verified at `2f858c4f6b`: a subscription can target a Bot (`to=\"bot\"`, `channel_host/bot_inbox.py`), but the chat session that made it owns it: `row_id_of` in `events/mcp_source.py` hashes that session's key, and `McpSource.rows` and `cancel` match on it. Proposes subscriptions a Bot owns across chats and restarts, one service that authorizes every change, a listen-only binding that grants no action tools, and a later opt-in move of Slack v2 onto the same path. Permission to act on a message is out of scope; `rfc-slack-shared-roles.md` covers what a person may ask for. Tracks [#62814](https://github.com/kirodotdev/KiroCrew/issues/62814) (P0 to P3)."
-status: accepted
+summary: "Accepted 2026-12-31 by the repository owner, Zezhen (@CrysisDeu), in chat, as written at `1da3e737a31`; no signed review records it. The reactions default added after it is ours, not a ruling. The Bot's permanent `bot_id`, which stays the same across a rename, a move and a change of owner, replaced the `member_id`-plus-generation key on the owner's ruling later that day. P0 ([#62820](https://github.com/kirodotdev/KiroCrew/pull/62820), the parity tests) and P1 ([#62854](https://github.com/kirodotdev/KiroCrew/pull/62854)) are built: a new `to=\"bot\"` subscription is owned by the Bot's `bot_id` (`channel_host/bot_id.py`, `events/bot_rows.py`), so the same Bot lists and cancels it from any of its chats; rows made before P1 stay with their session. P2 and P3 are open. Verified at `16e3b36aa3`. Proposes subscriptions a Bot owns across chats and restarts, one service that authorizes every change, a listen-only binding that grants no action tools, and a later opt-in move of Slack v2 onto the same path. Permission to act on a message is out of scope; `rfc-slack-shared-roles.md` covers what a person may ask for. Tracks [#62814](https://github.com/kirodotdev/KiroCrew/issues/62814) (P0 to P3)."
+status: partial
 author: CrysisDeu (drafted with Codex)
 created: 2026-12-29
-last-audited: 2026-12-31
-audited-at: 2f858c4f6b
+last-audited: 2027-01-01
+audited-at: 16e3b36aa3
 doc-pr: 62816
-implementation-prs: []
+implementation-prs: [62820, 62854]
 tracking-issues: [62814]
 supersedes: []
 superseded-by: []

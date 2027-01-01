@@ -20,6 +20,8 @@ against the shipped fake, given a role set and a scripted hit test:
   matched element before anything is pressed;
 * a press that asked nobody, as what it was judged by commits nothing, goes by what is at the
   point right before it: each click and the start of a drag, by each method;
+* on a backend that posts points, a click where nothing is to press goes on to
+  ``sky_click``, and one that misses for any other reason does not;
 * a target ``policy.check_app`` refuses (the blocked list, or an allowed-apps entry
   whose program the backend's ``verify_anchor`` refuses) is refused before the window
   or the point is read, in the text an index click gets.
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -41,9 +44,10 @@ from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import card_control, commit_rule, disabled_target
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import point_click, point_hit_macos, served_call
+from kiro_crew.computer_use import point_click, point_hit_macos, policy, served_call
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.backend import UnsupportedBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -55,6 +59,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
+    CLICK_METHOD_SKY_CLICK,
     ERR_NO_STATE,
     ERROR_PREFIX,
     PLATFORM_MACOS,
@@ -65,6 +70,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     ClickRequest,
     ComputerUseError,
+    DeniedApp,
     DriverResult,
     ElementRec,
     Snapshot,
@@ -157,6 +163,14 @@ class _PointBackend(FakeComputerUseBackend):
             _ON_TWIN: _hit(_TWIN),
         }
         self.asked: "list[tuple[tuple[float, float], Any, int]]" = []
+        #: The other apps' windows over a point with no entry in :attr:`hits`, which is one where
+        #: nothing is, or ``None`` without a ``sky_click``.
+        self.over: "tuple[AppRef, ...] | None" = None
+
+    def under_sky_click(
+        self, app: AppRef, point: "tuple[float, float]"
+    ) -> "tuple[AppRef, ...] | None":
+        return None if point in self.hits else self.over
 
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         self.bounds_reads += 1
@@ -1303,10 +1317,16 @@ def test_a_button_that_only_says_yes_goes_by_what_the_reading_tells(
 @pytest.mark.parametrize("budget", [{}, _THE_CUT], ids=["whole", "cut off"])
 @pytest.mark.parametrize("count", [1, 2])
 def test_no_click_that_asks_nobody_is_stopped_by_what_it_was_judged_on(
-    point_backend: _PointBackend, budget: "dict[str, int]", count: int
+    point_backend: _PointBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: "dict[str, int]",
+    count: int,
 ) -> None:
     """Else the agent would read the same again, and be stopped again."""
     point_backend.posts_points = True
+    # The staged window never changes after a press, so the wait for a change only walks
+    # the same tree again until its time is up, once for every click sent.
+    monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
     names = ("", "Next", "OK", "Preview", "Send", "Yes")
     readings = [(replace(_OPEN, title=one), _hit(_OPEN, title=one)) for one in names]
     readings += [(replace(_OPEN, title="", value=one), _hit(_ICON)) for one in names]
@@ -1394,6 +1414,259 @@ def test_a_control_that_was_judged_alone_is_pressed_alone(
     assert req.for_it_alone is asked_nobody
 
 
+class TestTheSecondStepOfAuto:
+    """Where nothing is to press, a backend that posts points goes on to ``sky_click``."""
+
+    @pytest.fixture(autouse=True)
+    def _nothing_there(self, point_backend: _PointBackend) -> None:
+        point_backend.posts_points = True
+        point_backend.over = ()
+
+    @staticmethod
+    def _sent(backend: _PointBackend, **click: Any) -> str:
+        """The method the one click at :data:`_ON_NOTHING` was sent with."""
+        _get_state()
+        out = _click_at(_ON_NOTHING, **click)
+        assert not out.startswith(ERROR_PREFIX), out
+        (req,) = backend.requests
+        assert req.point == _ON_NOTHING and not req.moves_pointer and not req.another_there
+        return req.method
+
+    def test_it_is_sky_click_at_the_same_point(self, point_backend: _PointBackend) -> None:
+        assert self._sent(point_backend) == CLICK_METHOD_SKY_CLICK
+
+    def test_another_apps_window_over_the_point_does_not_matter(
+        self, point_backend: _PointBackend
+    ) -> None:
+        point_backend.over = (AppRef(name="Notes", pid=9, window_title="Plan"),)
+        assert self._sent(point_backend) == CLICK_METHOD_SKY_CLICK
+
+    def test_nor_does_one_that_is_blocked_for_another_reason_than_being_ours(
+        self, point_backend: _PointBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        vault = DeniedApp(category="vault", reason="", name_substrings=("vault",))
+        monkeypatch.setattr(policy, "_DENIED_BUNDLE_PREFIXES", (vault,))
+        point_backend.over = (AppRef(name="Vault", pid=9),)
+        assert self._sent(point_backend) == CLICK_METHOD_SKY_CLICK
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            pytest.param(None, id="no sky_click here"),
+            pytest.param((AppRef(name="Kiro Crew", pid=9),), id="our app"),
+            pytest.param(
+                (
+                    AppRef(name="Notes", pid=8, window_title="Plan"),
+                    AppRef(name="Google Chrome", pid=9, window_title="(3) Kiro Crew"),
+                ),
+                id="our dashboard in a browser",
+            ),
+        ],
+    )
+    def test_it_stays_a_posted_event(
+        self, point_backend: _PointBackend, over: "tuple[AppRef, ...] | None"
+    ) -> None:
+        point_backend.over = over
+        assert self._sent(point_backend) == CLICK_METHOD_APP_POST
+
+    @pytest.mark.parametrize(
+        "click",
+        [{"click_count": 2}, {"mouse_button": "right"}, {"click_method": CLICK_METHOD_APP_POST}],
+        ids=["double", "right", "named"],
+    )
+    def test_only_a_single_left_auto_click_goes_on(
+        self, point_backend: _PointBackend, click: "dict[str, Any]"
+    ) -> None:
+        assert self._sent(point_backend, **click) == CLICK_METHOD_APP_POST
+
+    @staticmethod
+    def _goes_on(backend: _PointBackend, field: "ElementRec | None", **state: Any) -> bool:
+        """Whether a click at :data:`_ON_NOTHING` goes on when the last state has *field*.
+
+        By hand: the shipped fake gives a password field no frame, and macOS does."""
+        snap = Snapshot(
+            app=FAKE_FILES_APP,
+            elements=() if field is None else (field,),
+            window_bounds=FAKE_WINDOW_BOUNDS,
+        )
+        stub: Any = _StubService(replace(snap, **state), "nothing there")
+        stub.backend = backend
+        req = ClickRequest(
+            method=CLICK_METHOD_APP_POST, point=_ON_NOTHING, requested_method=CLICK_METHOD_AUTO
+        )
+        ask = partial(point_click.resolve, stub, FAKE_FILES_APP, req, session_key=_SESSION)
+        assert ask() is None, "a card only names the control"
+        picked = ask(ours=lambda _: False)
+        assert picked in (None, (None, replace(req, method=CLICK_METHOD_SKY_CLICK)))
+        return picked is not None
+
+    @pytest.mark.parametrize("shown", [True, False], ids=["shown", "left out"])
+    @pytest.mark.parametrize("secure", [True, False])
+    def test_a_password_field_of_the_last_state_there_keeps_it_posted(
+        self, point_backend: _PointBackend, secure: bool, shown: bool
+    ) -> None:
+        x, y = _ON_NOTHING[0] - _OX, _ON_NOTHING[1] - _OY
+        field = _rec(0, (x - 5.0, y - 5.0, 40.0, 20.0), role="AXTextField", secure=secure)
+        left_out = {} if shown else {"elements": (), "walked": (field,)}
+        assert self._goes_on(point_backend, field, **left_out) is not secure
+
+    @pytest.mark.parametrize(
+        ("frame", "state", "goes_on"),
+        [
+            pytest.param(_FRAME, {}, True, id="elsewhere"),
+            pytest.param(_FRAME, {"truncated": True}, False, id="elsewhere in a cut walk"),
+            pytest.param(_FRAME, {"depth_truncated": True}, False, id="elsewhere, cut by depth"),
+            pytest.param(None, {}, False, id="no frame"),
+            pytest.param(None, {"elements": ()}, False, id="seen and not kept"),
+            pytest.param(None, {"elements": (), "truncated": True}, False, id="past the end"),
+            pytest.param(
+                None, {"elements": (), "truncated": True, "has_secure": False}, True, id="none seen"
+            ),
+        ],
+    )
+    def test_one_whose_place_the_last_state_does_not_know_counts_as_there(
+        self, point_backend: _PointBackend, frame: Any, state: "dict[str, Any]", goes_on: bool
+    ) -> None:
+        """A walk that was cut goes on to look for one, and keeps no record of it."""
+        field = _rec(0, frame, role="AXTextField", secure=True)
+        state = {"has_secure": True, **state}
+        assert self._goes_on(point_backend, field, **state) is goes_on
+
+    @pytest.mark.parametrize(
+        ("point", "answer"),
+        [
+            pytest.param(_ON_NOTHING, "the app did not answer", id="not known"),
+            pytest.param(_ON_OPEN, _hit(_OPEN, title="Remove"), id="another control"),
+            pytest.param(_ON_TWIN, _hit(_TWIN), id="two alike"),
+        ],
+    )
+    def test_no_other_miss_goes_on(
+        self,
+        point_backend: _PointBackend,
+        point: "tuple[float, float]",
+        answer: "PointHit | str",
+    ) -> None:
+        point_backend.hits[point] = answer
+        _get_state()
+        _click_at(point)
+        (req,) = point_backend.requests
+        assert req.method == CLICK_METHOD_APP_POST
+
+    @pytest.mark.parametrize("live", [None, (_OX + 10.0, _OY, *FAKE_WINDOW_BOUNDS[2:])])
+    def test_nor_one_on_a_window_that_moved_or_whose_place_is_not_known(
+        self, point_backend: _PointBackend, live: "tuple[float, float, float, float] | None"
+    ) -> None:
+        _get_state()
+        point_backend.live = live
+        _click_at(_ON_NOTHING)
+        assert CLICK_METHOD_SKY_CLICK not in [req.method for req in point_backend.requests]
+
+    @pytest.mark.parametrize("came", ["nothing", "a control", "our window"])
+    def test_what_came_there_while_the_click_waited_stops_it(
+        self, point_backend: _PointBackend, monkeypatch: pytest.MonkeyPatch, came: str
+    ) -> None:
+        send = point_backend.click
+
+        def waits_first(
+            app: AppRef, rec: "ElementRec | None", req: ClickRequest, **more: Any
+        ) -> DriverResult:
+            if came == "a control":
+                frame = (_ON_NOTHING[0] - _OX - 5.0, _ON_NOTHING[1] - _OY - 5.0, 40.0, 20.0)
+                point_backend.hits[_ON_NOTHING] = _hit(_OPEN, frame=frame)
+            elif came == "our window":
+                point_backend.over = (AppRef(name="Kiro Crew", pid=9),)
+            served_call.check()
+            return send(app, rec, req, **more)
+
+        monkeypatch.setattr(point_backend, "click", waits_first)
+        _get_state()
+        out = _click_at(_ON_NOTHING)
+        stopped = _refusal_text(point_click.ERR_POINT_CHANGED, _ON_NOTHING)
+        assert (stopped in out) is (came != "nothing"), out
+        assert len(point_backend.requests) == (1 if came == "nothing" else 0)
+
+    def test_a_stop_pressed_while_the_app_is_asked_again_stops_it(self) -> None:
+        picked = (None, ClickRequest(method=CLICK_METHOD_SKY_CLICK, point=_ON_NOTHING))
+        stopped: list[str] = []
+
+        def decide() -> "tuple[None, ClickRequest]":
+            stopped.append("Stopped by the person.")
+            return picked
+
+        held = point_click.held_to(
+            decide, picked, FAKE_FILES_APP, lambda: stopped[-1] if stopped else None
+        )
+        assert held() == "Stopped by the person."
+
+    @pytest.mark.parametrize("asked", ["a person", "the rule", "nobody"])
+    @pytest.mark.parametrize("when", ["during the look", "while it waits", "never"])
+    def test_it_is_for_the_reading_that_it_was_decided_in(
+        self,
+        point_backend: _PointBackend,
+        monkeypatch: pytest.MonkeyPatch,
+        when: str,
+        asked: str,
+    ) -> None:
+        """Another call of the chat can read the window meanwhile, and then the agent knows another
+        one than this click was meant for."""
+        send, over = point_backend.click, point_backend.under_sky_click
+        left = [when]
+
+        def read_at(now: str) -> None:
+            if left == [now]:
+                left.clear()
+                _get_state()
+
+        def looks(app: AppRef, point: "tuple[float, float]") -> "tuple[AppRef, ...] | None":
+            read_at("during the look")
+            return over(app, point)
+
+        def waits_first(
+            app: AppRef, rec: "ElementRec | None", req: ClickRequest, **more: Any
+        ) -> DriverResult:
+            read_at("while it waits")
+            served_call.check()
+            return send(app, rec, req, **more)
+
+        _get_state()
+        args = {"app": FAKE_FILES_APP.name, "x": _ON_NOTHING[0], "y": _ON_NOTHING[1]}
+        allowed: Any = None
+        if asked == "a person":
+            allowed = card_control.name_for(_SESSION, FAKE_FILES_APP.name, None)
+        elif asked == "the rule":
+            allowed = commit_rule.judged(_SESSION, TOOL_CLICK, args)
+        monkeypatch.setattr(point_backend, "under_sky_click", looks)
+        monkeypatch.setattr(point_backend, "click", waits_first)
+        out = cu_tools.dispatch_tool(TOOL_CLICK, args, session_key=_SESSION, allowed=allowed)
+        assert ("was read again while this call waited" in out) is (when != "never"), out
+        methods = [req.method for req in point_backend.requests]
+        assert methods == ([CLICK_METHOD_SKY_CLICK] if when == "never" else [])
+
+    @pytest.mark.parametrize("point", [_ON_OPEN, _ON_NOTHING], ids=["named", "not named"])
+    def test_it_is_for_a_card_that_named_no_control(
+        self, point_backend: _PointBackend, point: "tuple[float, float]"
+    ) -> None:
+        _get_state()
+        args = {"app": FAKE_FILES_APP.name, "x": point[0], "y": point[1]}
+        card = cu_tools.control_at_point(args, session_key=_SESSION)
+        named = point == _ON_OPEN
+        assert card is not None and (card.at is not None) is named
+        point_backend.hits.pop(point, None)
+        out = cu_tools.dispatch_tool(TOOL_CLICK, args, session_key=_SESSION, allowed=card)
+        methods = [req.method for req in point_backend.requests]
+        assert methods == ([] if named else [CLICK_METHOD_SKY_CLICK]), out
+        assert ("is not at that point of" in out) is named
+
+    def test_a_backend_that_posts_no_points_refuses_as_before(
+        self, point_backend: _PointBackend
+    ) -> None:
+        point_backend.posts_points = False
+        _get_state()
+        expected = _refusal_text(point_click.ERR_NO_CONTROL_AT_POINT, _ON_NOTHING)
+        assert expected in _click_at(_ON_NOTHING)
+        assert point_backend.requests == []
+
+
 class TestWhichBackendsNameRoles:
     @pytest.mark.parametrize("backend", [LinuxBackend, UnsupportedBackend, FakeComputerUseBackend])
     def test_every_other_backend_has_no_roles(self, backend: type) -> None:
@@ -1402,6 +1675,9 @@ class TestWhichBackendsNameRoles:
     def test_the_macos_driver_names_its_roles_and_posts_the_rest(self) -> None:
         assert MacOSBackend.point_click_roles == point_hit_macos.POINT_CLICK_ROLES
         assert MacOSBackend.posts_points and not WindowsBackend.posts_points
+
+    def test_no_backend_has_a_second_step_unless_it_says_so(self) -> None:
+        assert UnsupportedBackend("none", "").under_sky_click(FAKE_FILES_APP, _ON_NOTHING) is None
 
     def test_the_windows_driver_names_its_roles(self) -> None:
         assert WindowsBackend.point_click_roles == POINT_CLICK_ROLES

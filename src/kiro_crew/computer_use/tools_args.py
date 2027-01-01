@@ -114,7 +114,7 @@ def _build_click_request(clean: Mapping[str, Any]) -> "ClickRequest | str":
         return refusal
     resolved = policy.resolve_click_method(method, element_index=element_index, point=point)
     # Checked on the RESOLVED method, not the requested one: ``auto`` carries no
-    # button constraint of its own, and it never resolves to ``sky_click`` anyway,
+    # button constraint of its own, and it never resolves to ``sky_click`` here,
     # but checking the request would let a future ``auto`` mapping slip a
     # right-button request onto a left-only recipe. Checked after resolution and
     # before the request is built, so no incompatible pair can reach a driver.

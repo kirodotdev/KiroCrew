@@ -35,6 +35,7 @@ from kiro_crew.computer_use.linux_session import X11Session
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_GLOBAL,
+    ERR_CLICKS_SENT,
     NOTE_POINTER_MOVED,
     ClickRequest,
     ComputerUseError,
@@ -271,9 +272,8 @@ def test_the_driver_still_reports_a_button_that_never_comes_up(desk: Desk) -> No
         desk.app, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0))
     )
     assert not result.ok
-    assert result.text == xi.ERR_NOT_RELEASED.format(
-        held="the left mouse button", gesture="left-click"
-    )
+    stuck = xi.ERR_NOT_RELEASED.format(held="the left mouse button", gesture="left-click")
+    assert result.text == ERR_CLICKS_SENT.format(why=stuck, sent=1, count=1)
     # The motion went out before the button stuck, so the refusal reports the move.
     assert result.moved_pointer is True
     assert desk.clock.monotonic() - start >= xi.RELEASE_SETTLE_SECS
@@ -291,10 +291,14 @@ def _service_drag(svc: ComputerUseService, app: Any) -> str:
 
 
 @pytest.mark.parametrize(
-    ("gesture", "label"), [(_service_click, "left-click"), (_service_drag, "drag")]
+    ("gesture", "label", "sent"),
+    [
+        (_service_click, "left-click", "1 of 1 clicks had gone out by then."),
+        (_service_drag, "drag", "A part of the drag was already sent."),
+    ],
 )
 def test_a_refused_global_gesture_after_its_motion_says_the_pointer_moved(
-    desk: Desk, gesture: Callable[[ComputerUseService, Any], str], label: str
+    desk: Desk, gesture: Callable[[ComputerUseService, Any], str], label: str, sent: str
 ) -> None:
     _frozen_sessions(desk, reads=None)
     svc = ComputerUseService(backend=desk.backend, idx=SnapshotIndex())
@@ -302,5 +306,5 @@ def test_a_refused_global_gesture_after_its_motion_says_the_pointer_moved(
         gesture(svc, desk.app)
     assert str(refused.value) == (
         xi.ERR_NOT_RELEASED.format(held="the left mouse button", gesture=label)
-        + f"; {NOTE_POINTER_MOVED}"
+        + f". {sent}; {NOTE_POINTER_MOVED}"
     )

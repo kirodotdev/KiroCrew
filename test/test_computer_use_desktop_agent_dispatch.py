@@ -60,7 +60,7 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.dashboard.handlers import computer_use as cu_api
 from kiro_crew.dashboard.handlers.computer_use import KeystoneFieldRefused, keystone_patch
-from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
+from kiro_crew.testing.fake_computer_use import FAKE_WINDOW_BOUNDS, FakeComputerUseBackend
 
 PAYLOAD_SCREENSHOT = gate.PAYLOAD_SCREENSHOT
 DESK = "dashboard:chat-1-100"
@@ -630,6 +630,19 @@ def test_a_sky_click_counts_for_its_own_window_only(behind) -> None:
 def test_another_background_click_does_not_open_the_real_one(behind, method: str) -> None:
     _click(click_method=method)
     assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
+def test_an_auto_click_that_went_on_to_sky_click_counts_as_tried(
+    behind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(behind, "point_click_roles", frozenset({"AXButton"}))
+    monkeypatch.setattr(behind, "posts_points", True)
+    monkeypatch.setattr(behind, "window_bounds", lambda _app: FAKE_WINDOW_BOUNDS)
+    monkeypatch.setattr(behind, "point_target", lambda *_, **__: "no control there")
+    monkeypatch.setattr(behind, "under_sky_click", lambda *_: ())
+    _click()
+    assert NOT_WITH_THE_MOUSE not in _click(click_method="global")
+    assert len(_calls(behind, "click")) == 2
 
 
 def test_a_resume_keeps_what_was_tried_and_the_next_ask_starts_empty(behind, held) -> None:
