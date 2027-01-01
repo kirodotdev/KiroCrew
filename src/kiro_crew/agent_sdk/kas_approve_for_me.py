@@ -25,6 +25,20 @@ def engine_supported() -> bool:
     return kas_approve_for_me.engine_supported()
 
 
+def cli_writes(words: list[str]) -> bool:
+    """Whether *words*, a ``gh`` or an ``aws`` command line, may do more than read."""
+    from kiro_crew.acp import batch_guard
+
+    return (batch_guard._gh_is_write if words[0] == "gh" else batch_guard._aws_is_write)(words)
+
+
+def may_stay_on(session_key: str) -> bool:
+    """Whether *session_key* may hold approve-for-me on now. Memory only; fails closed."""
+    from kiro_crew.acp import kas_approve_for_me
+
+    return kas_approve_for_me.may_stay_on(session_key)
+
+
 def refresh_engine_support() -> bool:
     """Re-read whether the engine sends its verdict to Crew. Blocking."""
     from kiro_crew.acp import kas_approve_for_me

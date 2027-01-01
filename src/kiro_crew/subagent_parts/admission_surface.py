@@ -713,6 +713,17 @@ async def _spawn_async_start(
             conversation_key=str(kwargs.get("conversation_key") or ""),
         )
     conversation = str(kwargs.get("conversation_key") or "")
+    from kiro_crew.dashboard.deny_override import SPAWN_APPROVE_FOR_ME
+
+    if conversation and SPAWN_APPROVE_FOR_ME.get():
+        from kiro_crew.subagent_manager.turn_session import _founding_session
+
+        # The asker's approve-for-me never reaches a conversation that another session
+        # started, or one whose starter is not known. Read before the start's own card is
+        # decided; the caller's ``spawn_mode`` ends what is set here.
+        founder = await asyncio.to_thread(_founding_session, conversation)
+        if founder != str(kwargs.get("parent_session_key") or ""):
+            SPAWN_APPROVE_FOR_ME.set(False)
     if kwargs.get("_first_run_key") is None and kwargs.get("cwd") and conversation:
         from kiro_crew.session_work_dir import first_run_key
 
@@ -965,18 +976,28 @@ def carry_spawn_follows(
     """
     if state is not None:
         self.spawn_dashboard_state = state
-    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+    from kiro_crew.dashboard.deny_override import (
+        SPAWN_APPROVE_FOR_ME,
+        SPAWN_ASKERS,
+        SPAWN_SENDERS,
+    )
     from kiro_crew.shared_crew.turn_sender import merge
 
     senders = SPAWN_SENDERS.get()
+    approve_for_me = (SPAWN_APPROVE_FOR_ME.get() is True, SPAWN_ASKERS.get())
     live = self._agents.get(agent_id)
     if live is not None:
         if follows:
             live._deny_follows_chat_mode = True
+            live._approve_for_me, live._approve_for_me_askers = approve_for_me
         # Merged: admission may already have named the conversation's earlier runs.
         live._spawn_senders = merge(getattr(live, "_spawn_senders", ()), senders)
         return
-    for kept, value in (("_queued_spawn_follows", follows), ("_queued_spawn_senders", senders)):
+    for kept, value in (
+        ("_queued_spawn_follows", follows),
+        ("_queued_spawn_approve_for_me", approve_for_me),
+        ("_queued_spawn_senders", senders),
+    ):
         carried = self.__dict__.setdefault(kept, {})
         carried.pop(agent_id, None)
         carried[agent_id] = value
@@ -1007,6 +1028,25 @@ def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> b
         return SPAWN_FOLLOWS_CHAT_MODE.get()
     carried = self.__dict__.get("_queued_spawn_follows") or {}
     return carried.pop(agent_id, False)
+
+
+def _take_spawn_approve_for_me(
+    self: SubagentManager, agent_id: str, queued: bool, parent_session_key: str
+) -> tuple[bool, tuple[str, ...] | None]:
+    """``SubagentInfo._approve_for_me`` and ``_approve_for_me_askers`` for a member starting
+    now, as :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_APPROVE_FOR_ME``,
+    ``SPAWN_ASKERS``). Whoever asked is named by the request, never read from the parent's key
+    here: another run may hold that key by now."""
+    if queued:
+        carried = self.__dict__.get("_queued_spawn_approve_for_me") or {}
+        follows, askers = carried.pop(agent_id, (False, None))
+    else:
+        from kiro_crew.dashboard.deny_override import SPAWN_APPROVE_FOR_ME, SPAWN_ASKERS
+
+        follows, askers = SPAWN_APPROVE_FOR_ME.get() is True, SPAWN_ASKERS.get()
+    if askers is None and not parent_session_key.startswith("subagent:"):
+        askers = ()  # a chat asked: no run stands between
+    return follows, askers
 
 
 def _take_spawn_senders(
@@ -1053,7 +1093,12 @@ def _take_spawn_senders(
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
     """Drop what this process kept for a start that began or never will."""
     self._forget_pressure_clock(agent_id)
-    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows", "_queued_spawn_senders"):
+    for kept in (
+        "_queued_spawn_attempts",
+        "_queued_spawn_follows",
+        "_queued_spawn_approve_for_me",
+        "_queued_spawn_senders",
+    ):
         carried = self.__dict__.get(kept)
         if carried:
             carried.pop(agent_id, None)

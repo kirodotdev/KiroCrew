@@ -377,6 +377,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _settle_held_before,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
+    _approve_for_me_allows,
     _auto_approve_reason,
     _on_permission_request,
     _operator_confirms_call,

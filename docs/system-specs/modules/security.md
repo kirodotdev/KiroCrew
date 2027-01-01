@@ -6533,10 +6533,10 @@ enforcement and display correctly scoped:
 
 **KAS approve-for-me** (`acp/kas_approve_for_me.py`, `dashboard/approve_for_me.py`) —
 a KAS session a person opts in from the approval-mode picker lets the engine judge
-each tool call, shell and file calls included. That session's own process (started
-with approve-for-me on) declares `checksAutoApprovals` at `initialize`; no other
-process does. So a call the engine would approve does not run: it arrives as
-`session/request_permission` carrying `_meta.kiro.autoApproval` (`decision: allow`,
+each tool call, shell and file calls included. That session's own process, or that of
+a sub-agent that follows it (started with approve-for-me on), declares
+`checksAutoApprovals` at `initialize`; no other process does. So a call the engine would
+approve does not run: it arrives as `session/request_permission` carrying `_meta.kiro.autoApproval` (`decision: allow`,
 `by: classifier | preset`; `AcpEvent.kas_auto_approval`). That request takes this table
 like any other; only where Trust or YOLO would approve (the last rung of
 `chat_turn.tool_approval._decide_permission_request`, after the deny floor, the
@@ -6548,7 +6548,9 @@ known to send its verdict (`kas_approve_for_me.engine_supported`), no
 from the dashboard and an owner-sent turn with no channel text
 (`deny_override.slot_is_owners` / `turn_is_owners`), no governance profile
 (`resolve_active_scope`, also for the slot agent's task bind), no Trust, Reads or
-YOLO, no card turn). The picker shows the pick itself (`approve_for_me.picker_shows`,
+YOLO, no card turn). That check runs on the event loop, so it reads the profiles as last
+loaded (`governance_profiles.loaded_profile_pin`); a call that is judged and a run that
+starts load them on a worker first. The picker shows the pick itself (`approve_for_me.picker_shows`,
 the same check less who sent the running turn), so a job's or a card's turn, which asks as
 Normal does, does not make it read Normal. Anything else is the usual card. Each such approval gets an SEL
 row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
@@ -6587,8 +6589,8 @@ the other places say (`safetyFlagText`). Every other place that offers or leads 
 sentence of Crew's own (`person_ask.FLAG_NOTICE`, `safety_flagged`): the Command Center and
 the bell, also for a connected crew, a worker and a request that only its chat answers, a
 crew's card, a Bot's wake request, the sidebar's hover card, the Mochi panel, the linked
-Slack card, and the notification of a chat's or a sub-agent's call, as a line of its body, so
-that hiding the input keeps it. No batch approve
+Slack card, a sub-agent's card in Slack, and the notification of a chat's or a sub-agent's
+call, as a line of its body, so that hiding the input keeps it. No batch approve
 takes such a call, and the App SDK marks it `rejectOnly`. A line saying the engine reached
 no verdict ("Kiro couldn't approve") is an ordinary ask; any other wording counts as
 flagged.
@@ -6596,6 +6598,86 @@ In such a chat a Computer Use call that sends, deletes, pays or the like is left
 whatever the engine found and whatever grant names the tool (`computer_card.asks_first`): the
 engine judges a click by its number, and Crew knows the control's own name ("What a press
 commits" in [computer-use](computer-use.md)). Trust and YOLO ask for none.
+
+A sub-agent run follows its chat's approve-for-me
+([2026-12-30](../../decisions/2026-12-30-sub-agents-follow-their-chats-approve-for-me.md)).
+The owner check answers a `subagent:` key too (`approve_for_me._run_allows`), so the
+engine option, the process switch and the approval all follow the one answer. It holds
+while each of these is true: a turn the mode answers, or a run that follows it, asked for
+the run (`SubagentInfo._approve_for_me`; [subagent](subagent.md), "The mode the run
+follows"); the chat's Trust would reach the run (`answering_mode.run_takes_mode` and
+`owners_chat`); the chat holds the mode now, whatever turn runs there; and no governance
+profile binds the run, the agent it starts (its template's when it names none), the agent
+of a run between it and the chat, or the agent of a run that steered it, sent it a follow-up
+or retried it, and of the runs above that one (`SubagentInfo._approve_for_me_askers`, named
+when the request arrives and kept while the run waits in the queue), also one bound after
+that run asked. The run's own ladder approves on the engine's verdict
+(`tool_permission.ApproveForMe`) after the deny floor, the gate, the held limits and the
+spec hooks, with the same `hooks.confirm_tools` check and the same SEL fields; the owner check comes
+last, so a mode turned off meanwhile answers nothing. A request
+whose content cannot be read never takes it.
+
+Two things keep the words of an agent, a file or a page from deciding a sub-agent's call.
+First, the engine's check reads a session's prompts as the person's request, and a
+dangerous call passes only when they ask for it. Another agent writes a sub-agent's
+prompts, so each one carries a fixed sentence in `_meta.kiro.displayText` that says so
+(`kas_approve_for_me.hide_agents_words`), and the check reads that in place of the text. It
+then judges the call alone, and flags one it finds dangerous also when the person asked
+the chat for it. The engine keeps the same rule for the sub-agents it runs itself. Second,
+the check is a model and can be wrong, so its word is not taken for a call that deletes,
+uploads, sends or terminates (`subagent_manager/calls_that_ask.py`): that call shows the
+card it shows with the mode off. Kiro Crew tells such a call by what it runs:
+
+| Call | Asks when |
+|---|---|
+| A shell command | A program, a subcommand or inline code in it deletes, uploads, sends or terminates, wherever it stands in the line (every `curl` and `wget` call does, and so does a program given an address on another machine, since an address can carry data); a shipped deny rule or cloud confirm row names it, on or off; or it cannot be read (a program named by a variable, input that a shell, `xargs` or a program whose use of it is not known runs, deep nesting) |
+| A built-in tool | It is the delete tool, or it says neither which tool it is nor that it reads, searches or edits |
+| An MCP tool | Its name has no reading word (`get`, `list`, `search`), or has one that acts (`send`, `delete`, `run`) |
+
+A yes there costs one card, so the tables lean to it. Words that only name files, text or
+tests are not read as programs (`mkdir -p build/ssh`, `pytest -k delete`). What a program is
+told to run is read, for these too: the value of a long option (`rg --pre rm`,
+`go test -exec 'ssh host'`), a setting in front of the command (`GIT_PAGER='rm x' git log`),
+a quoted line (`tmux new -d 'rm x'`), what a database client starts (`psql -c '\! x'`).
+`git`, `sed`, `awk` and `crontab` are read the other way
+round: the forms known to be harmless show no card, and every other one does (an alias, a
+`sed` script with a step that is not known, a `sed` or `awk` program with a variable of the
+shell in it, an `awk` program with a pipe or `system`). Each `git` subcommand
+in the table lists its own options, and any other option asks. So `git checkout x` asks
+where a file or a folder named `x` is in the folder it runs in, since git puts that back when
+no branch has the name, and where that folder is not known. `git switch x` does not. Input is read that
+way too: text the command itself holds is read as what it is for (a shell line, SQL, a
+patch), and input from elsewhere asks unless the program is known to take it as data
+(`cat a | sort` shows no card, `./list | make -f -` and `git diff | git apply` do).
+`parallel` and `at` always ask.
+It is no fence: what the tables do not
+tell is left to the engine's check alone, as every call of the chat itself is. That is
+
+- what a script file, a patch file or a program does once it runs (`bash clean.sh`,
+  `git apply a.patch`, `python -m x`, `make`),
+- a package install (`npm`, `pip`), which runs code from the network,
+- a write that replaces what a file holds (`> file`, `cp` or `mv` over it, the edit tool,
+  `open(p, "w")` in inline code),
+- data in the address that Kiro Agent's own fetch tool opens (that tool asks nobody, with
+  the mode on or off), or in a name that a program looks up (a host, a package, an image),
+- a name in inline code that is put together from pieces,
+- an option that a variable holds (`git branch "$X" a`),
+- a folder that the shell kept from an earlier call.
+
+What must never run needs a deny rule.
+
+A call the engine judges unsafe is held for a person by the same `person_ask` source as the
+chat's own (`tool_permission` asks it for every request of a run): the chat shows the card,
+and the call does not run while nobody answers it ([subagent](subagent.md), "A card outlives
+its turn's wait"). Most deletes and uploads end there.
+The start of such a run shows no card, on every backend (`start_rungs.admitting_rung`,
+reason `approve_for_me`), and a start a Bot's limit or a backend guard holds still asks. On
+a backend outside `ACP_BACKENDS_APPROVE_FOR_ME` no verdict comes, so each call that reaches
+the run's ladder asks as before. A workflow's step does not follow the mode, nor does a run
+a restart resumes, nor one that goes on with a conversation that another session started or
+whose starter is not known (`admission_surface._spawn_async_start` reads that before the
+start is decided).
+
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
 unless the installed rule refuses it (an `allow` list that omits it, a deny list that
@@ -10285,13 +10367,13 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
 | S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
 | S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
-| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs; in a sub-agent's session it reads no prompt as the person's request | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
 | S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
 | S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark. A flagged ask is for a person on both | `web_ask_rule.py`, `person_ask.py` |
 | S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |
 | S9 | The read-only row approves a provable read in every mode, unless a person must decide | `hook_runtime/gate_tiers.py` |
 | S10 | A PreToolUse hook that blocks refuses, also on an auto-approval | `dashboard/chat_turn/pre_tool_gate.py` |
-| S11 | Chat mode: Trust and YOLO approve; Approve for me approves only a tagged request; Reads and Normal leave the card | `dashboard/chat_turn/tool_approval.py` `_decide_permission_request` |
+| S11 | Chat mode: Trust and YOLO approve; Approve for me approves only a tagged request; Reads and Normal leave the card | `dashboard/chat_turn/tool_approval.py` `_decide_permission_request`; a sub-agent's call, where one that deletes or sends keeps its card: `subagent_manager/run.py` `_permission_policy` |
 | S12 | Approve for me picked on LTS without a policy listing it behaves as Normal | `approval_mode_policy.py` |
 
 | Case | Outcome | Decided by |

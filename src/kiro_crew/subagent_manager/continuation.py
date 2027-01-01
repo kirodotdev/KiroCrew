@@ -72,6 +72,9 @@ class QueuedFollowUp(str):
     """
 
     follows_chat_mode: bool = False
+    #: Whether it follows the chat's approve-for-me too (``deny_override.SPAWN_APPROVE_FOR_ME``).
+    #: ``None``: as the run it was written to does when this is sent.
+    approve_for_me: bool | None = False
     #: The teammates whose words the asker's turn ran (``deny_override.SPAWN_SENDERS``).
     senders: tuple[str, ...] = ()
     #: Where the live card of the run that carries it out stands: the row it was asked at.
@@ -79,11 +82,12 @@ class QueuedFollowUp(str):
 
     @classmethod
     def asked_now(cls, message: str) -> QueuedFollowUp:
-        from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE, SPAWN_SENDERS
+        from kiro_crew.dashboard import deny_override
 
         queued = cls(message)
-        queued.follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
-        queued.senders = SPAWN_SENDERS.get()
+        queued.follows_chat_mode = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
+        queued.approve_for_me = deny_override.SPAWN_APPROVE_FOR_ME.get()
+        queued.senders = deny_override.SPAWN_SENDERS.get()
         return queued
 
 
@@ -1579,11 +1583,13 @@ class ContinuationCoordinator(ManagerComponent):
         if self._manager._shutting_down:
             return
         task = "\n\n---\n\n".join(messages)
-        # The one continuation runs every message, so it follows the chat's mode only when
-        # each asker did. The state is the one the steer route's context named.
+        # The one continuation runs every message, so it follows the chat's mode only when the
+        # run and each asker did. The state is the one the steer route's context named.
         from kiro_crew.dashboard import deny_override
 
         follows = all(getattr(m, "follows_chat_mode", False) is True for m in messages)
+        asked = [getattr(m, "approve_for_me", False) for m in messages]
+        afm = info._approve_for_me and all(on is None or on is True for on in asked)
         from kiro_crew.shared_crew.turn_sender import of_follow_ups
 
         senders = of_follow_ups(info, messages)
@@ -1624,7 +1630,13 @@ class ContinuationCoordinator(ManagerComponent):
             # popped (shielded report); retry a bounded number of times.
             for _attempt in range(attempts):
                 raised = True
-                with deny_override.spawn_mode(chat_state, follows, senders):
+                with deny_override.spawn_mode(
+                    chat_state,
+                    follows,
+                    senders,
+                    approve_for_me=afm,
+                    askers=info._approve_for_me_askers,
+                ):
                     child = await self._manager.continue_conversation_async(
                         conversation_id,
                         task,

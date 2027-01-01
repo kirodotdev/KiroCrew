@@ -854,6 +854,15 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # Whether it follows that chat's approve-for-me too (``approve_for_me._run_allows``):
+    # the mode answered the turn, or the run, that asked for it. Read with the flag above,
+    # ended by a steer from a turn the mode does not answer, and never persisted either.
+    _approve_for_me: bool = False
+    # The agents of the runs between this one and its chat, as they were when it was asked for
+    # (``approve_for_me.asking_agents``), and of each run that sent it more work since
+    # (``with_askers``): a profile bound to one of them ends the mode here too. ``None`` when
+    # one is not known.
+    _approve_for_me_askers: tuple[str, ...] | None = None
     # The Shared Crew teammates whose words the turn that started this run ran
     # (``turn_sender.Senders``), read with the flag above: the run follows the chat's mode
     # only while each is still admitted (``answering_mode.run_senders_admitted``).

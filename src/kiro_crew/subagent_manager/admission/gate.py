@@ -149,7 +149,7 @@ class _GateMixin(ManagerComponent):
         1. YOLO mode → immediate execution
         2. ``approval_mode="auto"`` from caller → immediate execution
         3. parent session trust (``approval_policy == "auto"``, the dashboard
-           Trust toggle) → auto-approved execution
+           Trust toggle), or its approve-for-me → auto-approved execution
         4. ``auto_approve_subagent_spawn`` config → auto-approved execution
         5. ``on_spawn_approval`` callback → interactive approval, unless the
            callback reports it has no surface to raise the prompt on, in which
@@ -1804,6 +1804,9 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
+        info._approve_for_me, info._approve_for_me_askers = (
+            self._manager._take_spawn_approve_for_me(agent_id, _from_queue, parent_session_key)
+        )
         info._spawn_senders = self._manager._take_spawn_senders(
             agent_id, _from_queue, conversation_key, _root_session_key or parent_session_key
         )
@@ -1874,8 +1877,7 @@ class _GateMixin(ManagerComponent):
         if held_spawn:
             logger.info("Subagent %s asks a person before it starts", agent_id)
 
-        # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
-        # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
+        # The ladder (``start_rungs``) is shared with a workflow the model starts.
         from kiro_crew.dashboard.answering_mode import run_follows
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
         from kiro_crew.subagent_manager.turn_session import job_mode_starts
@@ -1892,6 +1894,7 @@ class _GateMixin(ManagerComponent):
                 owner_grants=not _owner_grants_withheld,
                 follows=run_follows(info),
                 job_answers=lambda: job_mode_starts(self._manager, info),
+                run_key=info.conversation_key or f"subagent:{info.id}",
             )
         )
         if rung:

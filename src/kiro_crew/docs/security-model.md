@@ -112,7 +112,7 @@ need a pattern of their own.
 those `@kirocrew-core` tools. Once one runs, its agent steps run with automatic
 approval whatever the chat's mode ([Dynamic workflows](workflows.md#starting-one)).
 Under the gateway's `interactive` and `reads` approval modes the start itself asks
-first, as a sub-agent spawn does: a workflow the agent starts or reruns waits for
+first: a workflow the agent starts or reruns waits for
 one approval card unless YOLO, Trust on that chat, a cron job set to `auto` or
 `hooks.auto_approve_subagent_spawn` lets it start.
 
@@ -256,7 +256,8 @@ organization's policy can set another rule to ask even in YOLO. Rules with no ca
 no stop and keep their switch, and they refuse under YOLO as well.
 
 What Trust and YOLO answer covers the chat's sub-agents and background turns too.
-Approve for me answers only the agent's own call on a turn you sent. A chat's Trust
+Approve for me answers these cards only for the agent's own call on a turn you
+sent. A chat's Trust
 counts whoever turned it on: you, the session that created the chat, or the Bot's
 **Permissions**. A per-command trust rule and the `auto` default never answer these
 cards. An answer a mode gives is not kept, so turning the mode off stops it at once;
