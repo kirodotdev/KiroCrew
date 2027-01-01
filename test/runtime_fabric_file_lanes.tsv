@@ -527,3 +527,7 @@ src/kiro_crew/members_parts/self_edit.py	L1
 src/kiro_crew/memory_stores_legacy.py	L1
 src/kiro_crew/session_parts/config_apply.py	L1
 src/kiro_crew/slack/gateway_runtime/orchestrator_init.py	L1
+src/kiro_crew/acp/kas_engine_edits_fabric.py	L5b-1
+src/kiro_crew/acp/kas_engine_connections_fabric.py	L5b-1
+src/kiro_crew/agent_sdk/kas_bundle.py	L5b-1
+src/kiro_crew/cli_doctor_parts/kas_relay.py	L1

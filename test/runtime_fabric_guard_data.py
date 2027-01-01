@@ -1033,6 +1033,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.config.loader_config", "KiroCrewConfig.load"),
         ("kiro_crew.config.loader_pipeline", "persist_write_back"),
         ("kiro_crew.platform.bootstrap", "bootstrap_context"),
+        ("kiro_crew.acp.harness.kas", "KasHarness._bundle_spawn_plan"),
+        ("kiro_crew.agent_sdk.kas_bundle", "engine_edits_line"),
     }
 )
 
