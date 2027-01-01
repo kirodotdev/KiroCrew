@@ -1,5 +1,6 @@
 # A crewmate's chat starts no sub-agents and draws no spawn_run card; it hands work to worker sessions
 
+Summary: A crewmate's chat starts no sub-agents and draws no tool row, the `spawn_run` launch card included; it hands work to worker sessions. Supersedes the 2026-10-16 crewmate-chat entry.
 Decided by: Ray Xu (owner of the crewmate design, @buluoray)
 Date: 2026-10-17
 Supersedes: 2026-10-16-crewmate-chat-draws-the-spawn-run-card.md

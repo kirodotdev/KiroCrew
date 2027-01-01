@@ -1,5 +1,6 @@
 # A title-only session card keeps its popped-out, incognito or temporary, released and pinned marks
 
+Summary: A title-only session card also keeps the popped-out, incognito or temporary, process-released and pinned marks on its title line, with the full card's glyphs and words, after the marks it already keeps, so they are the first to be cut on a short line; supersedes the 2026-11-29 title-only entry in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 Supersedes: 2026-11-29-a-session-card-can-show-only-its-title.md (in part: the list of marks a title-only card keeps after its title)

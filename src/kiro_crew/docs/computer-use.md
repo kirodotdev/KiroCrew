@@ -889,7 +889,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   of the screen under the middle of the menu bar, and shows nothing else until you
   point at it, click it or press your shortcut. Then the field and the ways to type and speak come beside
   it, and go again as you leave. You can type at once: if you press Return before the field shows, your words go
-  as soon as it does. The icon stays where it is and keeps its size. While a request runs, one line
+  as soon as it does. The icon stays where it is.
+  To make it larger or smaller, point at it and drag the small grip at its lower right edge; double-click the grip for the usual size.
+  With the keyboard, press Tab after the icon and use the arrow keys, Home or End. While a request runs, one line
   beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it. Clicks beside the icon and the line go to the app behind.
   The icon tells you what goes on:
 
@@ -909,7 +911,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   you reach it with Tab. While it listens, the **x** ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
   app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
-  closes it at once, on the icon, which opens it, and in the field, where you can type at once. While a request runs, the panel hands
+  closes it at once, on the icon, which opens it, and in the field, where you can type at once. It
+  also counts on a request for your OK or a question that was there, unchanged, for more than a second, if
+  you moved the pointer onto it once it was open. While a request runs, the panel hands
   the keyboard back to the app you were in after each message you send and each card you answer with a click, so what you type goes there. If you did nothing
   elsewhere since, your next click on the panel counts at once. Escape closes the panel too while it has the
   keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
@@ -978,6 +982,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   which show no permission card in any mode: they are off until you turn them on, and turning
   off their switch ends them.
   Your pick stays with that chat, and a chat you already have keeps what it had.
+  When you quit the app and open it again, a panel chat on **Approve for me** goes on in it, also
+  when you picked it yourself. One on another mode starts again on Normal, as other chats do.
   To start every new panel chat on Normal or Reads, choose it under **Approval mode for new
   chats** in Settings > Computer Use > **Ask Kiro Crew**.
   To start every new panel chat on another model, run
@@ -990,7 +996,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Normal. It also does when **Apply to open chats** put all chats on Normal, and it starts on
   Reads, unless you chose Normal here, when that is your Default Approval Mode.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
-  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  comes sooner. **New** starts the next chat's agent at once, for the same reason. If you do
+  not use that chat for ten minutes, it goes again, and no list shows it before you use it.
+  Nothing is sent until you send it. When a request opens a new chat, the
   chat you leave frees its memory sooner: its idle timeout is the shorter of
   `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
   It stays in the list, and a message wakes it. If
@@ -1046,6 +1054,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
+  it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
+  it misheard the first of them, or wrote no full stops (Chinese), that text can still be sent. A Live conversation
+  was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while
@@ -1195,7 +1207,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
   click and keystroke asks you first, and waits ten minutes for you. With no answer that run ends, and the Schedule page
   says so. A question about a command or a file edit stays open instead, and the routine goes on when you press **Allow**.
-  The Schedule page shows that run as failed while it waits for you, and how it went once it is over.
+  The Schedule page shows that run as failed while it waits for you, and how it went once it is over. One that is done after
+  all counts as done: a routine for one time is over then, and one that was paused after failures runs again at its times.
   With Claude Code as the harness, one about a command waits ten minutes too. An open question holds back only the same routine:
   others run when they are due, and the panel then shows the question again. A routine that is paused at its question holds the others back until you press **Resume** or **Stop**. After you stop such a routine, answer the question on the chat page.
   If you press **Allow** while another routine works, the command runs, but clicks and typing have to wait until that one is over.
@@ -1282,7 +1295,9 @@ than one service, the **Service** menu under the switch picks one.
   panel. The voice reads an ordinary one out to you: the tests, a build, or a change of one text or
   program file. Say "go ahead" or "no" within 15 seconds; a yes counts in English and Chinese only.
   Anyone near the microphone can answer it, since the voice does not know who speaks. What
-  installs, deletes, sends, pays or pushes, or what the safety check flagged, waits for your click.
+  installs, deletes, sends, pays or pushes, what changes a file that Kiro Crew itself follows (its
+  memory, steering, prompts, skills or scheduled jobs), or what the safety check flagged, waits for
+  your click.
   - **What it is sent.** With **Dictate to the agent**, your speech and, with **Speak replies**
     on, the text of the replies it reads. With **Talk and hand out work**, your speech, what was
     said, the names and states of your sessions and the ends of their replies; the profile also

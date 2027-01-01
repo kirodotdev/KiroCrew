@@ -57,6 +57,7 @@ import { StepScript } from './chat-input/ExactCommand'
 import { useQuestionCard, type Question } from './useQuestionCard'
 import { ArmFade, COMMITS, usePressArm } from './pressArm'
 import { CARD_BUTTON_SM, CARD_BUTTON_TONE, CARD_FOCUS, CARD_ROOT } from './compactCard'
+import { desktopAgentBridge } from '../hooks/useDesktopAgent'
 
 /** How near the limit, in characters, the count of what is left shows. */
 const CHARS_LEFT_FROM = 20
@@ -88,7 +89,7 @@ export interface CompactQuestionCardProps {
 function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, closed = false, onDraftChange, quiet = false, lead, at, onPage }: CompactQuestionCardProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [turn, setTurn] = useState(0)
-  const press = usePressArm(turn)
+  const press = usePressArm(turn, desktopAgentBridge()?.pointerAt)
   const answerLimit = askId ? ASK_MAX_ANSWER_LEN : NATIVE_MAX_ANSWER_LEN
   const card = useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready: press.ready, ownsEnter: true, resumes: true, at })
   const { q, page, paged, isLast, selections, questionTextId, selectionRuleId, allAnswered, unansweredCount } = card

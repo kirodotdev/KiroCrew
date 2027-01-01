@@ -116,6 +116,7 @@ class _ChatSlot:
         "_turns_started",
         "_unstarted_generation",
         "_stopped_generation",
+        "_pause_cut_owed",
         "_stopped_turn_ended",
         "_stopped_on",
         "_stop_check",
@@ -151,6 +152,7 @@ class _ChatSlot:
         "_trust_owner_set",
         "_mode_own_pick",
         "_own_mode",
+        "_panel_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -734,6 +736,7 @@ class _ChatSlot:
     _turns_started: int
     _unstarted_generation: int
     _stopped_generation: int
+    _pause_cut_owed: bool
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
     _stop_check: Callable[[], bool] | None
@@ -769,6 +772,7 @@ class _ChatSlot:
     _trust_owner_set: bool
     _mode_own_pick: bool
     _own_mode: str
+    _panel_mode: str | None
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool

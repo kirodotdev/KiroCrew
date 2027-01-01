@@ -1,5 +1,6 @@
 # Updates never restart a running gateway
 
+Summary: No path applies an update to, or restarts, a running gateway: a click on Update ("Update when I restart") only arms it, the apply runs at the next start before the gateway serves or restores anything, nothing runs at shutdown, auto update only prepares beside the running install (a git checkout or a policy command only notifies), the stale-asset watchdog no longer exits the gateway, and a user-clicked Restart (which applies an armed update) warns first while work is running.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

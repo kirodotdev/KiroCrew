@@ -1,5 +1,6 @@
 # After the app quits, an Ask Kiro Crew chat goes on in Approve for me, given or picked by hand
 
+Summary: When the person quits the desktop app and opens it again, a chat of the Ask Kiro Crew panel that was in Approve for me goes on in it, given by the panel or picked in that chat; Reads, Trust, every other chat, `kirocrew stop` and Ctrl+C keep the rule of 2026-11-18 and 2026-12-15 (supersedes both, in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 Supersedes: 2026-12-15-every-permission-state-survives-a-restart-and-an-old-yolo-becomes-trust-on-all-chats.md (in part: "only a stop the user chose clears what it cleared before", for this one kind of chat and the desktop app's Quit alone); 2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md (in part: that after the desktop Quit "the next boot restores nothing", for the same chat alone)

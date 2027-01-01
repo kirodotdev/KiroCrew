@@ -666,7 +666,8 @@ async def api_cloud_identity(request: web.Request) -> web.Response:
     "discovery": "unknown"}`` when it could not answer -- timed out, failed to
     start, exited with an error -- and ``{"identity": {...}, "suggested_target":
     null, "discovery": "unknown"}`` when it named Identity Center without a
-    readable start URL (which organization is unknown), so the form does not
+    readable start URL (which organization is unknown) or a Work account (which a
+    new crew cannot sign in with), so the form does not
     present the Builder ID default as though it had been read; the user chooses
     by hand. The Identity
     Center REGION is not something whoami reports, so the suggested target
@@ -690,8 +691,8 @@ async def api_cloud_identity(request: web.Request) -> web.Response:
     public = {k: v for k, v in identity.items() if k in ("account_type", "start_url")}
     suggested = target_from_whoami(identity)
     if suggested is None:
-        # Identity Center, but WHICH organization is not readable: suggesting the
-        # Builder ID default here would be the silent downgrade; the form asks.
+        # Identity Center, but WHICH organization is not readable, or a Work account:
+        # suggesting the Builder ID default here would be the silent downgrade; the form asks.
         _audit("identity", "success")
         return web.json_response(
             {"identity": public, "suggested_target": None, "discovery": "unknown"}

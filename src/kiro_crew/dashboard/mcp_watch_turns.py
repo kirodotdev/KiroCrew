@@ -484,9 +484,54 @@ def retired(slot: Any) -> None:
         disposition = MonitorActionDisposition.APPROVAL_STALL
     turn["end"] = (disposition, *_totals(slot), str(getattr(slot, "_last_turn_cause", "") or ""))
     turn["seq"] = next_seq()
+    _ENDED[(key, id(slot))] = (turn["chat"], list(turn["wakes"]))
     _KEPT.append(turn)
     _FACTS.setdefault(turn["chat"], []).append({"end": turn})
     _flush_soon()
+
+
+#: ``(slot key, slot object id)`` -> the chat and the wakes of the watch turn that just
+#: ended there, until its tail tells what the turn did (:func:`turn_facts`).
+_ENDED: dict[tuple[str, int], tuple[str, list[tuple[str, str]]]] = {}
+
+
+def turn_facts(
+    slot: Any,
+    *,
+    landed: bool,
+    tool_calls: Optional[int] = None,
+    tool_identities: object = None,
+    reply_text: Optional[str] = None,
+    reply_flushed: bool = False,
+    nudge_turn: bool = False,
+) -> None:
+    """A turn's tail tells what it did, the facts the loop's judge label reads
+    (``timers.notify_turn_complete``): when the turn that just ended took a gated watch's
+    wake and landed, each such row labels its judge delivery, as the loop labels its own
+    landed cycle. Best effort, as the loop's detached label is: a label not stored is
+    missing, never put on another delivery. One turn's facts are the turn's, so a turn
+    that took two watches' wakes gives both the same reading. *nudge_turn* is the loop's
+    own and is not read."""
+    ended = _ENDED.pop((str(getattr(slot, "key", "")), id(slot)), None)
+    if ended is None or not landed or not _SOURCE:
+        return
+    from kiro_crew import autonudge_judge as judge
+
+    acted, calls, reply_chars, names_known = judge.owner_action_reading(
+        tool_calls, reply_text, reply_flushed=reply_flushed, tool_identities=tool_identities
+    )
+    chat, wakes = ended
+    for row_id, occurrence in wakes:
+        label = _SOURCE[0].watch_label(
+            row_id,
+            occurrence,
+            chat,
+            acted=acted,
+            tool_calls=calls,
+            reply_chars=reply_chars,
+            tool_names_known=names_known,
+        )
+        asyncio.ensure_future(label).add_done_callback(_logged)
 
 
 #: The longest a landed turn waits for its mark to be in :data:`ENDS_FILE`: past it the
@@ -833,7 +878,7 @@ def unbind(source: "McpSource") -> None:
         _SOURCE.clear()
 
 
-def _logged(task: "asyncio.Future[None]") -> None:
+def _logged(task: "asyncio.Future[Any]") -> None:
     if not task.cancelled() and task.exception() is not None:
         logger.warning("events: a watch's turn fact was not recorded", exc_info=task.exception())
 

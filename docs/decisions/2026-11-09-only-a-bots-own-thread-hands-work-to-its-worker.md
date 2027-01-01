@@ -1,5 +1,6 @@
 # Only a bot's own thread hands work to its worker
 
+Summary: Only a bot's own thread on the **Bots** page hands work to its worker; a chat that runs it anywhere else (the agent picker, a chat folder's default agent, an agent channel) is still offered, does the work itself and is told so, and cannot use abilities added to the bot.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

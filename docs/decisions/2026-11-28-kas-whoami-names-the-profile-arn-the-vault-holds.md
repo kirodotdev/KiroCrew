@@ -1,5 +1,6 @@
 # `kirocrew kas whoami` names the profile ARN the vault holds in its text output
 
+Summary: `kirocrew kas whoami` prints the profile ARN the vault holds as a `profile:` line after the `start URL:` line; its `--format json` document is not changed by this decision.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 
