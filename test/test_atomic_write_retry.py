@@ -385,3 +385,55 @@ def test_autonudge_state_write_survives_the_rename_window(tmp_path, monkeypatch)
     assert svc._path.exists()
     assert sim["n"] == 3
     assert _tmp_leftovers(svc._path.parent) == []
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize("budget", [None, 0.0])
+@pytest.mark.parametrize(
+    "filesystem,retries",
+    [
+        ("drvfs disk rw", True),
+        ("9p disk rw,aname=drvfs;path=C:", True),
+        ("ext4 disk rw", False),
+        ("9p share rw", False),
+    ],
+)
+def test_wsl_rename_retries_only_on_windows_mount(
+    tmp_path, monkeypatch, filesystem, retries, budget, persistent
+):
+    import errno
+    import os
+    import sys
+    from pathlib import Path
+
+    from kiro_crew import sandbox_probe
+
+    if sys.platform != "linux":
+        pytest.skip("Linux mount device numbers")
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    device = tmp_path.stat().st_dev
+    row = f"12 1 {os.major(device)}:{os.minor(device)} / /project rw - {filesystem} "
+    original = Path.read_bytes
+    monkeypatch.setattr(
+        Path,
+        "read_bytes",
+        lambda p: row.encode() if str(p) == "/proc/self/mountinfo" else original(p),
+    )
+    calls = []
+
+    def held(src, dst):
+        calls.append(dst)
+        if persistent or len(calls) == 1:
+            raise PermissionError(errno.EACCES, "held")
+
+    monkeypatch.setattr(os, "replace", held)
+    target = tmp_path / "cli.json"
+    if retries and not persistent:
+        aw.replace_with_retry(tmp_path / "stage", target, budget_s=budget)
+    else:
+        with pytest.raises(PermissionError):
+            aw.replace_with_retry(tmp_path / "stage", target, budget_s=budget)
+    expected = 2 if retries else 1
+    if persistent and retries and budget is None:
+        expected = aw._REPLACE_MAX_ATTEMPTS
+    assert len(calls) == expected
