@@ -109,7 +109,7 @@ async def test_a_moved_chat_process_takes_no_new_chat(monkeypatch: pytest.Monkey
     monkeypatch.setattr(esi, "read_launch_sign_in", lambda: esi.LaunchSignIn(False, "", False))
     asked: list[object] = []
     monkeypatch.setattr(
-        identity_retirement.RUNTIME_OWNERSHIP,
+        identity_retirement.table(),
         "close_runtimes_to_joins",
         lambda match: asked.append(match),
     )
