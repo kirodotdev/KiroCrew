@@ -10,6 +10,8 @@ the restored session adopts the first reading instead of billing it.
 
 import logging
 import math
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,6 +21,7 @@ from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401
 
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import AcpPromptStats
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── AcpPromptStats: begin / restore / apply ──────────────────────────────
 
@@ -70,12 +73,17 @@ class TestBaselineRules:
         assert math.isclose(new.cost_usd, 0.03)
         assert "cost baseline unknown" not in caplog.text
 
-    def test_restore_of_a_session_seen_only_by_begin_bills_from_zero(self):
+    def test_a_session_with_no_dollar_reading_is_never_recorded(self, caplog):
+        from kiro_crew.acp import cost_last_seen
+
         AcpPromptStats().begin_cost_session("s1")
+        assert len(cost_last_seen._last_cumulative) == 0
         new = AcpPromptStats()
         new.restore_cost_session("s1")
-        new.apply_cost_cumulative(0.02)
-        assert math.isclose(new.cost_usd, 0.02)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.types"):
+            new.apply_cost_cumulative(0.02)
+        assert new.cost_usd == 0.0
+        assert "restored session s1" in caplog.text
 
     def test_restore_of_an_unseen_session_still_bills_nothing_and_warns(self, caplog):
         old = AcpPromptStats()
@@ -122,6 +130,44 @@ class TestBaselineRules:
         assert cost_last_seen.last_seen_cost("b") is None
         assert cost_last_seen.last_seen_cost("a") == 1.5
         assert cost_last_seen.last_seen_cost("c") == 3.0
+        assert cost_last_seen.evicted_count() == 1
+
+    def test_the_unknown_baseline_warning_reports_how_many_measured_sessions_were_dropped(
+        self, monkeypatch, caplog
+    ):
+        from kiro_crew.acp import cost_last_seen
+
+        monkeypatch.setattr(cost_last_seen, "MAX_TRACKED_SESSIONS", 1)
+        cost_last_seen.note_cost_reading("a", 1.0)
+        cost_last_seen.note_cost_reading("b", 2.0)
+        new = AcpPromptStats()
+        new.restore_cost_session("a")
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.types"):
+            new.apply_cost_cumulative(1.5)
+        assert new.cost_usd == 0.0
+        assert "1 measured sessions dropped at the cache cap" in caplog.text
+
+    def test_importing_acp_types_does_not_need_the_scheduler(self):
+        """``scripts/capture_kas_workflow.py`` imports ``acp.types`` on a host without croniter."""
+        code = (
+            "import sys\n"
+            "class Block:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name.split('.')[0] == 'croniter':\n"
+            "            raise ModuleNotFoundError(name)\n"
+            "sys.meta_path.insert(0, Block())\n"
+            "import kiro_crew.acp.types\n"
+            "print('ok')\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            check=False,
+        )
+        assert done.stdout.strip() == "ok", done.stderr[-400:]
 
     @pytest.mark.parametrize("kind", ["list", "dict", "int", "oversized"])
     def test_an_unusable_adapter_session_id_is_ignored_not_retained(self, kind):

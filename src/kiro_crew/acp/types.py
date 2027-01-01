@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.cost_last_seen import last_seen_cost, note_cost_reading
+from kiro_crew.acp.cost_last_seen import evicted_count, last_seen_cost, note_cost_reading
 from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for existing importers
     PROVIDER_LABEL_ANTIGRAVITY,
     PROVIDER_LABEL_BY_BACKEND,
@@ -1704,7 +1704,6 @@ class AcpPromptStats:
         self.cost_session_usd = 0.0
         self.cost_baseline_sid = session_id or ""
         self.cost_baseline_unknown = False
-        note_cost_reading(self.cost_baseline_sid, 0.0)
 
     def restore_cost_session(self, session_id: str) -> None:
         """Set the cost baseline for a session restored by load or resume.
@@ -1746,9 +1745,11 @@ class AcpPromptStats:
         if self.cost_baseline_unknown:
             logger.warning(
                 "cost baseline unknown for restored session %s: adopting "
-                "cumulative $%.6f as the baseline; this reading bills $0",
+                "cumulative $%.6f as the baseline; this reading bills $0 "
+                "(%d measured sessions dropped at the cache cap so far)",
                 self.cost_baseline_sid or "(unknown)",
                 cumulative,
+                evicted_count(),
             )
             self.cost_baseline_unknown = False
             self.cost_session_usd = cumulative
