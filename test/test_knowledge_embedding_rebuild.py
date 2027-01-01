@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from knowledge_helpers import store_fixture  # noqa: F401
 
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import await_until, default_timeout
 
 # The wall time the tests freeze the rebuild job and the watcher at: a fixed local noon.
 _FROZEN_LOCAL = datetime(2026, 6, 16, 12, 0)
@@ -423,6 +425,52 @@ class TestWatcherSelfHeal:
             "SELECT status FROM ingestion_jobs WHERE id = 'cancel000001'"
         ).fetchone()
         assert row["status"] == "cancelled"
+
+    async def test_second_cancel_during_finalize_preserves_first_cancel_and_row(
+        self, store, frozen_now, monkeypatch
+    ):
+        from kiro_crew.knowledge.ingestion import start_rebuild_job
+
+        embedder = _FakeEmbedder()
+        watcher = self._watcher(store, embedder)
+        job_id = start_rebuild_job(store)
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        writers = []
+        release = threading.Event()
+        conn_type = type(store.db)
+        execute = conn_type.execute
+
+        def cancel_again():
+            task.cancel("second cancel")
+            loop.call_soon(release.set)
+
+        def held_update(conn, sql, *args):
+            if sql.startswith("UPDATE ingestion_jobs"):
+                writers.append(threading.get_ident())
+                loop.call_soon_threadsafe(cancel_again)
+                if writers[-1] != loop_thread:
+                    assert release.wait(default_timeout())
+            return execute(conn, sql, *args)
+
+        async def cancelled(*args, **kwargs):
+            raise asyncio.CancelledError("first cancel")
+
+        monkeypatch.setattr(conn_type, "execute", held_update)
+        monkeypatch.setattr("kiro_crew.knowledge.watcher.rebuild_embeddings", cancelled)
+        task = asyncio.create_task(watcher._run_reembed_job(embedder, job_id))
+        try:
+            with pytest.raises(asyncio.CancelledError, match="first cancel"):
+                await await_until(task, what="cancelled rebuild finalized")
+        finally:
+            release.set()
+        assert len(writers) == 1 and writers[0] != loop_thread
+        assert (
+            store.db.execute(
+                "SELECT status FROM ingestion_jobs WHERE id = ?", (job_id,)
+            ).fetchone()[0]
+            == "cancelled"
+        )
 
     async def test_stop_cancels_the_detached_reembed_task(self, store):
         # stop() must cancel the detached self-heal re-embed. On the reconfigure

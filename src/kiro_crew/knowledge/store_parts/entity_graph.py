@@ -620,7 +620,6 @@ def split_entity_candidates(self: KnowledgeStore):
     """
     if not self.entity_alias_index_ready():
         return
-    self.db.create_function("casefold", 1, str.casefold, deterministic=True)
     rows = self.db.execute(
         "SELECT a.alias_key, k.id AS keep_id, k.name AS keep_name, "
         "k.entity_type AS keep_type, k.aliases AS keep_aliases, m.id AS target_id, "

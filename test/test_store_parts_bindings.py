@@ -182,7 +182,7 @@ _BASE_MODULE_NAMES = frozenset("""
     _BUNDLE_STATE_CARRIED_COLS _BUNDLE_STATE_REQUIRED_COLS _BUNDLE_STATE_RESTORED_TABLES
     _DOC_STATE_KEY_COL _DOC_STATE_TABLES _EdgeView _MAX_ITEM_GROUP_MEMBERS
     _MAX_ITEM_ID_CHARS _MAX_SQL_PARAMS _NodeView _ON_LOOP_DB_GUARD _OWNERSHIP_HASH_COL
-    _RECLAIM_CHUNK _ThreadAffineTestConnection _WALKING_SOURCE_TYPES _bundle_item_group
+    _RECLAIM_CHUNK _WALKING_SOURCE_TYPES _bundle_item_group
     _bundle_state_restores _bundle_state_text _sql_param_chunks _validated_aliases
     _validated_embedding_sig _validated_json_column _validated_properties
     _without_sync_status annotations base64 contextmanager dataclass datetime defaultdict

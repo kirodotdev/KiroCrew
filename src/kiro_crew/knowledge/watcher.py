@@ -30,6 +30,7 @@ from .ingestion import (
     IngestionPipeline,
     count_stale_items,
     rebuild_embeddings,
+    run_to_completion,
     start_rebuild_job,
 )
 from .readers import open_shared
@@ -765,9 +766,8 @@ class KnowledgeWatcher:
             # the whole corpus. The dashboard-triggered rebuild, which a human
             # watches, is the path that opts out with pace=False.
             processed = await rebuild_embeddings(self.store, embedder, job_id=job_id)
-            # OFFLOADED: single-row write, but a commit can block up to the
-            # busy_timeout behind a concurrent writer — keep it off the loop.
-            await asyncio.to_thread(self._finalize_reembed_job, job_id, processed)
+            # Finish this write before a cancellation can overwrite its status.
+            await run_to_completion(lambda: self._finalize_reembed_job(job_id, processed))
             sel().log_tool_invocation(
                 session_key="watcher",
                 agent="knowledge-watcher",
@@ -784,27 +784,29 @@ class KnowledgeWatcher:
                 logger.debug("Watcher self-heal rebuild %s cancelled", job_id)
             else:
                 logger.exception("Watcher self-heal rebuild %s failed", job_id)
-            # Best-effort finalize: if this UPDATE itself raises (e.g. db locked while
-            # cancelling), it must not replace the CancelledError -- asyncio shutdown
-            # has to see the cancel, so guard the SQL and re-raise unconditionally.
-            # Deliberately NOT offloaded: awaiting to_thread inside a CancelledError
-            # handler can be re-cancelled before the write lands, breaking the
-            # single-flight finalize guarantee; a single-row best-effort write is
-            # an acceptable inline cost on this error path.
-            try:
-                self.store.db.execute(  # on-loop-io-ok: best-effort finalize in a cancel handler, see comment above
+            error = str(exc)
+
+            def finalize_error() -> None:
+                self.store.db.execute(
                     "UPDATE ingestion_jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?",
-                    (status, str(exc), datetime.now().isoformat(), job_id),
+                    (status, error, datetime.now().isoformat(), job_id),
                 )
-                self.store.db.commit()  # on-loop-io-ok: commits the finalize above, same cancel-handler constraint
+                self.store.db.commit()
                 sel().log_tool_invocation(
                     session_key="watcher",
                     agent="knowledge-watcher",
                     tool_name="knowledge.batch_embed",
                     outcome=status,
                     resources=str({"rebuild": True, "source": "self_heal"}),
-                    error=str(exc),
+                    error=error,
                 )
+
+            try:
+                await run_to_completion(finalize_error)
+            except asyncio.CancelledError:
+                if not is_cancel:
+                    raise
+                # The worker finished. Re-raise the original cancellation below.
             except Exception:
                 logger.exception(
                     "Watcher self-heal: best-effort finalize of %s also failed", job_id

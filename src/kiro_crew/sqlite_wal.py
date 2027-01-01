@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -282,7 +283,7 @@ def wal_files_on_disk(db_path: str) -> tuple[tuple[int, int] | None, ...]:
     files: list[tuple[int, int] | None] = []
     for suffix in ("-wal", "-shm"):
         try:
-            st = Path(f"{db_path}{suffix}").stat()
+            st = os.stat(f"{db_path}{suffix}")
         except FileNotFoundError:
             files.append(None)
             continue

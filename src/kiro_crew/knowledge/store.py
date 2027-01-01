@@ -7,14 +7,16 @@ import json  # noqa: F401
 import logging
 import threading
 import time
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import cast
 
 from kiro_crew import sqlite_wal
 from kiro_crew.on_loop_db import STORE_STRICT_ENV, OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
-from kiro_crew.sqlite_uri import read_only_uri
+from kiro_crew.sqlite_uri import read_only_uri, read_write_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 from .._sqlite_compat import fts5_cjk_match_groups, fts5_segment_for_index, sqlite3  # noqa: F401
@@ -23,6 +25,7 @@ from ..sqlite_quarantine import (  # noqa: F401 - SidecarNotMovable is re-export
     is_damaged_database_error,
     quarantine_sqlite_file,
 )
+from .store_connections import LibraryConnections, kept_copies
 from .store_parts import bundle_ownership as _bundle_ownership
 from .store_parts import bundle_transfer as _bundle_transfer
 from .store_parts import content_stats as _content_stats
@@ -94,63 +97,11 @@ _STORE_OWNERS: tuple[str, ...] = (
     "kiro_crew.knowledge.store_parts.bundle_ownership",
 )
 
-#: Test-only switch; ``False`` in production, where SQLite's own
-#: ``check_same_thread`` guard refuses cross-thread use of ``store.db``.
-#: ``test/conftest.py`` sets it so ``_close_all_for_tests()`` can close handles
-#: other threads opened (an unclosed connection is a reference cycle on CPython
-#: 3.11+). The app test trees under ``src/kiro_crew/apps/builtins`` do not load
-#: that conftest. Nothing in production may set it.
+#: Test-only switch for ``_close_all_for_tests()``, which closes handles other threads
+#: may still use. ``test/conftest.py`` sets it; the app test trees under
+#: ``src/kiro_crew/apps/builtins`` do not load that conftest. Nothing in production may
+#: set it.
 _ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS = False
-
-
-class _ThreadAffineTestConnection(sqlite3.Connection):
-    """A test-mode connection that keeps the thread-affinity guard in Python.
-
-    Opened with ``check_same_thread=False`` so a teardown on another thread may
-    ``close()`` it, but every statement entry point the store uses --
-    ``cursor``, ``execute``, ``executemany``, ``executescript``, ``commit`` and
-    ``rollback`` -- refuses a thread that did not open it with the same
-    ``ProgrammingError`` SQLite raises in production, so the test suite still
-    catches a caller that caches ``store.db`` and uses it from a worker. The
-    connection-level paths the store never takes (``with conn:``, ``backup``,
-    ``iterdump``, ``blobopen``) and the methods of an already-created cursor are
-    NOT re-guarded. Only ever constructed under ``_ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS``.
-    """
-
-    _owner_ident: int = -1
-
-    def _check_owner(self) -> None:
-        current = threading.get_ident()
-        if current != self._owner_ident:
-            raise sqlite3.ProgrammingError(
-                "SQLite objects created in a thread can only be used in that same thread. "
-                f"The object was created in thread id {self._owner_ident} and this is "
-                f"thread id {current}."
-            )
-
-    def cursor(self, *args, **kwargs):  # type: ignore[override]
-        self._check_owner()
-        return super().cursor(*args, **kwargs)
-
-    def execute(self, *args, **kwargs):  # type: ignore[override]
-        self._check_owner()
-        return super().execute(*args, **kwargs)
-
-    def executemany(self, *args, **kwargs):  # type: ignore[override]
-        self._check_owner()
-        return super().executemany(*args, **kwargs)
-
-    def executescript(self, *args, **kwargs):  # type: ignore[override]
-        self._check_owner()
-        return super().executescript(*args, **kwargs)
-
-    def commit(self):  # type: ignore[override]
-        self._check_owner()
-        return super().commit()
-
-    def rollback(self):  # type: ignore[override]
-        self._check_owner()
-        return super().rollback()
 
 
 logger = logging.getLogger(__name__)
@@ -244,36 +195,13 @@ class IngestionGate:
                 self._cond.notify_all()
 
 
-def _close_keeping_wal(conn: sqlite3.Connection) -> None:
-    """Close *conn* without deleting the ``-wal`` and ``-shm`` beside the library.
-
-    Another process may still write through them after losing its locks on the
-    file (``sqlite_wal.keep_wal_on_close`` says how); a driver without that
-    option closes through ``sqlite_wal.close_keeping_wal``.
-    """
-    if sqlite_wal.keep_wal_on_close(conn):
-        conn.close()
-    else:
-        sqlite_wal.close_keeping_wal(conn)
-
-
 # Every query funnels through the ``db`` property, so one check there covers
 # callers a lexical ``async def`` scan cannot see.
 #
-# Two takes stay on the loop, marked ``# on-loop-io-ok``: the watcher's
-# self-heal rebuild finalizes its job row inline on cancellation, where an
-# interrupted ``to_thread`` could drop the write (``start_rebuild_job`` sweeps a
-# stale 'processing' row to 'abandoned' either way), and
-# ``dashboard/state_parts/dashboard_state.py`` builds the store lazily, with
-# migrations under ``allow_on_loop()``. Hence two narrowings:
-#
-# * ``strict_env=STORE_STRICT_ENV`` keeps this store off the shared
-#   ``KIROCREW_STRICT_ON_LOOP_PERSIST`` switch that the e2e gateway exports,
-#   where the watcher's finalize would raise.
-# * ``dev_mode_arms_strict=False`` stops a developer gateway raising on the
-#   same takes, which would push the developer to unset ``KIROCREW_DEV_MODE``.
-#
-# Once those takes are gone, drop both arguments.
+# The dashboard's lazy knowledge_store property can construct the store on its
+# caller's thread. Constructor migrations have a scoped allow_on_loop() there.
+# Keep strict checks opt-in for this store, separate from history's shared
+# switch and from dev mode. The watcher finalizes rebuilds on a worker.
 _ON_LOOP_DB_GUARD = OnLoopDBGuard(
     label="knowledge store",
     remedy=(
@@ -301,15 +229,22 @@ class KnowledgeStore:
         # One connection PER THREAD: sqlite3 connections are thread-affine and
         # readers such as HybridRetriever.search() run on worker threads. WAL
         # allows concurrent readers; busy_timeout serializes rare cross-thread
-        # writes.
+        # writes. `_connections` holds them all, so they can be closed together
+        # when the -wal is deleted under them (`store_connections`).
         self._thread_local = threading.local()
-        # Every connection opened, so `_close_all_for_tests()` can release them:
-        # on CPython 3.11+ an unclosed `sqlite3.Connection` is a reference cycle
-        # that only the cyclic collector frees. A thread whose cached connection
-        # predates `_generation` reopens instead of touching a closed handle.
-        self._connections: list[sqlite3.Connection] = []
-        self._connections_lock = threading.Lock()
-        self._generation = 0
+        store = weakref.ref(self)  # no cycle: a dropped store closes its connections
+
+        def connect() -> sqlite3.Connection:
+            live = store()
+            if live is None:
+                raise sqlite3.ProgrammingError("The knowledge store of this connection is gone.")
+            return live._connect()
+
+        watch = not read_only and db_path != ":memory:"
+        self._connections = LibraryConnections(db_path, connect, watch=watch)
+        # Only the constructor may create the file: a later connection that did would
+        # start an empty library in place of one deleted under the open ones.
+        self._may_create = True
         # The data-scaled FTS rebuild is left to the first reader
         # (`ensure_fts_index_current`, on a worker) so it never stalls boot.
         #
@@ -349,11 +284,9 @@ class KnowledgeStore:
             # The store is never handed out, so its connection would only be
             # freed by the cyclic collector -- and an open handle keeps the
             # file from being moved aside on Windows.
-            conn = getattr(self._thread_local, "conn", None)
-            if conn is not None:
-                _close_keeping_wal(conn)
-                self._thread_local.conn = None
+            self.close()
             raise
+        self._may_create = db_path == ":memory:"
 
     @classmethod
     def open_recovering(cls, db_path: str) -> "KnowledgeStore":
@@ -371,9 +304,20 @@ class KnowledgeStore:
         place with its ``-wal`` and ``-journal``, one warning names it, and the
         error is raised. Any other error -- a locked, busy, read-only or full
         database -- is raised unchanged.
+
+        A file with items that the library may lack (`store_connections`) is named in
+        the log, and in :attr:`kept_as` when the library itself is damaged.
         """
         try:
-            return cls(db_path)
+            store = cls(db_path)
+            copies = kept_copies(db_path)
+            if copies:
+                logger.warning(
+                    "knowledge: %s holds items that %s may lack; delete it when none is missing",
+                    copies[-1],
+                    db_path,
+                )
+            return store
         except sqlite3.DatabaseError as exc:
             if not is_damaged_database_error(exc):
                 raise
@@ -396,8 +340,9 @@ class KnowledgeStore:
             moved.target.name,
             f" Sidecar(s) left in place: {', '.join(moved.left)}." if moved.left else "",
         )
+        copies = kept_copies(db_path)
         store = cls(db_path)
-        store.kept_as = moved.target.name
+        store.kept_as = ", ".join([moved.target.name, *copies[-1:]])
         # Plain words for the dashboard; the path, the SQLite error and any
         # sidecar detail stay in the log above.
         store.warnings.append(
@@ -420,14 +365,13 @@ class KnowledgeStore:
         return cls(db_path, read_only=True)
 
     def _connect(self) -> sqlite3.Connection:
-        # Production keeps SQLite's thread-affinity guard and registers nothing,
-        # so no exited thread's handle is pinned. Under the test flag the native
-        # guard is relaxed but `_ThreadAffineTestConnection` re-applies it in
-        # Python, leaving only `close()` cross-thread for `_close_all_for_tests()`.
-        test_mode = _ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS
-        connect_kwargs: dict = {"timeout": 30, "isolation_level": None}
-        if test_mode:
-            connect_kwargs.update(check_same_thread=False, factory=_ThreadAffineTestConnection)
+        # `LibraryConnection` keeps the thread-affinity guard; SQLite's own would refuse
+        # the close from another thread that a reopen needs.
+        connect_kwargs: dict = {
+            "timeout": 30,
+            "isolation_level": None,
+            "check_same_thread": False,
+        }
         if self._read_only:
             # `as_uri()` percent-encodes the path, which is the escaping SQLite
             # undoes when it parses a URI filename, so a path holding `?` or `#`
@@ -436,16 +380,16 @@ class KnowledgeStore:
             # file is readable as-is.
             uri = read_only_uri(Path(self._db_path).resolve())
             conn = sqlite3.connect(uri, uri=True, **connect_kwargs)
-            if test_mode:
-                conn._owner_ident = threading.get_ident()
         else:
             # Owner-only before SQLite creates anything: the library holds the
             # user's ingested documents, and SQLite gives -wal/-shm the database
             # file's own mode.
-            prepare_owner_only_sqlite(self._db_path)
-            conn = sqlite3.connect(self._db_path, **connect_kwargs)
-            if test_mode:
-                conn._owner_ident = threading.get_ident()
+            if self._may_create:
+                prepare_owner_only_sqlite(self._db_path)
+                conn = sqlite3.connect(self._db_path, **connect_kwargs)
+            else:
+                uri = read_write_uri(Path(self._db_path))
+                conn = sqlite3.connect(uri, uri=True, **connect_kwargs)
             try:
                 # The store's own busy window, not the 30 s connect timeout: some
                 # callers still open it on the event loop, where a wait past the
@@ -463,9 +407,7 @@ class KnowledgeStore:
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.row_factory = sqlite3.Row
-        if test_mode:
-            with self._connections_lock:
-                self._connections.append(conn)
+        conn.create_function("casefold", 1, str.casefold, deterministic=True)
         return conn
 
     @property
@@ -473,11 +415,10 @@ class KnowledgeStore:
         """The calling thread's connection, created lazily on first use."""
         _ON_LOOP_DB_GUARD.check()
         conn = getattr(self._thread_local, "conn", None)
-        if conn is None or getattr(self._thread_local, "gen", self._generation) != self._generation:
-            conn = self._connect()
-            self._thread_local.conn = conn
-            self._thread_local.gen = self._generation
-        return conn
+        if conn is None or conn.closed:
+            conn = self._thread_local.conn = self._connections.open()
+        # LibraryConnection implements the SQLite connection calls the store uses.
+        return cast(sqlite3.Connection, conn)
 
     def ingestion_in_flight(self, *, admitted: bool = False):
         """Bracket one whole ingest so the deferred sweep never sees it half-written.
@@ -556,24 +497,17 @@ class KnowledgeStore:
         """
         conn = getattr(self._thread_local, "conn", None)
         if conn is not None:
-            with self._connections_lock:
-                self._connections = [c for c in self._connections if c is not conn]
-            _close_keeping_wal(conn)
+            conn.close()
             self._thread_local.conn = None
 
     def _close_all_for_tests(self):
         """Close EVERY connection this store opened, on any thread.
 
-        A test seam, and nothing in production may call it: production has no
-        moment at which every thread is provably idle short of process exit,
-        and closing a handle from under a worker mid-query is undefined. A test
-        teardown has that moment, and needs the close because connections that
-        pool threads and exited threads opened have no other close path, and an
-        unclosed one holds its descriptors until the cyclic collector runs
-        (a `sqlite3.Connection` is a self-cycle on CPython 3.11+). Idempotent, and not final:
-        the store stays usable, each thread reopening lazily on its next `db`
-        take -- the generation bump is what tells a thread its cached handle was
-        closed from elsewhere. Callers must ensure no thread is mid-query.
+        A test seam, and nothing in production may call it: unlike the reopen in
+        `store_connections`, it waits for no thread, and closing a handle from
+        under a worker mid-query is undefined. Idempotent, and not final: the
+        store stays usable, each thread reopening lazily on its next `db` take.
+        Callers must ensure no thread is mid-query.
         """
         if not _ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS:
             raise RuntimeError(
@@ -583,11 +517,7 @@ class KnowledgeStore:
                 "test trees under src/kiro_crew/apps/builtins do not activate the flip "
                 "themselves); production closes by exiting"
             )
-        with self._connections_lock:
-            conns, self._connections = self._connections, []
-            self._generation += 1
-        for conn in conns:
-            conn.close()
+        self._connections.close_all()
         self._thread_local.conn = None
 
     # The entity graph and its in-memory copy: ``kiro_crew.knowledge.store_parts.entity_graph``.

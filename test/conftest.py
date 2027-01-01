@@ -1308,14 +1308,31 @@ def _isolate_message_entry_cache():
         _cp._entry_cache_bounds_read_warned = False
 
 
+@per_test_guard
+def _close_idle_knowledge_shm_descriptors():
+    """End each test with no ``-shm`` descriptor that no knowledge store reads through.
+
+    ``kiro_crew.knowledge.store_connections._SHM_FDS`` keeps one per library file for the
+    process, which over a suite is one per store a test built. Only when already imported.
+    """
+    yield
+    module = sys.modules.get("kiro_crew.knowledge.store_connections")
+    watched = getattr(module, "_SHM_FDS", None)
+    if watched:
+        with module._SHM_FDS_LOCK:
+            for file, (fd, stores, _let_go) in list(watched.items()):
+                if not stores:
+                    del watched[file]
+                    os.close(fd)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _knowledge_store_cross_thread_close():
     """Let ``KnowledgeStore._close_all_for_tests()`` close other threads' handles.
 
-    Production connections keep SQLite's thread-affinity guard; the test seam
-    needs it relaxed so a teardown on the loop thread can close the connections
-    executor threads opened. Flipped once per session, before any store is built
-    (the flag is read at connect time), and restored at session end.
+    The seam waits for no thread, so production may not call it; a teardown on the
+    loop thread needs it for the connections executor threads opened. Flipped once
+    per session and restored at session end.
     """
     from kiro_crew.knowledge import store as knowledge_store
 
