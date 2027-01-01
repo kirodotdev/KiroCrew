@@ -2106,6 +2106,15 @@
       "guidable": true
     },
     {
+      "id": "developer.channels-tab-on-a-bot-s-card",
+      "label": "Channels tab on a Bot's card",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.bot_channels_tab",
+      "configKey": "dashboard.feature_previews.bot_channels_tab",
+      "searchWords": "bot channels tab, bot connections, connect slack to a bot, bot wecom connection, channels tab",
+      "guidable": true
+    },
+    {
       "id": "developer.chat-on-a-crew",
       "label": "Chat on a crew",
       "tab": "developer",

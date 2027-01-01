@@ -17,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError, saveFailureText } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DECISION_CARDS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_LINK_PEEKS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHANNELS_TAB, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DECISION_CARDS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_LINK_PEEKS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -129,6 +129,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CONNECTED_COMPUTERS: return i18nT('connectedComputers.preview.label')
     case PREVIEW_VISUAL_REFRESH: return i18nT('pages.developer.featurePreviewsTab.visual_refresh')
     case PREVIEW_LINK_PEEKS: return i18nT('pages.developer.featurePreviewsTab.link_peeks')
+    case PREVIEW_BOT_CHANNELS_TAB: return i18nT('pages.developer.featurePreviewsTab.bot_channels_tab')
     default: return i18nT('pages.settings.developerPanel.feature_previews')
   }
 }
@@ -313,6 +314,7 @@ export function FeaturePreviewsSection() {
   const botMessagingNeedsRestart = botMessaging !== botMessagingAtLoad
   const visualRefresh = usePreviewFlag(PREVIEW_VISUAL_REFRESH)
   const linkPeeks = usePreviewFlag(PREVIEW_LINK_PEEKS)
+  const botChannelsTab = usePreviewFlag(PREVIEW_BOT_CHANNELS_TAB)
   const writeError = usePreviewFlagWriteError()
   // An LTS build ships no Feature Preview (RFC D12): the flag rows, their "See what
   // it looks like" intros and the edition rows go; every other row here stays.
@@ -677,6 +679,16 @@ export function FeaturePreviewsSection() {
             descriptionBadge={botMessagingNeedsRestart ? restartBadge : undefined}
             checked={botMessaging}
             onChange={v => setPreviewFlag(PREVIEW_BOT_MESSAGING, v)}
+          />
+        )}
+        {/* Channels tab (`bot_channels_tab`): a Bot's connections on their own tab
+            of its card, and a save that may list nobody. Read on each save: no restart. */}
+        {!previewsOff && (
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.bot_channels_tab')}
+            configKey="dashboard.feature_previews.bot_channels_tab"
+            checked={botChannelsTab}
+            onChange={v => setPreviewFlag(PREVIEW_BOT_CHANNELS_TAB, v)}
           />
         )}
       </PreviewGroup>

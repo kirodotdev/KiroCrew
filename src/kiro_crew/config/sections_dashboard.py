@@ -165,6 +165,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
+    # Has server behavior: dashboard.handlers.bot_channels lets a connection's save
+    # list no sender (it then hears nobody) only while it is on. The rest is the
+    # Bot card's Channels tab (website/src/pages/members/BotChannelsTab.tsx).
+    "bot_channels_tab",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
