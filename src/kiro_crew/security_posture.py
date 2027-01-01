@@ -217,6 +217,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # before it keeps it for the Bot page; it emits nothing. The egress is
         # `dashboard/handlers/crew_workers.py`, the registered sink that serves it.
         "dashboard/crew_api_bot_wake_view.py",
+        # It redacts nothing: it reads how often the installed context fell back to the
+        # baseline redactor, so a list of names made with that one is not kept.
+        "dashboard/crew_api_chat_list_fabric.py",
         # Input, not output: `_clean` redacts a webhook message before the chat keeps it
         # and the agent reads it. What the chat then shows leaves through its own sinks.
         "dashboard/webhook_delivery.py",
