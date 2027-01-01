@@ -460,3 +460,6 @@ src/kiro_crew/dashboard/server_runtime/browser_lifecycle.py	L7b
 src/kiro_crew/dashboard/handlers/browser_harness_status.py	L8b
 src/kiro_crew/dashboard/handlers/browser_windows.py	L8b
 src/kiro_crew/dashboard/crew_api_chat_list_fabric.py	L9
+src/kiro_crew/request_limit_level_fabric.py	L3
+src/kiro_crew/dashboard/chat_turn/request_limit_notice.py	L9
+src/kiro_crew/dashboard/handlers/crew_pause.py	L8b

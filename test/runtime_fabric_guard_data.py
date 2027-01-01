@@ -973,6 +973,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.crew_api_chat_list_events", "_context"),
         ("kiro_crew.dashboard.crew_api_chat_list_events", "turn_lines"),
         ("kiro_crew.dashboard.crew_api_chats", "_Context.__init__"),
+        ("kiro_crew.dashboard.chat_turn.request_limit_notice", "_bind_request_limit"),
+        ("kiro_crew.dashboard.handlers.crew_pause", "_hand_back"),
     }
 )
 
