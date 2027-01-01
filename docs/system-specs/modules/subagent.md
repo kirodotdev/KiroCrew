@@ -7374,6 +7374,37 @@ Each move into the quarantine
 and each expiry delete logs a WARNING, the gateway's default level, because
 the line is the user's only notice of the delete date.
 
+The sweep keeps what a walk found, in memory only (`agent_scratch_sweep_memo`),
+and a memo hit only ever keeps a tree: no tree is deleted or moved into the
+quarantine without a full walk in the same wake. A dead-owner tree whose last
+walk found a newest write younger than the hold this wake works out for it (the
+grace, or `_UNOWNED_IDLE_SECONDS` for a tree a binding names), and whose top
+folder's device, inode, mtime and ctime are unchanged, is kept with no walk,
+provided that newest write is not ahead of this wake's clock. A clock set back
+behind that write walks the tree again. The memo stores that newest write,
+never a deadline, and the hold is read again each wake, so a deleted chat's
+tree gets the grace back at once. A write only moves a tree's newest time
+forward; a change that moves it back (a file overwritten with an old mtime,
+coarse mtimes) can delay a reclaim by at most one hold. A delete the filesystem
+refuses, of a dead owner's tree in the root or of an expired quarantined tree,
+is not tried again while no write in the tree is newer than the retry's key,
+until `_REFUSED_RETRY_SECONDS` (24 hours) of sweep time have passed. The key is
+the clock read after the refusal (in the root, after the owner marker goes
+back) plus `_STAMP_SLACK_SECONDS` (2 s, for a filesystem that stamps a write
+past the clock: FAT rounds up to 2 s, and CPython 3.12 on Windows reads a
+15.6 ms tick), so recording a refusal needs no walk. The tree's hold still
+counts from its newest write (in the root, that marker), so a tree a binding
+names waits its week, as it does with no memo. A write in the tree ends the
+wait, and the tree is tried at the first wake past its hold. A `chmod`, a
+released file lock, a write that keeps an old mtime (`cp -p`, `tar -x`,
+`rsync -t`) and a write within the slack of the key move no time past the key,
+so such a tree waits the day. The sweep's `will retry` line about a refused
+delete of a tree is a WARNING at most once a day and DEBUG between; in the
+root, the counted `rmtree_force` line comes only with that WARNING. A
+one-tree sweep (a Codex kill) reads and writes neither memo, so
+a delete it could not finish is left to the hourly sweep, past the hold.
+Pinned by `test/scale_budget/test_scratch_sweep_budget.py`.
+
 A user the marker cannot name keeps the tree too. A process that left every
 named group, such as a tool that daemonized out of a runtime (fork, `setsid`,
 fork) and outlived it, is out of reach of the group probe, and of the kill path
