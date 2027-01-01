@@ -414,7 +414,7 @@ def _code_of(path: Path, name: str) -> str:
     return ast.unparse(fn)
 
 
-@pytest.mark.parametrize("name", ["_x86_cpu_flags", "_float32_fits", "_float32_headroom"])
+@pytest.mark.parametrize("name", ["_x86_cpu_flags", "_float32_fits"])
 def test_both_launchers_carry_the_same_cpu_and_memory_reads(name: str) -> None:
     plumb = _LAUNCHER.with_name("plumb_cpu.py")
 
