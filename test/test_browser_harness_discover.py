@@ -338,8 +338,7 @@ def test_a_pinned_edge_whose_own_policy_is_off_stays_edge_and_names_the_policy()
     picked = _choose({"choice": "edge"}, "win32", facts)
     assert (picked.kind, picked.executable) == ("edge", _EDGE)
     assert picked.reason == (
-        "Edge's RemoteDebuggingAllowed policy is off on this machine, "
-        "so it cannot accept debugging connections"
+        "Edge's RemoteDebuggingAllowed policy is off on this machine. Choose another browser."
     )
 
 

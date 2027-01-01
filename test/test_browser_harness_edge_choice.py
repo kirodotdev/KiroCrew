@@ -136,8 +136,7 @@ async def test_a_pinned_browser_not_accepting_connections_fails_with_its_own_ins
         (
             "win32",
             {"edge_policy_off": True},
-            "Edge's RemoteDebuggingAllowed policy is off on this machine, "
-            "so it cannot accept debugging connections",
+            "Edge's RemoteDebuggingAllowed policy is off on this machine. Choose another browser.",
         ),
     ],
     ids=[*(f"not-installed-{key}" for key in _PLATFORMS), "policy-off"],

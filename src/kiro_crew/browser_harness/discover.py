@@ -295,10 +295,7 @@ def _edge_pin_refusal(facts: HostFacts) -> str | None:
         missing = "Edge is not installed on this machine"
         return f"{missing}. {WSL_EDGE_REASON}" if facts.wsl else missing
     if facts.edge_policy_off:
-        return (
-            f"Edge's {_POLICY_KEY} policy is off on this machine, "
-            "so it cannot accept debugging connections"
-        )
+        return f"Edge's {_POLICY_KEY} policy is off on this machine. Choose another browser."
     return None
 
 
