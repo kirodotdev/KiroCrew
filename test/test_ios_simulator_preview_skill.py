@@ -85,17 +85,34 @@ class TestLauncherInvariants:
         moment the agent stops talking."""
         assert "start_new_session=True" in launcher
 
+    @staticmethod
+    def _load_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """Import sim_mirror.py in-process under a fresh name, with its data home in tmp."""
+        import importlib.util
+        import uuid
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        name = f"sim_mirror_under_test_{uuid.uuid4().hex}"
+        spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / "sim_mirror.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.npx.cache_clear()
+        return module
+
     @pytest.mark.parametrize(
-        ("own_registry", "view_rc", "view_out", "expect"),
+        ("own_registry", "view_rc", "view_out", "serves"),
         [
             # No registry of the person's own: no probe, the public pin as before.
-            ("https://registry.npmjs.org/", 0, "0.1.45", None),
-            # Their mirror serves serve-sim (json=true quotes the version): named to npx.
-            ("http://mirror.example.test/", 0, '"0.1.45"', "http://mirror.example.test"),
+            ("https://registry.npmjs.org/", 0, "0.1.45", False),
+            # Their mirror serves serve-sim: npx reads it from their config.
+            ("http://mirror.example.test/", 0, "0.1.45", True),
+            # json=true in their config quotes the version.
+            ("http://mirror.example.test/", 0, '"0.1.45"', True),
             # An authenticated registry that 401s on a public package: the public pin.
-            ("http://mirror.example.test/", 1, "", None),
-            # A user name and password in the URL would show in the process list: no probe.
-            ("http://u:pw@mirror.example.test/", 0, "0.1.45", None),
+            ("http://mirror.example.test/", 1, "", False),
+            # A private feed with a download token in its path: never in any argv.
+            ("https://npm.fury.example.test/AbC123tokenXyZ789/", 0, "0.1.45", True),
         ],
     )
     def test_npx_uses_the_persons_registry_only_when_it_serves_serve_sim(
@@ -105,19 +122,12 @@ class TestLauncherInvariants:
         own_registry: str,
         view_rc: int,
         view_out: str,
-        expect: str | None,
+        serves: bool,
     ) -> None:
-        import importlib.util
         import subprocess
         import types
-        import uuid
 
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
-        name = f"sim_mirror_under_test_{uuid.uuid4().hex}"
-        spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / "sim_mirror.py")
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self._load_launcher(tmp_path, monkeypatch)
         calls: list[tuple[list[str], object]] = []
 
         def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
@@ -131,15 +141,106 @@ class TestLauncherInvariants:
             "subprocess",
             types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
         )
-        module.npx.cache_clear()
         argv = module.npx()
-        registry = expect or "https://registry.npmjs.org"
-        assert [a for a in argv if a.startswith("--registry=")] == [f"--registry={registry}"]
+        registry_args = [a for a in argv if a.startswith("--registry")]
+        if serves:
+            assert registry_args == []
+        else:
+            assert registry_args == ["--registry=https://registry.npmjs.org"]
+        assert argv[:2] == ["npx", "--yes"]
         assert argv[-1] == "serve-sim@0.1.45"
-        assert all(cwd == Path.home() for _argv, cwd in calls)
+        assert calls and all(cwd == Path.home() for _argv, cwd in calls)
         probed = any(call[1] == "view" for call, _cwd in calls)
-        assert probed is (own_registry != "https://registry.npmjs.org/" and "@" not in own_registry)
-        assert not any("pw@" in a for call, _cwd in calls for a in call + argv)
+        assert probed is (own_registry != "https://registry.npmjs.org/")
+        own = own_registry.rstrip("/")
+        every_argv = [call for call, _cwd in calls] + [argv]
+        if own != "https://registry.npmjs.org":
+            host = own.split("://", 1)[1]
+            assert not any(own in a or host in a for call in every_argv for a in call)
+        assert not any("AbC123tokenXyZ789" in a for call in every_argv for a in call)
+
+    def test_start_and_stop_run_npx_in_the_persons_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """serve-sim and its --kill run with cwd=Path.home(), so npm never reads a project's .npmrc."""
+        import argparse
+        import subprocess
+        import types
+
+        module = self._load_launcher(tmp_path, monkeypatch)
+        udid = "12345678-ABCD-ABCD-ABCD-123456789ABC"
+        runs: list[tuple[list[str], object]] = []
+        spawned: list[tuple[list[str], object]] = []
+
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            runs.append((argv, kwargs.get("cwd")))
+            out = "https://registry.npmjs.org/\n" if argv[:2] == ["npm", "config"] else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        class FakeProc:
+            pid = 424242
+            returncode = None
+
+            def poll(self) -> None:
+                return None
+
+        def popen(argv: list[str], **kwargs: object) -> FakeProc:
+            spawned.append((argv, kwargs.get("cwd")))
+            return FakeProc()
+
+        monkeypatch.setattr(
+            module,
+            "subprocess",
+            types.SimpleNamespace(
+                run=run,
+                Popen=popen,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                STDOUT=subprocess.STDOUT,
+                DEVNULL=subprocess.DEVNULL,
+            ),
+        )
+        monkeypatch.setattr(module, "resolve_device", lambda _d: {"udid": udid, "name": "iPhone"})
+        monkeypatch.setattr(module, "ensure_booted", lambda _u: None)
+        monkeypatch.setattr(module, "_live_owned_pid", lambda _u: 424242)
+        monkeypatch.setattr(
+            module, "mirror_url_from_log", lambda _l: ("http://127.0.0.1:3100", None)
+        )
+        monkeypatch.setattr(module.os, "killpg", lambda _pid, _sig: None)
+
+        module.cmd_start(argparse.Namespace(device=None))
+        module.stop_one(udid, shutdown_device=False)
+        capsys.readouterr()
+
+        npx_runs = [(argv, cwd) for argv, cwd in runs if argv[0] == "npx"]
+        assert [argv[-1] for argv, _cwd in npx_runs] == [
+            udid,
+            udid,
+        ]  # start's stale kill, stop's kill
+        assert all(argv[-2] == "--kill" for argv, _cwd in npx_runs)
+        assert [argv[-1] for argv, _cwd in spawned] == [udid]
+        assert all(cwd == Path.home() for _argv, cwd in npx_runs + spawned)
+
+    def test_a_non_loopback_url_in_the_log_is_named_by_host_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib.util
+        import uuid
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        name = f"sim_mirror_under_test_{uuid.uuid4().hex}"
+        spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / "sim_mirror.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        log = tmp_path / "mirror.log"
+        log.write_text(
+            "npm warn GET https://npm.fury.example.test/AbC123tokenXyZ789/serve-sim.tgz\n",
+            encoding="utf-8",
+        )
+        url, warning = module.mirror_url_from_log(log)
+        assert url is None
+        assert warning and "npm.fury.example.test" in warning
+        assert "AbC123tokenXyZ789" not in warning
 
     def test_selects_device_type_from_runtime_supported_list(self, launcher: str) -> None:
         """The global devicetypes list contains hardware an older runtime
