@@ -572,7 +572,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.workflows", "_step_receipt"),
         ("kiro_crew.members_parts.member_sessions", "_member_session_element"),
         # L6a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
-        ("kiro_crew.acp.liveness", "LivenessOracle.__new__"),
+        ("kiro_crew.acp.liveness_cleanup", "_ShellCleanupMixin.__new__"),
         ("kiro_crew.acp.liveness", "consult_offloaded"),
         # An engine that ended on a full JavaScript heap says so (engine_heap_fabric).
         ("kiro_crew.acp.runtime_liveness", "_drain_stderr"),
@@ -591,7 +591,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_handle_updates", "_no_tool_in_flight"),
         ("kiro_crew.acp.session_handle_updates", "_note_park"),
         ("kiro_crew.acp.session_handle_watchdog", "_end_stalled_tool"),
-        ("kiro_crew.acp.session_handle_watchdog", "share_oracle_readings"),
         ("kiro_crew.acp.session_handle_watchdog", "turn_opens"),
         # L6b-l1b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.session_handle_agent_turns", "_rearm_agent_turn"),

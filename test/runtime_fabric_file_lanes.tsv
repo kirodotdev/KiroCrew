@@ -30,7 +30,9 @@ src/kiro_crew/acp/kas_subagent_sharing.py	L3
 src/kiro_crew/acp/launch.py	L3
 src/kiro_crew/acp/launch_readback.py	L3
 src/kiro_crew/acp/liveness.py	L6a
+src/kiro_crew/acp/liveness_cleanup.py	L6a
 src/kiro_crew/acp/liveness_proc.py	L6a
+src/kiro_crew/acp/liveness_tool_state.py	L6a
 src/kiro_crew/acp/mcp_projection_fingerprint.py	L5b-1
 src/kiro_crew/acp/mcp_reattempt.py	L5b-1
 src/kiro_crew/acp/mcp_spawn_gate_read.py	L5b-1

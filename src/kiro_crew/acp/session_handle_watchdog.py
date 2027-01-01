@@ -474,14 +474,6 @@ def rebind_watchdog(
     self._oracle._sample_min_secs = self._watchdog.wellness_sample_secs
 
 
-def share_oracle_readings(handle: AcpSessionHandle) -> None:
-    """With the runtime fabric on, give *handle* the oracle that shares its readings."""
-    if runtime_fabric_on():
-        from kiro_crew.acp.fabric_liveness import dispatch_loop_oracle  # noqa: PLC0415 -- on only
-
-        handle._oracle = dispatch_loop_oracle(handle)
-
-
 def turn_opens(handle: AcpSessionHandle) -> None:
     """With the runtime fabric on, what it adds as *handle*'s turn starts."""
     if runtime_fabric_on():

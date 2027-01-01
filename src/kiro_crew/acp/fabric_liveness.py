@@ -1,8 +1,8 @@
 """The liveness oracle with the runtime fabric on: shared readings and shell owners.
 
 Loaded only with the runtime fabric on: :class:`~kiro_crew.acp.liveness.LivenessOracle`
-builds a :class:`SharingLivenessOracle` in its place (``LivenessOracle.__new__``), and a
-session handle builds a :class:`DispatchLoopOracle`. With the switch off every oracle is
+builds a :class:`SharingLivenessOracle` in its place, and a session handle's a
+:class:`DispatchLoopOracle` (:func:`oracle_class`). With the switch off every oracle is
 main's. What changes here:
 
 - the unmatched shell check and the movement sample share one walk per runtime
@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 import time
 from copy import copy
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import Any, Iterable
 
 from kiro_crew.acp import liveness as _lv
 from kiro_crew.acp.fabric_liveness_owner import own_candidates, read_shell_session_id
@@ -43,9 +43,6 @@ from kiro_crew.acp.liveness import (
     ProcessRow,
     ToolCallState,
 )
-
-if TYPE_CHECKING:
-    from kiro_crew.acp.session_handle import AcpSessionHandle
 
 
 class SharingLivenessOracle(LivenessOracle):
@@ -374,14 +371,12 @@ class DispatchLoopOracle(SharingLivenessOracle):
     shares_readings = True  # its loop makes every consult that may act read fresh
 
 
-def dispatch_loop_oracle(handle: AcpSessionHandle) -> DispatchLoopOracle:
-    """*handle*'s oracle: main's arguments, and the session whose readings it shares."""
-    return DispatchLoopOracle(
-        sample_min_secs=handle._watchdog.wellness_sample_secs,
-        cleanup_tenancy=lambda: handle._runtime.session_tenancy(handle._session_id),
-        cleanup_session_id=lambda: handle._session_id,
-        sandbox_wrapped_by_crew=lambda: handle._runtime.sandbox_wrapped_by_crew,
-        engine_is_child=lambda: handle._runtime.engine_is_child,
-        server_launches=handle._remote_flat_launches,
-        attribution_launches=handle._mcp_attribution_launches,
-    )
+def oracle_class(cls: type[Any], kwargs: dict[str, Any]) -> type[Any]:
+    """The class to build for *cls*: main's oracle becomes one that shares readings.
+
+    Only a session handle's loop names its session (``cleanup_session_id``), and that
+    loop marks the consults that may act, so its oracle takes others' shell scans too.
+    """
+    if cls is not LivenessOracle:
+        return cls
+    return DispatchLoopOracle if kwargs.get("cleanup_session_id") else SharingLivenessOracle

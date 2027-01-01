@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Callable, TypeGuard
+from typing import Any, Callable, TypeGuard
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.liveness_proc import (
@@ -23,6 +23,7 @@ from kiro_crew.acp.liveness_proc import (
     strict_direct_children,
 )
 from kiro_crew.acp.liveness_tool_state import ToolCallState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.session_memory_guard import linux_session_id
 from kiro_crew.session_own_commands import id_is_inherited
 
@@ -59,6 +60,14 @@ class _ShellCleanupMixin:
     _sandbox_wrapped_by_crew: Callable[[], bool] | None
     _engine_is_child: Callable[[], bool] | None
     _cleanup_lineage: _CleanupLineage | None
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        # With the runtime fabric on, every oracle built as main's class shares readings.
+        if runtime_fabric_on():
+            from kiro_crew.acp.fabric_liveness import oracle_class  # noqa: PLC0415 -- on only
+
+            return object.__new__(oracle_class(cls, kwargs))
+        return object.__new__(cls)
 
     def _cleanup_tenant_count(self) -> int | None:
         """How many sessions this runtime positively reports, or None when it cannot say."""

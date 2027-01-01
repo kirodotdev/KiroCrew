@@ -175,9 +175,9 @@ import sys  # noqa: F401 - re-exported: tests patch sys.platform through it
 import time
 from collections.abc import Mapping
 from concurrent.futures import Executor
-from typing import Any, Callable, Iterable, Protocol
+from typing import Any, Callable, Iterable
 
-from kiro_crew import platform_compat
+from kiro_crew import edition_locks, platform_compat
 from kiro_crew.acp.liveness_cleanup import (  # noqa: F401 - re-exported for existing importers
     _CleanupLineage,
     _ShellCleanupMixin,
@@ -292,12 +292,12 @@ from kiro_crew.acp.liveness_proc import (  # noqa: F401 - re-exported for existi
     strict_direct_children,
 )
 from kiro_crew.acp.liveness_tool_state import (  # noqa: F401 - re-exported for existing importers
+    ConsultFutureHolder,
     InFlightToolTracker,
     ToolCallState,
     wait_tool_verdict,
 )
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS  # noqa: F401 - re-exported
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_compat import (  # noqa: F401 - re-exported for existing importers
     boottime_now,
     process_start_boot_secs,
@@ -334,14 +334,6 @@ class LivenessOracle(_ShellCleanupMixin):
 
     # The Windows shell-tool backend, chosen on first use (see :meth:`_windows`).
     _windows_backend: Any = _WINDOWS_UNSELECTED
-
-    def __new__(cls, *args: Any, **kwargs: Any) -> LivenessOracle:
-        # With the runtime fabric on, every oracle built as this class shares readings.
-        if cls is LivenessOracle and runtime_fabric_on():
-            from kiro_crew.acp.fabric_liveness import SharingLivenessOracle  # noqa: PLC0415
-
-            return super().__new__(SharingLivenessOracle)
-        return super().__new__(cls)
 
     def __init__(
         self,
@@ -1532,19 +1524,6 @@ def _consume_future_exception(future: asyncio.Future[tuple[str, str]]) -> None:
         future.exception()
 
 
-class ConsultFutureHolder(Protocol):
-    """The one field :func:`consult_offloaded` needs on its caller.
-
-    Both consumers (``AcpClient`` and ``AcpSessionHandle``) track their single
-    outstanding oracle walk in an attribute of this exact shape; the guard
-    reads and writes it through the holder so the handle stays where each
-    caller's liveness-state boundary (turn start, ``_reset_state`` /
-    ``_retire_liveness_state``) can retire it.
-    """
-
-    _consult_future: asyncio.Future[tuple[str, str]] | None
-
-
 async def consult_offloaded(
     holder: ConsultFutureHolder,
     call: Callable[..., tuple[str, str]],
@@ -1588,7 +1567,7 @@ async def consult_offloaded(
     call site keeps its own module-level ``subprocess_executor`` binding — the
     seam its tests patch.
     """
-    if runtime_fabric_on():
+    if edition_locks.runtime_fabric_on():
         from kiro_crew.acp.fabric_liveness_consult import consult_on_liveness_pool  # noqa: PLC0415
 
         return await consult_on_liveness_pool(holder, call, args, log_label=log_label)

@@ -550,7 +550,6 @@ class AcpSessionHandle:
             server_launches=self._remote_flat_launches,
             attribution_launches=self._mcp_attribution_launches,
         )
-        _sh_watchdog.share_oracle_readings(self)
         # Keep the executor future, not an await-scoped flag: wait_for can time
         # out while the underlying thread continues its /proc walk. A pending
         # future makes the next watchdog tick answer UNKNOWN instead of
