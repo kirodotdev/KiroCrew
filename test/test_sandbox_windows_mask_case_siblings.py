@@ -24,6 +24,7 @@ from test_sandbox_windows_mask import ON_WINDOWS, _keeper, _plan, _run_masked
 
 from kiro_crew import sandbox_windows
 from kiro_crew import sandbox_windows_launcher as launcher
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -427,14 +428,142 @@ def test_a_real_masked_session_reads_only_the_exposed_file(repo, tmp_path, expos
     assert ran[:2] == (0, f"hidden\n{expected}\n"), ran
 
 
-def test_a_name_is_the_entry_only_as_spelled_while_windows_cannot_tell(monkeypatch, repo) -> None:
-    """A file that exists but cannot be opened is the entry under its own spelling only.
-    Of two spellings that both do not exist, either may be meant, and nothing is there."""
-    assert launcher.is_entry(str(repo / "absent.json"), str(repo / "ABSENT.json"))
+@pytest.mark.parametrize("inside", [False, True], ids=["entry", "inside"])
+def test_unreadable_names_are_not_absent(monkeypatch, tmp_path, inside) -> None:
+    upper, lower = (str(tmp_path / name) for name in ("Item", "item"))
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    compare = launcher.is_entry if not inside else lambda a, b: launcher.is_inside_entry(a, b, True)
+    # Two absent names may be one; an entry its caller has found is not absent.
+    assert compare(upper, lower) is inside
 
-    def samefile(_one, _other):
+    def unreadable(_name):
         raise PermissionError(13, "access denied")
 
-    monkeypatch.setattr(os.path, "samefile", samefile)
-    assert launcher.is_entry(str(repo / "Hooks"), str(repo / "Hooks"))
-    assert not launcher.is_entry(str(repo / "Hooks"), str(repo / "hooks"))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", unreadable)
+        patch.setattr(os, "lstat", unreadable)
+        assert compare(upper, upper)
+        assert not compare(upper, lower)
+
+
+def test_a_file_renamed_while_it_is_labelled_stays_hidden(monkeypatch, tmp_path, repo) -> None:
+    """``Key.json`` is renamed after the walk opened it, and the exposed ``key.json`` does
+    not exist. The open file is not the exposed one."""
+    (repo / "Key.json").write_text("{}", encoding="utf-8")
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), hide=[str(repo)], expose=[str(repo / "key.json")]
+    )
+    real = launcher.open_entry
+
+    def open_then_rename(kernel32, path):
+        entry = real(kernel32, path)
+        if os.path.basename(path) == "Key.json":
+            rename_with_retry(path, path + ".old")
+        return entry
+
+    monkeypatch.setattr(launcher, "open_entry", open_then_rename)
+    mask.keep()
+    assert written.wanted["home/repo/Key.json"] == launcher.HIDE
+
+
+def test_a_temp_folder_that_cannot_be_compared_is_not_taken_for_a_write_folder(
+    monkeypatch, tmp_path, repo
+) -> None:
+    mask, _written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), write=[str(repo / "hooks")]
+    )
+    own = str(tmp_path / "own")
+    monkeypatch.setattr(launcher.tempfile, "mkdtemp", lambda prefix: own)
+    monkeypatch.setattr(launcher, "_same_entry", lambda *args, **kwargs: not args[3])
+    assert launcher._own_temp(mask, {"TEMP": str(repo / "Hooks" / "lib")}) == own
+
+
+def test_inside_compares_each_file_id_once(monkeypatch, tmp_path) -> None:
+    upper, lower = (str(tmp_path / name) for name in ("Item", "item"))
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    unknown = SimpleNamespace(st_dev=1, st_ino=0)
+    known = SimpleNamespace(st_dev=1, st_ino=42)
+    replies = iter((unknown, unknown, known))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", lambda path: next(replies))
+        patch.setattr(os, "lstat", lambda path: known)
+        assert not launcher.is_inside_entry(upper, lower, strict=True)
+        assert next(replies) is known
+
+
+def test_an_entry_with_no_file_id_is_matched_by_its_spelling(monkeypatch, repo) -> None:
+    """Windows gives Python file ID 0 for an entry it may not open, and two entries with
+    ID 0 are not shown to be one."""
+    unknown = os.stat_result((0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    upper, lower = str(repo / "Hooks"), str(repo / "hooks")
+    for name in ("stat", "lstat"):
+        real = getattr(os, name)
+
+        def answer(path, *args, _real=real, **kwargs):
+            return unknown if str(path) in (upper, lower) else _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, answer)
+    assert launcher.is_entry(upper, upper)
+    assert not launcher.is_entry(upper, lower)
+    assert not launcher.is_inside_entry(upper, lower, strict=True)
+
+
+def test_a_file_link_is_not_the_named_entry(repo) -> None:
+    link, target = repo / "Alias", repo / "alias"
+    target.touch()
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        _missing_capability("this account cannot create a file link")
+    assert not launcher.is_entry(str(target), str(link))
+
+
+def test_a_folder_link_is_not_the_named_parent(repo) -> None:
+    link, target = repo / "Alias", repo / "alias"
+    target.mkdir()
+    (target / "item").touch()
+    make_dir_link(link, target)
+    assert not launcher.is_entry(str(target / "item"), str(link / "item"))
+
+
+def test_other_state_requires_strict_entry_comparison(monkeypatch, tmp_path, repo) -> None:
+    other = [{"env": "KC_OTHER_STATE", "home": ["repo", "hooks"], "leaf": ""}]
+    mask, _, _ = _keeper(monkeypatch, tmp_path, refuse=set(), other_state=other)
+    monkeypatch.setattr(mask, "_label_of", lambda _folder: (*launcher.WRITABLE, 0))
+
+    def unreadable(_name):
+        raise PermissionError(13, "access denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", unreadable)
+        assert not mask._in_other_low_state(str(repo / "Hooks" / "guard.json"))
+
+
+def test_a_policy_file_refuses_before_another_write_folder_is_labelled(
+    monkeypatch, tmp_path, repo
+) -> None:
+    mask, written, _ = _keeper(
+        monkeypatch,
+        tmp_path,
+        refuse=set(),
+        write=[str(repo / "hooks"), str(repo / "Hooks")],
+        ceiling=[str(repo / "Hooks" / "guard.json")],
+    )
+    with pytest.raises(launcher.Refusal, match="holds a governance policy file"):
+        mask.apply(b"user")
+    assert written == []
+
+
+def test_the_held_folder_is_checked_before_writing_labels(monkeypatch, tmp_path, repo) -> None:
+    mask, written, _ = _keeper(
+        monkeypatch, tmp_path, refuse=set(), ceiling=[str(repo / "Hooks" / "guard.json")]
+    )
+    monkeypatch.setattr(launcher, "final_path", lambda _kernel, _handle: str(repo / "Hooks"))
+    with pytest.raises(launcher.Refusal) as refusal:
+        mask.label_writable(str(repo / "hooks"))
+    assert str(refusal.value) == (
+        "a folder the harness writes holds a governance policy file; the harness was not started"
+    )
+    assert written == []

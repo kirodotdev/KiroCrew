@@ -209,12 +209,17 @@ def _find(
     return found
 
 
-async def _transcript(state: Any, slot: Any) -> list[dict[str, Any]]:
+def _seam(withhold: bool) -> dict[str, bool]:
+    """The derivation seam's keyword for a read that does not withhold, else none."""
+    return {} if withhold else {"withhold": False}
+
+
+async def _transcript(state: Any, slot: Any, *, withhold: bool = True) -> list[dict[str, Any]]:
     """The chat's rows, as the dashboard's whole read gets them (``slot_detail``'s full
     reader): every chained file, the archived rows included, then the window rows not
     saved yet, after the reconciliation that read runs, and without the rows at or
     before a cron tab's display floor, which the dashboard does not show either. The
-    loads run off the loop."""
+    loads run off the loop. *withhold* is the derivation seam's."""
     from kiro_crew.dashboard.chat_handlers import (
         _append_unflushed_tail,
         _reconcile_slot_window,
@@ -234,7 +239,9 @@ async def _transcript(state: Any, slot: Any) -> list[dict[str, Any]]:
         # archived included, then the window rows not saved yet.
         # Through the derivation seam: the rows leave this process, so a transcript
         # whose line turned restricted after the chat list's check raises instead.
-        disk, _chain = await asyncio.to_thread(log.derive_messages_chained_full_with_keys, key)
+        disk, _chain = await asyncio.to_thread(
+            log.derive_messages_chained_full_with_keys, key, **_seam(withhold)
+        )
         # Captured after the await, as the dashboard does: a trim meanwhile moves
         # the boundary.
         snapshot = _snapshot_slot_window(slot)
@@ -383,12 +390,18 @@ def _items(
     history_key: str,
     owner: bool = False,
     teammate: bool = False,
+    grant: str = "",
 ) -> list[dict[str, Any]]:
     """The message and tool call items of *rows*, oldest first, their texts redacted for
-    the owner's own dashboard session when *owner* (:func:`_redacted`). Blocks: it
+    the owner's own dashboard session when *owner* (:func:`_redacted`); for an app's own
+    chat, of the turns *grant* started only (``crew_api_app_chats.app_rows``). Blocks: it
     redacts every text."""
     from kiro_crew.crew_timeline import _opens_turn
+    from kiro_crew.dashboard.crew_api_app_chats import app_rows
     from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
+
+    if grant:
+        rows = app_rows(rows, grant)
 
     items: list[dict[str, Any]] = []
     calls: dict[str, dict[str, Any]] = {}
@@ -528,7 +541,10 @@ def _not_found(request: web.Request) -> web.Response:
 
 
 async def _list_items(request: web.Request) -> web.Response:
-    denied = await crew_api_teammate.chat_reader_refusal(request, OPERATION)
+    from kiro_crew.dashboard.crew_api_app_chats import caller_grant
+
+    grant = caller_grant(request)
+    denied = None if grant else await crew_api_teammate.chat_reader_refusal(request, OPERATION)
     if denied is not None:
         return denied
     teammate = crew_api_teammate.is_teammate(request)
@@ -547,6 +563,11 @@ async def _list_items(request: web.Request) -> web.Response:
         owner_id = str(getattr(state, "owner_id", "") or "")
 
         async def _listed_chat() -> tuple[Any, bytes, str] | None:
+            if grant:
+                from kiro_crew.dashboard.crew_api_chat_stream_route import _find as _own
+
+                own = await _own(state, wanted, grant)
+                return None if own is None else (own[1], own[2].key, own[0]["history_key"])
             # The app audience's rows, as the chat list reads them.
             source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
             return await asyncio.to_thread(
@@ -564,6 +585,7 @@ async def _list_items(request: web.Request) -> web.Response:
                 owner=_owner_own_dashboard(request),
                 page=(limit, newest_first, after),
                 teammate=teammate,
+                grant=grant,
             )
     except TranscriptBusy:
         items = BUSY
@@ -608,7 +630,7 @@ Paging = tuple[int, bool, "str | None"]
 
 
 async def _newest_rows(
-    state: Any, slot: Any, want: int
+    state: Any, slot: Any, want: int, *, withhold: bool = True
 ) -> tuple[list[dict[str, Any]], bool] | None:
     """The newest *want* rows of the transcript :func:`_transcript` reads, and whether
     they are all of it; ``None`` when only the whole read can tell.
@@ -620,7 +642,8 @@ async def _newest_rows(
     refuses it. A cron tab (its display floor), a chat with no log, a window not
     loaded, a transcript with archived rows (or whose archived rows cannot be counted),
     a chain that grew past the one the fence validated, and every case the
-    bounded read hands to its full reader answer ``None``."""
+    bounded read hands to its full reader answer ``None``. *withhold* is the derivation
+    seam's."""
     from kiro_crew.dashboard import archived_prefix
     from kiro_crew.dashboard.chat_handlers import (
         _bounded_slot_page,
@@ -662,7 +685,7 @@ async def _newest_rows(
         return rows, not more
 
     try:
-        result = await asyncio.to_thread(log.derive_within_chain, key, _read)
+        result = await asyncio.to_thread(log.derive_within_chain, key, _read, **_seam(withhold))
         if result is not None:
             old_count, old_window = snapshot
             new_count, new_window = _snapshot_slot_window(slot)
@@ -714,6 +737,8 @@ async def _window_items(
     page: Paging,
     *,
     teammate: bool = False,
+    grant: str = "",
+    withhold: bool = True,
 ) -> list[dict[str, Any]] | None:
     """Items whose *page* is the page of the whole transcript's items, read from its
     newest rows only, or ``None`` when no window settles it.
@@ -721,16 +746,22 @@ async def _window_items(
     A window that is not the whole transcript is cut at its first turn opener, so a
     tool call's rows are all there (a call never crosses a turn), and every item it
     gives is the item the whole read gives: an item's id, place and texts depend only
-    on its own turn's rows."""
+    on its own turn's rows, and whether a superseded steer is hidden only on the rows
+    after it (:func:`hidden_superseded_steers`), which every window holding it holds."""
     from kiro_crew.crew_timeline import _opens_turn
     from kiro_crew.dashboard.state import load_window_off_loop
 
+    # shortcut: an oldest-first page reads the whole transcript, because a window of
+    # the oldest rows cannot tell a steer whose successor lies past it from one whose
+    # successor a fork dropped; upgrade when the successor can be looked up.
+    if not page[1]:
+        return None
     # As the whole read starts: the window loaded. No reconciliation: the bounded page
     # reads the disk rows past the window itself, as slot detail's page does.
     await load_window_off_loop(slot)
     # One read of the largest window; the smaller cuts are tried on those same rows,
     # so a page that needs more rows reads nothing twice.
-    got = await _newest_rows(state, slot, _WINDOW_ROWS[-1])
+    got = await _newest_rows(state, slot, _WINDOW_ROWS[-1], **_seam(withhold))
     if got is None:
         return None
     read, whole = got
@@ -756,7 +787,7 @@ async def _window_items(
             if all_rows:
                 return None
             continue
-        items = await asyncio.to_thread(_items, finished, key, history_key, owner, teammate)
+        items = await asyncio.to_thread(_items, finished, key, history_key, owner, teammate, grant)
         if all_rows or _settles(items, page):
             return items
     return None
@@ -771,6 +802,7 @@ async def _read(
     owner: bool = False,
     page: Paging | None = None,
     teammate: bool = False,
+    grant: str = "",
 ) -> list[dict[str, Any]] | str:
     """The items of *slot*'s finished turns, or :data:`BUSY` when the running turn's
     rows cannot be told apart. With *page*, the newest rows are read first
@@ -780,13 +812,28 @@ async def _read(
         return BUSY
     generation = getattr(slot, "_turn_generation", 0)
     start = _turn_start(state, slot)
-    # Oldest first, the page starts at the chat's first item: only the whole read has it.
+    from kiro_crew.dashboard.crew_api_app_chats import door_grant
+
+    # An app reads its own chat whatever the grant's memory setting: the setting governs
+    # what the Bot's memory, search and consolidation take from it, not the app's view.
+    withhold = not grant or door_grant(slot) != grant
     items = (
-        await _window_items(state, slot, key, history_key, owner, start, page, teammate=teammate)
-        if page is not None and page[1]
+        await _window_items(
+            state,
+            slot,
+            key,
+            history_key,
+            owner,
+            start,
+            page,
+            teammate=teammate,
+            grant=grant,
+            withhold=withhold,
+        )
+        if page is not None
         else None
     )
-    rows = await _transcript(state, slot) if items is None else []
+    rows = await _transcript(state, slot, **_seam(withhold)) if items is None else []
     # A turn that starts or ends during the read moves the place its rows begin.
     if (
         _held(slot)
@@ -799,9 +846,44 @@ async def _read(
     finished = _finished(rows, start)
     if finished is None:
         return BUSY
-    return await asyncio.to_thread(_items, finished, key, history_key, owner, teammate)
+    if grant:
+        return await asyncio.to_thread(
+            _app_items, finished, key, history_key, owner, teammate, grant, page
+        )
+    return await asyncio.to_thread(_items, finished, key, history_key, owner, teammate, grant)
 
 
-#: GET /v1/crew/chats/{chat_id}/items. The owner gate judges every caller, and refuses
-#: an app credential; the handler then asks for the machine owner or a teammate.
-api_chat_items = owner_route(_list_items, OPERATION)
+def _app_items(
+    rows: list[dict[str, Any]],
+    key: bytes,
+    history_key: str,
+    owner: bool,
+    teammate: bool,
+    grant: str,
+    page: Paging | None,
+) -> list[dict[str, Any]]:
+    """:func:`_items` of *rows* for *grant*, the turns it started only. A newest-first
+    *page* is first given from the newest of those turns, as :func:`_window_items` gives
+    it, so an app's page costs the rows of its own newest turns. Blocks."""
+    from kiro_crew.crew_timeline import _opens_turn
+    from kiro_crew.dashboard.crew_api_app_chats import app_rows
+
+    def opens(row: dict[str, Any]) -> bool:
+        meta = row.get("meta")
+        return _opens_turn(row.get("role"), meta if isinstance(meta, dict) else {})
+
+    mine = app_rows(rows, grant)
+    wants = _WINDOW_ROWS if page is not None and page[1] else ()
+    for want in (want for want in wants if want < len(mine)):
+        cut = mine[-want:]
+        opener = next((i for i, row in enumerate(cut) if opens(row)), None)
+        if opener is not None and page is not None:
+            items = _items(cut[opener:], key, history_key, owner, teammate)
+            if _settles(items, page):
+                return items
+    return _items(mine, key, history_key, owner, teammate)
+
+
+#: GET /v1/crew/chats/{chat_id}/items. The owner gate judges every caller; an app reads
+#: its own chats only, any other caller is the machine owner or a teammate.
+api_chat_items = owner_route(_list_items, OPERATION, app_route=("GET", ITEMS_PATH))

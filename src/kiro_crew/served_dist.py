@@ -24,10 +24,12 @@ from pathlib import Path
 #: The packaging layer's names (``packaging/build-desktop.sh``): the shared bundle,
 #: the bundled-runtime root, which must match
 #: ``platform_compat_bundle.BUNDLED_BACKEND_DIST_DIRNAME``, and the two backend
-#: trees only a universal build stages (tests pin all three to the script).
+#: trees only a universal build stages. Tests pin every name here to the script.
 SHARED_DIST_DIRNAME = "dashboard-dist"
 BACKEND_DIST_DIRNAME = "backend-dist"
 UNIVERSAL_BACKEND_DIRNAMES = frozenset({"kirocrew-backend-arm64", "kirocrew-backend-x64"})
+#: The one backend tree of a single-arch build, under the same root.
+SINGLE_ARCH_BACKEND_DIRNAME = "kirocrew-backend"
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 

@@ -292,13 +292,19 @@ def _resolver_names() -> frozenset[str]:
     for path, _text, tree in parsed_candidates():
         if not _policed(path):
             continue
-        for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            seen = callees.setdefault(fn.name, set())
-            for node in ast.walk(fn):
-                if isinstance(node, ast.Call) and not _anchored(node):
-                    seen.add(_verb(node))
+        # One walk per tree: each node carries the call sets of the functions around
+        # it, so a nested function's calls reach every enclosing one without that
+        # function being walked again.
+        pending: list[tuple[ast.AST, tuple[set[str], ...]]] = [(tree, ())]
+        while pending:
+            node, enclosing = pending.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing = (*enclosing, callees.setdefault(node.name, set()))
+            elif enclosing and isinstance(node, ast.Call) and not _anchored(node):
+                verb = _verb(node)
+                for seen in enclosing:
+                    seen.add(verb)
+            pending.extend((child, enclosing) for child in ast.iter_child_nodes(node))
     resolvers = set(PRIMITIVES)
     for _ in range(RESOLVER_DEPTH):
         grown = {n for n, calls in callees.items() if (calls & resolvers) and n not in NEVER}

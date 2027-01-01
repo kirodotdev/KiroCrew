@@ -36,6 +36,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import weakref
@@ -1512,13 +1513,39 @@ async def _claim_stubs_before_session(self: AcpClient) -> None:
 
 
 async def _discard_pi_mcp_handoff(self: AcpClient) -> None:
-    """Remove the MCP handoff file and forget it. Off-loop: an unlink."""
+    """Remove the MCP handoff file and forget it once it is gone. Off-loop: an unlink."""
     from kiro_crew.acp.harness.pi import discard_pi_mcp_handoff
 
-    path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
+    handoff = getattr(self, "_pi_mcp_handoff", ("", b""))
+    path = handoff[0]
+    if not path:
+        self._pi_mcp_handoff = ("", b"")
+        return
+    deleting = asyncio.get_running_loop().run_in_executor(None, discard_pi_mcp_handoff, path)
     self._pi_mcp_handoff = ("", b"")
-    if path:
-        await asyncio.to_thread(discard_pi_mcp_handoff, path)
+    try:
+        await asyncio.shield(deleting)
+    except asyncio.CancelledError:
+        while not deleting.done():
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(deleting)
+        if deleting.cancelled() or deleting.exception() is not None:
+            _keep_pi_mcp_handoff(self, handoff, deleting)
+        raise
+    except BaseException:
+        _keep_pi_mcp_handoff(self, handoff, deleting)
+        raise
+
+
+def _keep_pi_mcp_handoff(
+    client: AcpClient, handoff: tuple[str, bytes], deleting: asyncio.Future[None]
+) -> None:
+    if not client._pi_mcp_handoff[0]:
+        client._pi_mcp_handoff = handoff
+    if deleting.done() and not deleting.cancelled():
+        exc = deleting.exception()
+        if isinstance(exc, OSError):
+            logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
 
 
 async def _discard_copilot_mcp_config(self: AcpClient) -> None:

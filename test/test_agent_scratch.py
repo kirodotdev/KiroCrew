@@ -785,6 +785,22 @@ class TestEnv:
 
 
 class TestLivenessSweep:
+    @pytest.mark.parametrize(("ahead", "deleted"), [(0.01, 1), (1.5, 1), (60.0, 0)])
+    def test_a_kill_deletes_a_tree_stamped_just_ahead_of_the_clock(
+        self, scratch_root: Path, monkeypatch, ahead: float, deleted: int
+    ) -> None:
+        # A write just made can read as ahead of the clock: CPython 3.12 on Windows reads
+        # a 15.6 ms tick. The dead tree then waited for the hourly sweep.
+        monkeypatch.setattr(sc, "_pgroup_alive", lambda pid: False)
+        tree = sc.allocate_scratch("codex-state")
+        sc.record_owner(tree, 2**22 - 1)
+        now = (tree / sc.OWNER_FILENAME).stat().st_mtime
+        for path in (tree / sc.OWNER_FILENAME, tree):
+            os.utime(path, (now + ahead, now + ahead))
+
+        assert sc.sweep_dead_scratch(now=now, only=tree.name) == deleted
+        assert tree.exists() is not bool(deleted)
+
     @staticmethod
     def _age(path: Path, seconds: float) -> None:
         past = time.time() - seconds
@@ -938,7 +954,9 @@ class TestLivenessSweep:
         path = sc.allocate_scratch("unowned-in-use")
         (path / sc.OWNER_FILENAME).unlink()
         monkeypatch.setattr(
-            sc.agent_scratch_users, "scratch_users", lambda root, keys: {path.name: os.getpid()}
+            sc.agent_scratch_users,
+            "scratch_users",
+            lambda root, keys, hidden: {path.name: os.getpid()},
         )
 
         assert sc.sweep_dead_scratch(now=time.time() + 2 * sc._UNOWNED_IDLE_SECONDS) == 0

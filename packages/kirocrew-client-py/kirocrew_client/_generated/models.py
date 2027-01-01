@@ -999,11 +999,50 @@ class McpTool(BaseModel):
     type: Literal["mcp"]
 
 
+class AnsweredBy(BaseModel):
+    """
+    The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+    """
+
+    id: str | None = None
+    name: str | None = None
+
+
+class DecisionCard(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+    """
+
+    action: str | None = None
+    """
+    choose, reply or decline.
+    """
+    answer_id: str | None = None
+    """
+    Null for reply and decline.
+    """
+    answered_by: AnsweredBy | None = None
+    """
+    The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+    """
+    card_id: str | None = None
+    label: str | None = None
+    """
+    Null for reply and decline.
+    """
+    open_id: str | None = None
+    title: str | None = None
+
+
 class MessageItemCrew(BaseModel):
     """
     Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
     """
 
+    decision_card: DecisionCard | None = None
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+    """
     ts: str | None = None
     """
     Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
@@ -1439,6 +1478,9 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+    """
+    On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says.
+    """
 
 
 class Env(BaseModel):
@@ -2492,7 +2534,7 @@ class ChatSummary(BaseModel):
     crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (proposed amendment, 2026-12-31).
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
     """
     instance: str
     """
@@ -2530,7 +2572,7 @@ class ChatSummary(BaseModel):
     """
     title: Annotated[str | None, Field(max_length=80)]
     """
-    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (proposed amendment, 2026-12-31).
+    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
     """
 
 
@@ -2758,7 +2800,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, decision_card.requested, decision_card.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 

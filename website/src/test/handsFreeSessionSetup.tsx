@@ -186,10 +186,10 @@ export function replyPlayed(view: ReturnType<typeof mount>, ...lines: string[]) 
   act(() => noteVoiceIdle())
 }
 
-/** The voice starts reading *line*, handed to synthesis earlier, aloud. */
-export const startsPlaying = (view: ReturnType<typeof mount>, line: string) => { noteAudible(line); act(() => { view.store.dispatch(setVoicePlaying(true)) }) }
-/** The voice stops: nothing plays. */
-export const stopsPlaying = (view: ReturnType<typeof mount>) => { noteAudible(null); act(() => { view.store.dispatch(setVoicePlaying(false)) }) }
+/** The voice starts reading *line*, handed to synthesis earlier, aloud. The loudspeaker plays it *late* ms after. */
+export const startsPlaying = (view: ReturnType<typeof mount>, line: string, late: number | null = 0) => { noteAudible(line, undefined, late); act(() => { view.store.dispatch(setVoicePlaying(true)) }) }
+/** The voice stops: nothing plays, *late* ms from now, or now where its player may have *waited*. */
+export const stopsPlaying = (view: ReturnType<typeof mount>, late: number | null = 0, waited = false) => { noteAudible(null, undefined, late, waited); act(() => { view.store.dispatch(setVoicePlaying(false)) }) }
 
 export async function openSession(view: ReturnType<typeof mount>) {
   act(() => view.result.current.openSession())

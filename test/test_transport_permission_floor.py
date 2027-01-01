@@ -627,6 +627,59 @@ async def test_transport_keeps_the_floor_reason_for_one_take(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("broken, cause", [(True, "check_failed"), (False, "policy")])
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_a_floor_that_cannot_run_is_not_called_a_policy(
+    monkeypatch, tmp_path, make_transport, broken, cause
+):
+    """It refuses all the same; the notice and the kept reason say why."""
+    from kiro_crew import llm_helpers
+    from kiro_crew.hooks import HookManager
+
+    if broken:
+        monkeypatch.setattr(
+            HookManager, "on_tool_call", MagicMock(side_effect=RuntimeError("down"))
+        )
+    steer = AsyncMock(return_value=True)
+    monkeypatch.setattr(llm_helpers, "_steer_host_deny", steer)
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(27, DENIED_COMMAND))
+
+    assert await transport.approve_tool(27) is False
+
+    assert steer.await_args.kwargs["cause"] == cause
+    assert getattr(transport.take_floor_refusal(27), "cause", "policy") == cause
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded, cause", [(True, "no_allow_offered"), (False, "check_failed")])
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_an_approval_refused_with_no_verdict_keeps_its_own_cause(
+    monkeypatch, tmp_path, make_transport, recorded, cause
+):
+    """No rule refused these, so the caller's row must not say that one did."""
+    from kiro_crew.acp import client_permissions, session_handle_permissions
+
+    for module in (client_permissions, session_handle_permissions):
+        monkeypatch.setattr(module, "offered_allow_id", lambda *_a, **_kw: None)
+    transport = make_transport(tmp_path)
+    if recorded:
+        _record(transport, _shell_event(28, "ls"))
+
+    assert await transport.approve_tool(28) is False
+
+    assert transport.take_floor_refusal(28).cause == cause
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "make_transport",
     [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],

@@ -105,6 +105,19 @@ describe('textareaDropTargetAtPoint', () => {
     expect(adjust).toHaveBeenCalledWith('see here', 4)
   })
 
+  it.each([
+    ['今天天气很好我们一起去散步', 8, 8],
+    ['今天，明天', 3, 3],
+    ['きょうはいい天気', 5, 5],
+    ['วันนี้อากาศดี', 6, 6],
+    ['看 dashboard 吧', 4, 2],
+    ['看dashboard吧', 9, 10],
+  ])('keeps an offset between two letters of a language with no spaces: %s at %i', (value, at, to) => {
+    const textarea = mountTextarea(value)
+    ;(document as CaretDoc).caretPositionFromPoint = vi.fn(() => ({ offsetNode: mirrorText()!, offset: at }))
+    expect(textareaOffsetAtPoint(textarea, 50, 40)).toBe(to)
+  })
+
   it('reports the caret box at the offset, clipped to the textarea', () => {
     const textarea = mountTextarea('a bc')
     const doc = document as CaretDoc

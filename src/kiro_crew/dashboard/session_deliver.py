@@ -137,6 +137,10 @@ class Origin:
     #: Asked at the moment the webhook message would join the queue, with nothing
     #: between: False takes nothing (the webhook inbox's drop rule, ``webhook_inbox``).
     admit: "Callable[[], bool] | None" = field(default=None, compare=False, repr=False)
+    #: An automation wake's steer asks it after the steer's own waits, right before it
+    #: registers and sends: False sends nothing (a handed patrol wake's live check,
+    #: ``channel_host.patrol_wake``). None asks nothing.
+    still_may: "Callable[[], bool] | None" = field(default=None, compare=False, repr=False)
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
     #: turn it starts now, or the running turn it steers, carries the owner's
@@ -285,11 +289,17 @@ WAKE_GENERATION = "generation"
 RESOURCE_STEER_IDENTITY = "resource"
 
 
-def automation(cycle: int, loop_id: str, *, generation: int | None = None) -> Origin:
+def automation(
+    cycle: int,
+    loop_id: str,
+    *,
+    generation: int | None = None,
+    still_may: "Callable[[], bool] | None" = None,
+) -> Origin:
     nudge: dict[str, Any] = {"cycle": cycle, "loop_id": loop_id}
     if generation is not None:
         nudge[WAKE_GENERATION] = generation
-    return Origin(ORIGIN_AUTOMATION, nudge=nudge)
+    return Origin(ORIGIN_AUTOMATION, nudge=nudge, still_may=still_may)
 
 
 def origin_row(origin: Origin) -> tuple[str, str, dict[str, Any]]:
@@ -475,6 +485,7 @@ async def _deliver_running(
             user_origin=False,
             admission=admission,
             nudge_meta=dict(origin.nudge or {}),
+            still_may=origin.still_may,
         )
         if outcome == STEER_STEERED:
             return DELIVERED_STEERED

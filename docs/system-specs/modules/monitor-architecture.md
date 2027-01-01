@@ -1320,6 +1320,66 @@ typed watch on one pull request are two rows. Each watch row is judged before ev
 request by the ceiling of the tool that armed it (`mcp_owned_watch.owned_watch_permitted`,
 `tool`); a row saved without one is `monitor_watch`'s.
 
+Both kinds of watch row are seen and changed where an old-engine watch is: the popover, the
+Automations page, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`,
+`/api/autonudge/*` and `/api/monitors/*` read them through `AutoNudgeService`'s bridge for
+them (`autonudge_service/event_bridge.py`), and each change is a step of
+`events/watch_controls.py` stored by the row's own writer. A typed row's stop is kept as
+`user_stop` (or `agent_stop`) and told as no expiry; Restart arms the same row again through
+`_monitor_watch_events` with the interval it was armed with, then puts an edited interval
+back (an edit keeps the row's id and digest, `armed_arguments`). Arming the same watch again
+with the arguments it polls with after an edit answers as that row, which keeps its digest and
+armed arguments (`events/watch_identity.py`); a Restart arms only its own row, refused once a
+Clear deleted it. A new row is told to the bridge under its row lock when its arm stores it, so
+the popover shows it before its first page; an interval edit then replaces the holder's poll,
+and the arm still waiting hears the new poll's first page (`EventHolder.add`). Until a typed
+row has an observation, or a gated row a first tick, its view has no next time (`next_due_ts`
+0, shown as not scheduled), for a new arm, a Restart and a first poll retrying alike. `list(kind: "subscriptions")` adds
+`watch` (`typed` or `gated`) and `target` (the pull request URL) to each watch row; a plain
+event row lists as before. A gated row's Pause sets
+`paused` on the row (`pr_watch_gated.PAUSED`, not the policy's `paused` health): it reads and
+sends nothing until Resume, and its runtime budget does not end it while paused, but the paused
+time counts, as a paused loop's clock runs (a Resume with `fresh_run` re-anchors a budget already
+spent, as `mutations.update` does). Resume ticks at the next page against the kept reading, so a
+change or an ending that came while paused is told once then. Run now sends one wake at once, without
+the gate. An edit never moves a gated row: a new message or brief that aims at another pull
+request, at none the arm could resolve, or at a session is refused in words, judged as the arm
+judges one (`infer_subject` over the message and the brief together, `names_a_session`), and
+nothing in the row changes; a message that names no pull request, or the same one in another
+spelling, is taken. A Restart whose first reading ends the watch gives back the ended watch with
+its edited interval. A watch beside the chat's own or schedule loop does not take its place: that loop
+is the one a slot read and the stop and update tools answer for, and their answer names the
+watch. Only the readers above ask for watches on MCP events (`event_bridge.slot_or_watch`,
+`with_watches`; `get_by_slot(events=True)`, `list_all(events=True)`); every other reader of
+the service (a chat's close, `/goal`, the conductor's patrol, an app's own loops, retention,
+compaction, metrics) leaves them out, as before they could be seen, and a close never deletes
+one.
+
+The service and the Event source join whichever starts second: the source's
+`mcp_watch_turns.bind` joins a running service, and the service's start in
+`nudge_wiring` calls `mcp_watch_turns.service_started`, which joins a source bound before
+it. A join made twice keeps one bridge and one subscription and reads the rows again; a
+read from a source that closed or was replaced meanwhile is dropped. Until the rows are
+read, the stop and update tools and `monitor_inspect` say the watches are loading while a
+source is bound (`event_watches_loading`), and that they are not running when none is
+(`event_watches_unavailable`), never "none"; the agent's `deliver: "events"` arm is held
+then, since a stop a person kept is not known. A person's stop of a watch holds the chat
+for the agent's arm until the owner clears it, whatever else runs there; the owner's
+Restart of a stopped watch arms it whatever else they stopped.
+
+The readers, one ruling each:
+
+| Reader | Sees a watch on MCP events |
+|---|---|
+| `/api/autonudge` list and slot read (the popover; also `cli_chat_headless._halt`, so a headless halt of a chat whose only automation is a watch ends it) | yes |
+| `/api/autonudge/session-monitor` (`monitor_inspect`; `on_events` marks a watch so the arm preflight reads nothing armed) | yes |
+| `/api/monitors` list and slot read | yes, the typed watch |
+| Automations page (`_autonudge_loaded`, `_autonudge_jobs`) | yes, with its kind and target |
+| `monitor_update`, `monitor_stop`, `autonudge_stop` | yes when no loop holds the chat; else the loop, plus a line naming the watch |
+| `ledger_wake.worker_loop_will_fire` (the heartbeat skip) | a bounded gated watch, each beside the chat's own loop; a typed watch is no clock |
+| the events arm's `stop_kept` (`event_bridge.person_stopped`) | a watch a person stopped |
+| a chat's close and restore, the idle sweep and retention, `/goal`, compaction and the completion sound, the sidebar, the safety-grant notice, a conductor's patrol and the work-ledger wakes and readers, the old-engine arm's in-flight check, an app's own loops, the approval release, a Bot's deletion, the patrol shadow, metrics, the terminal-notice replay and the gateway's terminal observer (a watch's stop notice is its own) | no, as on main |
+
 `monitor_watch` takes an opt-in `wake_on_terminal` argument (default `false`,
 stored on `MonitorState`, restart-durable — a legacy record without it reads
 `False`). The ordinary flow stops a watch at `review_ready` (a `SUCCESS`), which

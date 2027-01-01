@@ -1180,6 +1180,9 @@ async def test_a_step_on_its_chats_process_is_judged_on_that_process(canary, mon
     sessions = _StepSessions(layer)
     host_runtime = SimpleNamespace(acp_backend=_OFF, pid=UNALLOCATABLE_PID)
     monkeypatch.setattr(shared_nodes, "shared_host", lambda *_a, **_k: host_runtime)
+    monkeypatch.setattr(
+        shared_nodes, "_still_hosts", lambda _sessions, _parent, runtime: runtime is host_runtime
+    )
 
     async def _open(parent, key, *, agent, cwd, runtime):  # type: ignore[no-untyped-def]
         client = layer.client(key, agent, _OFF)

@@ -9,6 +9,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -75,6 +76,113 @@ describe('publishDist', () => {
     expect(existsSync(path.join(live, 'assets', 'new-2.js'))).toBe(true)
     expect(existsSync(path.join(live, 'assets', 'old-1.js'))).toBe(false)
     expect(leftovers()).toEqual([])
+  })
+
+  describe('beside a gateway that puts an empty dist there to link to it (Windows)', () => {
+    /** Windows refuses a rename onto any directory, an empty one included. */
+    const windowsRename = (before: (from: string, to: string) => void) => (from: string, to: string) => {
+      before(from, to)
+      if (existsSync(to)) throw errorWithCode('EPERM')
+      renameSync(from, to)
+    }
+
+    it('publishes when the empty dist goes before it is moved aside', () => {
+      mkdirSync(live)
+      makeBuild(next, 'new-1.js')
+
+      publishDist({
+        next,
+        live,
+        warn: quiet,
+        isWindows: true,
+        rename: windowsRename(from => {
+          if (from === live) rmdirSync(live)
+        }),
+      })
+
+      expect(incompleteReason(live)).toBe('')
+      expect(leftovers()).toEqual([])
+    })
+
+    it('still stops when a build, not an empty dist, goes before it is moved aside', () => {
+      makeBuild(live, 'old-1.js')
+      makeBuild(next, 'new-2.js')
+
+      expect(() =>
+        publishDist({
+          next,
+          live,
+          warn: quiet,
+          isWindows: true,
+          rename: windowsRename(from => {
+            if (from === live) rmSync(live, { recursive: true })
+          }),
+        }),
+      ).toThrow(/could not move/)
+    })
+
+    it.each([['a first build', false], ['a rebuild', true]])(
+      'publishes %s when the empty dist comes in the gap and stays',
+      (_name, hadLive) => {
+        if (hadLive) makeBuild(live, 'old-1.js')
+        makeBuild(next, 'new-2.js')
+        let came = false
+        let clock = 0
+
+        publishDist({
+          next,
+          live,
+          warn: quiet,
+          isWindows: true,
+          now: () => clock,
+          sleep: (ms: number) => {
+            clock += ms
+          },
+          rename: windowsRename((_from, to) => {
+            if (to === live && !came) {
+              came = true
+              mkdirSync(live)
+            }
+          }),
+        })
+
+        expect(existsSync(path.join(live, 'assets', 'new-2.js'))).toBe(true)
+        expect(leftovers()).toEqual([])
+      },
+    )
+
+    it.each([['comes in the gap', false], ['was there before', true]])(
+      'waits out a scanner that holds the empty dist for 5 s when it %s',
+      (_name, wasThere) => {
+        if (wasThere) mkdirSync(live)
+        makeBuild(next, 'new-2.js')
+        const held = path.join(live, 'held') // stands in for the open handle: rmdir is refused
+        let came = false
+        let clock = 0
+
+        publishDist({
+          next,
+          live,
+          warn: quiet,
+          isWindows: true,
+          now: () => clock,
+          sleep: (ms: number) => {
+            clock += ms
+            if (clock >= 5_000) rmSync(held, { force: true })
+          },
+          rename: windowsRename((_from, to) => {
+            if (to === live && !came) {
+              came = true
+              mkdirSync(live)
+              writeFileSync(held, '')
+            }
+          }),
+        })
+
+        expect(incompleteReason(live)).toBe('')
+        expect(leftovers()).toEqual([])
+      },
+    )
   })
 
   it('never shows a reader an empty or half-written dist', () => {

@@ -30,6 +30,9 @@ next chat message.
 | A server, no display, or a remote gateway | Kiro's own Chromium, headless | none |
 | Chrome's remote-debugging policy is off | Kiro's own Chromium | none |
 
+On Windows, Chrome or Edge is found in the usual install folders, in any other folder
+Windows has it registered in, and in the folders of your `PATH`.
+
 The agent acts only on tabs it opened; it never touches the ones you have open.
 Kiro's own Chromium keeps its own profile (so a login you did during a takeover
 stays signed in next time), and the agent cannot read that profile's files.
@@ -40,9 +43,19 @@ does not hold up another. The steps of one chat still run one at a time, in
 order, and continuing a chat goes on in its window. A subagent gets a window of
 its own too; the chat that started it can list that window's tabs but never drives
 them, and no chat sees another chat's window, a scheduled job's included. Taking
-over one window holds only that chat. Up to `browser.windows.max_open` windows (4
-by default) are open at once; a window closes when its chat ends and after
-`browser.windows.idle_minutes` (15 by default) without a step. A subagent's or a
+over one window holds only that chat. A window stays open for as long as its chat, with what you
+typed in it. Up to `browser.windows.max_open` windows (12 by default) are open at once. When a
+chat needs one more, or your computer is short of memory, one window that nobody needs closes:
+first one in which nothing was typed or chosen, and only when there is none, one whose page shows
+nothing that was not sent yet. A window that is in use, plays something or was taken over by you
+stays. On your own screen a window also stays for 15 minutes after its last step, and for as long
+as its page shows something that was not sent; a new tab that you opened there yourself is never
+closed. When no window can close, the agent says so. Close a chat that is done browsing, or every
+browser window of it, and the place is free at once; sending what is waiting in one can free it too.
+While memory is short and the number is the default, closing one may not be enough: there is room
+again when fewer than four windows are left or memory comes free. To have another number of windows
+open at once, up to 16, run `kirocrew config set browser.windows.max_open <number>`. To have windows
+close after some minutes without a step, whatever they hold, set `browser.windows.idle_minutes`. A subagent's or a
 scheduled job's window closes once that run has ended, at the next browser step of
 any chat.
 
@@ -340,8 +353,10 @@ count, for that chat, until you close it or Kiro Crew restarts. What you write o
 or a quote. Only you, on your own computer, can name one. A page, a file, a scheduled job, a
 teammate, an app or the agent itself cannot do it for you: when
 the message field holds text you did not write, such as an option you clicked or a draft brought
-back, the agent asks you to write the address yourself. It asks too when you wrote the address while
-it was still working; answer once it has stopped.
+back, the agent asks you to write the address yourself. It asks too when your words went into the
+turn that was still running (Steer); answer once it has stopped. Once named, the address is open to every turn of
+that chat, also one that a teammate, a linked Slack chat or a scheduled job starts, and to the turn
+that already runs while your message waits.
 
 Otherwise the agent cannot navigate to `localhost`, a loopback address, or a literal
 private-network, link-local or cloud metadata IP address. Those are where your own control

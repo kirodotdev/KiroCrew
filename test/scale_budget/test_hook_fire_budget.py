@@ -1,4 +1,4 @@
-"""Hook fire budget: deny-gate judgements of the bundled audit hook's command.
+"""Hook fire budget: deny-gate judgements and thread hops of the bundled audit hook's fire.
 
 Where Crew fires an agent spec's hooks, the bundled ``postToolUse`` audit hook fires after
 every shell tool call, and ``run_script_hook`` judges its command through the deny gate
@@ -9,17 +9,23 @@ most of the fire's CPU.
 These tests fire the hook through ``run_script_hook`` and count
 ``PolicyAuthority.is_denied`` calls on its command: one for repeated fires with the same
 inputs, and one more each time an input the judgement reads changes.
+
+Each thread hop also waits for the gateway's event loop to resume the fire, so a busy
+loop is paid once per hop. The fire's gate checks share one hop on the hook hop pool,
+and the record's append keeps its own pool (``hook_audit_executor``); the tests count the
+calls each pool is handed.
 """
 
 from __future__ import annotations
 
 import sys
+import threading
 from contextvars import ContextVar, copy_context
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import hook_fire_timing, platform_compat
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook
 from kiro_crew.platform.context import current_context
 from kiro_crew.platform.security_authority import PolicyAuthority
@@ -69,12 +75,93 @@ def _count_judgements(monkeypatch: pytest.MonkeyPatch, command: str) -> list[int
     return judged
 
 
+def _count_pool_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """How many calls this test hands the hook hop pool and the audit append pool, from now.
+
+    Call it inside the context the test runs in, as :func:`_count_judgements`.
+    """
+    handed = {"hop": 0, "audit": 0}
+
+    def counting(name, submit):  # type: ignore[no-untyped-def]
+        def counted(fn, /, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if _COUNTING.get():
+                handed[name] += 1
+            return submit(fn, *args, **kwargs)
+
+        return counted
+
+    for name, pool in (
+        ("hop", hook_fire_timing.hook_hop_executor()),
+        ("audit", hook_fire_timing.hook_audit_executor()),
+    ):
+        # On the instance's own dict, so the undo deletes it and the pool reads its
+        # class's ``submit`` again; ``setattr`` would leave the saved method behind.
+        monkeypatch.setitem(vars(pool), "submit", counting(name, pool.submit))
+    _COUNTING.set(True)
+    return handed
+
+
 async def _fire_allowed(hook: ScriptHook, times: int) -> None:
     from kiro_crew.hooks import run_script_hook
 
     for _ in range(times):
         result = await run_script_hook(hook, "", dict(_EVENT))
         assert result.exit_code == 0 and not result.error, result.error
+
+
+@pytest.mark.asyncio
+async def test_a_bundled_audit_fire_makes_one_gate_hop_and_one_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crew = tmp_path / "crew"
+    crew.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(crew))
+    hook = _bundled_hook()
+    handed = _count_pool_calls(monkeypatch)
+
+    per_fire = []
+    for _ in range(3):
+        before = dict(handed)
+        await _fire_allowed(hook, 1)
+        per_fire.append({name: handed[name] - before[name] for name in handed})
+
+    # One hop runs gov_origin, gov_capability, gov_event, gov_hook and deny_list.
+    assert per_fire == [{"hop": 1, "audit": 1}] * 3
+    assert len((crew / "audit.log").read_bytes().splitlines()) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_governance_refusal_in_the_gate_hop_skips_the_deny_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.hooks import run_script_hook
+
+    crew = tmp_path / "crew"
+    crew.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(crew))
+    hook = _bundled_hook()
+    monkeypatch.setattr(
+        "kiro_crew.hooks._script_hooks_capability_denied", lambda *_args: "refused by this test"
+    )
+    audited: list[tuple[str, int]] = []
+
+    def audit(_key, _tool, decision, *_args):  # type: ignore[no-untyped-def]
+        if _COUNTING.get():
+            audited.append((decision, threading.get_ident()))
+
+    monkeypatch.setattr("kiro_crew.hooks._audit_governance_hook_decision", audit)
+    judged = _count_judgements(monkeypatch, hook.command)
+    handed = _count_pool_calls(monkeypatch)
+
+    result = await run_script_hook(hook, "", dict(_EVENT))
+
+    assert (result.exit_code, result.refused) == (2, True)
+    assert judged[0] == 0, "a refused hook's command was still judged"
+    assert handed == {"hop": 1, "audit": 0}
+    # The governance row is written on the loop, after the hop returned.
+    assert audited == [("denied", threading.get_ident())]
+    assert hook.last_status == "blocked" and hook.run_count == 1
+    assert not (crew / "audit.log").exists()
 
 
 @pytest.mark.asyncio

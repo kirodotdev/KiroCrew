@@ -9,6 +9,9 @@ import reducer, {
 import { renderWithProviders as renderPanel, createTestStore } from './helpers'
 import dashboardReducer from '../store/dashboardSlice'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 vi.mock('../api/client', () => ({
   api: {
     sideState: vi.fn().mockResolvedValue({ open: false }),

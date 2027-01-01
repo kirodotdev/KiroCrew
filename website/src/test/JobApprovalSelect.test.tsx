@@ -15,14 +15,14 @@ vi.mock('../hooks/sharedCrew/useSharedCrew', () => ({
 
 afterEach(() => { cleanup(); crew.held = false })
 
-function renderSelect(value: string, disabled: string[] = [], routine = false) {
+function renderSelect(value: string, disabled: string[] = [], routine = false, botTrust?: boolean, botName?: string) {
   const onChange = vi.fn()
   const store = createTestStore({
     dashboard: { status: { disabled_approval_modes: disabled } } as never,
   })
   render(
     <Provider store={store}>
-      <JobApprovalSelect value={value} onChange={onChange} routine={routine} />
+      <JobApprovalSelect value={value} onChange={onChange} routine={routine} botTrust={botTrust} botName={botName} />
     </Provider>,
   )
   return onChange
@@ -87,6 +87,16 @@ describe('JobApprovalSelect', () => {
   it('marks the field as a trust root, so no guide resolves or points at a grant', () => {
     renderSelect('')
     expect(isTrustRootTarget(screen.getByRole('combobox', { name: 'Approval' }))).toBe(true)
+  })
+
+  it.each([
+    [true, /^Normal Tools run without asking while Scout's Profile is on Trust\..* Pick Reads to make changes ask\.$/],
+    [false, /^Normal Read-only commands run on their own\. Tools that make changes ask on an approval card\.$/],
+    [undefined, /A job a Bot made while its Profile was on Trust/],
+  ])('says on the Normal row whether this job takes its Bot\'s Trust: %s', (botTrust, text) => {
+    renderSelect('', [], false, botTrust, 'Scout')
+    open()
+    expect(screen.getAllByRole('option')[0].textContent).toMatch(text)
   })
 
   it('reads a job saved without a mode as Normal', () => {

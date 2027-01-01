@@ -723,10 +723,10 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (proposed amendment, 2026-12-31). |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
-| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (proposed amendment, 2026-12-31). |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). |
 | `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
 | `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
 | `conductor` | boolean | yes | True on a Crew Mode conductor. |
@@ -1076,7 +1076,7 @@ In-instance event. Types and fields are only ever added; clients skip unknown ty
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `question.requested`, `question.resolved`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `question.requested`, `question.resolved`, `decision_card.requested`, `decision_card.resolved`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -1537,6 +1537,7 @@ Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/cr
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none. |
+| `decision_card` | object | no | Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off. |
 
 ## Metadata
 
@@ -1787,7 +1788,7 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 ## OwnerBotHealth
@@ -1995,6 +1996,100 @@ The change cards as GET /api/cards/pending returns them.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cards` | array of [OwnerCard](schemas.md#ownercard) | yes |  |
+
+## OwnerDecisionCard
+
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `decision_card` | yes |  |
+| `open_id` | string | yes | Names this open of the card. A Bot that opens the card again gives it another one. |
+| `chat` | string | yes | The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open. |
+| `bot` | string | yes |  |
+| `kind` | string | yes | Open set. |
+| `title` | string | yes | The question. |
+| `subtitle` | string | no |  |
+| `answers` | array of [OwnerDecisionCardChoice](schemas.md#ownerdecisioncardchoice) | yes |  |
+| `chart` | object | no | type and the rows or values to draw: checks, changes, scale or timeline. Open set. |
+| `big` | object | no | One number before and after: name, now and to. |
+| `images` | array of object | no |  |
+| `look` | object | no | The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them. |
+| `has_page` | boolean | yes |  |
+| `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+
+## OwnerDecisionCardAnswer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `chat` | string | yes | As the card gave it. |
+| `open_id` | string | yes | As the card gave it. |
+| `action` | `choose`, `reply`, `decline` | yes | choose takes answer_id, reply takes text, decline is no answer. |
+| `answer_id` | string | no | choose only. |
+| `text` | string | no | reply only: the person's own words. |
+| `confirm_final` | boolean (default `false`) | no | True only after the person confirmed an answer marked final in a step of its own. |
+| `when_busy` | `steer`, `queue` (default `steer`) | no | While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits. |
+
+## OwnerDecisionCardAnswered
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `decision_card.answer` | yes |  |
+| `card_id` | string | yes |  |
+| `state` | `answered` | yes |  |
+| `already` | boolean | yes | Whether the chat had this answer before the request. |
+
+## OwnerDecisionCardChoice
+
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `label` | string | yes |  |
+| `recommended` | boolean | yes |  |
+| `final` | boolean | yes | It cannot be taken back. Ask the person once more, then send it with confirm_final. |
+| `has_picture` | boolean | yes |  |
+| `effect` | string | no |  |
+| `hint` | string | no |  |
+
+## OwnerDecisionCardDetail
+
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `decision_card` | yes |  |
+| `open_id` | string | yes | Names this open of the card. A Bot that opens the card again gives it another one. |
+| `chat` | string | yes | The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open. |
+| `bot` | string | yes |  |
+| `kind` | string | yes | Open set. |
+| `title` | string | yes | The question. |
+| `subtitle` | string | no |  |
+| `answers` | array of [OwnerDecisionCardChoice](schemas.md#ownerdecisioncardchoice) | yes |  |
+| `chart` | object | no | type and the rows or values to draw: checks, changes, scale or timeline. Open set. |
+| `big` | object | no | One number before and after: name, now and to. |
+| `images` | array of object | no |  |
+| `look` | object | no | The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them. |
+| `has_page` | boolean | yes |  |
+| `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `page` | object | no |  |
+| `art` | string | no | An SVG drawn behind the card. Show it as an image, never as markup of the client's own page. |
+| `answer_pictures` | object | no | The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image. |
+
+## OwnerDecisionCardList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [OwnerDecisionCard](schemas.md#ownerdecisioncard) | yes |  |
+| `first_id` | string or null | no |  |
+| `last_id` | string or null | no |  |
+| `has_more` | boolean | yes |  |
 
 ## OwnerGoalMember
 

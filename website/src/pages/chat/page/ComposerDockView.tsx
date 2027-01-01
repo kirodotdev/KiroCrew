@@ -89,6 +89,7 @@ import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProje
 import { useExternalPrefillReviewDialog } from './externalPrefillGate'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 import { usePaneOnline } from '../../../lib/offlineReading'
+import { KeyboardGround } from '../../../components/chat-input/KeyboardChatViewport'
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -467,7 +468,8 @@ export default function ComposerDockView({
                 width either side of the column lets wheel and touch reach the
                 transcript underneath, as the strip beside an iOS toolbar does.
                 `right: dockGutter` keeps the scrollbar column clear (above). */}
-            <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="">
+            <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="" data-keyboard-dock="">
+              <KeyboardGround />
               <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={() => scrollBottom(true)} />
               {/* On a phone ThemeExperienceLayer portals its sound mute toggle
                   here: right of the centred jump button, above the dock's top

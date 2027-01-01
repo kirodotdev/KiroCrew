@@ -10,6 +10,9 @@ import { useChatPaneRenderers } from '../components/ChatPaneTranscript'
 import { resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import type { ChatMessage } from '../types'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 const changed = {
   role: 'error',
   cls: '',

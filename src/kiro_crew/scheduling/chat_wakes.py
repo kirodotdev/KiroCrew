@@ -41,7 +41,7 @@ from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.scheduling import idle as idle_timing
 from kiro_crew.scheduling import loops as loop_jobs
-from kiro_crew.scheduling import pause_stops
+from kiro_crew.scheduling import missed_minutes, pause_stops
 from kiro_crew.scheduling import pending as pending_rows
 
 if TYPE_CHECKING:
@@ -79,6 +79,8 @@ _MANUAL_FROM = 10**11
 _NAME_PREFIX = "wake "
 #: The name of the one-shot that keeps the rest of a `wait` (``dashboard.kept_pause``).
 PAUSE_PREFIX = "pause "
+#: The Developer switch that owes a cron minute missed just before a start (:mod:`.missed_minutes`).
+MISSED_SWITCH = "channel_servers.missed_minute_at_start"
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
 
@@ -399,6 +401,18 @@ class ChatWakes:
         #: wake unjudged, and the Receiver judges it when it takes it.
         channels = getattr(getattr(orch, "_cfg", None), "channel_servers", None)
         self.policy_at_claim = getattr(channels, "wake_policy_at_claim", False) is True
+        #: ``channel_servers.missed_minute_at_start`` as this gateway started: a schedule's
+        #: cron minute missed just before the start is owed once, late (:mod:`.missed_minutes`).
+        #: The Receiver sets it, with :attr:`started_at` and :attr:`is_gone`, from the boot's
+        #: own record (``wake_receiver.build``).
+        self.missed_at_start = False
+        #: When this gateway started (``time.time``), or 0 when not known: then the engine's start.
+        self.started_at = 0.0
+        #: Whether a chat is gone for good: its schedules owe no minute. Blocking.
+        self.is_gone: Callable[[Conversation], bool] = lambda _chat: False
+        self.owed = missed_minutes.Owed()
+        #: Whether this process worked out its owed minutes: once, at the first engine start.
+        self._owed_counted = False
 
     def idle_every(self, job_id: str | None) -> int | None:
         """The quiet time of the stored job *job_id* (:func:`quiet_every`), else None, also
@@ -465,6 +479,10 @@ class ChatWakes:
         await self.reader.recover()
         self.reader.start()
         await self.cron.start()
+        if self.missed_at_start and not cron._load_failed and not self._owed_counted:
+            # After the engine's start, which read the host's zone a local schedule follows.
+            self._owed_counted = True
+            await self._count_owed(cron)
         try:
             await self.reader.reclaim(locked=locked)
         except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
@@ -473,6 +491,40 @@ class ChatWakes:
             await self._forget_stops()
         except Exception:  # noqa: BLE001 - the next start does; one kept too long is a few bytes
             logger.warning("chat wakes: could not clear the old stops", exc_info=True)
+
+    async def _count_owed(self, cron: CronService) -> None:
+        """Note the minute each schedule missed just before this gateway started, and let the
+        engine's tick ask for it (:mod:`.missed_minutes`). Only an enabled cron schedule of a
+        chat that is not gone: not a loop, a quiet-time or a stop schedule."""
+        start = self.started_at or time.time()
+        is_gone = self.is_gone
+
+        def count() -> dict[str, tuple[int, list[Any]]]:
+            until, rows = time.time(), {}
+            for job in cron.list_jobs(include_disabled=False):
+                chat = conversation_in(job.target_session_key)
+                if loop_jobs.chat_of(job.target_session_key) is not None or chat is None:
+                    continue
+                if job.name.startswith(PAUSE_PREFIX):
+                    continue
+                minute = missed_minutes.missed_minute(job, start, until)
+                if minute is None or is_gone(chat):
+                    continue
+                rows[job.id] = (minute, time_rule(job))
+            return rows
+
+        try:
+            rows = await asyncio.to_thread(count)
+        except Exception:  # noqa: BLE001 - nothing is owed then: as with the switch off
+            logger.warning("chat wakes: the missed minutes cannot be worked out", exc_info=True)
+            return
+        self.owed.fill(rows, start)
+        owed, is_due = self.owed, type(cron)._is_due
+
+        def due(job: CronJob, now: float, since: float | None = None) -> bool:
+            return owed.owes(job, time_rule(job), now) or is_due(job, now, since)
+
+        cron._is_due = due  # type: ignore[method-assign]
 
     # ── When: the cron engine's fire ──
 
@@ -483,6 +535,8 @@ class ChatWakes:
         run lifecycle stays the same."""
         from kiro_crew.cron_service.execution import effective_wake_budget
 
+        # Before any wait: the minute this fire stands for is read at this time.
+        fired_at = time.time()
         # Read once, from the job this fire holds, before any wait: a cancel during the fire
         # leaves it a quiet-time fire, whose event the reader then drops.
         every = quiet_every(job)
@@ -501,9 +555,17 @@ class ChatWakes:
         manual = (
             loop is None and self.cron is not None and self.cron.run_trigger(job.id) == "manual"
         )
+        # The cron minute this fire stands for, so a later start that works out the same
+        # minute names the same event; else today's occurrence.
+        late = (
+            missed_minutes.scheduled_minute(job, fired_at)
+            if self.missed_at_start and loop is None and not manual
+            else None
+        )
         if loop is None and not manual and row.ended and not row.pending:
             prefix = _prefix_of(job, every)
-            if row.ended == f"{prefix}{job.id}_{occurrence(job, time.time())}":
+            if row.ended == f"{prefix}{job.id}_{late or occurrence(job, time.time())}":
+                self.owed.drop(job.id)
                 # This occurrence ran already, its end came after its fire's wait: the run
                 # takes that end's outcome, with no policy check and no send.
                 take_outcome(job, row.outcome)
@@ -540,6 +602,8 @@ class ChatWakes:
                 # A cron job's fire-time denial: a repeating one waits for its next
                 # time, a one-shot parks.
                 take_outcome(job, denial(refused))
+                if not manual:
+                    self.owed.drop(job.id)
                 return None
             checked = not at_claim
         if (
@@ -559,7 +623,7 @@ class ChatWakes:
         prefix = _prefix_of(job, every)
         # A loop's Run now is an occurrence of its own, now.
         now = loop is not None and self.loops.running_now(job.id)
-        at = int(time.time()) if now else occurrence(job, time.time())
+        at = int(time.time()) if now else late or occurrence(job, time.time())
         if manual:
             at = manual_occurrence(time.time())
         budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
@@ -579,6 +643,8 @@ class ChatWakes:
             job.run_never_started = True
             job.last_status, job.last_error = "error", "the schedule cannot be saved now"
             return None
+        if not manual and (ran or event_id == f"{prefix}{job.id}_{at}"):
+            self.owed.drop(job.id)  # Its event is on disk: the next start works out its end.
         if loop is not None:
             self.loops.sent(job.id, event_id)
         # A Run now of a one-time schedule still pending at its own time: that Run now is

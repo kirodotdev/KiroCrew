@@ -616,7 +616,8 @@ def login_link_host(host: str, port: int) -> str:
 
 #: Printed under every :func:`ssh_forward_args` line: what to do when ssh refuses it.
 SSH_FORWARD_NOTES = (
-    "If ssh says a port is in use, do not open the link: free the port and run it again.",
+    "If ssh says a port is in use, do not open the link. Close your earlier ssh forward, or",
+    "remove its LocalForward line from your ssh config, and run it again.",
     "No IPv6 on your computer? Leave out the -L that starts with [::1].",
 )
 

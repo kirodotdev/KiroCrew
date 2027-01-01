@@ -283,7 +283,11 @@ taken out: Polly's split sentence, an edition provider's own, and on the default
 `system` engine's single-WAV path the request's `strip_markdown` form (`speakable`),
 never the source text. The client records `sentence` as what plays (falling back to
 the request's text when it is empty), so an echo check compares the microphone's
-words with what was said aloud, a fenced snippet's "code block" included.
+words with what was said aloud, a fenced snippet's "code block" included. Its `words`
+are the same text with each whole number that stands alone in English words
+(`spoken_match.in_words`: "1, Pull weeds." is "one, Pull weeds."; text with Chinese or
+Japanese in it stays as it is). The client keeps them beside the sentence (`noteWords`) for
+the part of that check that goes by letters (computer-use.md, "areMisheard").
 
 For Polly, `api_voice_synthesize()` iterates
 `voice_reply.streaming_voice_reply()`, broadcasts each `voice_chunk`, then
@@ -482,6 +486,18 @@ middle of a phrase of an open hands-free session, and its first audio plays only
 played (`noteAudible`, which every playback path notes, read through `linesSince`):
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.
+
+A line is kept with the time the loudspeaker plays it, since the microphone hears it
+then, and a wireless one can play it more than half a second after the player.
+Until then it is like a line still queued: words said over the reply are not compared
+with it.
+`VoicePcmPlayer.latency` is that delay, the `outputLatency` and `baseLatency` of its
+audio context. It counts for the media element and the webview's own speech too, which
+sound in the same device. Those two can have waited for the loudspeaker when they say
+that a line ended, as Chromium's element does, so it ends then, and a reply with it: the
+answer to a question can begin at once. It is surely over (`ReadLine.over`) only after the
+delay. A browser that does not know the delay says 0 or has no such property (Safari
+before 18.4): the times are then the player's, and `over` is null.
 
 Beside the lines, `spokenLines.ts` keeps the reply ledger: whether the current
 reply was heard to its end, per reply rather than per stretch of audio, because a
@@ -716,7 +732,8 @@ contract on every failure. `voiceFailureMessage()` maps the code to its own
 localized notice. The client's own speech engine does not depend on the AWS
 region, so `voice_polly_rejected` is a client-fallback code alongside
 `voice_unavailable` (`_CLIENT_FALLBACK_CODES` in `chat_voice.py`): its error
-payloads carry `speakable`, and a manual Read aloud that allowed the fallback
+payloads, the frame and the HTTP body, carry `speakable` and its `words`, as a `voice_chunk` does, and a manual Read
+aloud that allowed the fallback
 speaks the reply on the client instead of showing the notice.
 
 A stream that ends with no audio is probed the way the built-in engine's

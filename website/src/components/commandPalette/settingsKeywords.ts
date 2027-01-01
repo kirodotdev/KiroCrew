@@ -321,6 +321,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
+  'developer.channels-tab-on-a-bot-s-card': ['bot channels tab', 'bot connections', 'connect slack to a bot', 'bot wecom connection', 'channels tab'],
   'developer.link-peeks': ['link peeks', 'file link hover', 'hover a file link', 'preview lines on hover', 'peek at a file'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools', 'drive other sessions'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers', 'mcp login for claude and codex'],
@@ -345,6 +346,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
   'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
   'developer.recheck-scheduled-messages-that-wait': ['wake-up permissions', 'scheduled message check', 'wake policy at claim', 'schedule policy check', 'governance check wake', 'cron capability at claim'],
+  'developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups': ['webhook wake inbox', 'webhook messages through the chat inbox', 'webhook messages with schedules'],
+  'developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped': ['missed minute at start', 'missed wake-up after restart', 'catch up missed schedule', 'late cron wake'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],

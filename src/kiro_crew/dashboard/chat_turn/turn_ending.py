@@ -185,8 +185,8 @@ def _capacity_retry_owed(turn: _ChatTurn) -> bool:
     )
 
 
-def _step_limit_still_owed(turn: _ChatTurn) -> bool:
-    """Whether the step-limit note the arm set still rings now that the turn is over.
+def _died_note_still_owed(turn: _ChatTurn) -> bool:
+    """Whether the note a terminal arm set still rings now that the turn is over.
 
     The note follows the card the arm posted: it rings unless the person took the
     chat back after it. The arm runs before the Stop hook, so a Stop pressed during a
@@ -810,7 +810,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         # reach the cap has mostly run while nobody watched the chat, so the
         # dead-turn bell says it stopped. A Stop hook's continuation queued later
         # in this turn retracts it (_queue_recovery), and the finally rings it unless
-        # the person took the chat back after the card (_step_limit_still_owed).
+        # the person took the chat back after the card (_died_note_still_owed).
         turn.died_notice = "chat_stopped_step_limit"
     # Whether this turn lands. The consumption record in _turn_persist_and_settle
     # reads this, and the success record in _turn_context_usage counts the turn;

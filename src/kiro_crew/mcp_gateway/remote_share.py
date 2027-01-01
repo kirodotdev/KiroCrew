@@ -270,10 +270,11 @@ class SharedRemoteSession:
         self.sessions_started = 0
         #: Monotonic clock; a test replaces it.
         self._clock: Callable[[], float] = time.monotonic
-        #: Nothing is sent upstream before this time (:meth:`_limited`), and the 429s
-        #: in a row that set it.
+        #: Nothing is sent upstream before this time (:meth:`_limited`), the 429s in a
+        #: row that set it, and when the last of them was counted.
         self._not_before = 0.0
         self._limit_streak = 0
+        self._limit_counted_at = float("-inf")
         #: Closed whole: nothing more is admitted, sent or published.
         self._closed = False
 
@@ -401,6 +402,7 @@ class SharedRemoteSession:
         if "method" in frame and "id" in frame:
             self._refuse_if_limited()
         self._use(client)
+        sent_at = self._clock()
         try:
             resp = await client.post(
                 self.url,
@@ -422,26 +424,43 @@ class SharedRemoteSession:
             self._limit_streak = 0
             self._leases[id(resp)] = client
             return resp
+        relayed = {k: resp.headers[k] for k in ("Retry-After", "Content-Type") if k in resp.headers}
+        if resp.status == 429:
+            # From the status line and headers: a slow or cut body must not delay the hold.
+            self._limited(relayed.get("Retry-After"), resp.headers.get("Date"), sent_at)
         try:
             body = await _read_all(resp.content, _MAX_REFUSAL_BYTES, cut=True) or b""
         finally:
             resp.release()
             self._unuse(client)
-        relayed = {k: resp.headers[k] for k in ("Retry-After", "Content-Type") if k in resp.headers}
-        if resp.status == 429:
-            self._limited(relayed.get("Retry-After"), resp.headers.get("Date"))
         raise _Refused(resp.status, relayed, body)
 
-    def _limited(self, retry_after: Optional[str], date: Optional[str] = None) -> None:
+    def _limited(
+        self,
+        retry_after: Optional[str],
+        date: Optional[str] = None,
+        sent_at: Optional[float] = None,
+    ) -> None:
         """Record a 429: hold every upstream send until its ``Retry-After`` and the
-        backoff for this many 429s in a row have both passed (with jitter)."""
-        self._limit_streak += 1
-        backoff = min(
-            LIMIT_BACKOFF_FIRST_SECS * 2 ** min(self._limit_streak - 1, 20),
-            LIMIT_BACKOFF_MAX_SECS,
-        )
+        backoff for this many 429s in a row have both passed (with jitter).
+
+        A 429 to a request sent (*sent_at*) before the last counted 429 arrived is the
+        same limit episode: it is not another 429 in a row and adds no backoff, so
+        requests in flight together set one backoff step; it can still lengthen the hold
+        by its own ``Retry-After``. After a success (a streak of 0) any 429 counts."""
+        counted = sent_at is None or self._limit_streak == 0 or sent_at >= self._limit_counted_at
+        backoff = 0.0
+        if counted:
+            self._limit_streak += 1
+            self._limit_counted_at = self._clock()
+            backoff = min(
+                LIMIT_BACKOFF_FIRST_SECS * 2 ** min(self._limit_streak - 1, 20),
+                LIMIT_BACKOFF_MAX_SECS,
+            )
         # The server's own wait is never shortened; only the local backoff is capped.
         wait = max(_retry_after_secs(retry_after, date), backoff)
+        if wait <= 0:
+            return
         wait += random.uniform(0, wait / 4)
         self._not_before = max(self._not_before, self._clock() + wait)
         logger.info(

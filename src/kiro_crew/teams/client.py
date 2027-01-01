@@ -598,6 +598,8 @@ class TeamsClient:
         self._closed = False
         self.last_error: str = ""
         self.on_state_change: Callable[[bool, str], None] | None = None
+        # How many handler tasks only wait for an earlier message (the dispatcher's count).
+        self.waiting: Callable[[], int] = lambda: 0
         #: Set by the gateway to the transport's route recorder, so an install or a
         #: join can be learned without the client owning the durable store. A plain
         #: attribute for the same reason ``on_message`` is one: the transport is built
@@ -851,8 +853,9 @@ class TeamsClient:
         # * `/stop`. It cancels a running turn, freeing a slot.
         #
         # Neither starts a turn, so neither costs a semaphore or a provider process.
+        # A message waiting behind a file's download holds neither, so it is not counted.
         if not self._is_relief_activity(activity) and (
-            len(self._handler_tasks) >= _MAX_INFLIGHT_TURNS
+            len(self._handler_tasks) - self.waiting() >= _MAX_INFLIGHT_TURNS
         ):
             _audit_denied("denied_inflight_limit")
             logger.warning(

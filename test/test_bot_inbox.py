@@ -9,6 +9,7 @@ Bot is gone for good.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,12 +38,23 @@ def _slot(key: str = "member-momo", mode: str = "member", agent: str = "Momo") -
     return SimpleNamespace(key=key, mode=mode, agent=agent, executor="")
 
 
+#: The ``bot_id`` the thread of :data:`CHAT` acts as (``bot_id.caller_owner``).
+OWNER = "bot_" + uuid.UUID(int=1, version=4).hex
+
+
 def _bound(monkeypatch: pytest.MonkeyPatch, member: str = "Momo") -> None:
     monkeypatch.setattr(
         members,
         "read_dm_binding_for_slot",
         lambda key: {"slot_key": key, "member": member} if key == "member-momo" else None,
     )
+
+    async def caller_owner(
+        address: str, *, subscribing: bool = False, owns_rows: Any = None
+    ) -> str:
+        return OWNER if address == BOT else ""
+
+    monkeypatch.setattr(mcp_event_sink, "caller_owner", caller_owner)
 
 
 def test_an_address_names_a_bot_by_its_id_alone() -> None:
@@ -73,19 +85,24 @@ class _Source:
         self.subscribed: list[str] = []
         self.listed: list[str] = []
         self.cancelled: list[str] = []
+        #: The owner each call above acted as, in order.
+        self.owners: list[str] = []
 
     async def subscribe(self, session_key: str, to: str, server: str, *args: Any, **kw: Any):
         if server == "kit":
             raise Refused("server_not_attached", "no stub")
         self.subscribed.append(to)
+        self.owners.append(kw["owner"])
         return {"id": "evs_000000000001", "started": True}
 
-    async def rows(self, session_key: str, to: str, after: Any) -> dict:
+    async def rows(self, session_key: str, to: str, after: Any, owner: str = "") -> dict:
         self.listed.append(to)
+        self.owners.append(owner)
         return {"rows": [], "next": None}
 
-    async def cancel(self, session_key: str, to: str, row_id: str) -> bool:
+    async def cancel(self, session_key: str, to: str, row_id: str, owner: str = "") -> bool:
         self.cancelled.append(to)
+        self.owners.append(owner)
         return to == BOT
 
 
@@ -107,6 +124,8 @@ async def test_a_subscription_targets_the_bot_only_from_its_own_thread(
     # The default stays this chat's own.
     await answer(state, "s1", CHAT, body, binding=BINDING)
     assert source.subscribed == [BOT, CHAT.inbox]
+    # The Bot's row is its bot_id's; the chat's own row has no owner.
+    assert source.owners == [OWNER, ""]
 
     other = Conversation("chat-1", "chat-1", "2026-12-28T00:00:00Z")
     state = _state(source, {"chat-1": _slot("chat-1", mode="chat")})
@@ -165,6 +184,8 @@ async def test_list_and_cancel_reach_the_bots_rows_from_its_thread(
     assert listed == "No MCP event wakes this Bot." and source.listed == [BOT]
     said = await answer(state, "s1", CHAT, {"op": "cancel", "id": "evs_1"}, binding=BINDING)
     assert said.startswith("Cancelled") and source.cancelled == [CHAT.inbox, BOT]
+    # The chat's own rows are asked as its session alone, the Bot's as its bot_id.
+    assert source.owners == [OWNER, "", OWNER]
 
 
 @pytest.mark.asyncio
@@ -687,4 +708,107 @@ async def test_a_wrong_signature_with_a_readable_key_is_still_dropped(
     store.send(address=box, event=event)
     handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
     assert await handler._first_signed(store, box, BOT) == bot_inbox._DROPPED
+    assert store.backlog()["inboxes"][0]["waiting"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("now", "kind"),
+    [
+        (OWNER, "wakes"),
+        ("bot_" + uuid.UUID(int=2, version=4).hex, "dropped"),
+        ("", "dropped"),
+        (None, "waits"),
+    ],
+    ids=["same_bot_id", "adopter", "gone", "unreadable"],
+)
+async def test_a_waiting_wake_of_a_bots_row_wakes_only_its_bot_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: Any, kind: str
+) -> None:
+    """A wake already in the inbox when its Bot is deleted and its store adopted wakes no
+    one: the row's owner rides in the event, and the Bot at the address now must be it,
+    at the first look, in a batch and at the turn's start."""
+    from kiro_crew.channel_host import bot_id, wake_batch
+    from kiro_crew.portable_events.worker import NotNow
+
+    monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
+    monkeypatch.setattr(bot_id, "current_owner", lambda slug: now)
+    started: list[Any] = []
+
+    async def receive(*args: Any, **kw: Any) -> None:
+        started.append(kw)
+
+    monkeypatch.setattr(inbox_worker, "_receive", receive)
+    row = {"id": "evs_1", "to": BOT, "source": {"server": "fake", "owner": OWNER}}
+    event = mcp_event_sink.signed_event(row, "occ", "[MCP event] x", {"eventId": "e"}, 1.0)
+    assert event["data"]["owner"] == OWNER
+    # Asked off the loop just before a turn of several is handed over.
+    held = bot_inbox._hold(BOT, [wake_batch.Row("d1", "crew", event, False)])
+    assert held == (None if kind == "wakes" else bot_inbox.OWNER_UNKNOWN)
+    store = _store(tmp_path)
+    box = store.ensure(key=BOT)["address"]
+    store.send(address=box, event=event)
+    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
+    first = await handler._first_signed(store, box, BOT)
+    assert first == (bot_inbox._DROPPED if kind == "dropped" else bot_inbox._READY)
+    assert (bot_inbox._follows(BOT, event) is None) is (kind != "wakes")
+    answer = await handler._receive(_thread(), Message("d1", "crew", event))
+    if kind == "waits":
+        assert answer == NotNow(bot_inbox.OWNER_UNKNOWN)
+    assert len(started) == (1 if kind == "wakes" else 0)
+    # A wake with no owner (a row made before owners) is the address's, as before.
+    plain = mcp_event_sink.signed_event(
+        {**row, "source": {"server": "fake"}}, "occ2", "[MCP event] x", {"eventId": "f"}, 1.0
+    )
+    assert "owner" not in plain["data"] and bot_inbox.foreign(BOT, plain) is False
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_bot_id_changes_before_its_turn_starts_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two owned wakes pass the look; the Bot is replaced before the turn is handed over:
+    no turn starts, and the next look drops both as another bot_id's."""
+    from kiro_crew.channel_host import bot_id, wake_batch
+
+    monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
+    now = {"owner": OWNER}
+    looks: list[int] = []
+
+    def current_owner(slug: str) -> str:
+        looks.append(1)
+        # The first two answers are the look's, one per row: the Bot changes after them.
+        return OWNER if len(looks) <= 2 else now["owner"]
+
+    monkeypatch.setattr(bot_id, "current_owner", current_owner)
+    store = _store(tmp_path)
+    box = store.ensure(key=BOT)["address"]
+    row = {"id": "evs_1", "to": BOT, "source": {"server": "fake", "owner": OWNER}}
+    for occurrence in ("a", "b"):
+        event = mcp_event_sink.signed_event(
+            row, occurrence, "[MCP event] x", {"eventId": occurrence}, 1.0
+        )
+        store.send(address=box, event=event)
+    started: list[Any] = []
+
+    async def receive(*args: Any, **kw: Any) -> None:
+        started.append(kw)
+
+    monkeypatch.setattr(inbox_worker, "_receive", receive)
+    state = SimpleNamespace(get_slot=lambda key: None, conversation_log=None)
+    handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: None)
+    thread = _thread()
+    batcher = wake_batch.Batcher(
+        handler, thread, is_for=thread.is_for, follows=bot_inbox._follows, hold=bot_inbox._hold  # type: ignore[arg-type]
+    )
+
+    async def take(message: Message) -> Any:
+        return await handler._receive(thread, message)
+
+    now["owner"] = "bot_" + uuid.UUID(int=2, version=4).hex
+    await batcher.dispatch(store, box, take)
+    assert started == []
+    while await batcher.dispatch(store, box, take):
+        pass
+    assert started == []
     assert store.backlog()["inboxes"][0]["waiting"] == 0

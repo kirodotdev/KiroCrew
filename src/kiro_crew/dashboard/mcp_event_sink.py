@@ -24,6 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.channel_host.bot_id import caller_owner
 from kiro_crew.dashboard.resource_event_sink import ChatInbox, store_path
 from kiro_crew.events.api import TYPE_MATCH, Refused
 from kiro_crew.events.local import LocalEvents
@@ -72,6 +73,8 @@ def signed_event(
             "source": f"mcp:{source['server']}",
             "subject": f"sub:{row['id']}",
             "payload": payload,
+            # The bot_id it is for (``bot_rows``): another Bot at the address drops it.
+            **({"owner": source["owner"]} if source.get("owner") else {}),
         },
     )
 
@@ -315,6 +318,7 @@ async def start_mcp_events(
         )
         return None
     from kiro_crew.channel_host import chat_gone
+    from kiro_crew.channel_host.bot_id import owner_at
     from kiro_crew.channel_host.bot_inbox import BotInbox
 
     bots = BotInbox(orch, lambda: getattr(orch, "_wakes", None))
@@ -340,6 +344,7 @@ async def start_mcp_events(
         compose_wake=mcp_watch_turns.wake_body,
         turn_running=mcp_watch_turns.holds,
         on_watch_ended=mcp_watch_turns.watch_ended,
+        owner_now=owner_at,
     )
     holders: Any = EventHolders(
         socket_path,
@@ -504,7 +509,9 @@ async def answer(
             none = f"No MCP event wakes {_whom(body)}."
             if to is None:
                 return refused or none
-            page = await found.source.rows(session_key, to, _text_arg(body, "after", 64))
+            page = await found.source.rows(
+                session_key, to, _text_arg(body, "after", 64), owner=await caller_owner(to)
+            )
             return _answer(page, outside=True) if page["rows"] else none
         if op == "cancel":
             # The chat's own rows first, then, from a Bot's own thread, its Bot's.
@@ -514,7 +521,9 @@ async def answer(
             if await found.source.cancel(session_key, chat.inbox, row_id):
                 return "Cancelled. Nothing more from it wakes this chat."
             bot = await _bot_of(state, chat)
-            if bot is not None and await found.source.cancel(session_key, bot, row_id):
+            if bot is not None and await found.source.cancel(
+                session_key, bot, row_id, owner=await caller_owner(bot)
+            ):
                 return (
                     "Cancelled. Nothing new from it wakes this Bot; an event it sent already "
                     "may still come once."
@@ -600,7 +609,16 @@ async def _subscribe(
             )
     try:
         held = await found.source.subscribe(
-            session_key, to, server, event, arguments, text, binding=binding
+            session_key,
+            to,
+            server,
+            event,
+            arguments,
+            text,
+            binding=binding,
+            owner=await caller_owner(
+                to, subscribing=True, owns_rows=lambda: found.source.owns_rows(to)
+            ),
         )
     except Refused as refused:
         if refused.code != "server_not_attached" or to == (chat.inbox if chat else None):

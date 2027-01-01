@@ -163,10 +163,13 @@ def __init__(
             from kiro_crew.dashboard.webhook_inbox import mark_starting
 
             mark_starting()
+    from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+    webhook_wake_inbox_boot.mark_starting(cfg)
     # The Developer page compares its start-only switches against these values.
     from kiro_crew.dashboard import dev_switches_at_start
 
-    dev_switches_at_start.record(cfg)
+    dev_switches_at_start.record(cfg, no_crons=self._no_crons)
     self._channel_restart_gen = {}
     self._session_environments_ready = False
     self._config_subs = []

@@ -20,6 +20,13 @@ row's cursor lives in its row; a restart seeds the link from it
 shared stream; only a store fault does, and the resend is dropped by each row that
 stored it.
 
+An event the server offers by poll only (or with no ``delivery``, which is poll) is read
+by one ``events/poll`` loop per row instead (:mod:`kiro_crew.mcp_gateway.remote_event_poll`),
+from the row's own cursor; a polled row that owes :data:`OUTBOX_MAX` stops asking, and
+one answer with more new events than the room left keeps what fits and drops the rest,
+said on the row and as a gap in its next wake. Which one a row uses is read from the listing at each start, so a row whose
+server stopped streaming goes on by poll from its cursor.
+
 The chat inbox file is readable inside the sandbox, so a remote row's wake text never goes
 there: its sender keeps it hidden until the chat took it, and the inbox gets a fixed line
 and a reference (:mod:`kiro_crew.mcp_gateway.remote_held_texts`,
@@ -51,6 +58,7 @@ from kiro_crew.mcp_gateway.event_holder import (
     ENDING,
     FIND_PAGES_MAX,
     LIST_PAGES_MAX,
+    POLL_MIN_SECS,
     REFUSED,
     STOP,
     HolderSpecStore,
@@ -74,7 +82,8 @@ LISTING_WAIT_SECS = 10.0
 LIST_CACHE_SECS = 60.0
 #: How long a holder a ``list`` call started stays up with no row, for the next call.
 LIST_LINGER_SECS = 60.0
-#: Entries one remote row's outbox may hold before an event is dropped for it.
+#: Entries one remote row may owe, outbox and held texts: past it a streamed row drops
+#: each new event; a polled row stops asking, and drops what one answer brings past it.
 OUTBOX_MAX = 50
 #: The longest wait before a paused holder connects again, doubling from the first.
 REVIVE_FIRST_SECS = 30.0
@@ -171,6 +180,9 @@ class _Row:
     #: Added by a subscribe call (not a restore): its start binds the row to the server
     #: it is admitted for now, replacing a binding an earlier subscription left.
     fresh: bool = False
+    #: Its poll, while the server offers its event by poll only (``remote_event_poll``).
+    poll: Any = None
+    poll_task: Optional["asyncio.Task[None]"] = None
 
 
 @dataclass
@@ -385,7 +397,7 @@ class RemoteEventHolder:
                 raise HolderPaused(bound_reason(f"{self.server!r} refused events/list"))
             result = reply.get("result")
             listed = result.get("events") if isinstance(result, dict) else None
-            found.extend(_push_only(e) for e in listed or [] if isinstance(e, dict))
+            found.extend(_readable_delivery(e) for e in listed or [] if isinstance(e, dict))
             cursor = result.get("nextCursor") if isinstance(result, dict) else None
             if not valid_cursor(cursor):
                 return self._keep_listing(found, True, member)
@@ -429,12 +441,37 @@ class RemoteEventHolder:
             return
         if row.task is not None and row.task is not asyncio.current_task():
             row.task.cancel()
+        polled = self._stop_poll(row)
         row.first.set()
         link = self._link()
         if link is not None and not self._owner.holds_event(link, row.name):
             link._events.known.pop(row.name, None)
+        if polled:
+            return  # never subscribed on the link: nothing to let go of there
         if self._res is not None and not any(r.uri == row.uri for r in self._rows.values()):
             self._spawn(self._res.unsubscribe(row.uri), "mcp-remote-row-unsubscribe")
+
+    def _stop_poll(self, row: _Row) -> bool:
+        """Stop *row*'s poll, if it has one; whether it had."""
+        poll, task = row.poll, row.poll_task
+        row.poll, row.poll_task = None, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        return poll is not None
+
+    def polls(self, row_id: str, poll: Any) -> bool:
+        """Whether *poll* is still *row_id*'s running poll."""
+        row = self._rows.get(row_id)
+        return not self._closed and row is not None and row.poll is poll
+
+    def poll_ended(self, row_id: str, poll: Any) -> None:
+        """*poll* stopped for good (the row ended, or its store said stop)."""
+        if self.polls(row_id, poll):
+            self.remove(row_id)
+
+    async def full(self, row_id: str) -> bool:
+        """Whether *row_id* owes :data:`OUTBOX_MAX` events: then a polled row waits."""
+        return await asyncio.to_thread(self._owed, row_id) >= OUTBOX_MAX
 
     def _rows_on(self, uri: str) -> list[str]:
         return [row_id for row_id, row in self._rows.items() if row.uri == uri]
@@ -519,15 +556,20 @@ class RemoteEventHolder:
             if isinstance(entry, dict)
             else ""
         )
-        if isinstance(entry, dict) and "push" not in (entry.get("delivery") or []):
+        offers = (entry.get("delivery") or []) if isinstance(entry, dict) else ["push"]
+        if not problem and "push" not in offers and "poll" not in offers:
             problem = (
-                f"unsupported_delivery: {row.name!r} on {self.server!r} offers no push "
-                "stream, and a remote server's events are read by push only"
+                f"unsupported_delivery: {row.name!r} on {self.server!r} is offered neither "
+                "by push nor by poll"
             )
         if problem:
             # A row that ran before (the server's schema changed since) ends; a new
             # one is refused, which is its subscribe's answer.
             return await self._refuse(row_id, problem, ENDING if row.opened else REFUSED)
+        if "push" not in offers:
+            # Read by poll (the server changed from a stream too): from the row's own cursor.
+            self._start_poll(row_id, row)
+            return True
         link = self._link()
         if link is not None and isinstance(entry, dict):
             # The entry found in the whole listing admits its stream, past page one too.
@@ -687,10 +729,22 @@ class RemoteEventHolder:
         except Exception:  # noqa: BLE001 - the next stored page carries the cursor
             logger.warning("events: %s could not store a gap", row_id, exc_info=True)
 
+    def _start_poll(self, row_id: str, row: _Row) -> None:
+        """Poll *row* from its stored cursor; its answer event is set by the first page."""
+        from kiro_crew.mcp_gateway.remote_event_poll import RowPoll
+
+        self._stop_poll(row)
+        # A row that read before with no cursor to resume from owes a gap (as a stream's).
+        gap = row.opened and row.cursor is None
+        row.poll = RowPoll(self, row_id, row.name, row.arguments, row.cursor, row.first, gap=gap)
+        row.poll_task = self._spawn(row.poll.run(), f"mcp-remote-poll-{row_id}")
+
     async def on_paused(self, reason: str, uris: list[str]) -> bool:
         """The link paused this holder (signed out, its entry gone, its tools off): only
         its rows say so, and it connects again on its own."""
         self._listed = None  # nothing read under the withdrawn admission is shown again
+        for row in self._rows.values():
+            self._stop_poll(row)  # a revive polls again from each row's stored cursor
         await self._source.on_trouble(self.rows, _cut(reason))
         self._revive_later()
         return True
@@ -731,13 +785,15 @@ class RemoteEventHolder:
             return
 
 
-def _push_only(entry: dict[str, Any]) -> dict[str, Any]:
-    """*entry* as this gateway can read it from a remote server: by push only. An event
-    that offers no push then lists no delivery, so ``McpSource`` refuses it
-    ``unsupported_delivery`` before any row is made."""
+def _readable_delivery(entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* with the delivery modes this gateway reads from a remote server: push, then
+    poll. No ``delivery`` is poll (the events extension's default); an event that names
+    neither lists none, so ``McpSource`` refuses it ``unsupported_delivery``."""
     delivery = entry.get("delivery")
-    pushes = isinstance(delivery, list) and "push" in delivery
-    return {**entry, "delivery": ["push"] if pushes else []}
+    if delivery is None:
+        return {**entry, "delivery": ["poll"]}
+    named = delivery if isinstance(delivery, list) else []
+    return {**entry, "delivery": [mode for mode in ("push", "poll") if mode in named]}
 
 
 def _names(listed: list[dict[str, Any]], name: str) -> bool:
@@ -757,9 +813,14 @@ class RemoteEventHolders:
         provider_of: Callable[[str], Any],
         enabled: Callable[[], bool],
         texts: Any = None,
+        poll_min_secs: float = POLL_MIN_SECS,
+        poll_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._source = source
         self._specs = specs
+        #: A polled row's floor between two polls, and how it waits (tests cut it short).
+        self.poll_min = poll_min_secs
+        self.poll_sleep = poll_sleep
         #: The rows' held wake texts (``remote_held_texts.EventHeldTexts``), which the
         #: outbox cap counts too, and where each row is marked remote.
         self.texts = texts

@@ -16,7 +16,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 If the dashboard doesn't load after setup:
 
 1. Confirm the gateway is running: `kirocrew status`.
-2. Test the API: `curl http://localhost:5476/api/status`.
+2. Test the API at your gateway's own address and port. With the default ones: `curl http://localhost:5476/api/health`.
 3. Check for port conflicts: `lsof -i :5476`.
 4. On remote dev desktops, you must use an SSH tunnel — the dashboard binds to localhost by default.
 5. Run `kirocrew gateway -vv` for debug output.
@@ -647,6 +647,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   one connection all Bots share. With this on, you can enter a separate Bot ID for each Bot.
 - **Bot messaging**: Channels and DMs where your bots and people talk. Restart Kiro Crew after
   turning it on or off.
+- **Channels tab on a Bot's card**: A Bot's chat app connections move from its Profile tab to a
+  Channels tab, with a page for each one. Nobody can reach a new connection until you add a person.
 - **Explore**: Adds Explore to the top bar: features to try and your progress. A new chat can also
   show a Try today card. Both also need the Explore switch under Settings → General.
 - **Ask Kiro Crew**: Lets the Mac desktop app open a small panel over the app you are using, where
@@ -735,6 +737,12 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Messages from other programs wait safely for a busy chat**: A webhook message is one another
   program, such as a build server, sends to Kiro Crew. On, one that waits for a busy chat or Bot
   survives a restart. Off, a restart loses it. A change takes effect after a restart.
+  - **Keep waiting messages with the chat's scheduled wake-ups** (under it, the owner's only): a
+    choice of where those messages wait. On, with the switch above on too, they wait in the same
+    inbox as the chat's schedules instead of a separate store; a restart keeps the same messages
+    either way. It needs a chat inbox on this computer, and the row says when one is missing.
+    With either switch off, nothing new waits there, and what already does still runs. A change
+    takes effect after a restart.
 - **Keep a chat's Loop check-ins running through a restart**: A Loop check-in is a chat waking
   itself when quiet. A change takes effect after a restart. Running ones can move then. Only plain
   check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops. Turning it off

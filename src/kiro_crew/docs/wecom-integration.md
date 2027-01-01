@@ -202,8 +202,10 @@ How it behaves:
   mode. On harnesses such as pi, which do not report their connected tools to the
   approval check, text replies follow the approval setting too. A file, or a message to
   someone else, follows the approval setting.
-- **On macOS and Windows** every WeCom message still asks for each tool, the text
-  reply included, whatever the setting.
+- **On macOS and Windows** the approval setting works the same. The check that a message
+  really came from WeCom is weaker there than on Linux: a program on that computer that
+  tampers with the connection's memory could fake a message from someone on the list. On
+  Windows chats run without a sandbox, so that includes a program a chat runs.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the

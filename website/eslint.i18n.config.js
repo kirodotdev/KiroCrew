@@ -63,6 +63,12 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // A failed chunk's retry: its only string is Vite's `vite:preloadError` event
+      // name, dispatched so main.tsx takes its stale-chunk reload. Same named-boundary
+      // idiom as `folderColorPaint.ts` above. Verified copy-free: no render path and
+      // no user-visible text; its callers' notices stay covered. False-negative
+      // class, stated: copy added here would not be reported.
+      'src/lib/freshChunkImport.ts',
       // The memory graph's topic-name glow: one CSS `text-shadow` template of
       // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
       // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
@@ -474,6 +480,13 @@ export default [
               // punctuation, and nothing else. Any other letter makes it prose again, so
               // real copy ('Preview (', 'Rotate the image') is still reported.
               String.raw`^(?:(?:translate|translateX|translateY|rotate|scale|scaleX|scaleY|matrix)\(|px|deg|[-\d.%,\s()])+$`,
+
+              // The head of a page height built from a number, `calc(100dvh + ${n}px)`. It is
+              // written into el.style.height, not copy. The number is measured from the page
+              // while the phone's keyboard is up, so no stylesheet can know it. The whole-value
+              // `calc` shape below cannot match: interpolation cuts this one before its `)`.
+              // The plugin trims a string before it matches, so there is no space at the end.
+              String.raw`^calc\(100dvh \+$`,
 
               // A region-qualified BCP-47 language tag (`zh-CN`, `pt-PT`). These are
               // protocol identifiers handed to libraries that ship their own

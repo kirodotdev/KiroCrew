@@ -34,7 +34,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from test_agent_sdk_backend_install import _npm_copilot
 
-from kiro_crew.acp.harness.pi import PI_NPM_PKG
+from kiro_crew.acp.harness.pi import PI_INSTALL_COMMAND, PI_MIN_VERSION, PI_NPM_PKG
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_COPILOT,
@@ -51,6 +51,9 @@ from kiro_crew.dashboard.routes import agent_config as agent_config_routes
 pytestmark = pytest.mark.asyncio
 
 _OWNER = "owner-e2e"
+
+#: The oldest pi every chat start accepts, as the row names it.
+_PI_FLOOR = ".".join(map(str, PI_MIN_VERSION))
 
 #: The harness under test, chosen because its binary is absent on the hosts this suite
 #: runs on -- ``opencode`` and ``goose`` resolve through mise shims, so their "before"
@@ -154,6 +157,27 @@ def _install(directory: Path, name: str) -> Path:
         f"wrote a file this platform does not treat as executable"
     )
     return target
+
+
+def _npm_pi(prefix: Path, version: str, package: str = PI_NPM_PKG) -> Path:
+    """Lay down an npm global install of pi under *prefix*; return its ``bin/pi`` link."""
+    package_dir = prefix / "lib" / "node_modules" / package
+    package_dir.mkdir(parents=True)
+    manifest = json.dumps({"name": package, "version": version})
+    (package_dir / "package.json").write_text(manifest, encoding="utf-8")
+    (prefix / "bin").mkdir(exist_ok=True)
+    link = prefix / "bin" / "pi"
+    link.symlink_to(_install(package_dir, "pi"))
+    return link
+
+
+def _inert_adapter(tmp_path: Path, monkeypatch) -> None:
+    """Name an adapter file nothing runs in ``PI_ACP_BIN``, the adapter's own override."""
+    from kiro_crew.acp import client as acp_client
+
+    adapter_dir = tmp_path / "adapter"
+    adapter_dir.mkdir()
+    monkeypatch.setenv(acp_client._ENV_PI_ACP_BIN, str(_install(adapter_dir, "pi-acp")))
 
 
 async def _row(client: TestClient, backend: str) -> dict:
@@ -443,7 +467,96 @@ class TestRecheckOverHttp:
             row = (await resp.json())["backend"]
             assert (row["installed"], row["restart_required"]) == (MISSING, False)
             assert (row["found_version"], row["missing_components"]) == (version, missing)
-            assert row["install_command"] == ""
+            assert (row["install_command"], row["install_instructions"]) == ("", "")
+        finally:
+            await client.close()
+
+    @pytest.mark.skipif(os.name == "nt", reason="an npm bin link is a symlink on POSIX")
+    @pytest.mark.parametrize(
+        "package, version, expected",
+        [
+            (PI_NPM_PKG, "0.90.0", (MISSING, [f"pi {_PI_FLOOR}"], "0.90.0", PI_INSTALL_COMMAND)),
+            (
+                "@mariozechner/pi-coding-agent",
+                "0.73.1",
+                (MISSING, [f"pi {_PI_FLOOR}"], "0.73.1", ""),
+            ),
+            (PI_NPM_PKG, _PI_FLOOR, (INSTALLED, [], "", "")),
+        ],
+        ids=["below-the-floor", "old-npm-name", "at-the-floor"],
+    )
+    async def test_a_pi_on_the_path_reads_as_every_chat_start_treats_it(
+        self, tmp_path, monkeypatch, owner_middleware, no_agent_on_host, package, version, expected
+    ):
+        """The first reading, with no Check again: a pi the launch refuses is not ready."""
+        _inert_adapter(tmp_path, monkeypatch)
+        _npm_pi(tmp_path, version, package)  # ``tmp_path / "bin"`` is the whole PATH
+
+        client = await _client(owner_middleware)
+        try:
+            row = await _row(client, ACP_BACKEND_PI)
+        finally:
+            await client.close()
+        fields = ("installed", "missing_components", "found_version", "install_command")
+        assert tuple(row[field] for field in fields) == expected
+        # Under the old name, the session start's own steps: npm refuses the new ``pi`` beside it.
+        remove_first = f"run 'npm rm -g {package}', then 'npm i -g {PI_NPM_PKG}'"
+        assert (remove_first in row["install_instructions"]) is (package != PI_NPM_PKG)
+        assert bool(row["install_instructions"]) is (package != PI_NPM_PKG)
+        startable = probe.startable_now(probe.probe_backend(ACP_BACKEND_PI))
+        assert startable is (expected[0] == INSTALLED)
+
+    @pytest.mark.skipif(os.name == "nt", reason="an npm bin link is a symlink on POSIX")
+    async def test_an_old_name_pi_with_no_adapter_gets_steps_that_install_both(
+        self, tmp_path, owner_middleware, no_agent_on_host
+    ):
+        """The session start's steps, with the one command that installs the adapter too."""
+        _npm_pi(tmp_path, "0.73.1", "@mariozechner/pi-coding-agent")  # and no ``pi-acp``
+
+        client = await _client(owner_middleware)
+        try:
+            row = await _row(client, ACP_BACKEND_PI)
+        finally:
+            await client.close()
+        assert row["missing_components"] == [probe.COMPONENT_PI_ACP_ADAPTER, f"pi {_PI_FLOOR}"]
+        assert row["install_command"] == ""
+        remove_then_both = (
+            f"run 'npm rm -g @mariozechner/pi-coding-agent', then '{PI_INSTALL_COMMAND}'"
+        )
+        assert remove_then_both in row["install_instructions"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="nvm's versions/node/*/bin layout is POSIX")
+    async def test_a_rescan_reads_the_pi_a_restart_would_run(
+        self, tmp_path, monkeypatch, owner_middleware, no_agent_on_host
+    ):
+        """Check again on another harness finds pi-acp and an old pi in a new Node folder while
+        the gateway holds a pi at the floor: a restart runs the old one, so none is promised."""
+        from kiro_crew.acp import client as acp_client
+
+        monkeypatch.setattr(
+            acp_client, "_pi_bin_cache", (str(_npm_pi(tmp_path / "held", _PI_FLOOR)), "")
+        )
+        client = await _client(owner_middleware)
+        try:
+            assert (await _row(client, ACP_BACKEND_PI))["installed"] == MISSING
+            version_dir = tmp_path / ".nvm" / "versions" / "node" / "v22.0.0"
+            _npm_pi(version_dir, "0.90.0")
+            for name in ("node", "pi-acp"):
+                _install(version_dir / "bin", name)
+
+            resp = await client.post(
+                "/api/acp-backends/recheck", json={"backend": ACP_BACKEND_OPENCODE}
+            )
+            assert resp.status == 200
+            probe.clear_probe_cache()  # the next poll of the pi row takes its own reading
+            row = await _row(client, ACP_BACKEND_PI)
+            fields = ("installed", "restart_required", "missing_components", "found_version")
+            assert tuple(row[field] for field in fields) == (
+                MISSING,
+                False,
+                [f"pi {_PI_FLOOR}"],
+                "0.90.0",
+            )
         finally:
             await client.close()
 

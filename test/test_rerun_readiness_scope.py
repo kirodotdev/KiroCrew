@@ -174,9 +174,13 @@ async def test_a_choice_the_watcher_has_not_applied_keeps_the_gate_before_the_cu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("reuses_live", "expected"), [(False, False), (True, True)])
+@pytest.mark.parametrize(
+    ("reuses_live", "marked", "expected"),
+    [(False, False, False), (True, False, True), (True, True, False)],
+    ids=["cold-start", "reused", "marked-to-restart"],
+)
 async def test_only_a_turn_that_reuses_the_live_provider_is_gated_by_it(
-    state, reuses_live, expected
+    state, reuses_live, marked, expected
 ) -> None:
     # The config now selects claude; a kiro-cli provider is still registered.
     _pin_applied(state, acp_backend=ACP_BACKEND_CLAUDE)
@@ -185,6 +189,7 @@ async def test_only_a_turn_that_reuses_the_live_provider_is_gated_by_it(
     provider.capabilities = capabilities_for(ACP_BACKEND_KIRO)
     state.sessions.get_provider = MagicMock(return_value=provider)
     state.sessions.is_provider_alive = AsyncMock(return_value=True)
+    state.sessions.is_retiring = MagicMock(return_value=marked)
 
     got = await kiro_readiness.rerun_signs_in_via_kiro_cli(
         state.sessions, slot, reuses_live=reuses_live

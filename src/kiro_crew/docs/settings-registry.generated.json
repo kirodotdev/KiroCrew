@@ -2106,6 +2106,15 @@
       "guidable": true
     },
     {
+      "id": "developer.channels-tab-on-a-bot-s-card",
+      "label": "Channels tab on a Bot's card",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.bot_channels_tab",
+      "configKey": "dashboard.feature_previews.bot_channels_tab",
+      "searchWords": "bot channels tab, bot connections, connect slack to a bot, bot wecom connection, channels tab",
+      "guidable": true
+    },
+    {
       "id": "developer.chat-on-a-crew",
       "label": "Chat on a crew",
       "tab": "developer",
@@ -2205,6 +2214,15 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
       "configKey": "channel_servers.loops_on_schedule",
       "searchWords": "loops on schedule, nudge loop survives restart, monitor loop quiet time, autonudge schedule",
+      "guidable": true
+    },
+    {
+      "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+      "label": "Keep waiting messages with the chat's scheduled wake-ups",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_wake_inbox",
+      "configKey": "channel_servers.webhook_wake_inbox",
+      "searchWords": "webhook wake inbox, webhook messages through the chat inbox, webhook messages with schedules",
       "guidable": true
     },
     {
@@ -2351,6 +2369,15 @@
       "route": "/settings/developer/feature-previews?highlight=developer.run-a-local-gateway",
       "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
       "searchWords": "local gateway, start the gateway, gateway on this computer, app cannot connect",
+      "guidable": true
+    },
+    {
+      "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+      "label": "Send a recurring message missed while Kiro Crew was stopped",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.missed_minute_at_start",
+      "configKey": "channel_servers.missed_minute_at_start",
+      "searchWords": "missed minute at start, missed wake-up after restart, catch up missed schedule, late cron wake",
       "guidable": true
     },
     {

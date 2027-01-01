@@ -1270,14 +1270,21 @@ one (`test/test_mcp_probe_stale_error.py`).
   read whatever the handshake answered (`_record_crew_custody`), so a server
   that admits an anonymous handshake and asks for OAuth only on tool calls
   carries both on its `ok` row, which the page then shows as **Sign in
-  needed** too. The
-  same server whose anonymous `tools/list` answers HTTP 401 keeps its `error` status
-  (`tools/list: HTTP 401`) and carries both fields, so the page reads **Can't
+  needed** too. A
+  server whose anonymous probe fails for any reason (HTTP 401 or 429 on `tools/list`, a
+  refused `initialize`, a timeout) keeps its `error` status and carries both fields
+  (`_finish_probe`), so the page reads **Can't
   connect** and offers **Sign in** as the fix. A custody read that raises leaves the fields unset and
   never changes the probe's result. A fresh sign-in writes a new revision, which clears it. The
-  record is in gateway memory, so after a restart the row reads Signed in until
-  the next refused call. The refusal itself tells the chat to sign in again on
-  the MCP Servers page, or to sign in there when no grant was marked refused. The listing reads Crew's custody and
+  record is saved under `connections/refused-grants/` in the data home, one empty file
+  named for the grant and its revision (never a token), so it survives a restart. The listing
+  reads it for a row no probe has told about too, such as a quarantined one. The refusal itself tells the chat to sign in again on
+  the MCP Servers page, or to sign in there when no grant was marked refused.
+  With `connections_ui` off it names that page for a card's refused grant too, and the row
+  keeps its Sign in again, since no chat can renew it; where no grant is stored it says to
+  turn `connections_ui` on first. While ordinary chats run on a harness Crew's sign-in
+  does not serve, neither page offers it, so the text first names the harnesses on
+  offer that it does serve (`_harness_step`). The listing reads Crew's custody and
   grant live, not from the probe cache: custody through the bridge's own
   routing (`crew_oauth.routed_slug`), and `authGrantPresent` from Crew's vault
   under the key that routing names (the owner key for an MCP Servers page
@@ -2085,6 +2092,34 @@ in one sentence with a failed MCP sync, and leaves the names out when the list
 is empty. The route answers only once the background relaunch is done, so the
 button reads "Restarting…" until then.
 
+### A command inside the desktop app's runtime
+
+The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm64`
+(or `-x64`), and it updates onto its host's single-arch build, which keeps it in
+`backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
+absolute path then names a removed file. `platform_compat.current_bundle_command`
+(the rule is in `moved_bundle_command`, which an MCP helper loads only for a missing
+absolute path and a gateway loads early, in `late_imports`)
+answers the same file in the running runtime, only when the saved path is missing, it
+sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
+the directory compared by file identity), and the running runtime holds an executable
+at the same relative path; every other command comes back unchanged. The saved line
+(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule,
+after expanding the home and login names a saved command may use (`${HOME}/...`;
+`env.spec_launch_command` does both):
+
+- the command step the spec rebuild and the change-card checks share
+  (`mcp_sources._resolve_spec_command`), so a card that kept the saved line still
+  matches the launch it approves, and the merge of a per-template addition;
+- the test that a rendered alias is its store entry's server (`mcp_sources._same_launch`),
+  on both sides, so the first rebuild after the update keeps the alias and its grants;
+- the `mcp_servers` policy (`mcp_server_policy.server_items`), which judges the file that
+  starts: a rule that names only the removed path does not admit its replacement;
+- the MCP page's probe, with its per-process lock (`same_process_lock`) and the binary
+  fingerprint of a shareability measurement (`evaluate.identity_for`);
+- the page's comparison of `mcp.json` with the agent spec, so a followed command does
+  not read as out of sync.
+
 ### Per-template MCP additions
 
 A server the user approves for an agent template on a change card is recorded in
@@ -2113,7 +2148,10 @@ own spec. One record keyed by template name.
   when, and the card id. The caller builds the entry; the record only stores it.
   For a managed server (such as the Settings sets) the merge launches the current
   invocation instead of the stored one (`with_managed_launch`): the stored line names
-  the installed version's runtime, which an upgrade removes.
+  the installed version's runtime, which an upgrade removes. Any other server saved
+  with the desktop app's own runtime (its bundled `python3.12`, say) follows a
+  renamed runtime directory the same way: see
+  [A command inside the desktop app's runtime](#a-command-inside-the-desktop-apps-runtime).
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them
@@ -4706,7 +4744,8 @@ names one REGISTERED kind (`change_card_catalog.KINDS`: `setting.change`,
 `crewmate.goal`/`.key_results`/`.check_ins`,
 `template.update`, `mcp.install`/`.add_custom`/`.toggle`, `connection.connect`,
 `secret.save`, `trust.app`, `denied_command`, `folder.steering`,
-`workflow.save`/`.update`); trust-root files have no kind.
+`workflow.save`/`.update`, `app.install`/`.update`/`.uninstall`/`.enable`/`.disable`,
+`skill.install`/`.remove`, `plugin.import`); trust-root files have no kind.
 `crewmate.import` is the owner's own (`APP_ONLY_KINDS`, refused `app_only`) and
 `crewmate.dashboard_page` the Bot's own `offer_dashboard_page` ask
 (`SELF_ONLY_KINDS`, refused `self_only`).
@@ -4880,16 +4919,27 @@ Undo's first inverse step deletes the schedule the create made, as a
 fingerprint compare the `schedule.create` Undo uses (below); a cron DELETE in an
 Undo that recorded no fingerprint fails closed on an impossible sentinel rather
 than deleting unconditionally. This identity re-read guards the two name-scoped
-deletes above (the Bot's `member_id`, the schedule's fingerprint). Every
-other card whose inverse is a delete offers no Undo: an MCP add or install
-(uninstall), a connection connect (disconnect), a trusted app (revoke) and a
-denied-command addition (rule delete) reach stores that take no revision or
-fingerprint, so an Undo could not tell the entry the card wrote from one put back
-under the same name since. `change_card_catalog.offers_no_undo` names them; their
-preview and result carry `undo_unavailable_reason: no_identity_check`, Apply is
-unaffected, and the change is reversed from its settings page. A `schedule.update`
-offers no Undo for the same reason: its inverse is a cron `PATCH` that writes
-unconditionally, so it could overwrite an edit another tab saved. A
+deletes above (the Bot's `member_id`, the schedule's fingerprint). A trusted app
+(revoke), a denied-command addition (rule delete), a saved workflow (remove) and a
+script hook (delete) are reversed the same way, by fingerprint
+(`change_card_undo_plans`): the post-apply read records `after.fingerprint` of what
+the card made (`dashboard/guarded_undo_readers.py`: the grant with its repository or
+local binding; the rule's id, pattern, note and on/off; the workflow's id, revision
+and content hash; the hook's fields the Hooks tab edits, never its run record), the
+Undo step arms it (`undo_identity_guard.REQ_CARD_UNDO_FINGERPRINT`), and the route
+recomputes it under the lock it deletes under (the app's lifecycle lock, the
+denied-commands file lock, the workflow library lock, the hook store's mutex),
+answering `409 changed_since_apply` and deleting nothing when it differs; an Undo
+with no recorded fingerprint fails closed. A `schedule.update` Undo writes the old
+fields back with a cron `PATCH` pinned to the `after.revision` its apply read, which
+the cron store compares under its file lock (`expect_revision`), so an edit another
+tab saved since is kept. The remaining deletes offer no Undo: an MCP add or install
+(uninstall) and a connection connect (disconnect) reach their entries by name
+through writes that check no revision under the lock they write under, so an Undo
+could not tell the entry the card wrote from one put back under the same name since.
+`change_card_catalog.offers_no_undo` names them; their preview and result carry
+`undo_unavailable_reason: no_identity_check`, Apply is unaffected, and the change
+is reversed from its settings page. A
 `crewmate.update` Undo writes the old fields back with a `PUT /api/agents/<name>`
 armed with the `member_id` its apply snapshot recorded; the update route compares
 it with the live crew's under the config lock it saves under and answers
@@ -5028,10 +5078,12 @@ accept button.
 `kiro_crew/change_card_catalog.py` keeps the evidence, undo and result code
 (`extract_evidence`, `build_undo`, `result_summary`) and the manual-change memory
 lines (`describe_manual_change`, `HOOKED_ROUTES`, `MEMORY_ROUTES`), and is a mirror
-facade (`kiro_crew._facade_mirror`) over two sibling owners, so every other name
+facade (`kiro_crew._facade_mirror`) over three sibling owners, so every other name
 still reads and patches as `change_card_catalog.<name>`. New work goes to the owner
 of its responsibility: `change_card_catalog_kinds.py` (the kind ids, the `KINDS`
-table, the risk and limit constants and the parameter validation) and
+table, the risk and limit constants and the per-field cleaners),
+`change_card_catalog_params.py` (the checks a proposal's parameters pass:
+`validate_params`, `check_editable` and the workflow-source and import checks) and
 `change_card_catalog_plans.py` (the plan steps and fills, the stores and dashboard
 setting tables, the display helpers and `build_preview`).
 
@@ -6334,7 +6386,8 @@ operation through the gateway's Browser Harness supervisor to the agent's own
 browser, and re-checks `capabilities.browse` governance on every call: a denial
 refuses outright and never falls back to another driver. It accepts public
 HTTP(S) navigation only, plus the operator-listed
-`dashboard.browser_local_origins`; `type` refuses a password field; while the
+`dashboard.browser_local_origins` and a local `host:port` the owner named in that
+chat; `type` refuses a password field; while the
 person has taken the live card over, an op is held until they hand the browser
 back and then runs, and returns `user_in_control` only after
 `browser_harness.budgets.HOLD_TIMEOUT_S` (10 minutes) with the person still in
@@ -7594,8 +7647,8 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | Agents | Job tools | Budget (schema tokens per request, as the engine counts them) |
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,650 |
-| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
-| `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
+| `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
+| a Bot's conducting worker (`BOT_CONDUCTING_WORKER_JOB_TOOLS`: a `kirocrew-mate-worker` spec holding any grant only the conducting kit adds) | the `kirocrew-mate-conductor` row below, plus `work_brief`, `work_report` and `spawn_run`. Its `kirocrew-dashboard` arrives at session level too, and counts as mounted | 9,500 (`BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET`) |
 | `kirocrew-mate-conductor` (a Bot's own chat) | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `resource_status`, `mcp_server_wait`, and `nothing_to_do`, the call a heartbeat wake ends on. Its `kirocrew-dashboard` arrives at session level, not in its spec file, and counts as mounted | 6,350 |
 | `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,000 |
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
@@ -9150,6 +9203,15 @@ waits on it only when no thread can start; `abandon` returns `None` (nothing has
 collect's reply was lost with no pending answer since, when it answers that the
 outcome is unknown, since the lost reply may have started the run. A lost reply to
 the first post answers the same.
+`artifact_get` and `artifact_revert` park while they read a body, which can take
+minutes while the gateway masks a large one (`artifact_body_read.BodyRead`):
+the read, and `artifact_get`'s own masking pass, run on the `artifact-read` pool
+(4 daemon threads started on the first read, with the caller's context copied onto it). The read starts in the
+call's first step, so a call the loop refuses never holds a reader, and each step only looks whether the read
+is done. An idle step-pool thread keeps no reference to the call it last ran, so a
+finished read's body is freed. A cancel drops a read that has not started; one that
+started runs to its end and its answer is dropped. The revert's write runs in the
+step that sees the read done, so a revert cancelled during its read writes nothing.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least

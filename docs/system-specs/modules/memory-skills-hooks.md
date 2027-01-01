@@ -889,7 +889,8 @@ user message
     |                             - projects.md     (V1 legacy replace only)
     |                             - semantic entries (max 20)
     |
-    +-- 3h idle ----------------> consolidation, history path
+    +-- 3h idle, or a row ------> consolidation, history path
+        unread for 3h
                                   - append history/{date}.md
                                   - episodic entries (max 10)
                                   - implicit lessons  (max 10)
@@ -900,13 +901,14 @@ Two separate consolidation paths with independent triggers:
 | Path | Trigger | What it updates | Offset tracking |
 |------|---------|-----------------|-----------------|
 | Preferences/projects | 30 messages (per session, `_CONSOLIDATION_THRESHOLD`) | Semantic entries; V1 legacy mode also updates `preferences.md` and `projects.md` | `_prefs_offset` dict, recorded on the metadata line as `prefs_consolidated` and read back after a restart ([history](history.md)) |
-| Daily history + lessons | 3h idle (per session, `history_idle_hours` = 3.0) | V1: daily Markdown and vector/JSONL lessons. V2: history, episodes and lessons in one SQLite transaction | Transcript `last_consolidated`; V2 also retains an atomic source-span receipt |
+| Daily history + lessons | 3h idle (per session, `history_idle_hours` = 3.0); in a chat that never goes idle, its oldest unread row is 3h old | V1: daily Markdown and vector/JSONL lessons. V2: history, episodes and lessons in one SQLite transaction | Transcript `last_consolidated`; V2 also retains an atomic source-span receipt |
 
 **Waiting for a message from the person** (`memory.defer_unattended_consolidation`,
 default `false`). With it on, an AUTOMATIC pass over a span no person sent a row of
 makes no model call. The automatic entry points are the per-turn threshold pass
 (`maybe_consolidate` -> `_threshold_pass`), the idle sweep (`check_idle_sessions` ->
-`_idle_pass`, and the restart-seed task it starts) and the session-end pass
+`_idle_pass`, and the restart-seed task it starts), the same sweep's busy-chat check
+(`_start_busy_checks` -> `_busy_pass`) and the session-end pass
 (`consolidate_session` -> `_session_end_pass`); each passes `defer_unattended=True`
 to `_consolidate`. There, after the leased snapshot and every existing early return
 (persistence off, non-persistent execution, incognito, withheld transcript, empty
@@ -1434,6 +1436,8 @@ The prefs path does NOT advance the persisted `last_consolidated` marker — onl
 Idle detection: `_last_activity[key]` updated on every `maybe_consolidate()` call. `check_idle_sessions()` called every heartbeat tick (60s), fires history consolidation when `now - last_activity > history_idle_secs` and there are unconsolidated messages.
 
 A key whose idle count found nothing left to consolidate is skipped while its transcript is unchanged: `_idle_clean[key]` holds the stamp `_read_messages` validates a cache hit with (the file's stat identity and the key's invalidation generation), taken in a worker thread before the off-loop count, and recorded only by a count that found nothing left (a failed count, or one inside the retry deadline, records nothing), so a finished session costs one `stat` per sweep and a row from any writer, including a turn that skips `maybe_consolidate` and another process, changes the stamp and is swept. A key whose transcript no longer exists (the session was deleted) is dropped by `_forget_key` from `_last_activity`, `_seeded_keys`, `_history_consolidated` and `_idle_clean`, once no pass and no off-loop count for it is running; a stat that fails for any other reason leaves the key tracked and counted.
+
+Busy chats (`history_consolidation_busy.py`): a chat that takes a turn more often than `history_idle_hours` (a Bot with a heartbeat, a conductor) is never idle and never expires, so the same sweep also checks the tracked chats that are not idle. One is due when its oldest row past `last_consolidated` is at least `history_idle_hours` old by the row's own `ts`; a `ts` that does not parse, or is ahead of the clock, counts as due. The age comes from the transcript, so a restart neither postpones a due pass nor reads a finished span again; the throttles below live in memory, so a chat that still has a backlog may drain again after one. `_start_busy_checks` keeps at most `_BUSY_MAX_IN_FLIGHT` busy chats in flight, inside the sweep's `_IDLE_MAX_IN_FLIGHT` (`_sweep_in_flight` counts both kinds), and moves each one it starts to the back of the queue. `_pending_head` reads that one row's time in a worker thread, through the sparse row index and without the transcript lock: it only schedules, and the pass checks privacy and takes its rows under the lock. `_busy_check_at[key]` then holds the time that row comes due, so a young tail is read once and then left alone until it is due; `reconfigure` clears it. A file the row index cannot frame has no readable age, so it is due. A due chat runs `_drain_history(live=True)`: up to `_HISTORY_PASSES_PER_TRIGGER` passes, which go on while rows land and end once fewer than `_CONSOLIDATION_THRESHOLD` rows are left. Moving the marker lets the next save archive the rows before it. That bumps the rotation generation and discards the answer of a pass in flight, so a live drain goes on from the shifted marker, inside the same cap, instead of leaving the rest to the next window. It tells a rotation by the header's `rotated_at`: an edit bumps the generation too, archives nothing, and ends the drain. A drain whose first pass reached the model (its answer kept, or discarded as stale) or was deferred sets `_history_consolidated`, so the chat waits a whole window before the next one, idle or busy, and a chat that outruns every answer bills one call per window. A check that made no model call and learned no due time (nothing unread, a private or unreadable transcript, a failed read, a refusal, a span inside its retry deadline) is repeated after `_BUSY_RETRY_SECS` (15 minutes). The check takes no `_counting` claim, because a session end that met one would skip its own pass, and it gives way to a read that holds one. A drain that ends inside the retry deadline (a model call that could not start) leaves the next try to that deadline. Like the idle sweep, it consolidates a sensitive session for memory and leaves the skill guard to `_run_skill_detection`. Moving the marker is also what lets a save archive rows: `save_rotation_limit` keeps every row past it in the live file ([history](history.md)).
 
 After a restart `_last_activity` starts empty, so the first `check_idle_sessions()` seeds it once, off the event loop, from the transcripts on disk: each persistent transcript with an unconsolidated tail is tracked under its LIVE session key (`dashboard:<slot>` for a dashboard stem, the session map's key for a channel stem; a stem with no exact key is skipped), so a member-memory receipt committed before the restart is found, with the file mtime as last activity. A transcript older than `_SEED_MAX_AGE_SECS` (7 days) is not seeded; older stranded work is left to `kirocrew consolidate`. A seeded pass that finds nothing left to consolidate drops the seed. A transcript is skipped when its header or the session map marks it incognito or temporary, and nothing is seeded when no session map is available. A seed that speaks again stops being a seed; a seed that consolidation refuses (private, or inside its retry backoff) waits one idle window before it is tried again; the sweep never reads a seed's transcript on the event loop, leaving that to `_consolidate`; at most `_SEEDED_PER_SWEEP` seeds are examined per sweep, re-queued in turn. One sweep examines at most `_IDLE_EXAMINED_PER_SWEEP` idle keys, each moved to the back of the queue so the next sweep starts with the ones this one did not reach, and starts nothing more once `_IDLE_MAX_IN_FLIGHT` passes and off-loop counts are in flight; so the loop-thread work of a sweep stays flat however many sessions are tracked. The sweep stats no file on the loop: it stats the keys it examines (their stamp, and their retry deadline when the stamp moved) in one worker thread (`_idle_sweep`), then starts their counts with the answers the loop would have given; while that thread runs, a later sweep examines only seeds. Every in-process entry point treats two keys that can name the same transcript file as one running consolidation (`_busy`), decided from the keys' possible file stems (`transcript_stems`) without touching the disk.
 
@@ -4195,7 +4199,9 @@ revision tables and `schema_version`) but no `member_database` row, no
 and the `member_database` row, so that shape is refused everywhere and no
 runtime action can repair it.
 
-`memory_stores.migrate_legacy_member_stores(config)` is the one repair. It runs
+`memory_stores.migrate_legacy_member_stores(config)` is the one repair (defined in
+`memory_stores_legacy.py`, an owner of the `memory_stores` mirror facade, which stays
+the import path). It runs
 from `repair_legacy_member_stores()` at process start on both surfaces — the CLI
 prologue in `cli.main` for every CLI subcommand (except `gateway`, below;
 `doctor`, which only reports; `slack-posts`, which only lists the Slack post
@@ -5069,6 +5075,18 @@ root (below); a declared steering glob leaves such a link out instead. The manag
 (`_refuse_managed_source`) compares its admin and workspace roots in the same
 resolved spelling, so it fires for resolved candidates on symlinked-home hosts
 exactly as it does elsewhere.
+
+A project that is a WSL distro folder with no drive letter linked to it
+(`\\wsl.localhost\<distro>\...` on a Windows gateway) is one the project gate admits and
+the file gate refuses, so the snapshot is built as for a member with no project: it opens
+nothing under the folder, the template's relative declarations are left out, and one
+`essential-context#wsl-project-skipped` note names the folder and how to load its files
+(`member_essential_roots._readable_project`). The KAS document reader leaves the relative
+declarations out as well, so the session starts. The agent prompt of a member's turn is
+looked up the same way, so a managed contract still arrives. `includeCrossSessionContext`
+is not: the project's own spec could set it, so stored memory and lessons stay withheld
+for a custom agent there, and the note says so. Any other project the file gate refuses
+still refuses the turn.
 
 These essentials are read and validated on every member turn. The builder
 stages a complete snapshot on the actual serving provider, which suppresses its
@@ -6801,7 +6819,7 @@ copy earlier files into today or change their bytes. Previously saved duplicate
 content is not automatically removed. A changed baseline returns
 `409 memory_document_changed` without writing. A V1 preferences or projects file
 that is not valid UTF-8 answers GET and PUT with `409 memory_document_undecodable`
-naming the `file`, and is never overwritten. One that cannot be opened or saved (permissions, a hard link) answers `503 store_unavailable` with its file name and the reason. The same V1 Markdown files degrade per reader: the read-modify-write readers (`read_preferences`, `read_projects` for an edit) decode strictly and raise; the every-turn context build and the activity index skip an undecodable or refused section with a warning; `rebuild_index` skips a non-UTF-8 file, and a file whose NAME is not UTF-8 (it reaches Python with a lone surrogate that sqlite cannot bind, which failed the whole rebuild; a warning logs the escaped name and the search-time drift scan skips it too), and leaves the existing index intact when the read gate refuses a path; and a history listing or prune on a linked root lists nothing, so it deletes nothing. Because each of those skips is only a log line, `GET /api/memory/stats` carries `undecodable_files`: the global memory folder's `preferences.md`, `projects.md` and `history/*.md` files that read through the guarded reader and fail a strict UTF-8 decode, named relative to that folder with `/` separators, the two documents first, at most 20 names (`memory_undecodable.undecodable_memory_files`), and `undecodable_files_more` counts the damaged files past those 20. Like `has_legacy_memory` both are install-wide, so a `?store=` does not change them. The folder is admitted first by the store's own root gate (`LocalMemoryFiles._read_root_guard`), so a folder it refuses (a linked workspace, memory or history folder, an untrusted UNC workspace, memory still being restored) names nothing, the two documents included, because the store reads none of its files. A file that is itself a link or junction is not named either, even when its target sits inside the memory folder, because the store refuses a linked leaf before it reads it and re-saving the target would not bring the file back; nor is a file the guarded reader refuses (a hardlink, a special file, one over the size cap). The open page asks for the stats every 30 s, so the probe keeps each file's verdict with its `lstat` signature (device, inode, size, modification and change times, link count) and reads only a file whose signature moved; the kept verdicts are rebuilt from each scan, one entry per file there is now, for at most 1024 files (`MAX_KEPT_VERDICTS`), and only for files whose bytes were read, so a read that failed or a file the reader refused is read again next time. Verdicts are kept only where `st_ctime` is the inode change time, which every write moves; on Windows it is the creation time, so an in-place edit that keeps the length and restores the modification time would leave a stale verdict, and there every scan reads every file. Timestamps are coarse (HFS+ stamps whole seconds, FAT 2 s), so a write in the same tick as the read would leave the signature unchanged: a file whose modification or change time is less than 2 s before its read keeps no verdict (`_SETTLE_NS`). A kept verdict answers unread for at most 300 s (`MAX_VERDICT_AGE_SECS`), so a write the signature still misses (a network share whose clock runs behind, a file system that moves no change time) leaves a stale notice for at most that long. The history folder is listed as a stream (`os.scandir`): the scan holds the first 20 damaged names in name order and counts the rest, never the whole listing. An I/O error never fails the stats answer: a memory folder that cannot be inspected names nothing, and a history folder that cannot be listed keeps the documents already found. The global Memory page shows the list under its header as a `partial` notice that says to save each file as UTF-8 text, ending in `+N more` when the count is not 0, with the agent hand-off behind the page's leave guard; it shows whether or not semantic memory hides the text documents. The fix is the same once `memory.migrated` is set: the session-start context build still reads `preferences.md`, and its activity index reads `projects.md` and the recent history days, so the next session reads the re-saved file. The notice never suggests `kirocrew memory migrate`: that command re-imports every legacy file, and its duplicate check skips forgotten rows, so it would bring back episodes the user forgot. The editor preserves drafts on a
+naming the `file`, and is never overwritten. One that cannot be opened or saved (permissions, a hard link) answers `503 store_unavailable` with its file name and the reason. The same V1 Markdown files degrade per reader: the read-modify-write readers (`read_preferences`, `read_projects` for an edit) decode strictly and raise; every `MemoryFiles` read decodes strictly and then drops the UTF-8 byte-order marks the text starts with, so a file saved "UTF-8 with BOM" reads as the same text as one saved without it, and the next write of that file leaves the mark out; the every-turn context build and the activity index skip an undecodable or refused section with a warning; `rebuild_index` skips a non-UTF-8 file, and a file whose NAME is not UTF-8 (it reaches Python with a lone surrogate that sqlite cannot bind, which failed the whole rebuild; a warning logs the escaped name and the search-time drift scan skips it too), and leaves the existing index intact when the read gate refuses a path; and a history listing or prune on a linked root lists nothing, so it deletes nothing. Because each of those skips is only a log line, `GET /api/memory/stats` carries `undecodable_files`: the global memory folder's `preferences.md`, `projects.md` and `history/*.md` files that read through the guarded reader and fail a strict UTF-8 decode, named relative to that folder with `/` separators, the two documents first, at most 20 names (`memory_undecodable.undecodable_memory_files`), and `undecodable_files_more` counts the damaged files past those 20. Like `has_legacy_memory` both are install-wide, so a `?store=` does not change them. The folder is admitted first by the store's own root gate (`LocalMemoryFiles._read_root_guard`), so a folder it refuses (a linked workspace, memory or history folder, an untrusted UNC workspace, memory still being restored) names nothing, the two documents included, because the store reads none of its files. A file that is itself a link or junction is not named either, even when its target sits inside the memory folder, because the store refuses a linked leaf before it reads it and re-saving the target would not bring the file back; nor is a file the guarded reader refuses (a hardlink, a special file, one over the size cap). The open page asks for the stats every 30 s, so the probe keeps each file's verdict with its `lstat` signature (device, inode, size, modification and change times, link count) and reads only a file whose signature moved; the kept verdicts are rebuilt from each scan, one entry per file there is now, for at most 1024 files (`MAX_KEPT_VERDICTS`), and only for files whose bytes were read, so a read that failed or a file the reader refused is read again next time. Verdicts are kept only where `st_ctime` is the inode change time, which every write moves; on Windows it is the creation time, so an in-place edit that keeps the length and restores the modification time would leave a stale verdict, and there every scan reads every file. Timestamps are coarse (HFS+ stamps whole seconds, FAT 2 s), so a write in the same tick as the read would leave the signature unchanged: a file whose modification or change time is less than 2 s before its read keeps no verdict (`_SETTLE_NS`). A kept verdict answers unread for at most 300 s (`MAX_VERDICT_AGE_SECS`), so a write the signature still misses (a network share whose clock runs behind, a file system that moves no change time) leaves a stale notice for at most that long. The history folder is listed as a stream (`os.scandir`): the scan holds the first 20 damaged names in name order and counts the rest, never the whole listing. An I/O error never fails the stats answer: a memory folder that cannot be inspected names nothing, and a history folder that cannot be listed keeps the documents already found. The global Memory page shows the list under its header as a `partial` notice that says to save each file as UTF-8 text, ending in `+N more` when the count is not 0, with the agent hand-off behind the page's leave guard; it shows whether or not semantic memory hides the text documents. The fix is the same once `memory.migrated` is set: the session-start context build still reads `preferences.md`, and its activity index reads `projects.md` and the recent history days, so the next session reads the re-saved file. The notice never suggests `kirocrew memory migrate`: that command re-imports every legacy file, and its duplicate check skips forgotten rows, so it would bring back episodes the user forgot. The editor preserves drafts on a
 refusal and disables writes during a failed or pending confirming read. These are
 shared dashboard safety changes; V1 context, retention and consolidation policy
 remain separate from this document response contract.
@@ -7014,7 +7032,7 @@ Parses legacy markdown files into structured memory:
 - `preferences.md`: bullet points with `key: value` → semantic entries (confidence 0.85, source "migration"). Bare prefix keys get `.default` suffix.
 - `projects.md`: project names → `project.name` semantic entries, details → episodic
 - Every "I prefer X" bullet maps to `pref.general` and every project to `project.name`. Each key is written once, before any episode from its file, with the last value the store accepts. Another value of `pref.general` or `project.name` is kept as an episode instead (the preference fallback's importance 0.6 and `preference` tag, or importance 0.5 with the `project` and project tags and the bullet's whole text), counted under `episodic`; an earlier value of any other key is a restatement, counted under `semantic`. A value the store refuses is still sent to it, so its refusal is logged as before: its preference bullet goes to the episode fallback and its project is counted under `skipped`. A fact write that changes a value retires the episodes that state the value it replaces, so writing each bullet in turn would retire the run's own episodes, and a run repeated by hand would replace the facts and retire them again.
-- A leading UTF-8 byte-order mark on `preferences.md` or `projects.md` (a Windows "UTF-8 with BOM" save) is dropped before the bullets are read, by the migration and by `legacy_memory_present()`, so the first bullet migrates like the rest. Only one leading mark is dropped, and the migration's read stays strict (`MemoryFiles.read_text`).
+- A leading UTF-8 byte-order mark on `preferences.md` or `projects.md` (a Windows "UTF-8 with BOM" save) is dropped before the bullets are read, by `MemoryFiles.read_text` for the migration and by `legacy_memory_present()`, so the first bullet migrates like the rest. The migration's read stays strict.
 - A `preferences.md` or `projects.md` that is not UTF-8 text (for example a UTF-16 save with its byte-order mark, Windows PowerShell 5.1's default) is skipped whole: the file is read before any of its rows is written, a warning names it and says to re-save it as UTF-8 and run `kirocrew memory migrate`, it adds 1 to `skipped`, and every other source still migrates. Only a decode failure is skipped this way; any other read error still raises. `legacy_memory_present()` counts such a file as legacy content, so a boot whose only legacy source is one logs that warning.
 - `history/*.md`: daily summaries → episodic entries (importance 0.4)
 - **Embedding during migration**: when the model file is present, the caller sets `store.embed_fn` before calling migration. Each episodic entry is embedded in-process and stored with its FAISS vector, enabling vector search immediately after migration.
@@ -10425,6 +10443,42 @@ dashboard action. The install writes the bundle into a staging directory beside 
 instruction file and reports the sibling file list so the agent knows when the
 in-context copy is not sufficient rather than trying and failing.
 
+**An agent asks for an install through a card.** `propose_change` raises
+`skill.install {provider, skill_id, name?}` and `skill.remove {name}`
+(`change_card_skill_kinds.py`); the person's press is the dashboard request the
+install route admits, so installing stays a deliberate dashboard action. The
+gateway fetches the bundle the install route would fetch, from the same provider, and
+digests it the way that route does (`dashboard/skill_card_readers.py`); the card lists
+every file as `added` (`added, runs code` for a script; past the first 50 files only
+the scripts, then a count), `code_exec` when any file is a
+script or not a document, and refuses
+`already_installed` (a card never overwrites). Its one step is
+`POST /api/skills/-/discover/install` with that `bundle_sha256` and `overwrite: false`,
+so a bundle that changed since the preview is refused 409 `bundle_changed`. Undo is
+`DELETE /api/skills/{key}` of the key the install answered, refused once the folder's
+fingerprint differs from what the apply left (an edit since). `skill.remove {name}`
+acts on the one skill the Skills page lists with that key or that name
+(`skill_card_readers._keys_listed_as`): it refuses a name more than one listed skill
+has, as a key or a name, and a folder that holds no skill (`not_found`), and its card
+names the folder it deletes (`skill_folder`). It is
+`tighten`, refuses a skill managed on disk (`read_only_skill`) and has no Undo
+(`skill_files_not_kept`); its snapshot carries the folder's fingerprint, so an edit
+between the preview and the press refuses the press (`changed_since_preview`). The
+delete compares again under `_SKILL_WRITE_LOCK`, right before it removes the folder:
+the card's parent arms the fingerprint the card read (the read after the apply for an
+install's Undo, the preview's read for a removal), and the DELETE handler
+(`prompts_skill_edits._delete_as_carded`) answers `409 changed_since_apply` or
+`changed_since_preview` when the folder's `folder_fingerprint` differs, so a
+Skills-page save that lands after the press's own check is kept. The fingerprint is
+`plugin_import_checks.tree_digest`: each file's contents and run bit, and each link
+by where it points, so a link added to the folder or a script made runnable refuses
+the delete like an edit. One `lstat` decides whether the folder is there: a link or a
+junction in its place is not the folder, the same as a missing one. Both routes are in `change_card_catalog.HOOKED_ROUTES` and not
+in `MEMORY_ROUTES`; the delete's key spans segments
+(`change_card_catalog.MULTI_SEGMENT_ROUTES`). A Shared Crew teammate's removal press, or
+Undo of an install, is refused by the `library.delete` owner rule, as the Skills
+page's delete is. Pinned by `test/test_change_card_skill_kinds.py`.
+
 **Both tools label their output untrusted**, because a registry publisher's text
 reaches the model verbatim: `skill_fetch` prefixes the body, and `skill_discover`
 leads with the label. The gateway's `_redact_external` scrubs credential shapes,
@@ -11818,6 +11872,7 @@ wedged owner frame still reads as a gate stall.
 |---|---|
 | `denied_commands` | The keystone opt-out read (`load_denied_commands_state`), the boot parse and both live-reload splices, the governance force-pin lookup, and the effective regex set and operator notes the gate hands `PolicyAuthority.is_denied` |
 | `governance_gate` | The ceiling ∩ profile tool decision (`_governance_denial`), the `capabilities.spawn` decision, the `capabilities.script_hooks` gate, and their SEL audit rows |
+| `fire_gates` | One script-hook fire's gate checks in one hop on the hook hop pool (`_fire_gates`): whether a `task` profile decides any folded copy, then each copy's origin, `capabilities.script_hooks`, event and name checks under one `HookDecision`, then the shell deny list (`_shell_deny_reason`). `run_script_hook` and the skills-only hooks of `ScriptHookStore.fire` call it, and keep the hook's field writes and the governance audit row on the loop |
 | `tool_identity` | What a call IS: the gate's typed input (`ToolCall`, whose `from_event` is the one event-field extraction; `hook_gate_kwargs` is its keyword form), the `spawn_run` identity test, the first-party-app and builtin-agent registry readers and writers, the host-known read-only built-in test, the computer-use observation test (`_cu_read_only_auto_approve`) and the short-stamp alias it and the deny tiers resolve through, the first-party read-only MCP tool test the `read-only` row accepts under a surface's Reads mode, the canonical `@server/tool` reference, title normalization and the pattern matchers |
 | `gate_spec_tiers` | The rows that read the agent spec: what `toolsSettings` lets a KAS built-in do (the shell and write allowlists, the spec's denies, and the grant, `grant_spec_builtin`) |
 | `gate_tiers` | What each other row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result) |
@@ -11873,8 +11928,13 @@ refuses a bot deleted since, and a folder that now resolves elsewhere than the c
 showed. The folder check runs in the store, where it resolves the folder
 (`ScriptHookStore.create(..., confirmed_folder=True)` raises `hook_scope.FolderMoved`),
 and the value that passed is the value saved: no second resolution after the handler's
-waits can widen the scope to another tree. The card offers no Undo
-(`change_card_catalog_plans.offers_no_undo`): the Hooks tab edits, switches off and deletes the hook.
+waits can widen the scope to another tree. The card's Undo deletes the hook the create
+returned (`change_card_undo_plans`) through `DELETE /api/hooks/{hook_id}`, hooked for it,
+only while the hook still has the fingerprint the post-apply read recorded: every field
+the Hooks tab edits, never the run record a firing updates
+(`undo_identity_guard.hook_fingerprint`). `ScriptHookStore.delete(..., still=...)` judges
+it under the store's mutex, so a hook edited since is kept and the route answers
+`409 changed_since_apply`. The Hooks tab edits, switches off and deletes the hook as before.
 
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`
@@ -12245,7 +12305,11 @@ legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the user's own
 from the hook's working folder for a bare program name), the home/profile and
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
-and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
+and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known). A `KIROCREW_HOME`
+written with a `~` or as a relative path is passed to the hook as the folder the
+gateway resolves it to (`config.paths.data_home`): `sh` does not expand a `~` read
+from a variable, so the bundled audit hook's record would otherwise be lost or land
+under the hook's working folder. An absolute value is passed as written.
 The hook's `PATH` is the gateway's own followed by
 the user tool directories `kiro_crew.env.augmented_path` adds for the kiro-cli
 and MCP spawns (`~/.local/bin`, Homebrew, `/usr/local/bin` and the like), so a
@@ -12347,13 +12411,30 @@ surfaces as the result's `error`, naming the setting.
 A slow fire logs one WARNING (`hook_fire_timing.py`). When one hook's fire in
 `ScriptHookStore.fire`, from its matcher to its verdict, takes 1 s or more
 (`SLOW_FIRE_WARN_MS`), the line `Slow hook fire: <hook> (<event>) took <n>ms: ...`
-names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`,
-`deny_list`, `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
-`spawn`, `communicate`. Each thread-pool hop is split into
+names every phase in order: `matcher`, `gates`, `line_endings` (POSIX, not the bundled
+audit hook), `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
+`spawn`, `tree_job` (Windows), `communicate`, `end_tree_job` (Windows, a hook killed on its
+timeout or a cancel after its shell exited); the bundled audit hook has `audit_append`
+after `gates` instead. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path`
-and `hook_cwd`) run on the hook path's own bounded pool
+slow work. `gates` is one hop that runs the hook's gate checks in their order
+(`hook_runtime.fire_gates._fire_gates`): `gov_joined` (only for a hook that hook files
+were folded into), then for each copy `gov_origin`, `gov_capability`, `gov_event` and
+`gov_hook`, then `deny_list` (a hook with a command). The line names each check the hop
+started before it ended right after it, as `gov_hook=<n>ms (run <n>)`: a check inside
+the hop has only its time in the worker, counted up to the hop's end, and a check a
+refusal skipped is not named. So the loop resumes the fire once for all the checks, not
+once per check. A started hop cannot be cancelled: a command hook's fire cancelled in
+`gates` names the check that was running, counted up to the cancel, and the checks after
+it still run to their end in the worker, where their answer is dropped and the line does
+not name them; the hook's command is not started and no hook field changes, but the
+decision rows the checks write themselves (`hook_refusal`'s, a `deny_event`) are
+written. A skills-only hook's governance checks run as the same `gates` hop, with no
+`deny_list`; cancelled there, it logs no line of its own, since it did not run (the
+event line below). The hops (`matcher`, `gates`,
+`line_endings`, `hook_path`, `hook_cwd`, `tree_job` and `end_tree_job`) run on the hook
+path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
@@ -13226,7 +13307,7 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label or an agent that mounts no tool), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; on native Windows only, the block of a harness behind the Windows harness mask (`tool_gate.WINDOWS_MASK_STATE_FOLDERS`: Codex, OpenCode, Copilot CLI, Strands; `windows_write_limit` decides) ends with one line that names the folders prepared for its writes (the project folder, its session scratch, its state folders and its temp folder; never as the only writable ones, because the labels are not per chat), that an approval does not make a protected folder writable, and to write in the project folder and tell the user instead of retrying, and every other harness or host gets no such line; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label or an agent that mounts no tool), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; on native Windows only, the block of a harness behind the Windows harness mask (`tool_gate.WINDOWS_MASK_STATE_FOLDERS`: Codex, OpenCode, Copilot CLI, Pi, Strands; `windows_write_limit` decides) ends with one line that names the folders prepared for its writes (the project folder, its session scratch, its state folders and its temp folder; never as the only writable ones, because the labels are not per chat), that an approval does not make a protected folder writable, and to write in the project folder and tell the user instead of retrying, and every other harness or host gets no such line; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |

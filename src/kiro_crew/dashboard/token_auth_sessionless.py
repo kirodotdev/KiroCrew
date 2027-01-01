@@ -1,4 +1,4 @@
-"""Internal-secret calls that name no session: from the host, an app backend, or the sandbox.
+"""Internal-secret calls: from the host, an app backend, or the sandbox.
 
 An ``X-Internal-Secret`` call that names no session is attributed to the person:
 ``token_auth_callers.derive_caller_app`` answers ``""`` and no per-session limit
@@ -6,8 +6,8 @@ applies. That is right for the callers that run on the host -- the gateway's own
 calls, the CLI in the person's terminal, the desktop app -- and it is not the
 attribution two other kinds of caller should get:
 
-* an app backend this gateway spawned. It can read the secret, and it is the app's
-  code, not the person. In every mode it reaches its own ``/api/apps/<app>/`` paths, as
+* an app backend this gateway spawned or adopted. It can read the secret, and it is the
+  app's code, not the person. In every mode it reaches its own ``/api/apps/<app>/`` paths, as
   that app (``request["app"]``), and nothing else: any other path, read or write, is
   refused with 403 ``app_token_required``. The app token
   (``POST /api/apps/<name>/token``) is the credential for those, and every handler
@@ -17,14 +17,19 @@ attribution two other kinds of caller should get:
   act for; log mode exists to surface the ones that do not before the default moves
   to refusing.
 
-A caller whose process cannot be identified at all is refused with 403
+A call that DOES name a session is looked up too while an app backend may be running,
+because a backend can declare any session: one positively matched to a backend is held
+to the rule above, whatever it declares. Every other such call, one whose process cannot
+be read included, keeps its answer.
+
+A session-less caller whose process cannot be identified at all is refused with 403
 ``session_required`` in every mode and on every platform: nothing shows that it is not
 an app backend, so it cannot be given the person's reach.
 
 Where the caller runs is read from the kernel, with the evidence the local
 owner-token mint already uses (``member_memory_auth``): the processes on the caller's
 end of the connection, over the unix socket or loopback TCP, matched against the app
-backends this gateway spawned, then on Linux their namespaces, on macOS their sandbox
+backends this gateway spawned or adopted, then on Linux their namespaces, on macOS their sandbox
 state. A connection several processes share, as after a fork, is an app's when one of
 them is that app's, and on the host only when all of them are. Windows has no OS
 sandbox: there an identified process that is no app backend is on the host.
@@ -38,8 +43,9 @@ identified, and is neither on the host nor an app backend:
 * ``"enforce"`` refuses it with 403 ``session_required``.
 
 Every session-less call is checked, in both modes: an unchecked admission would take
-an app backend for the person. The lookup runs on :func:`internal_caller_executor`, so
-a burst waits for a worker rather than blocking the event loop.
+an app backend for the person. A TCP lookup runs on :func:`internal_caller_executor`, so
+a burst waits for a worker rather than blocking the event loop; a unix socket's runs on
+:func:`peer_identity_executor` and never waits behind one.
 
 A host caller the kernel identifies but cannot place is counted with the sandboxed
 ones, as under a gateway whose service unit gives it a private mount namespace; that is
@@ -67,7 +73,7 @@ from kiro_crew import platform_compat
 from kiro_crew.dashboard.origin import is_proxied_request, request_is_unix_socket
 from kiro_crew.dashboard.token_auth_app_scope import _app_owns_path
 from kiro_crew.dashboard.token_auth_callers import KNOWN_INTERNAL_CALLERS, live_dashboard_mode
-from kiro_crew.internal_caller_pool import internal_caller_executor
+from kiro_crew.internal_caller_pool import internal_caller_executor, peer_identity_executor
 from kiro_crew.sel import sel as _sel_fn
 
 logger = logging.getLogger("kiro_crew.dashboard.token_auth")
@@ -136,7 +142,7 @@ def _still_running(pid: int, start_id: str | None) -> bool:
 def _caller_placement(request: web.Request) -> bool | str | None:
     """Where the session-less check places the calling process.
 
-    The app's name for a backend child this gateway spawned, including one still
+    The app's name for a backend this gateway adopted or spawned, including a child still
     starting or being stopped; ``True`` for any other host process; ``False`` for a
     process it does not place on the host; ``None`` when the process cannot be
     identified or cannot be told from an app's, when any owner of the connection exits
@@ -145,7 +151,7 @@ def _caller_placement(request: web.Request) -> bool | str | None:
     shares it. The name is for attribution only: the host check
     other callers make is :func:`_caller_on_host`, which it does not widen.
     """
-    from kiro_crew.apps.backend import spawned_child_app
+    from kiro_crew.apps.backend import backend_process_apps
     from kiro_crew.member_memory_auth import _request_peer_pids, _verified_host_process
 
     try:
@@ -163,9 +169,9 @@ def _caller_placement(request: web.Request) -> bool | str | None:
         apps: set[str] = set()
         on_host = True
         for pid, start_id in start_ids.items():
-            app = spawned_child_app(pid)
-            if app:
-                apps.add(app)
+            owners = backend_process_apps(pid)
+            if owners:
+                apps.update(owners)
             else:
                 on_host = _verified_host_process(pid) and on_host
             # Read last, for an app's name too, so the answer above is about this process
@@ -182,8 +188,56 @@ def _caller_placement(request: web.Request) -> bool | str | None:
     return on_host
 
 
+def _named_session_app(request: web.Request) -> str | None:
+    """The app whose backend is positively identified as making this call, else ``""``.
+
+    For a call that names a session; None when two apps' backends share the connection,
+    which is refused. Unlike :func:`_caller_placement`, whatever cannot be
+    read answers ``""``: such a call is never limited for that.
+    """
+    from kiro_crew.apps.backend import backend_process_apps, backend_process_candidates
+    from kiro_crew.member_memory_auth import _request_peer_pids
+
+    apps: dict[int, tuple[set[str], str | None]] = {}
+    try:
+        # Over Linux TCP, read the descriptors of backend processes (and this one) only.
+        among = None
+        if not request_is_unix_socket(request):
+            among = backend_process_candidates()
+            if among is not None and not among:
+                return ""  # No backend is left to match, so no owner lookup (``lsof`` on macOS).
+        pids = _request_peer_pids(request, None if among is None else among | {os.getpid()})
+        if os.getpid() in pids:
+            return ""
+        for pid in pids:
+            start_id = platform_compat.get_process_start_id(pid)
+            try:
+                owners = backend_process_apps(pid)
+            except OSError:
+                logger.warning("process %d could not be matched to a backend", pid, exc_info=True)
+                continue
+            if owners:
+                apps[pid] = (owners, start_id)
+        if not apps:
+            return ""
+        # Still on the connection and still that process, so no later owner of its pid.
+        held = _request_peer_pids(request, frozenset(apps))
+        matched = {
+            app
+            for pid, (owners, s) in apps.items()
+            if pid in held and _still_running(pid, s)
+            for app in owners
+        }
+    except Exception:
+        logger.warning("internal caller's process could not be read", exc_info=True)
+        return ""
+    if len(matched) > 1:
+        return None
+    return matched.pop() if matched else ""
+
+
 def app_backend_refusal(app: str) -> web.Response:
-    """The 403 an app backend gets for a session-less call outside its app's own paths.
+    """The 403 an app backend gets for an internal-secret call outside its app's own paths.
 
     It does not offer the secret for those: only the few that the gateway serves for a
     shipped app read it (``server_internal_paths``).
@@ -205,20 +259,35 @@ async def sessionless_internal_call_verdict(
 ) -> tuple[bool, str]:
     """``(refuse, app)`` for this internal-secret call; logs it in ``"log"`` mode.
 
-    Only a call that names no session is checked, and not one the agent socket
-    admitted on a capability (that binds a session of its own). *app* names the app
-    whose spawned backend made the call, ``""`` for every other caller. *refuse* is
+    A call the agent socket admitted on a capability is not checked (that binds a session
+    of its own). One that names a session is checked only while an app backend may be
+    running, and only a positive match changes its answer. *app* names the app whose
+    backend made the call, ``""`` for every other caller. *refuse* is
     ``True`` for an app backend outside its app's own paths, for a caller whose process
     cannot be identified, and in ``"enforce"`` mode for one that is neither on the host
     nor an app backend, or that is an app backend on a unix socket which
     :func:`_caller_on_host` does not admit.
     """
-    if capability_granted or not _names_no_session(request):
+    from kiro_crew.apps.backend import backends_may_be_running
+
+    if capability_granted:
         return False, ""
+    named = not _names_no_session(request)
+    if named and not backends_may_be_running():
+        return False, ""
+    why = "names a session" if named else "names no session"
     caller = request.headers.get("X-Internal-Caller", "")
     caller = caller if caller in KNOWN_INTERNAL_CALLERS else "other"
     loop = asyncio.get_running_loop()
-    placement = await loop.run_in_executor(internal_caller_executor(), _caller_placement, request)
+    over_unix = request_is_unix_socket(request)
+    pool = peer_identity_executor() if over_unix else internal_caller_executor()
+    lookup = _named_session_app if named else _caller_placement
+    placement = await loop.run_in_executor(pool, lookup, request)
+    if named and placement == "":
+        return False, ""
+    if named and placement is None:
+        _audit(request, caller, path, "denied", f"{why}; two apps' backends share the connection")
+        return True, ""
     if isinstance(placement, str) and placement:
         if not _app_owns_path(placement, path):
             _audit(
@@ -226,22 +295,22 @@ async def sessionless_internal_call_verdict(
                 caller,
                 path,
                 "denied",
-                f"names no session; app={placement}; not one of its own paths",
+                f"{why}; app={placement}; not one of its own paths",
             )
             return True, placement
         # Without a pidfd a unix socket's pid can still be a later process's
         # (``member_memory_auth._unix_peer_unchanged``), so enforce mode also asks for the
         # host check there: a backend still starting or being stopped does not pass it.
         if (
-            request_is_unix_socket(request)
+            over_unix
             and sessionless_internal_call_mode() == "enforce"
-            and not await loop.run_in_executor(internal_caller_executor(), _caller_on_host, request)
+            and not await loop.run_in_executor(pool, _caller_on_host, request)
         ):
-            _audit(request, caller, path, "denied", "names no session; app backend not verified")
+            _audit(request, caller, path, "denied", f"{why}; app backend not verified")
             return True, ""
         bucket = (f"app:{placement}", path)
         if _row_due(_SESSIONLESS_COUNTS, _sessionless_log_last, bucket, clock):
-            _audit(request, caller, path, "attributed_to_app", f"names no session; app={placement}")
+            _audit(request, caller, path, "attributed_to_app", f"{why}; app={placement}")
         return False, placement
     if placement is True:
         return False, ""

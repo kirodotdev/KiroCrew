@@ -48,7 +48,6 @@ if TYPE_CHECKING:
         redact_path_segments,
         require_owner_dashboard_request,
         rows_omit_files,
-        run_sandboxed_git,
         sandboxed_spawn_argv,
         session_runs_remotely,
         slot_history_key,
@@ -161,6 +160,7 @@ def _run_git_bounded(
     decode_errors: str = "replace",
     capture: str = "stdout",
     stdin: bytes | None = None,
+    gitlinks_only: bool = False,
 ) -> tuple[int, str, bool]:
     """Run git capturing at most ``cap`` bytes from one output stream.
 
@@ -180,6 +180,9 @@ def _run_git_bounded(
 
     ``stdin``, when given, is written from its own thread and then closed, so
     git never waits on a reader that waits on it.
+
+    ``gitlinks_only`` is for an ``ls-files -s -z`` listing: only its submodule entries
+    are kept, and ``cap`` bounds those, not what git prints.
     """
     if capture not in ("stdout", "stderr"):
         raise ValueError(f"unsupported capture stream: {capture}")
@@ -229,10 +232,19 @@ def _run_git_bounded(
             nonlocal overflow
             stream = proc.stdout if capture == "stdout" else proc.stderr
             assert stream is not None
+            link = b"160000 "
+            tail = b""  # the listing entry still being read
             while True:
                 chunk = stream.read(65536)
                 if not chunk:
                     return
+                if gitlinks_only:
+                    *entries, tail = (tail + chunk).split(b"\0")
+                    chunk = b"".join(e + b"\0" for e in entries if e.startswith(link))
+                    if not tail.startswith(link):
+                        tail = tail[: len(link)]  # enough to go on dropping it
+                    elif len(buf) + len(chunk) + len(tail) > cap:
+                        chunk += tail  # one entry past the cap by itself
                 if len(buf) + len(chunk) > cap:
                     buf.extend(chunk[: cap - len(buf)])
                     overflow = True
@@ -354,8 +366,9 @@ def _repo_filter_refusal_cause(git_cmd: list[str], base: str, env: dict) -> str:
     the shared nested-repository walk
     (:func:`kiro_crew.platform.update_governance.nested_repo_config_keys`, whose
     probe gits run in the OS sandbox like the calls here) and are matched against
-    the same filter-driver keys; a walk that did not finish, or whose config
-    listings together pass ``_GIT_PANEL_STDOUT_CAP``, is ``"unreadable"``.
+    the same filter-driver keys; a walk that did not finish, or whose probes
+    together give more than ``_GIT_PANEL_STDOUT_CAP``, is ``"unreadable"``. Of an
+    index listing only the gitlinks count, so a large repository is not refused.
     """
     scopes = ["--local"]
     # --local is load-bearing: git takes the extension from the REPO config
@@ -393,8 +406,8 @@ def _repo_filter_refusal_cause(git_cmd: list[str], base: str, env: dict) -> str:
             if _GIT_FILTER_KEY_RE.match(key.strip()):
                 return "declared"
 
-    # The walk's config listings, whose keys it keeps, share the one cap a
-    # listing above has; past it the answer is "unreadable", as above.
+    # What the walk's probes give it shares the one cap a listing above has; past
+    # it the answer is "unreadable", as above.
     budget = _GIT_PANEL_STDOUT_CAP
     spilled = False
 
@@ -410,35 +423,25 @@ def _repo_filter_refusal_cause(git_cmd: list[str], base: str, env: dict) -> str:
         nonlocal budget, spilled
         if spilled:
             return subprocess.CompletedProcess(argv, -9, b"", b"")
-        if argv[1:2] == ["config"]:
-            rc, text, truncated = _run_git_bounded(
-                list(argv),
-                cwd=cwd,
-                env=env,
-                timeout=timeout,
-                cap=budget,
-                decode_errors="surrogateescape",
-                stdin=input,
-            )
-            out = text.encode("utf-8", "surrogateescape")
-            if not truncated:
-                budget -= len(out)
-                return subprocess.CompletedProcess(argv, rc, out, b"")
-            if len(out) < budget:
-                raise subprocess.TimeoutExpired(argv, timeout)
-            spilled = True
-            return subprocess.CompletedProcess(argv, -9, b"", b"")
-        # An index listing grows with the repo's own files; the walk keeps only its gitlinks.
-        rc, out, err = run_sandboxed_git(
-            sandboxed_spawn_argv,
+        rc, text, truncated = _run_git_bounded(
             list(argv),
-            mode="strict",
-            env=env,
             cwd=cwd,
-            stdin=input,
+            env=env,
             timeout=timeout,
+            cap=budget,
+            decode_errors="surrogateescape",
+            stdin=input,
+            # An index listing grows with the repo's own files; the walk reads its gitlinks.
+            gitlinks_only=argv[1:2] == ["ls-files"],
         )
-        return subprocess.CompletedProcess(argv, rc, out, err)
+        out = text.encode("utf-8", "surrogateescape")
+        if not truncated:
+            budget -= len(out)
+            return subprocess.CompletedProcess(argv, rc, out, b"")
+        if len(out) < budget:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        spilled = True
+        return subprocess.CompletedProcess(argv, -9, b"", b"")
 
     try:
         nested = nested_repo_config_keys(base, git="git", run=_sandboxed_run, env=env)

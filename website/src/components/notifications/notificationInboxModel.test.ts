@@ -6,10 +6,13 @@
 import { describe, expect, it } from 'vitest'
 import { buildInboxItems, botOfSlot, inboxItemForNote, mirrorsChatWait, sameWait } from './notificationInboxModel'
 import cases from '../../../../test/fixtures/inbox_same_wait_cases.json'
+import crewCases from '../../../../test/fixtures/inbox_crew_cases.json'
 import ruleCases from '../../../../test/fixtures/inbox_rule_cases.json'
 import { dispatchIsCommandShaped } from '../../app-sdk/protocol/dispatchShape'
 import { offeredReplyOptions } from '../../pages/chat/command-center/model'
 import { waitingNoteCount } from './notificationInboxCount'
+import { dismissIdsFor, serverIdsFor, waitKey } from './inboxBriefModel'
+import { turnOffCrewModeAsLts } from '../../test/crewModeOff'
 import { buildCommandCenter, fleetSources, mateWaitingThreads, crewWaitingApprovals, type AttentionItem } from '../../pages/chat/command-center/model'
 import { crewModeView } from '../../lib/crewMode'
 import type { ChatSlot, Notification } from '../../types'
@@ -306,5 +309,54 @@ describe('the rules the gateway copies (the table its route reads too)', () => {
   it('gives every case of test/fixtures/inbox_rule_cases.json', () => {
     for (const c of ruleCases.command_shaped) expect(dispatchIsCommandShaped(c.label), JSON.stringify(c.label)).toBe(c.expect)
     for (const c of ruleCases.offered) expect(offeredReplyOptions(c.row as ChatSlot), JSON.stringify(c.row)).toEqual(c.expect)
+  })
+})
+
+describe("a conductor's waiting workers (the table the gateway's route reads too)", () => {
+  type Case = {
+    name: string; slots: object[]; items: { id: string; workers?: number; answerable: boolean; open?: string; flagged?: boolean }[]
+    conductor_mode?: boolean; approvals?: object[]; dismissed?: string[]; dismisses?: string[]
+  }
+  const bell = (c: Case) => {
+    const slots = c.slots.map(row => ({ messages: 0, running: false, ...row }) as unknown as ChatSlot)
+    const { attention } = buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [],
+      approvals: (c.approvals ?? []) as never, dismissed: c.dismissed, ...fleetSources(slots, true) }, 0)
+    return { items: build({ attention, slots, dismissed: c.dismissed }), slotByKey: new Map(slots.map(row => [row.key, row])) }
+  }
+
+  it.each(crewCases.cases as Case[])('$name', c => {
+    if (c.conductor_mode === false) turnOffCrewModeAsLts()
+    const { items, slotByKey } = bell(c)
+    const given = Object.fromEntries(items.map(item => {
+      if (item.kind !== 'attention') throw new Error(item.kind)
+      const a = item.attention
+      return [serverIdsFor(item, slotByKey)[0], { workers: a.crewCount, answerable: !!a.approval && !a.crewCard, open: a.crewCard ?? a.slot, flagged: !!a.safety_flagged }]
+    }))
+    expect(given).toEqual(Object.fromEntries(c.items.map(want => [want.id, {
+      workers: want.workers, answerable: want.answerable, open: want.open ?? given[want.id]?.open, flagged: !!want.flagged,
+    }])))
+    expect(items).toHaveLength(c.items.length)
+    const crew = items.find(item => item.kind === 'attention' && item.attention.crewCount !== undefined)
+    if (c.dismisses) expect(dismissIdsFor(crew!, slotByKey).sort()).toEqual([...c.dismisses].sort())
+  })
+
+  it("uses the oldest counted worker's own fallback stamp, not its conductor's", () => {
+    const c = crewCases.cases[0]
+    const [lead, first, second] = c.slots
+    const { items } = bell({ ...c, slots: [
+      { ...lead, last_activity_ts: '2026-12-16T09:00:00Z' },
+      { ...first, last_activity_ts: '2026-12-16T09:30:00Z', last_turn_ts: '2026-12-16T08:00:00Z' },
+      { ...second, last_turn_ts: '2026-12-16T09:20:00Z', last_ts: '2026-12-16T09:10:00Z' },
+    ] })
+    expect(items).toHaveLength(1)
+    expect(items[0].at).toBe(Date.parse('2026-12-16T09:20:00Z'))
+  })
+
+  it("keys the conductor's card by the requests it counts, so a worker's next one is another wait", () => {
+    const [two, ...rest] = (crewCases.cases as Case[]).filter(c => c.slots.length === 3 && c.items[0]?.workers === 2)
+    expect(rest.length).toBeGreaterThan(0)
+    const key = (c: Case) => { const { items, slotByKey } = bell(c); return waitKey(items[0], slotByKey) }
+    expect(key({ ...two, slots: two.slots.slice(0, 2) })).not.toBe(key(two))
+    expect(key({ ...two, slots: [...two.slots].reverse() })).toBe(key(two))
   })
 })

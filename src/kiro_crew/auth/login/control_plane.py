@@ -46,7 +46,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from kiro_crew import kiro_cps_hosts
+from kiro_crew import __version__, kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import USER_AGENT
 from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.http_proxy import resolve_proxy
@@ -62,6 +62,8 @@ _MAX_RESULTS = 10
 # cannot hold a sign-in open. 20 pages of 10 is far beyond any real account.
 _MAX_PAGES = 20
 _TARGET = "AmazonCodeWhispererService.ListAvailableProfiles"
+#: The effective settings of one profile (:func:`effective_settings_call`).
+SETTINGS_TARGET = "KiroControlPlaneBearerService.GetEffectiveEnterpriseManagementResourceWithToken"
 # The status of an answer that arrived as a success and could not be used as a
 # listing: the failure names it, so the reader can tell it from a refusal.
 _OK = 200
@@ -122,6 +124,8 @@ def _error_type(text: str) -> str:
 class KiroProfile:
     arn: str
     profile_name: str
+    # The list's own mark that the organization turned off sign-in with a code.
+    code_sign_in_off: bool = False
 
 
 @dataclass
@@ -139,6 +143,8 @@ class ProfileListing:
     pages: int
     incomplete: bool = False
     blocked: bool = False
+    # Set only when the validated viewer host supplied the returned profiles.
+    viewer_cps_url: str = ""
 
 
 def control_plane_url(region: str) -> str:
@@ -204,6 +210,27 @@ def cps_headers(target: str, access_token: str, *, token_type: str = "") -> dict
     return headers
 
 
+def effective_settings_call(
+    access_token: str, profile_arn: str, *, token_type: str = "", version_id: str = ""
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The JSON body and headers that ask for one profile's effective settings.
+
+    *version_id* is the answer the caller already holds, if any. The LTS policy fetch
+    and the sign-in with a code (:mod:`.device_code_setting`) both send this.
+    """
+    body = {"profileArn": profile_arn, "clientSurface": "CREW", "clientVersion": __version__}
+    if version_id:
+        body["manifestVersionId"] = version_id
+    return body, cps_headers(SETTINGS_TARGET, access_token, token_type=token_type)
+
+
+def _code_sign_in_off(entry: dict) -> bool:
+    """Whether a listed profile's own mark says sign-in with a code is off."""
+    features = entry.get("optInFeatures")
+    setting = features.get("deviceCodeSignIn") if isinstance(features, dict) else None
+    return isinstance(setting, dict) and setting.get("toggle") == "OFF"
+
+
 async def _profiles_page(
     url: str, body: dict[str, object], headers: dict[str, str], session: aiohttp.ClientSession
 ) -> tuple[list[KiroProfile], str | None]:
@@ -263,7 +290,13 @@ async def _profiles_page(
             continue
         arn = entry.get("arn")
         if isinstance(arn, str) and arn:
-            profiles.append(KiroProfile(arn=arn, profile_name=str(entry.get("profileName") or "")))
+            profiles.append(
+                KiroProfile(
+                    arn=arn,
+                    profile_name=str(entry.get("profileName") or ""),
+                    code_sign_in_off=_code_sign_in_off(entry),
+                )
+            )
     return profiles, next_token or None
 
 
@@ -359,7 +392,9 @@ async def _profiles_of_every_host(
             )
         else:
             if listing.profiles:
-                return _deduped(listing.profiles, [listing])
+                result = _deduped(listing.profiles, [listing])
+                result.viewer_cps_url = viewer_cps_url
+                return result
             empty.append(listing)
     found: list[KiroProfile] = []
     listed: list[ProfileListing] = []
@@ -420,10 +455,14 @@ def _deduped(
     incomplete: bool = False,
     blocked: bool = False,
 ) -> ProfileListing:
-    """*profiles* with each ARN once, first-seen order, read from *listings*' hosts."""
+    """*profiles* with each ARN once, first-seen order, read from *listings*' hosts.
+
+    A mark that sign-in with a code is off stays, whichever copy carried it.
+    """
     by_arn: dict[str, KiroProfile] = {}
     for profile in profiles:
-        by_arn.setdefault(profile.arn, profile)
+        if by_arn.setdefault(profile.arn, profile) is not profile and profile.code_sign_in_off:
+            by_arn[profile.arn].code_sign_in_off = True
     return ProfileListing(
         profiles=list(by_arn.values()),
         url=", ".join(listing.url for listing in listings),

@@ -202,6 +202,7 @@ class WatchRows:
                     _count_ticks(step.state, [OUTCOME_FAILED])
                 raise
             self._note_flight(row, step.state)
+            await self._watch_changed(row["id"])
             if entries:
                 self._send_soon(row["id"])
             if written:
@@ -478,12 +479,31 @@ class WatchRows:
         self._flights.pop(row["id"], None)
         self.__dict__.get("_gated_ids", set()).discard(row["id"])
         self._cleared.pop(row["id"], None)
+        await self._watch_changed(row["id"])
         if self._on_watch_ended is None or not pr_watch_gated.is_gated(row.get("state") or {}):
             return
         try:
             await self._on_watch_ended(row)
         except Exception:  # noqa: BLE001 - the end is stored; only the note may stay
             logger.warning("events: the end of %s was not told", row["id"], exc_info=True)
+
+    def watch_view(self, told: Optional[Callable[[str, Optional[dict[str, Any]]], None]]) -> None:
+        """Tell *told* ``(row id, row or None)`` each watch row as this source stored or
+        deleted it (the auto-nudge service's view of them, ``event_bridge``); None stops."""
+        self.__dict__["_view_told"] = told
+
+    async def _watch_changed(self, row_id: str) -> None:
+        """Tell the view of watch rows (:meth:`watch_view`) that *row_id* was stored or
+        deleted, as it is on disk now: the view never runs ahead of the store. A failure
+        is logged: the write is stored, and the next one tells it again."""
+        told = self.__dict__.get("_view_told")
+        if told is None:
+            return
+        try:
+            row = await asyncio.to_thread(self._events.get, row_id)
+            told(row_id, row)
+        except Exception:  # noqa: BLE001 - only the popover's view is late
+            logger.warning("events: the view of watch %s was not told", row_id, exc_info=True)
 
     def _turn_running_of(self, row_id: str) -> Optional[Callable[[str], bool]]:
         """Whether the turn that took one of *row_id*'s wakes still runs here, or None
@@ -645,6 +665,8 @@ class WatchRows:
             written = await asyncio.to_thread(
                 functools.partial(self._events.take, row_id, state=state)
             )
+            if written:
+                await self._watch_changed(row_id)  # The popover's view reads the labels too.
         loop = pr_watch_gated._loop_of(state)
         if written and changed and loop is not None:
             gated_tick.append_judge_labels(

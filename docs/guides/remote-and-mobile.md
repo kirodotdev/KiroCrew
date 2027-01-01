@@ -25,7 +25,9 @@ Four parts, in the order you will need them:
   with launchd instead of systemd.
 - **Python**: 3.12 or newer (`setup.cfg` sets `python_requires = >=3.12`).
 - **Node.js**: needed to build the dashboard bundle. `website/package.json`
-  declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0, and startup logs a warning.
+  declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0,
+  unless it can tell that no harness you picked uses the Node on your `PATH`;
+  then it warns. Startup logs a warning.
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
   code give you the shape of it: `session_background.py` recycles the shared
