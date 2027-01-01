@@ -975,6 +975,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.crew_api_chats", "_Context.__init__"),
         ("kiro_crew.dashboard.chat_turn.request_limit_notice", "_bind_request_limit"),
         ("kiro_crew.dashboard.handlers.crew_pause", "_hand_back"),
+        ("kiro_crew.dashboard.chat_tool_data", "_rows_of"),
+        ("kiro_crew.dashboard.chat_turn.segment_flush", "_flush_segment"),
+        ("kiro_crew.dashboard.chat_turn.tool_results", "_on_tool_result"),
+        ("kiro_crew.dashboard.chat_turn.tool_rows", "_note_turn_tool_rows"),
+        ("kiro_crew.dashboard.chat_turn.tool_rows", "_on_tool_call_update"),
+        ("kiro_crew.dashboard.chat_turn.tool_rows", "_rows_of_other_sessions"),
+        ("kiro_crew.dashboard.chat_turn.tool_rows", "_write_tool_call"),
     }
 )
 
