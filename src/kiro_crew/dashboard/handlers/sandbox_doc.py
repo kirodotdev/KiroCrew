@@ -10,7 +10,8 @@ A plain ``https`` document is the only form observed to load everywhere.
 
 An MCP App's document (``McpAppFrame``) is stashed here too, for a different
 reason: an inline document would inherit the dashboard's own policy and URL, so
-it is served under a header of its own (``McpAppPolicy``).
+it is served under a header of its own, built only from the origins the app
+declares (``kiro_crew.mcp_app_csp``).
 
 The bytes are already in the browser, so this is deliberately a STASH rather than
 a per-source reader: the caller POSTs the html it already holds and gets back a
@@ -39,12 +40,11 @@ Security posture, mirroring the webapp-preview channel next door:
 from __future__ import annotations
 
 import logging
-import re
 import secrets as _secrets
 import threading
 import time
 from collections import OrderedDict
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from aiohttp import web
 
@@ -55,6 +55,11 @@ from kiro_crew.dashboard.origin import frame_ancestors_value
 from kiro_crew.sel import sel
 
 from .path_token import PathTokenSigner
+
+if TYPE_CHECKING:
+    # Only an MCP App's mint and serve load the validator (``kiro_crew.mcp_app_csp``):
+    # registering these routes runs on every gateway launch and needs none of it.
+    from kiro_crew.mcp_app_csp import AppCsp
 
 logger = logging.getLogger(__name__)
 
@@ -105,29 +110,28 @@ _stash: OrderedDict[str, tuple[float, bytes, McpAppPolicy | None]] = OrderedDict
 
 
 class McpAppPolicy(NamedTuple):
-    """What an MCP App's inline frame grants that a plain stashed document does
-    not: its declared connect and base-uri origins (`connectDomains`,
-    `baseUriDomains`) and form submission (the frame's `allow-forms`, with
-    `form-action 'none'` still binding every target)."""
+    """What an MCP App's frame grants that a plain stashed document does not: the
+    origins it declared (``csp``) and form submission (the frame's ``allow-forms``,
+    with ``form-action 'none'`` still binding every target).
 
-    connect: tuple[str, ...]
-    base_uri: tuple[str, ...]
+    ``whole`` is False for the two lists (``connect``, ``base_uri``) a dashboard tab
+    loaded before this release posts. That tab's document carries its own
+    ``<meta>`` policy naming resources the gateway never checked, so it gets the
+    header it got before this release: the two directives it sent, and the
+    dashboard's own policy as a second one, the ceiling that meta sits under on
+    that tab's release (``_inherited_dashboard_policy``).
+    """
+
+    csp: AppCsp
+    whole: bool
 
     def size(self) -> int:
-        return sum(len(s) for s in self.connect + self.base_uri)
+        return self.csp.size()
 
 
-#: A source an MCP App may name: an https origin with an optional `*.` wildcard
-#: label and port, nothing else -- the grammar the MCP App frame's own CSP
-#: admits (`sanitizeCspDomain`, lib/mcpAppSrcdoc.ts), so a token can never
-#: close the directive or open another.
-_APP_SOURCE_RE = re.compile(
-    r"^https://(\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?",
-    re.IGNORECASE | re.ASCII,
-)
-_MAX_APP_SOURCES = 32
-#: A DNS name is at most 253 characters; scheme, wildcard and port add the rest.
-_MAX_APP_SOURCE_CHARS = 300
+#: The fields an MCP App's policy is posted with, one per SEP-1865 list
+#: (``mcp_app_csp.CSP_FIELDS``).
+_STASH_FIELDS = frozenset({"connect", "resource", "frame", "base_uri"})
 
 
 #: How long a freshly minted document counts as IN FLIGHT and must not be
@@ -188,24 +192,37 @@ def _audit(outcome: str, resources: str) -> None:
         logger.debug("sandbox-doc: audit failed", exc_info=True)
 
 
-def _app_sources(value: object) -> tuple[str, ...] | None:
-    """A validated, de-duplicated source list, or None when any entry fails."""
-    if not isinstance(value, list) or len(value) > _MAX_APP_SOURCES:
+def _app_sources(spec_field: str, value: object, *, legacy: bool = False) -> tuple[str, ...] | None:
+    """A validated, de-duplicated source list, or None when any entry fails.
+
+    Strict, unlike the render broadcast's ``check_app_csp``, which drops a bad
+    entry: the dashboard posts the lists that check already kept, so a bad entry
+    here means the caller skipped it, and refusing tells it the policy did not hold.
+
+    *legacy* (the two lists a tab from before this release posts): its client
+    checked them by the rules of its own release, so an entry this release
+    refuses is dropped rather than granted, and the rest of its app still opens.
+    No character budget held those lists, so a long one can still make a header
+    the hub's pane relay refuses (a 502 there); that is the header such a tab got
+    before this release, and reloading the tab moves it to the budgeted lists.
+    """
+    from kiro_crew.mcp_app_csp import MAX_SOURCES, check_source, fits_field_budget
+
+    if not isinstance(value, list) or len(value) > MAX_SOURCES:
         return None
-    for item in value:
-        if (
-            not isinstance(item, str)
-            or len(item) > _MAX_APP_SOURCE_CHARS
-            or not _APP_SOURCE_RE.fullmatch(item)
-        ):
-            return None
+    if legacy:
+        value = [item for item in value if check_source(spec_field, item) is None]
+    elif any(check_source(spec_field, item) is not None for item in value):
+        return None
+    elif not fits_field_budget(value):
+        return None
     return tuple(dict.fromkeys(value))
 
 
 def _inherited_dashboard_policy() -> str:
-    """The dashboard document's own CSP, which an inline (srcdoc) MCP App frame
-    inherits, without its ``frame-ancestors`` (the first policy names those) and
-    with no extra loopback sources."""
+    """The dashboard document's own CSP, without its ``frame-ancestors`` (the first
+    policy names those) and with no extra loopback sources: the ceiling a tab from
+    before this release had its app's document under."""
     # Imported here: `server` imports this handler to register its routes.
     from kiro_crew.dashboard.server import _BASE_CSP
 
@@ -219,13 +236,18 @@ def _inherited_dashboard_policy() -> str:
 
 
 def _mcp_app_policy(value: object) -> McpAppPolicy | None:
-    if not isinstance(value, dict) or set(value) - {"connect", "base_uri"}:
+    if not isinstance(value, dict) or set(value) - _STASH_FIELDS:
         return None
-    connect = _app_sources(value.get("connect", []))
-    base_uri = _app_sources(value.get("base_uri", []))
-    if connect is None or base_uri is None:
+    whole = "resource" in value or "frame" in value
+    from kiro_crew.mcp_app_csp import AppCsp
+
+    connect = _app_sources("connectDomains", value.get("connect", []), legacy=not whole)
+    resource = _app_sources("resourceDomains", value.get("resource", []))
+    frame = _app_sources("frameDomains", value.get("frame", []))
+    base_uri = _app_sources("baseUriDomains", value.get("base_uri", []), legacy=not whole)
+    if connect is None or resource is None or frame is None or base_uri is None:
         return None
-    return McpAppPolicy(connect, base_uri)
+    return McpAppPolicy(AppCsp(connect, resource, frame, base_uri), whole)
 
 
 async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
@@ -271,6 +293,10 @@ async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
     # policy did not hold.
     policy: McpAppPolicy | None = None
     if "mcp_app" in body:
+        from kiro_crew.mcp_app_csp import warm_public_suffixes
+
+        # The wildcard check reads the Public Suffix List; parse it off the loop.
+        await warm_public_suffixes()
         policy = _mcp_app_policy(body["mcp_app"])
         if policy is None:
             return web.json_response(
@@ -377,13 +403,14 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
     # that blocks these (lib/widgetSrcdoc.ts, dashboardDocument.ts), so this
     # header changes nothing they render; it makes the property hold for any
     # document minted here, meta or not, except an MCP App minted with its own
-    # policy (below), which gets what its inline frame gets and no more. A meta
-    # policy can only add restrictions on top of this header, never lift them.
+    # policy (below), which reaches the origins it declared and nothing else. A
+    # meta policy can only add restrictions on top of this header, never lift them.
     #
-    # This is NOT complete exfiltration protection. `default-src` is deliberately
-    # unset, so script/style/img/font/frame/media requests to another host stay
-    # as the document's own meta CSP decides (widgets load CDN libraries that
-    # way), and CSP does not govern in-frame navigation (`location`) or WebRTC.
+    # This is NOT complete exfiltration protection. For a plain document
+    # `default-src` is deliberately unset, so script/style/img/font/frame/media
+    # requests to another host stay as the document's own meta CSP decides
+    # (widgets load CDN libraries that way). For any document, CSP does not
+    # govern in-frame navigation (`location`) or WebRTC.
     #
     # `frame-ancestors` is `'self'` PLUS the ancestors `'self'` cannot express.
     # `'self'` is resolved by the browser against the frame's real URL, so it stays
@@ -397,23 +424,30 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
     # handler to register its routes.
     from kiro_crew.dashboard.server import _extra_frame_ancestors
 
-    # An MCP App keeps its own frame's grants (validated at the mint); any
-    # other document reaches nothing and has no base and no forms.
+    # An MCP App's policy is the whole policy, built from the origins it
+    # declared (validated at the mint) and nothing else: no dashboard policy is
+    # added, so a declared origin is reached and an undeclared one is denied
+    # (`app_document_policy`). Any other document reaches nothing and has no
+    # base and no forms.
     app = entry[2]
     sandbox_flags = "allow-scripts allow-forms" if app else "allow-scripts"
-    connect_sources = (" ".join(app.connect) if app else "") or "'none'"
-    base_sources = " ".join(("'self'", *app.base_uri)) if app else "'none'"
+    if app is None:
+        fetch_policy = "connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    elif app.whole:
+        from kiro_crew.mcp_app_csp import app_document_policy
+
+        fetch_policy = app_document_policy(app.csp)
+    else:
+        connect = " ".join(app.csp.connect) or "'none'"
+        base = " ".join(("'self'", *app.csp.base_uri))
+        fetch_policy = (
+            f"connect-src {connect}; object-src 'none'; base-uri {base}; form-action 'none'"
+        )
     policy = (
-        f"sandbox {sandbox_flags}; "
-        f"connect-src {connect_sources}; "
-        f"object-src 'none'; base-uri {base_sources}; form-action 'none'; "
+        f"sandbox {sandbox_flags}; {fetch_policy}; "
         f"frame-ancestors {frame_ancestors_value(_extra_frame_ancestors(request, request.app))}"
     )
-    # An inline MCP App frame also inherits the dashboard document's own
-    # policy, and the stricter of the two wins per directive. The stashed app
-    # carries that policy as a second one, so it reaches no further than the
-    # same app inline: its declared origins are capped exactly as they are there.
-    if app:
+    if app is not None and not app.whole:
         policy += ", " + _inherited_dashboard_policy()
     resp.headers["Content-Security-Policy"] = policy
     resp.headers["X-Content-Type-Options"] = "nosniff"

@@ -68,9 +68,9 @@ server-> updateDataModel (the confirmation) -> page updates in place
 
 The server opens no listening socket, makes no network request and reads no secret.
 The page does load the A2UI renderer, `@a2ui/web_core` and `@a2ui/lit`, from
-`https://esm.sh` when it renders, pinned to version `0.17.0`. The dashboard's MCP
-Apps policy already allows `esm.sh`, and the server's `resources/read` reply asks for
-that origin and no other. Nothing is vendored, so no notice file changes. Both
+`https://esm.sh` when it renders, pinned to version `0.17.0`. The server's
+`resources/read` reply declares that origin in `resourceDomains` and no other, and the
+app frame's policy admits what the app declares. Nothing is vendored, so no notice file changes. Both
 packages are Apache-2.0.
 
 The page runs in the MCP Apps sandbox: a null-origin iframe with no storage and no

@@ -76,7 +76,7 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
   // Written synchronously, so a `retryIfIdle` before `pending` renders still sees the mint.
   const minting = useRef(false)
   // A stable key, so a caller passing a fresh object each render mints once.
-  const appKey = mcpApp ? JSON.stringify([mcpApp.connect, mcpApp.base_uri]) : ''
+  const appKey = mcpApp ? JSON.stringify(mcpApp) : ''
 
   useEffect(() => {
     if (!srcdoc) {
@@ -102,11 +102,11 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
       setPending(false)
       setStalled(true)
     }, MINT_PENDING_CEILING_MS)
-    const policy = appKey ? (JSON.parse(appKey) as [string[], string[]]) : null
+    const policy = appKey ? (JSON.parse(appKey) as SandboxDocMcpAppPolicy) : null
     // The document leaves the pane here: in a relayed pane, scrub its base (the
     // live capability) so no builder that used the runtime base can leak it.
     const html = withoutPaneBase(srcdoc)
-    const mint = policy ? api.sandboxDocUrl(html, { connect: policy[0], base_uri: policy[1] }) : api.sandboxDocUrl(html)
+    const mint = policy ? api.sandboxDocUrl(html, policy) : api.sandboxDocUrl(html)
     mint
       .then((r) => {
         if (!alive) return

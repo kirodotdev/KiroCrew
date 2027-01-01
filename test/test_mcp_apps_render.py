@@ -214,7 +214,13 @@ async def test_handle_tool_result_broadcasts_and_strips(spool):
         "server": "excalidraw",
         "tool": "create_view",
         "html": "<h1>hi</h1>",
-        "csp": "default-src 'self'",
+        # A csp that is not an object declares nothing (mcp_app_csp.check_app_csp).
+        "csp": {
+            "connectDomains": [],
+            "resourceDomains": [],
+            "frameDomains": [],
+            "baseUriDomains": [],
+        },
         "permissions": ["app"],
         "spool_id": sid,
         "callback_secret": "",

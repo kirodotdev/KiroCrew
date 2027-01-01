@@ -2679,13 +2679,14 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   `object-src 'none'`, `base-uri 'none'` and `form-action 'none'`, so a document
   cannot fetch, open a WebSocket or beacon to another host even without its own
   `<meta>` CSP. Every shipped caller's meta CSP already blocks the same channels,
-  so nothing they render changes. One mint differs: an MCP App stashed for a relayed remote pane
-  names its own policy (`mcp_app`: its sanitized `connectDomains` and `baseUriDomains`, validated
-  against the same origin grammar). Its document gets `allow-forms`, those origins in `connect-src`
-  and `base-uri 'self'`, and the dashboard document's own CSP as a second policy, so it reaches
-  exactly what the same app reaches inline, where its frame inherits that policy. `default-src` stays unset, so script, style,
-  image and font sources stay as the document's meta CSP decides; in-frame
-  navigation is not governed by CSP. The same response's
+  so nothing they render changes. One mint differs: an MCP App names its own policy (`mcp_app`: its
+  checked `connect`, `resource`, `frame` and `base_uri` origins, each validated by
+  `mcp_app_csp.check_source`; any entry that fails refuses the mint). Its document gets
+  `allow-forms` and a whole policy built from those origins alone
+  (`mcp_app_csp.app_document_policy`): SEP-1865's `default-src 'none'` default with each
+  list added to its directives, and no dashboard policy beside it. For every other document
+  `default-src` stays unset, so script, style, image and font sources stay as the
+  document's meta CSP decides; in-frame navigation is not governed by CSP. The same response's
   `frame-ancestors` is **`'self'` plus the ancestors `'self'` cannot express**
   (`origin.frame_ancestors_value`), and both halves are load-bearing. `'self'` is
   resolved by the BROWSER against the frame's real URL, so it stays correct behind

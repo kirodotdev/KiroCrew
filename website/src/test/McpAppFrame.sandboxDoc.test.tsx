@@ -69,11 +69,12 @@ describe('McpAppFrame loads its app from a sandbox-doc URL', () => {
     sandbox.mints = 0
   })
 
-  it('stashes the built app document, its CSP meta first', () => {
+  it('stashes the built app document, its bridge guard first and no policy of its own', () => {
     sandbox.url = null
     renderWithProviders(<McpAppFrame payload={payload} />)
     const doc = sandbox.docs.at(-1) ?? ''
-    expect(doc.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(doc.startsWith('<!doctype html><script>')).toBe(true)
+    expect(doc).not.toContain('Content-Security-Policy')
     expect(doc).toContain('<body>app</body>')
   })
 
@@ -124,20 +125,30 @@ describe('McpAppFrame loads its app from a sandbox-doc URL', () => {
     expect(screen.queryByTestId('mcp-app-frame-load-failed')).toBeNull()
   })
 
-  it('stashes the app with its own sanitized connect and base-uri origins', () => {
-    // The stashed document's CSP header must keep what the app's inline frame
-    // admits; a malformed origin is dropped as it is there.
+  it('stashes the app with every origin list the render carries', () => {
+    // The stashed document's CSP header is built from these lists alone, which
+    // the server checked when it sent the render.
     sandbox.url = '/sandbox-doc/d1/t1'
     sandbox.policies = []
     renderWithProviders(
       <McpAppFrame
         payload={{
           ...payload,
-          csp: { connectDomains: ['https://esm.sh', 'https://x.example; script-src *'], baseUriDomains: ['https://cdn.example'] },
+          csp: {
+            connectDomains: ['https://api.example.com'],
+            resourceDomains: ['https://d7u88p52ruaoh.cloudfront.net'],
+            frameDomains: ['https://player.example.com'],
+            baseUriDomains: ['https://cdn.example'],
+          },
         }}
       />,
     )
-    expect(sandbox.policies.at(-1)).toEqual({ connect: ['https://esm.sh'], base_uri: ['https://cdn.example'] })
+    expect(sandbox.policies.at(-1)).toEqual({
+      connect: ['https://api.example.com'],
+      resource: ['https://d7u88p52ruaoh.cloudfront.net'],
+      frame: ['https://player.example.com'],
+      base_uri: ['https://cdn.example'],
+    })
   })
 })
 

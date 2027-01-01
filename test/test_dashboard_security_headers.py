@@ -294,12 +294,12 @@ class TestApplySecurityHeaders:
             assert "*.cloudfront.net" not in connect_src
 
     def test_csp_connect_src_stays_local_with_public_origin_configured(self) -> None:
-        """connect-src is a fixed list: 'self', loopback, app web origins and
-        esm.sh. A public dashboard origin in the allowed-origin set does not reach it.
+        """connect-src is a fixed list: 'self', loopback and app web origins. A
+        public dashboard origin in the allowed-origin set does not reach it.
         A dashboard behind a reverse proxy is served same-origin, so 'self'
         already admits its own wss:// socket (docs/guides/remote-and-mobile.md,
         "Behind a reverse proxy")."""
-        allowed = {"'self'", "https://esm.sh", "http://*.apps.localhost:*"}
+        allowed = {"'self'", "http://*.apps.localhost:*"}
         for host in ("localhost", "127.0.0.1", "0.0.0.0"):
             allowed |= {f"{scheme}://{host}:*" for scheme in ("http", "https", "ws")}
         for with_instances in (False, True):
@@ -312,6 +312,17 @@ class TestApplySecurityHeaders:
             sources = set(connect_src.split()[1:])
             assert sources <= allowed, sorted(sources - allowed)
             assert "crew.example.com" not in csp
+
+    def test_csp_names_no_mcp_app_host(self) -> None:
+        """An MCP App document is served under the policy its own declared
+        origins build (handlers/sandbox_doc.py) and never takes this one, so
+        the shell admits no host on an app's behalf: esm.sh was such a host
+        while app frames still inherited this policy."""
+        for with_instances in (False, True):
+            app = _make_app(with_instances=with_instances)
+            resp = _make_response()
+            _apply_security_headers(resp, app)
+            assert "esm.sh" not in resp.headers["Content-Security-Policy"]
 
     def test_csp_no_ipv6_wildcard_source(self) -> None:
         """Regression: Chromium rejects a CSP host-source that pairs a bracketed

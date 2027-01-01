@@ -600,6 +600,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_operator_deny_unlisted_servers,
     _reset_saved_answer_sweep,
 )
+from conftest_resets_mcp_app_origins import _fresh_mcp_app_origins_warning  # noqa: E402,F401
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
 from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
 from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers

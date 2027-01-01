@@ -15,13 +15,9 @@ from __future__ import annotations
 # instances-mode ``frame-src`` extension.
 _BASE_CSP = (
     "default-src 'self'; "
-    # https://esm.sh: MCP App (SEP-1865) srcdoc iframes INHERIT this header
-    # CSP (a srcdoc document has no HTTP response of its own), and the real
-    # excalidraw/pdf MCP apps load their ESM runtime (React, @excalidraw/…)
-    # from esm.sh via importmap. Without these allowances the app's module
-    # imports are blocked no matter what the per-app srcdoc <meta> CSP says
-    # (when two policies apply, the most restrictive wins per directive).
-    # Same pattern as the widget CDN allowances (tailwind/jsdelivr/cdnjs).
+    # No MCP App host here: an app document is served from /sandbox-doc/ under
+    # a policy of its own, built from the origins it declares
+    # (handlers/sandbox_doc.py), and never takes this one.
     # 'wasm-unsafe-eval': the Pierre highlight workers tokenize with the
     # shiki-wasm engine (website/src/pierre/config.ts, PIERRE_REGEX_ENGINE —
     # chosen there because the JS engine has no backtracking ceiling and a
@@ -33,15 +29,13 @@ _BASE_CSP = (
     # refused and every diff surface dies on first highlight. It permits ONLY
     # WebAssembly compilation, never JS eval ('unsafe-eval' stays out).
     "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' "
-    "https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com "
-    "https://esm.sh; "
+    "https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
     # The UI's two brand faces (Space Grotesk, JetBrains Mono) are served from
     # this origin (website/src/assets/fonts/, hashed into /assets/ by Vite), so
     # style-src and font-src name no third-party font host; 'self' covers them.
-    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net "
-    "https://esm.sh; "
+    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; "
     "img-src 'self' data: blob: https:; "
-    "font-src 'self' data: https://esm.sh; "
+    "font-src 'self' data:; "
     # Loopback http(s) origins ({connect_src_extra}) mirror the frame-src note
     # below: WebPreviewPanel does not merely FRAME the local dev server, it also
     # polls it with a no-cors `fetch` liveness probe (a cross-origin iframe
@@ -50,8 +44,7 @@ _BASE_CSP = (
     # preview to "server stopped responding" and unmounted the iframe. The
     # probe is no-cors, so no response data is ever readable — this admits the
     # reachability check only, and to the same origins frame-src already allows.
-    "connect-src 'self' ws://localhost:* ws://127.0.0.1:* "
-    "https://esm.sh{connect_src_extra}; "
+    "connect-src 'self' ws://localhost:* ws://127.0.0.1:*{connect_src_extra}; "
     "media-src 'self' blob:; "
     "worker-src 'self' blob:; "
     # https://*.cloudfront.net: live preview iframes for deployed webapp

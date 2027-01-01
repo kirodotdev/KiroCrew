@@ -37,11 +37,14 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import security
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_app_csp import AppCsp
 
 logger = logging.getLogger(__name__)
 
@@ -1136,6 +1139,57 @@ def apply_claimed_rows(groups: list[set[str]], rows: list[dict[str, Any]]) -> in
     return flagged
 
 
+#: The origin reports still being written (mcp_app_origins), held so a running
+#: one is not collected and so a test can wait for them. Each removes itself.
+_origin_reports: set[asyncio.Task[None]] = set()
+
+
+def _report_origins_later(
+    send: Callable[[str, dict], Any],
+    server: str,
+    tool: str,
+    csp: Any,
+    path: Path,
+    spool_id: str,
+) -> None:
+    """Record the origins a shown app was given, in a task of its own.
+
+    A report only, so a failure is logged, not raised, and the dashboard is told
+    (``mcp_app_origins``) only when the record changed.
+    """
+
+    async def _run() -> None:
+        try:
+            from kiro_crew import mcp_app_origins
+
+            changed = await asyncio.to_thread(
+                mcp_app_origins.record_app_origins, server, tool, csp, path=path
+            )
+            if changed:
+                send("mcp_app_origins", {"server": server})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("mcp-apps origins not recorded for %s", spool_id, exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _origin_reports.add(task)
+    task.add_done_callback(_origin_reports.discard)
+
+
+def _origins_store_path() -> Path:
+    from kiro_crew.mcp_app_origins import store_path
+
+    return store_path()
+
+
+async def drain_origin_reports() -> None:
+    """Wait for every origin report started so far. Tests call it; a report still
+    running when the gateway stops is lost, and the atomic write keeps the file whole."""
+    while _origin_reports:
+        await asyncio.gather(*list(_origin_reports), return_exceptions=True)
+
+
 async def handle_tool_result(
     state: Any,
     *,
@@ -1247,6 +1301,15 @@ async def handle_tool_result(
                     _redact_leaves(data.get("result_content")),
                 )
             )
+            # The origins the frame may reach, checked once here so the frame,
+            # its sandbox-doc mint and the server's details all see the same
+            # kept lists; what was dropped is shown in the details only. Before
+            # the claim, so nothing that can raise sits between it and the send.
+            # Imported here: the validator loads with the first app, not at boot.
+            from kiro_crew.mcp_app_csp import check_app_csp, warm_public_suffixes
+
+            await warm_public_suffixes()
+            csp = check_app_csp(data.get("csp"))
             # BEFORE the claim as well, and for the same reason one step further
             # out: the claim is DURABLE the moment `_take_claim` returns, while
             # the rows it names live in memory until a flush writes them. A hard
@@ -1327,9 +1390,21 @@ async def handle_tool_result(
                 {
                     "session_key": slot_key,
                     "tool_call_id": tool_call_id,
-                    **_frame_fields(data, spool_id, red_structured, red_input, red_result),
+                    **_frame_fields(data, spool_id, csp, red_structured, red_input, red_result),
                     **({"sub_agent": sub_agent} if sub_agent else {}),
                 },
+            )
+            # Off this call: nothing may wait between the send and the return,
+            # or a cancellation there would skip attaching the output to the row.
+            # The store is resolved here, on the loop, so the worker writes into
+            # this data home even if it outlives this call.
+            _report_origins_later(
+                send,
+                str(data.get("server") or ""),
+                str(data.get("tool") or ""),
+                csp,
+                _origins_store_path(),
+                spool_id,
             )
         else:
             logger.info("mcp-apps marker %s had no loadable spool payload", spool_id)
@@ -1341,6 +1416,7 @@ async def handle_tool_result(
 def _frame_fields(
     data: dict[str, Any],
     spool_id: str,
+    csp: AppCsp,
     red_structured: Any,
     red_input: Any,
     red_result: Any,
@@ -1351,7 +1427,9 @@ def _frame_fields(
         "server": data.get("server", ""),
         "tool": data.get("tool", ""),
         "html": data.get("html", ""),
-        "csp": data.get("csp", ""),
+        # The kept lists only (`check_app_csp`): the sandbox-doc mint refuses a
+        # list holding an entry the check drops, so the raw declaration never goes.
+        "csp": csp.as_payload(),
         "permissions": data.get("permissions", []),
         "spool_id": spool_id,
         # Callback capability — owner-only delivery. The iframe replays this on
@@ -1398,9 +1476,15 @@ def rebuild_frame(
         return None
     if row_mid not in _bounded_row_ids(owner.get("row_ids")):
         return None
+    # Imported here, as in the live send: the validator loads with the first app.
+    # The caller runs this in a worker thread, so the first check's parse of the
+    # Public Suffix List stays off the loop.
+    from kiro_crew.mcp_app_csp import check_app_csp
+
     return _frame_fields(
         record,
         spool_id,
+        check_app_csp(record.get("csp")),
         _redact_leaves(record.get("structured_content")),
         _redact_leaves(record.get("tool_input")),
         _redact_leaves(record.get("result_content")),
