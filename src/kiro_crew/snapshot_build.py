@@ -33,7 +33,7 @@ from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.notifications.bus import without_restricted_notes
-from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
@@ -637,13 +637,19 @@ def _build_snapshot(
             # F1 fix: Check redaction and prepare redacted copy if needed.
             from kiro_crew.snapshot import RedactionFailed, prepare_redacted_copy
 
-            # Write temp tarball for redaction check
-            mkdirs_owner_only(out)
-            tmp_for_redact = outfile.with_suffix(".tar.gz.redact-check")
+            # Write temp tarball for redaction check into the scratch_tree (already owner-only)
+            # rather than out, using owner_only_opener to avoid 0644 under 022 umask.
+            redact_workdir = scratch_tree(out, "redact")
+            tmp_for_redact = redact_workdir / "archive-for-redact.tar.gz"
             try:
-                with open(tmp_for_redact, "wb") as f:
-                    f.write(tarball_data)
-                redact_workdir = scratch_tree(out, "redact")
+                # Create with xb + owner_only_opener so no other account can read it
+                raw = open(tmp_for_redact, "xb", opener=owner_only_opener)
+                try:
+                    raw.write(tarball_data)
+                finally:
+                    raw.close()
+                # Belt and suspenders: restrict again before external code touches it
+                platform_compat.restrict_to_owner(str(tmp_for_redact))
                 try:
                     redacted = prepare_redacted_copy(tmp_for_redact, redact_workdir, list(selected))
                     if redacted is not None:
