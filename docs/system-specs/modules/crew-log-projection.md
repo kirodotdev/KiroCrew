@@ -1363,6 +1363,12 @@ That is the price of not taking the guard on a read that had nothing to record. 
 IS stored again -- by a read that carried it forward, or by an eager fold -- moves to the
 back, so the order tracks stores rather than arrival.
 
+With the runtime fabric on, a store keeps each table's weight as a running total
+(`crew_log/warm_weight_fabric.py`) instead of adding up every held cell. Cells enter a
+table only through that store, so a table with as many cells as the last store left still
+has the weight it left. One that lost cells since, to a closed session or a forgotten
+slot, is added up once more.
+
 More boards being WRITTEN at once than the budget's cells is the one regime where that
 order stops helping: every eager fold stores a cell, each store evicts the cell furthest
 from the back, and the next wake for the evicted board folds it cold. The worker degrades

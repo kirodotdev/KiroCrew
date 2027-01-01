@@ -763,6 +763,13 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
             SLOT_FOLD_CACHE_BYTES_ENV,
         )
         return
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.crew_log import warm_weight_fabric  # noqa: PLC0415 -- on only
+
+        warm_weight_fabric.keep_slot_cell(key, memo, ceiling)
+        return
     with _slot_memo_guard:
         _slot_memos.pop(key, None)
         _oversize_slot_cells.pop(key, None)
