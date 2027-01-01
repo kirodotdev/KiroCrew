@@ -1,5 +1,6 @@
 # The model chip names a model the agent set and marks it as set by the agent
 
+Summary: When a chat has no model of its own and runs on the model its agent sets, the composer's model chip names that model and marks it as set by the agent; display only, the Default Model does not override an agent's own model.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

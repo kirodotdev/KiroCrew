@@ -1,5 +1,6 @@
 # The permission-rules switch's caveat names the commands that run outside Kiro Crew's sandbox
 
+Summary: Under "Stop the agent from editing its own permission rules" in Settings → Security → Safety switches, the caveat reads "Commands that run outside Kiro Crew's sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox, Windows), or in a chat whose agent started before this was turned on, can still change these rules." (supersedes the 2026-11-22 safety-switch copy entry for that one line).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-11-22-the-safety-switch-copy-says-only-what-each-switch-does.md

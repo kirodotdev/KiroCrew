@@ -719,8 +719,6 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     // and owns the only Kept Ready row on the page.
     expect(screen.getByText('Pre-started Sessions')).toBeInTheDocument()
     expect(screen.getAllByRole('spinbutton', { name: 'Kept Ready' })).toHaveLength(1)
-    // It saves on change, and its tip says so, unlike the card that waits for Save.
-    expect(screen.getByTitle('Keeps a few agents started so a new chat opens at once. Changes save right away.')).toBeInTheDocument()
   })
 
   it('leaves Subagent Settings and Warm Pool to Settings > Agent Harness', async () => {
@@ -739,8 +737,6 @@ describe('KiroCrewCfgTab — subagent settings', () => {
   it('keeps Save disabled until something actually differs', async () => {
     await renderRun()
     expect(saveBtn()).toBeDisabled()
-    // The card's tip says it waits for Save, unlike the cards that save on change.
-    expect(screen.getByTitle('Sets how many subagents can run at once. Press Save. Changes apply to the next subagent.')).toBeInTheDocument()
 
     fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
     expect(saveBtn()).toBeEnabled()

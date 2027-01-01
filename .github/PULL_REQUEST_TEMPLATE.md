@@ -52,7 +52,7 @@
        `/ai-review override first-principles <head-sha> owner-decision: <decision>, <link to the maintainer's decision comment>`.
        Any other non-large change (see CONTRIBUTING.md) that makes an RFC or design doc stale updates that
        doc in this same PR; no separate RFC PR is needed.
-     - An RFC PR: set the front matter `status:` and its README index row to
+     - An RFC PR: set the front matter `status:` and `summary:` to
        what is true at merge -- `accepted` with a link to the maintainer's
        sign-off, or `draft` with a line here saying it lands as a draft. -->
 

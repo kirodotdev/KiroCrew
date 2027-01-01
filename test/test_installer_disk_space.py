@@ -206,6 +206,7 @@ def test_a_first_install_that_fails_says_disk_full_and_removes_its_venv(
     assert result.returncode == 1, result.stderr
     assert message.format(venv=venv, root=run_root) in result.stderr
     assert "The previous install was restored" not in result.stderr
+    assert "previous 'kirocrew' command" not in result.stderr
     assert not venv.exists()
 
 
@@ -240,3 +241,4 @@ def test_a_failed_install_keeps_a_venv_directory_it_did_not_create(
 
     assert result.returncode == 1, result.stderr
     assert (target / "keep.txt").read_text(encoding="utf-8") == "user data\n"
+    assert "previous 'kirocrew' command may be unusable" in result.stderr

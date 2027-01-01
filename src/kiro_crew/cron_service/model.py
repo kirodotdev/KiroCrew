@@ -485,6 +485,10 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The agents that made this job. A ``task`` profile of one that turns
+    # ``capabilities.cron`` off refuses every fire. Empty: no agent made it, or an
+    # earlier build did.
+    creator_agents: list[str] = field(default_factory=list)
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
     # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
     # make on the Schedule page clears it and pauses the job.

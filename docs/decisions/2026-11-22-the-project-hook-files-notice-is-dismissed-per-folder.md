@@ -1,5 +1,6 @@
 # The project hook files notice is dismissed per folder, with no config setting
 
+Summary: The "hook files in .kiro/hooks do not run" notice has a Dismiss link that hides it for one folder and its current hook file names in every chat and tab; it shows again in another folder or after a hook file is added, removed or renamed, and no config setting turns it off.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

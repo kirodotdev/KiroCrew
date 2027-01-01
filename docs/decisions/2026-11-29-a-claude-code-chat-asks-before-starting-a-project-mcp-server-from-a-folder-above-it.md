@@ -1,5 +1,6 @@
 # A Claude Code chat asks before it starts a project MCP server from a folder above its own
 
+Summary: In a Claude Code chat, a server in the `.mcp.json` of a folder above the chat's folder waits for the person's approval as one in the chat folder's own file does; the home folder's file is not held unless it is the chat's folder, and such a file naming a server Kiro Crew cannot pass is held whole while the session still starts; the person's own user servers and plugins keep starting in ordinary chats.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

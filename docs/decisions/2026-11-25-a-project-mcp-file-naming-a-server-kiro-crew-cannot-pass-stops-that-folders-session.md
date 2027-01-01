@@ -1,5 +1,6 @@
 # A project MCP file naming a server Kiro Crew cannot pass on stops that folder's session
 
+Summary: When a folder's project MCP file names a server Kiro Crew cannot pass to the agent host, that folder's session does not start and the chat says to rename it, then start a new chat; every other session still starts (supersedes, in part, 2026-11-23-agents-ask-before-changing-kiro-cli-project-and-app-mcp-files.md for that one case).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-25
 Supersedes: 2026-11-23-agents-ask-before-changing-kiro-cli-project-and-app-mcp-files.md (in part: only "a seal never stops a session from starting", for the one case below)

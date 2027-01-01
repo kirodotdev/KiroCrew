@@ -1,5 +1,6 @@
 # Only the owner adds an approval card
 
+Summary: Only the owner (@bolichen97) decides that a call shows a new approval card, that a card shows more often, or that a kind of turn, a new one included, does not take the chat's Trust or YOLO; it needs an entry that quotes the owner and links their comment, and a new kind of session or turn follows the 2026-12-21 table from its first version.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 

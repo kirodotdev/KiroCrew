@@ -83,6 +83,10 @@ It returns the new window's element tree, so act without a `computer_get_state`:
   how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
+- **It stays behind the user's window.** When they asked to OPEN or SEE an app ("open the
+  calculator", "go back to it"), bring it forward (macOS):
+  `computer_perform_action(app, element_index=0, action="AXRaise")` on its window, not a
+  terminal command such as `open -a`. Not for an app you only work in.
 
 **2. Snapshot the window. Do this FIRST, every turn — with a screenshot.**
 

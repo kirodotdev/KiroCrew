@@ -1,9 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { SquareMousePointer } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
-
-/** The MCP server the `computer_*` tools are served from. A wire value. */
-const COMPUTER_SERVER = /^kirocrew-computer$/
+import { computerCallFailed, type ComputerRow } from '../../utils/computerCallFailed'
 
 /** A `computer_*` refusal that only setup can clear names the Settings page it
  *  needs, the way the gateway's own refusal text does ("… under Settings ->
@@ -13,16 +11,9 @@ const SETUP_NEEDED_MARKER = /Settings -> Computer Use/
 
 /** True when a finished computer-use tool row is a refusal the setup dialog can
  *  fix (the feature is off, a permission is missing, the driver is not set up).
- *
- *  Identity comes from the row's trusted transport fields (`mcpServer`,
- *  `trustedToolName`), never from the display title, which the model can write.
- *  The output must also carry the gateway's `Error:` prefix: a successful call
- *  that merely mentions the page does not get a button. */
-export function computerUseSetupNeeded(row: { mcpServer: string; trustedToolName: string; output: string }): boolean {
-  const fromComputer = COMPUTER_SERVER.test(row.mcpServer) || /^computer_[a-z_]+$/.test(row.trustedToolName)
-  if (!fromComputer) return false
-  const out = row.output.trimStart()
-  return out.startsWith('Error:') && SETUP_NEEDED_MARKER.test(out)
+ *  A successful call that merely mentions the page does not get a button. */
+export function computerUseSetupNeeded(row: ComputerRow): boolean {
+  return computerCallFailed(row) && SETUP_NEEDED_MARKER.test(row.output)
 }
 
 /** "Set up Computer Use" under a refused computer-use tool row: opens

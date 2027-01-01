@@ -167,7 +167,10 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
     last_user = ""
     system_parts: list[str] = []
     context_parts: list[str] = []
-    for msg in messages:
+    request_at = max(
+        (i for i, msg in enumerate(messages) if msg.get("role", "user") == "user"), default=-1
+    )
+    for index, msg in enumerate(messages):
         role = msg.get("role", "user")
         content = msg.get("content") or ""
         if isinstance(content, list):
@@ -178,7 +181,9 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
             # A scalar (or null) content is off-spec but must not 500: coerce
             # before the scrubbers, which are string-only.
             content = "" if content is None else str(content)
-        content = _scrub_caller_fences(_neutralize_structural_markers(content))
+        # The request keeps the code it holds, as ``build_message`` leaves it.
+        content = _neutralize_structural_markers(content, typed=index == request_at)
+        content = _scrub_caller_fences(content)
         if role == "user":
             if last_user:
                 context_parts.append(f"[Previous user message] {last_user}")

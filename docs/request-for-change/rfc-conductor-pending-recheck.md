@@ -1,5 +1,6 @@
 ---
 title: Conductor pending recheck -- a pending acceptance says when to look again, and the patrol wakes then
+summary: "Accepted 2026-11-28 by maintainer bolichen97 in [the decision on #44149](https://github.com/kirodotdev/KiroCrew/issues/44149#issuecomment-7247443479). Built by the pull request that closes [#44149](https://github.com/kirodotdev/KiroCrew/issues/44149): `work_ledger_record` takes an optional `pending_wake_at` on a `pending` verdict (the record schema refuses it anywhere else, the store applies `wake_at`'s time rules), the item, the `work/recorded` entry and the work fold carry it, and the work-ledger probe raises one `recheck:<time>` wake once `is_recheck_due` holds."
 status: implemented
 author: kirocrew agent session, directed by bolichen97
 created: 2026-11-28

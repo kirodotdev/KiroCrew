@@ -719,7 +719,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_slot_binding",
             "function",
-            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, int]'",
+            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, str, int]'",
         ),
         (
             "_eager_spawn",

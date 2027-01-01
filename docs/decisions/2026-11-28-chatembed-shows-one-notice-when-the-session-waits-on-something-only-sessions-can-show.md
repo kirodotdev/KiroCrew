@@ -1,5 +1,6 @@
 # ChatEmbed shows one text notice when the session waits on something only Sessions can show or answer
 
+Summary: `ChatEmbed` shows one text notice above its composer while the session waits on something only Sessions can show or answer (the read's `needs_full_chat`, or an unanswered MCP question during a running turn); no button or link, rows unchanged, applying a change stays owner-only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

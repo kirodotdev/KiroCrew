@@ -1,5 +1,6 @@
 # The composer's project chip is its own group behind a divider, so a Split View pane shows the branch too
 
+Summary: In the main chat's and a Split View pane's composer, the project chip (the folder, and the branch with its copy button) sits in its own group behind a thin divider after the agent chip, and a pane's chip shows the branch with its copy button as the main chat's does.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 

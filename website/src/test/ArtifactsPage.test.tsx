@@ -980,6 +980,11 @@ describe('ArtifactsPage', () => {
     await userEvent.type(search, 'queue')
     expect(screen.getByText('cr queue')).toBeInTheDocument()
     expect(screen.queryByText('ticket board')).not.toBeInTheDocument()
+    // A space behind the word stays in the box and changes no result.
+    await userEvent.type(search, ' ')
+    expect(search.value).toBe('queue ')
+    expect(screen.getByText('cr queue')).toBeInTheDocument()
+    expect(screen.queryByText('ticket board')).not.toBeInTheDocument()
   })
 
   it('shows error banner on fetch failure', async () => {

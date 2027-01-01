@@ -1,5 +1,6 @@
 # A bot's own Show in my Sessions switch is on by default
 
+Summary: A bot's own "Show {name} in my Sessions" switch is on by default, so a bot whose config leaves it unset lists its sessions in the person's Sessions list until turned off; the global "Show all bots in my Sessions" switch stays off by default (supersedes, in part, the 2026-11-23 bot sessions switches entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 Supersedes: 2026-11-23-bot-sessions-can-be-listed-in-the-session-list-by-one-global-and-a-per-bot-switch.md

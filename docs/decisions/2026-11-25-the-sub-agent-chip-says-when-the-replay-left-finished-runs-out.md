@@ -1,5 +1,6 @@
 # The sub-agent chip says when the replay left finished runs out
 
+Summary: After a reload the sub-agent progress chip says when the bounded replay left finished runs out: with the number when it is exact, without one (not calling them older) when it is a lower bound; unchanged when nothing was left out, and warning-only with the crew log switched off.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 
