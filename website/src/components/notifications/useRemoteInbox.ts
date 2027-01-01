@@ -31,7 +31,7 @@ import { useSmartNotificationRemoteCrews } from '../../utils/smartNotification'
 import { visibleInstanceTabs } from '../InstanceTabBar'
 import { crewApiAppOf } from './crewApiNote'
 import { inboxWire, isRelayAccessEnded } from './remoteInboxWire'
-import { remoteItems, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
+import { remoteItems, remoteWaitNames, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
 
 /** How often each connected crew's inbox is read. */
 export const REMOTE_INBOX_MS = 20_000
@@ -46,7 +46,7 @@ const EMPTY_WARM: Record<string, WarmConn> = {}
 const NO_INSTANCES: InstanceView[] = []
 const NO_RELAY: RelayTab[] = []
 
-/** The items answered or taken off here, hidden until their crew stops listing them: the
+/** The waits answered or taken off here (`remoteWaitNames`), hidden until their crew stops listing them: the
  *  crew's list can still name one for a moment after it accepted the answer. */
 let settled: ReadonlySet<string> = new Set()
 const settledReaders = new Set<() => void>()
@@ -104,7 +104,7 @@ function dropRemoteDrafts(crewId: string) {
   for (const id of [...remoteDrafts.keys()]) if (id.startsWith(`crew:${crewId}:`)) remoteDrafts.delete(id)
 }
 
-/** Each crew's items as of its last read, so only one that arrives after it rings. */
+/** Each crew's waits (`remoteWaitNames`) as of its last read, so only one that arrives after it rings. */
 const heard = new Map<string, ReadonlySet<string>>()
 registerModuleStateReset(() => { heard.clear(); settled = new Set() })
 
@@ -168,12 +168,12 @@ export function useRemoteInbox(): { items: readonly RemoteInboxItem[]; gaps: rea
     combine,
   })
   const hidden = useSyncExternalStore(readSettled, () => settled)
-  const items = useMemo(() => hidden.size ? listed.filter(item => !hidden.has(item.id)) : listed, [listed, hidden])
+  const items = useMemo(() => hidden.size ? listed.filter(item => !remoteWaitNames(item).every(name => hidden.has(name))) : listed, [listed, hidden])
 
   // Forgotten once its crew no longer lists it, so the same chat's next wait is seen.
   useEffect(() => {
     if (!hidden.size) return
-    const live = new Set(listed.map(item => item.id))
+    const live = new Set(listed.flatMap(remoteWaitNames))
     const kept = [...hidden].filter(id => live.has(id))
     if (kept.length !== hidden.size) writeSettled(new Set(kept))
   }, [listed, hidden])
@@ -203,17 +203,19 @@ function useAnnounceRemote(crews: readonly RemoteCrew[], items: readonly RemoteI
       if (read.ended) { heard.delete(crew.id); dropRemoteDrafts(crew.id); continue }
       const own = items.filter(item => item.crew.id === crew.id)
       const before = heard.get(crew.id)
-      heard.set(crew.id, new Set(own.map(item => item.id)))
+      heard.set(crew.id, new Set(own.flatMap(remoteWaitNames)))
+      const isNew = (item: RemoteInboxItem) => !item.remote.silenced && remoteWaitNames(item).some(name => !before?.has(name))
       // A relay Crew's page plays its own sound but may post no desktop notification.
-      if (before && crew.relay) { if (!read.windowFocused) quiet.push(...own.filter(item => !before.has(item.id) && !item.remote.silenced)) }
-      else if (before && !store.getState().instances?.ready?.[crew.id]) fresh.push(...own.filter(item => !before.has(item.id) && !item.remote.silenced))
+      if (before && crew.relay) { if (!read.windowFocused) quiet.push(...own.filter(isNew)) }
+      else if (before && !store.getState().instances?.ready?.[crew.id]) fresh.push(...own.filter(isNew))
     }
     if (fresh.length) dispatchMcNotification(APPROVAL_KIND)
     if (!nativeNotificationPermitted() || !isWindowAway()) return
     for (const item of [...fresh, ...quiet]) {
       // An app's note names its app, so its words cannot pose as Kiro Crew's or the crew's.
       const app = item.remote.note ? crewApiAppOf(item.remote.note) : ''
-      const title = item.remote.title || i18nT('components.notifications.notificationInbox.waiting_title')
+      const title = item.remote.crewCount !== undefined ? i18nT('commandCenter.crew_approval_waiting', { count: item.remote.crewCount })
+        : item.remote.title || i18nT('components.notifications.notificationInbox.waiting_title')
       postNativeNotification(item.crew.name, {
         body: app ? [i18nT('components.notifications.notificationCard.from_app', { name: app }), title].join('\n') : title,
         silent: true,

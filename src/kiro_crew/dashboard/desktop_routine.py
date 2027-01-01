@@ -415,16 +415,17 @@ def _mode(state: Any, agent: Any, run: Any, job: Any) -> Callable[[], str]:
     Normal once the run is stopped or over, or the job is no routine any more."""
     from kiro_crew.computer_use.desktop_agent.hold import RUN_PAUSED, RUN_RUNNING
     from kiro_crew.cron_service.approval_modes import NORMAL
-    from kiro_crew.cron_service.fields import current_job, effective_job_approval_mode
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+    from kiro_crew.cron_service.run_mode import JobMode
 
-    def mode() -> str:
-        now, record = agent.hold.snapshot(), current_job(state.crons, job)
+    def mode(record: Any) -> str:
+        now = agent.hold.snapshot()
         ours = now.run_id == run.run_id and now.state in (RUN_RUNNING, RUN_PAUSED)
         if not ours or record is None or not record.works_in_apps:
             return NORMAL
         return effective_job_approval_mode(record.approval_mode)
 
-    return mode
+    return JobMode(state.crons, job, mode)
 
 
 async def _missing(agent: Any, facts: Any, its: Any) -> str:

@@ -183,12 +183,16 @@ _STRIPPED_TREES: dict[str, tuple[tuple[int, int, int, int], float]] = {}
 #: it again at that level: about once a day while the tree is held, not on every
 #: hourly sweep (the sweeps between log it at DEBUG).
 _KEPT_REWARN_SECONDS = 24 * 3600.0
+#: How long a dead tree waits, with no write, while a live process that cannot be
+#: inspected may use it: as long as a tree with no owner record exists in all, in the
+#: root and then the quarantine. The tree is not moved, so that process keeps its paths.
+_HIDDEN_USER_IDLE_SECONDS = _UNOWNED_IDLE_SECONDS + QUARANTINE_TTL_SECONDS
 #: Each tree the sweep keeps for a live user it does not own: that user's pid,
-#: its start id (so a recycled pid reads as a new user) and the sweep time of its
-#: last WARNING (:func:`_log_kept`). Dropped when a sweep finds no live user of
+#: its start id (so a recycled pid reads as a new user), the sweep time of its
+#: last WARNING and whether its use was seen (:func:`_log_kept`). Dropped when a sweep finds no live user of
 #: the tree, and at the end of each full sweep once the tree is gone or the pid
 #: has exited (:func:`_forget_kept`).
-_KEPT_WARNED: dict[str, tuple[int, str | None, float]] = {}
+_KEPT_WARNED: dict[str, tuple[int, str | None, float, bool]] = {}
 #: A name :func:`allocate_scratch` gives (eight hex characters) or gave in older
 #: releases (``<label>-<8 hex>``). Only such an ownerless tree is the sweep's to move.
 #: In the older form the token must hold a letter, so a dated folder
@@ -1637,8 +1641,10 @@ def _convert_quarantined(path: Path, name: str, now: float, cap: int) -> bool:
     return True
 
 
-def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
+def _log_kept(name: str, user: int, owned: bool, now: float, *, seen: bool = True) -> None:
     """Log that the sweep keeps tree *name* because live pid *user* still uses it.
+
+    Not *seen*: the pid only may use it, because what it uses cannot be read.
 
     A WARNING the first time the sweep keeps it for *user*, and again once
     :data:`_KEPT_REWARN_SECONDS` have passed; DEBUG on the hourly sweeps
@@ -1653,20 +1659,21 @@ def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
         and last[:2] == (user, started)
         and 0 <= now - last[2] < _KEPT_REWARN_SECONDS
     )
-    if not quiet:
-        _KEPT_WARNED[name] = (user, started, now)
+    warned_at = last[2] if quiet and last is not None else now
+    _KEPT_WARNED[name] = (user, started, warned_at, seen)
     logger.log(
         logging.DEBUG if quiet else logging.WARNING,
-        "agent-scratch: keeping %r: %s, but live pid %d still uses it",
+        "agent-scratch: keeping %r: %s, but live pid %d %s",
         name,
         "its owners are dead" if owned else "it has no owner record",
         user,
+        "still uses it" if seen else "cannot be inspected and may still use it",
     )
 
 
 def _forget_kept(listed: set[str]) -> None:
     """Drop each :data:`_KEPT_WARNED` entry whose tree is not in *listed* or whose pid exited."""
-    for name, (user, _, _) in list(_KEPT_WARNED.items()):
+    for name, (user, *_) in list(_KEPT_WARNED.items()):
         if name not in listed or not platform_compat.pid_exists(user):
             _KEPT_WARNED.pop(name, None)
 
@@ -1698,6 +1705,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       ``TMPDIR``. Each such tree logs a WARNING naming it and the pid on the
       first sweep that keeps it for that pid, then about once a day while it
       stays kept, and DEBUG on the sweeps between (:func:`_log_kept`).
+    * A dead owner over a live process that cannot be inspected and can have been
+      started in the tree (:func:`agent_scratch_hidden.possible_user`) has no
+      liveness to read either way. It is kept and logged the same way until
+      :data:`_HIDDEN_USER_IDLE_SECONDS` with no write.
     * A dir with NO owner record is never deleted in place unless its git work
       was saved first (the repository case below). Allocation writes
       a provisional owner atomically-with-creation and fails otherwise, so an
@@ -1729,6 +1740,8 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     a tree moved into the quarantine is not counted. *only* names one direct child to
     judge alone, with no owned-dir idle wait and no quarantine expiry (a Codex kill).
     """
+    from kiro_crew import agent_scratch_hidden  # only the sweep needs it; reads the boot time
+
     root = scratch_root()
     if platform_compat.is_link_or_junction(root):
         # "name-composed: cannot escape the root" holds only while the root is
@@ -1751,6 +1764,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     cap: int | None = None  # read once, when the first tree with a repository needs it
     removed = 0
     users: dict[str, int] | None = None
+    hidden: list[tuple[int, float | None]] = []  # live, but not readable
     grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
     from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
 
@@ -1810,11 +1824,21 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             continue
         if users is None:
             # One process-table read per sweep, once some tree is otherwise reclaimable.
-            users = agent_scratch_users.scratch_users(root, SCRATCH_ENV_KEYS)
+            users = agent_scratch_users.scratch_users(root, SCRATCH_ENV_KEYS, hidden)
         user = users.get(entry.name)
         if user is not None:
             _log_kept(entry.name, user, bool(pids), reference)
             continue
+        # Not for a tree with no owner record, which has a long wait of its own, nor for a
+        # Codex kill, which has just seen its whole process tree end.
+        suspect = None
+        if pids and only is None:
+            suspect = agent_scratch_hidden.possible_user(hidden, child)
+        if suspect is not None:
+            quiet_for = _HIDDEN_USER_IDLE_SECONDS
+            if idle < quiet_for:
+                _log_kept(entry.name, suspect, bool(pids), reference, seen=False)
+                continue
         _KEPT_WARNED.pop(entry.name, None)  # no live user now: a later one is named afresh
         # Walked, and its work saved, before the lock (a large checkout lists
         # slowly, and git takes longer); a spawn that marks the tree active

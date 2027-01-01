@@ -13211,6 +13211,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.bot_channels_tab",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: bot_channels_tab",
+      "help": "Turn on the 'bot_channels_tab' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bot_chat_app_tools",
       "kind": "core",
       "type": "boolean",
@@ -13921,7 +13935,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Local Preview Origins",
-      "help": "Loopback origins the browser tool and the side panel's Preview tab may open, each written host:port with host localhost, 127.0.0.1 or [::1] (e.g. localhost:5173 for a Vite dev server). The tab is for previewing your own dev server; the agent never drives it, and an outside address is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the default) keeps every loopback, private and link-local address refused. The port is required and matched exactly, so one entry opens one dev server and never the rest of the machine; the gateway's own port is refused even when listed. Entries in any other shape are dropped; at most 32 are kept. Edited on Settings -> Browser -> More -> Local addresses, or by the Preview tab's own Allow button. The agent cannot set this while its sandbox is on: config.json is read-only inside the sandbox.",
+      "help": "Loopback origins the browser tool and the side panel's Preview tab may open, each written host:port with host localhost, 127.0.0.1 or [::1] (e.g. localhost:5173 for a Vite dev server). For the browser tool only, an entry may also name a dev host (myapp.test:80) or a private-network IPv4 address (10.0.0.1:80). The tab is for previewing your own dev server; the agent never drives it, and an outside address is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the default) leaves the browser tool only the loopback and private IPv4 addresses the owner names in a chat, such as 'open localhost:5173', for that chat. The port is required and matched exactly, so one entry opens one dev server and never the rest of the machine; the gateway's own port is refused even when listed. Entries in any other shape are dropped; at most 32 are kept. Edited on Settings -> Browser -> More -> Local addresses, or by the Preview tab's own Allow button. The agent cannot set this while its sandbox is on: config.json is read-only inside the sandbox.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []

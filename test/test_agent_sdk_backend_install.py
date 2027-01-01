@@ -105,7 +105,7 @@ def _stub_resolvers(
     # ``present_components`` a property of the machine.
     from kiro_crew.acp.harness import codex as codex_harness
 
-    monkeypatch.setattr(codex_harness, "_resolve_host_codex", lambda: codex)
+    monkeypatch.setattr(codex_harness, "_find_host_codex", lambda: codex)
     monkeypatch.setattr(
         probe.acp_driver,
         "antigravity_components_resolve",

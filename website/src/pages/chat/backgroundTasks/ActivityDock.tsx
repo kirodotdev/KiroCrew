@@ -307,7 +307,8 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
     // The sub-agent chip's own placement: `z-[46]` keeps the pane above every
     // theme overlay (see SubagentProgressBar). Hidden, not unmounted, while it
     // holds nothing, so the chip inside keeps its place in the tree.
-    <div className={`px-4 mx-auto w-full relative z-[46]${shown ? '' : ' hidden'}`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid={ours ? 'activity-dock' : undefined}>
+    // `dock-inert`: the side padding lets the wheel through, the bar catches it.
+    <div className={`dock-inert px-4 mx-auto w-full relative z-[46]${shown ? '' : ' hidden'}`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid={ours ? 'activity-dock' : undefined}>
       <Glass variant="chip" thickness="thick" radius={8} className="mb-1 glass-accent animate-slide-up">
         <div className="overflow-hidden rounded-[inherit]">
           {showSubagents && <SubagentProgressBar slot={slot} embedded onShown={setChipShown} />}

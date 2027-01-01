@@ -429,17 +429,52 @@ def _calls_tool(msg: Any) -> bool:
     return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
 
 
+def _harness_step() -> str:
+    """The step to a harness Crew's sign-in serves, among those this deployment offers.
+
+    All of them, since which one runs on this host and is set up is for the page to say.
+    """
+    from kiro_crew.agent_sdk import backends
+    from kiro_crew.agent_sdk.tool_gate import label_for
+
+    names = {backends.ACP_BACKEND_KAS: "Kiro Agent", backends.ACP_BACKEND_CLAUDE: "Claude Code"}
+    offered = backends.selectable_backends() & backends.ACP_BACKENDS_CREW_OAUTH_BRIDGE
+    if not offered:
+        return "ask an administrator to allow a harness that Kiro Crew's sign-in serves"
+    labels = [names[b] for b in names if b in offered]
+    labels += [label_for(b) for b in sorted(offered - names.keys())]
+    picks = ", ".join(labels)
+    return f"in Settings > Agent Harness pick whichever of these it lets you use: {picks}"
+
+
 def _renew_step(slug: str, refused: bool) -> str:
-    """What renews *slug*'s sign-in, as its page offers it.
+    """What renews *slug*'s sign-in, as its page offers it. Blocking.
 
     An owner-added server's row offers Sign in, or Sign in again once the proxy
     found its stored grant refused (*refused*, ``connect_card_raise.grant_needs_auth``).
+    With ``connections_ui`` off there are no cards, and a row, a card's own included,
+    offers only Sign in again. Neither page signs in through Crew while ordinary chats
+    run on a harness Crew's sign-in does not serve, so that is changed first.
     """
+    from kiro_crew.config import KiroCrewConfig
     from kiro_crew.connections import crew_oauth
 
-    if crew_oauth.is_custom_key(slug):
-        return f"sign in{' again' if refused else ''} on the MCP Servers page"
-    return "reconnect it on the Connections page"
+    steps = []
+    backend = crew_oauth._chat_backend()
+    if backend is not None and not crew_oauth.serves_backend(backend):
+        steps.append(_harness_step())
+    custom = crew_oauth.is_custom_key(slug)
+    cards_off = KiroCrewConfig.load().connections_ui is False
+    if refused and (custom or cards_off):
+        steps.append("sign in again on the MCP Servers page")
+    else:
+        if cards_off:
+            steps.append("turn connections_ui on in Kiro Crew's config")
+        page = (
+            "sign in on the MCP Servers page" if custom else "reconnect it on the Connections page"
+        )
+        steps.append(page)
+    return ", then ".join(steps)
 
 
 async def _needs_auth_refusal(
@@ -453,7 +488,7 @@ async def _needs_auth_refusal(
     from kiro_crew.dashboard.connect_card_raise import mark_dead_grant, refusal_text
 
     dead = await mark_dead_grant(bridge.slug, revision)
-    error = f"{reason}: {_renew_step(bridge.slug, dead)}"
+    error = f"{reason}: {await asyncio.to_thread(_renew_step, bridge.slug, dead)}"
     text = await refusal_text(
         request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead
     )

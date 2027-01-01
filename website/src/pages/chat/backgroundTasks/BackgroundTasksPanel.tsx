@@ -5,7 +5,7 @@
  * card, View output, Stop). A task whose finish started a turn that now waits
  * for an approval links to that card instead of repeating it.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { CornerDownRight, Eye, FileText, Hand } from 'lucide-react'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
@@ -173,8 +173,7 @@ const TaskCard = memo(function TaskCard({ slot, task, now, command, prompt, appr
 /** `coversChat`: the panel fills the chat column (a phone or a narrow window,
  *  not docked at the bottom), so a jump closes it first or the card stays hidden.
  *  `onClose`: the host's own panel close, used by Show in chat in place of the
- *  store's `closeActivityPanel`, which the Members page's overlay does not follow
- *  (and the chat page's own close toggles, so the two together reopen it). */
+ *  store's `closeActivityPanel`, which the Members page's overlay does not follow. */
 export default function BackgroundTasksPanel({ slot, coversChat = false, onClose, hasBar = true }: { slot: string | null; coversChat?: boolean; onClose?: () => void; /** False on a Bot's page, whose chat draws no bar to show again. */ hasBar?: boolean }) {
   void useLanguageGeneration()
   const dispatch = useAppDispatch()
@@ -218,6 +217,16 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
   // And only while the bar would list a task once shown (one ended over ten
   // minutes ago leaves it empty), or the click would bring back nothing.
   const restorable = hasBar && dockRestore.hidden && !(focusActive && !approval) && dockTasks(tasks, NO_IDS, Date.now()).length > 0
+  // A task update can remove the focused control (its job ended): focus then goes to
+  // the panel, so its keys still work. A control removed by a render sends no blur, so
+  // the ref still names it; one the person left does not.
+  const panelRef = useRef<HTMLDivElement>(null)
+  const focusedControl = useRef<Element | null>(null)
+  useLayoutEffect(() => {
+    if (!focusedControl.current || focusedControl.current.isConnected) return
+    focusedControl.current = null
+    if (document.activeElement === null || document.activeElement === document.body) panelRef.current?.focus({ preventScroll: true })
+  })
   const loadedCalls = useMemo(() => new Set(messages.map(m => m.meta?.tool_call_id).filter((id): id is string => typeof id === 'string')), [messages])
   if (readFailed && !list) {
     return (
@@ -236,14 +245,16 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
     return <div className="p-4 text-[13px] text-muted" data-testid="background-tasks-panel-off">{i18nT('pages.chat.backgroundTasks.panel_off')}</div>
   }
   const toggle = (id: string) => setOpenOutput(cur => (cur === id ? null : id))
-  const canStopAll = running.some(t => t.can_cancel) || wakeRunning
-  const keysOn = canStopAll && shortcutsOn()
+  // Not only what is seen running: a job the list has not shown yet, or the turn that a job
+  // that just ended has started (the dock's own window for one), stops too.
+  const canStopAll = () => list.actions.cancel || running.some(t => t.can_cancel) || wakeRunning || dockTasks(ended, NO_IDS, Date.now()).some(t => t.status !== 'outcome_unknown')
+  const keysOn = canStopAll() && shortcutsOn()
   // The panel's keys, as kiro-cli's jobs view has them: X with focus in a task's
   // card (on one of its controls) stops that task, Shift+X anywhere in the panel
   // stops every task, as the dock's Stop all does.
   const onPanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (panelKey(e, true)) {
-      if (!canStopAll) return
+      if (!canStopAll()) return
       e.preventDefault()
       if (!stopAll.isPending) stopAll.mutate()
       return
@@ -276,7 +287,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
   )
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a group, not a control: its keys reach it from the Stop and Output buttons inside it
-    <div role="group" aria-label={i18nT('pages.chat.backgroundTasks.title')} className="absolute inset-0 overflow-y-auto" onKeyDown={onPanelKeyDown} aria-keyshortcuts={keysOn ? 'X Shift+X' : undefined} data-testid="background-tasks-panel">
+    <div ref={panelRef} tabIndex={-1} role="group" aria-label={i18nT('pages.chat.backgroundTasks.title')} className="absolute inset-0 overflow-y-auto outline-none" onFocus={e => { focusedControl.current = e.target }} onBlur={() => { focusedControl.current = null }} onKeyDown={onPanelKeyDown} aria-keyshortcuts={keysOn ? 'X Shift+X' : undefined} data-testid="background-tasks-panel">
       <div className="px-4 py-3 space-y-4">
         {/* The undo of the dock's Hide: shown only while this chat's bar is hidden. */}
         {restorable && (

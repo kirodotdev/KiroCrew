@@ -2964,6 +2964,16 @@ Provider push/reconcile itself is companion-edition-only behavior behind the
 CPP publish seam — the open-source core carries the `sync_state` field and
 enforces the provider-origin guards, but ships no remote reconcile loop.
 
+**Who wrote it.** A person's comment or reply, on the dashboard's routes and on the Crew
+API's, takes its `author` from the actor the server's own sign-in verified
+(`artifact_comments._person_author`, `shared_crew.identity.actor_of`), never from the
+request body: the label a shared chat's messages show, with the person's principal id in
+`author_id`. The id is stored and not served. In a Crew only its owner uses, `author` is
+the operating system's login and there is no id. A person a shared Crew could not
+identify has no name, and the unknown person's id. The provider merge keeps the `author` of a comment with an id,
+since every comment of the Crew is pushed under one provider account. Comments stored
+before this keep the login they were written with.
+
 **Comments an app wrote.** `POST /v1/crew/artifacts/{artifact_id}/comments`
 (`dashboard/crew_api_artifact_comments.py`) stores an app credential's comment with
 `created_by_grant` set to its grant and the fixed author `app`, taken from the

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -27,6 +27,7 @@ import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks, useBackgroundTaskForToolCall, useBackgroundTasks, useLiveWakeTurn } from './backgroundTasksData'
 import { focusTaskOutput } from './taskFocus'
+import { readIndexCss } from '../../../test/indexCssSource'
 
 const SLOT = 'chat-1'
 const NOW = new Date('2026-12-16T10:10:00Z')
@@ -401,6 +402,20 @@ describe('ActivityDock', () => {
     expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
   })
 
+  it('lets input through the padding beside the bar, and catches it on the bar', async () => {
+    // The stylesheet's own rules: they decide what a wheel over the padding reaches.
+    const style = document.createElement('style')
+    style.textContent = readIndexCss().split('\n').filter(l => l.startsWith('.dock-inert')).join('\n')
+    document.head.appendChild(style)
+    onTestFinished(() => { style.remove() })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<ActivityDock slot={SLOT} showSubagents={false} showTasks />)
+    await flush()
+    const dock = screen.getByTestId('activity-dock')
+    expect(getComputedStyle(dock).pointerEvents).toBe('none')
+    expect(getComputedStyle(dock.firstElementChild!).pointerEvents).toBe('auto')
+  })
+
   it('offers no Stop or Output the record does not allow', async () => {
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ backend: 'claude', can_cancel: false, can_read_output: false })], { actions: { cancel: false, move: false, output: false } }))
     mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
@@ -646,8 +661,59 @@ describe('BackgroundTasksPanel', () => {
     expect(api.backgroundTaskCancelAll).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['an engine that can stop a job', { cancel: true, move: false, output: false }, '2026-12-16T09:00:00Z'],
+    ['a job that just ended, on an engine that cannot', { cancel: false, move: false, output: false }, '2026-12-16T10:08:00Z'],
+  ])('Shift+X still stops all once the last job ended: %s', async (_why, actions, ended_at) => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ status: 'completed', ended_at, can_cancel: false })], { actions }))
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    fireEvent.keyDown(screen.getByTestId('background-tasks-panel'), { key: 'X', shiftKey: true })
+    await flush()
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, true)
+  })
+
+  it('does not offer Shift+X for a recent job whose outcome is unknown after a restart', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec({ status: 'outcome_unknown', ended_at: '2026-12-16T10:08:00Z', can_cancel: false }),
+    ], { actions: { cancel: false, move: false, output: false } }))
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    expect(screen.getByTestId('background-task-card')).toBeInTheDocument()
+    expect(screen.getByTestId('background-tasks-panel')).not.toHaveAttribute('aria-keyshortcuts')
+    expect(screen.queryByTestId('background-tasks-keys-hint')).toBeNull()
+    fireEvent.keyDown(screen.getByTestId('background-tasks-panel'), { key: 'X', shiftKey: true })
+    await flush()
+    expect(api.backgroundTaskCancelAll).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus in the panel when the focused Stop goes with its ended job, and takes it from nowhere else', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const client = new QueryClient()
+    mount(<><BackgroundTasksPanel slot={SLOT} /><textarea aria-label="composer" data-testid="composer" /></>, false, client)
+    await flush()
+    const end = (id: string) => act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ id, tool_call_id: id, status: 'completed', ended_at: '2026-12-16T10:09:59Z', can_cancel: false }) }) })
+    act(() => { screen.getByTestId('background-task-stop').focus() })
+    end('toolu_1')
+    await flush()
+    const panel = screen.getByTestId('background-tasks-panel')
+    expect(document.activeElement).toBe(panel)
+    fireEvent.keyDown(document.activeElement!, { key: 'X', shiftKey: true })
+    await flush()
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
+    // The person moved on to the composer: a later end leaves focus there.
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ id: 'toolu_2', tool_call_id: 'toolu_2' }) }) })
+    await flush()
+    act(() => { screen.getByTestId('background-task-stop').focus() })
+    act(() => { screen.getByTestId('composer').focus() })
+    end('toolu_2')
+    await flush()
+    expect(document.activeElement).toBe(screen.getByTestId('composer'))
+  })
+
   it('has no stop keys when no task can stop', async () => {
-    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ status: 'completed', ended_at: '2026-12-16T10:08:00Z', can_cancel: false })]))
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ status: 'completed', ended_at: '2026-12-16T09:08:00Z', can_cancel: false })], { actions: { cancel: false, move: false, output: false } }))
     mount(<BackgroundTasksPanel slot={SLOT} />)
     await flush()
     expect(screen.queryByTestId('background-tasks-keys-hint')).toBeNull()

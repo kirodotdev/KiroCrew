@@ -3727,7 +3727,22 @@ the account the newest caller read.
   sessions whose `/proc` process-tree RSS (MiB) grows past the ceiling (a
   runtime found already over it is held, see "footprint" below). Skips
   persistent (`_PERSISTENT_KEYS`) and `channel:`-prefixed keys, and any session
-  whose turn is in flight.
+  whose turn is in flight. A session, idle or in a turn, is recycled or
+  reported only while its recorded pid is provably still its own runtime
+  (`session_cleanup_leftovers.holds_own_runtime`: the live start identity equals
+  the client's `_start_time`, and both are known). A client keeps the pid of a
+  runtime that exited, and the host can give that number to another process. The
+  check runs before and after the reading and before a cached one is used
+  (`own_tree_mb`), again after the awaits that follow, and in `reset`'s lock hold
+  (`refuse_if`); the leftovers read is dropped unless its root is that same process.
+  A live process whose identity cannot be read on an otherwise readable host is not
+  measured that tick and nothing known about it changes: its footprint, its turn's
+  notice and its growth mark stay.
+  A gone pid, and any pid on a host that can read no process, still go to the reader,
+  since neither reading can be a stranger's. A gone pid reads 0, or on Linux the
+  memory of jobs left in its session. The reader warns once on a Mac without libproc,
+  or on a platform other than Linux, macOS and Windows. Neither case recycles or ends
+  anything.
   A reading over the ceiling taken less than `RSS_SETTLE_SECS` (60 s) after a
   turn released a session on that runtime (the newest `last_used` among its idle
   sessions, `session_rss_rebound.last_release_by_pid`, so a shared runtime's
@@ -3933,9 +3948,13 @@ the account the newest caller read.
   `_idle_exempt_keys()` (`session.idle_exempt_keys` and the idle hold: running
   background jobs, workflows waiting for a person), not a running dashboard
   turn's key (`PressureRecycleState.turn_keys`, wired by `memory_guard_events`),
-  not busy, not injecting, idle at least `session.pressure_recycle_min_idle_secs`
+  on its own runtime (`session_cleanup_leftovers.holds_own_runtime`), not busy,
+  not injecting, idle at least `session.pressure_recycle_min_idle_secs`
   (1800 s) by `session_idle_clock.last_activity`, and its harness launched no
   background work inside `harness_background_hold_secs`.
+  A session whose number provably names another process is no tenant and is left
+  out, so it cannot hold back the chat that now has the number; an unknown
+  identity keeps its veto.
   `attempt_order` counts a runtime only when every tenant is a candidate,
   puts single-tenant runtimes first (idle longest, whole-second ties to the
   larger tree, measured only for ties), then shared runtimes by their most

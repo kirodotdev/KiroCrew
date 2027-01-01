@@ -8,7 +8,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useComputerUseLive, type ComputerUseLiveView } from '../../hooks/useComputerUseLive'
 import { useShows, useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
 import { frameBoxStyle, useFrameFit } from './browserLiveFit'
-import { REFUSED_AS, cardCaption } from './computerUseLiveCaption'
+import { NO_PICTURE_REASONS, REFUSED_AS, cardCaption } from './computerUseLiveCaption'
 import { AgentName, AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, agentLabel, appLabel } from './ComputerUseLiveParts'
 import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
@@ -106,6 +106,9 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
   // Waiting for another chat's stream with nothing to show yet: that line alone, in
   // the picture's place.
   const busyWait = !hasPicture && live.status?.reason === 'busy'
+  const emptyLine = busyWait
+    ? caption.line ?? undefined
+    : NO_PICTURE_REASONS.includes(live.status?.reason ?? null) ? i18nT('components.computerUseLiveView.no_picture') : undefined
 
   // On-screen tracking, as the browser card: an observer where the host has one; a host
   // without counts the card as visible, so the stream is never stuck off.
@@ -242,7 +245,7 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
                 fit={done ? 'cover' : 'contain'}
                 empty={done
                   ? <div className="absolute inset-0 grid place-items-center text-muted"><AppWindow size={22} aria-hidden="true" /></div>
-                  : <EmptyPicture line={busyWait ? caption.line ?? undefined : undefined} />}
+                  : <EmptyPicture line={emptyLine} />}
               />
             </div>
           </div>
@@ -258,6 +261,7 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
           relayFrame={relay.frame}
           live={state === 'live'}
           oneLine={busyWait}
+          emptyLine={emptyLine}
           agent={run?.name}
         />
       )}

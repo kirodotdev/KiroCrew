@@ -1270,14 +1270,21 @@ one (`test/test_mcp_probe_stale_error.py`).
   read whatever the handshake answered (`_record_crew_custody`), so a server
   that admits an anonymous handshake and asks for OAuth only on tool calls
   carries both on its `ok` row, which the page then shows as **Sign in
-  needed** too. The
-  same server whose anonymous `tools/list` answers HTTP 401 keeps its `error` status
-  (`tools/list: HTTP 401`) and carries both fields, so the page reads **Can't
+  needed** too. A
+  server whose anonymous probe fails for any reason (HTTP 401 or 429 on `tools/list`, a
+  refused `initialize`, a timeout) keeps its `error` status and carries both fields
+  (`_finish_probe`), so the page reads **Can't
   connect** and offers **Sign in** as the fix. A custody read that raises leaves the fields unset and
   never changes the probe's result. A fresh sign-in writes a new revision, which clears it. The
-  record is in gateway memory, so after a restart the row reads Signed in until
-  the next refused call. The refusal itself tells the chat to sign in again on
-  the MCP Servers page, or to sign in there when no grant was marked refused. The listing reads Crew's custody and
+  record is saved under `connections/refused-grants/` in the data home, one empty file
+  named for the grant and its revision (never a token), so it survives a restart. The listing
+  reads it for a row no probe has told about too, such as a quarantined one. The refusal itself tells the chat to sign in again on
+  the MCP Servers page, or to sign in there when no grant was marked refused.
+  With `connections_ui` off it names that page for a card's refused grant too, and the row
+  keeps its Sign in again, since no chat can renew it; where no grant is stored it says to
+  turn `connections_ui` on first. While ordinary chats run on a harness Crew's sign-in
+  does not serve, neither page offers it, so the text first names the harnesses on
+  offer that it does serve (`_harness_step`). The listing reads Crew's custody and
   grant live, not from the probe cache: custody through the bridge's own
   routing (`crew_oauth.routed_slug`), and `authGrantPresent` from Crew's vault
   under the key that routing names (the owner key for an MCP Servers page
@@ -6348,7 +6355,8 @@ operation through the gateway's Browser Harness supervisor to the agent's own
 browser, and re-checks `capabilities.browse` governance on every call: a denial
 refuses outright and never falls back to another driver. It accepts public
 HTTP(S) navigation only, plus the operator-listed
-`dashboard.browser_local_origins`; `type` refuses a password field; while the
+`dashboard.browser_local_origins` and a local `host:port` the owner named in that
+chat; `type` refuses a password field; while the
 person has taken the live card over, an op is held until they hand the browser
 back and then runs, and returns `user_in_control` only after
 `browser_harness.budgets.HOLD_TIMEOUT_S` (10 minutes) with the person still in

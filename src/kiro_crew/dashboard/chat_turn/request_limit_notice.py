@@ -189,6 +189,8 @@ def _settle_request_limit_hold(binding: _RequestLimitBinding) -> None:
 def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:
     """Bind *turn*'s gate priority and hold row to this task, until :func:`_unbind_request_limit`.
 
+    Also what takes the worker reports in its prompt off the record just before the send.
+
     A turn the session's own person sent is interactive: the cap never holds it. The
     re-send of a ladder that the gate paced waits for no more than the rest of the
     ladder's wait (:func:`_wait_expiry`).
@@ -205,11 +207,14 @@ def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:
         if row is not None:
             binding.row = row
 
+    from kiro_crew.dashboard import mate_limited_reports
+
     binding.tokens = request_limit_gate.bind(
         level,
         _held,
         (lambda: _wait_started(binding), lambda ms: _admitted(binding, ms)),
         _wait_expiry(binding),
+        mate_limited_reports.before_send(turn),
     )
     return binding
 

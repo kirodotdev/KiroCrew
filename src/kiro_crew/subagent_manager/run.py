@@ -1082,6 +1082,7 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.cron_service import run_mode
         from kiro_crew.dashboard import answering_mode
         from kiro_crew.dashboard.child_deny_override import (
             auto_rests_on_chat_yolo,
@@ -1127,7 +1128,7 @@ class RunEventCoordinator(ManagerComponent):
         )
 
         def _answer() -> answering_mode.Answer:
-            revoked = _inherited_revoked is not None and _inherited_revoked()
+            revoked = _job_over() or (_inherited_revoked is not None and _inherited_revoked())
             inherits = parent_policy == "auto" and bool(_inherited) and not revoked
             return answering_mode.of_run(_state, info, _followed, auto=inherits)
 
@@ -1181,10 +1182,22 @@ class RunEventCoordinator(ManagerComponent):
         # A job's own sub-agent reads the job's live mode, never the "auto" its session
         # stored when the run started: the owner may have changed the job since.
         _jobs = _root.startswith("cron:") and answering_mode.run_follows(info)
+        # An "auto" the job's own run holds, its session's or the one its ``spawn_run``
+        # forwards, ends with the job's Trust, whoever steers the run and whenever this is
+        # built again.
+        _of_job = info._jobs_own and _trust_gated
+        _of_job = _of_job and bool(info.approval_mode == "auto" or info._approval_lineage)
+
+        def _job_over() -> bool:
+            return _of_job and not run_mode.trusts(_root)
+
+        def _auto_revoked() -> bool:
+            return _job_over() or (parent_revoked is not None and parent_revoked())
+
         _parent_mode = ParentMode(
             "" if _jobs and info._approval_lineage else parent_policy,
             functools.partial(mode_answers_with_no_chat, _state, info),
-            revoked=parent_revoked,
+            revoked=_auto_revoked,
             trust_gated=_trust_gated,
             session=_parent_key,
             chat_yolo=_chat_yolo,
@@ -1204,6 +1217,15 @@ class RunEventCoordinator(ManagerComponent):
             key = info.conversation_key or f"subagent:{info.id}"
             return await _approve_for_me_allows(_state, key, event)
 
+        async def _pre_tool(*args: Any, **kwargs: Any) -> str | None:
+            # Read per request, as the task runner's ladder reads its own. For a call the hooks
+            # let on, the scheduled job behind the run is read from the store before its mode
+            # answers the call.
+            reason = await permission_pre_tool_block(*args, **kwargs)
+            if reason is None:
+                await answering_mode.refresh_job(_root, _state)
+            return reason
+
         return Policy(
             gate=HookGate(consult),
             late=info._late_approvals,
@@ -1213,8 +1235,7 @@ class RunEventCoordinator(ManagerComponent):
                 SpecHooks(
                     spec,
                     store=lambda: manager.hook_store,
-                    # Read per request, as the task runner's ladder reads its own.
-                    pre_tool=lambda *a, **kw: permission_pre_tool_block(*a, **kw),
+                    pre_tool=_pre_tool,
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
