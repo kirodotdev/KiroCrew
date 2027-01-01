@@ -9,8 +9,10 @@ that dies as a runtime does, through ``runtime_death.announce``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import secrets
+import shlex
 import signal
 import subprocess
 import sys
@@ -23,6 +25,7 @@ from chat_test_helpers import _make_state
 from dashboard_approval_helpers import _context_builder
 from dashboard_chat_helpers import drain_background, run_chat_client, wire_run_chat_sessions
 from test_acp_runtime_tool_commands import (  # noqa: F401  (fixture)
+    _kill_group,
     _make_runtime,
     _needs_pidfd,
     _quick,
@@ -63,6 +66,9 @@ linux_only = pytest.mark.skipif(
 
 _REQUEST = "Deploy it, once only."
 _SID = "sid-a"
+#: A shell whose command moves to a process group of its own, as ``timeout`` does.
+_MOVES = "import os; os.setpgid(0, 0); os.execvp('cat', ['cat'])"
+_IN_ITS_OWN_GROUP = ("sh", "-c", f"{shlex.join([sys.executable, '-c', _MOVES])}; :")
 
 
 @pytest.fixture(autouse=True)
@@ -108,9 +114,11 @@ def run_command() -> Iterator[Callable[..., subprocess.Popen]]:
     """Start a command as an engine does, in a session of its own that names its chat."""
     started: list[subprocess.Popen] = []
 
-    def start(engine: _Engine, sid: str = _SID) -> subprocess.Popen:
+    def start(
+        engine: _Engine, sid: str = _SID, argv: tuple[str, ...] = ("cat",)
+    ) -> subprocess.Popen:
         proc = subprocess.Popen(
-            ["cat"],
+            argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env={**os.environ, "KIRO_SESSION_ID": sid},
@@ -201,18 +209,23 @@ def chat(tmp_path, monkeypatch):
     return send
 
 
-def _cut(start: Any, fate: str, call_id: str = "call-1", **call: Any) -> Act:
-    """A turn whose engine dies under a command: what became of the command is its *fate*."""
+def _cut(start: Any, *fates: str, first: int = 1, **call: Any) -> Act:
+    """A turn whose engine dies under one command for each of *fates*: what became of it.
+    The calls are numbered from *first* on."""
 
     async def act(engine: _Engine) -> AsyncIterator[AcpEvent]:
         yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="Deploying.")
-        yield engine.call(call_id, **call)
-        proc = start(engine) if start else None
-        if fate == "finished before":
-            _end(proc)
+        procs = []
+        for at, _fate in enumerate(fates, first):
+            yield engine.call(f"call-{at}", **call)
+            procs.append(start(engine) if start else None)
+        for fate, proc in zip(fates, procs):
+            if fate == "finished before":
+                _end(proc)
         died = engine.die()
-        if fate == "ended with it":
-            _end(proc)
+        for fate, proc in zip(fates, procs):
+            if fate == "ended with it":
+                _end(proc)
         raise died
 
     return act
@@ -241,6 +254,41 @@ async def test_the_next_turn_is_told_what_became_of_a_command(chat, run_command,
 
 
 @linux_only
+@pytest.mark.asyncio
+async def test_a_command_of_which_a_process_is_left_was_not_stopped(chat, run_command):
+    """The shell is gone with its process group; what it ran stands in another one."""
+    start = functools.partial(run_command, argv=_IN_ITS_OWN_GROUP)
+    _first, retried = await chat(_cut(start, "ended with it"))
+    assert retried.endswith(_retry(cut_commands_fabric.UNSURE_TEXT))
+
+
+@linux_only
+@pytest.mark.asyncio
+async def test_a_command_whose_processes_cannot_be_read_may_still_be_running(
+    chat, run_command, monkeypatch
+):
+    monkeypatch.setattr(platform_compat, "linux_session_members", lambda sid: None)
+    _first, retried = await chat(_cut(run_command, "ended with it"))
+    assert retried.endswith(_retry(cut_commands_fabric.UNSURE_TEXT))
+
+
+@linux_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fates, told",
+    [
+        (("ended with it", "ended with it"), cut_commands_fabric.CUT_TEXT),
+        (("ended with it", "outlived it"), cut_commands_fabric.UNSURE_TEXT),
+        (("finished before", "ended with it"), cut_commands_fabric.UNSURE_TEXT),
+    ],
+    ids=["both-ended", "one-outlived", "one-finished"],
+)
+async def test_of_two_commands_only_what_holds_for_both_is_said(chat, run_command, fates, told):
+    _first, retried = await chat(_cut(run_command, *fates))
+    assert retried.endswith(_retry(told))
+
+
+@linux_only
 @_needs_pidfd
 @pytest.mark.usefixtures("_quick")
 @pytest.mark.xdist_group(name="acp_runtime_tool_commands")
@@ -258,16 +306,18 @@ async def test_a_real_engines_end_names_the_command_it_cut(tmp_path, monkeypatch
     reader = None
     try:
         reader = await _recorded(rt, proc, instance, command)
+        rt._reader_task = reader  # so a kill stops it first, and ends no command through it
         if how == "crashed":
             os.kill(proc.pid, signal.SIGKILL)
         else:
             await finished(rt.kill(), "the kill")
+            _kill_group(command)  # as an engine does that goes down on its SIGTERM
         await async_wait_until(lambda: reader.done() and not rt._tool_commands)
         assert at_death(calls.session) == (["call-1"], [command])
-        # After a kill it can live on: an engine that goes down on its SIGTERM is trusted to
-        # have ended its own commands, and this one ends none.
+        # After a crash Crew ends every process of the command. An engine ends the command's
+        # own process group alone, and this command has a job in another one.
         left = await asyncio.to_thread(cut_commands_fabric._any_left, {command})
-        assert how == "killed" or not left
+        assert left == (how == "killed")
     finally:
         if reader is not None:
             await _stop_reader(reader)
@@ -331,7 +381,7 @@ async def test_the_last_of_several_deaths_still_tells_of_the_first_ones_command(
     """And of both commands only what holds for both."""
     bare = {"at once": _dies_at_once, "under text": _dies_with_no_command}
     start = None if second == "not recorded" else run_command
-    then = bare.get(second) or _cut(start, second, "call-2")
+    then = bare.get(second) or _cut(start, second, first=2)
     prompts = await chat(_cut(run_command, "ended with it"), then)
     assert len(prompts) == 3
     assert prompts[-1].endswith(_retry(told))

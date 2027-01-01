@@ -142,9 +142,6 @@ def _open_commands(rows: Iterable[dict[str, Any]]) -> set[str]:
 
 def _any_left(leaders: set[int]) -> bool:
     """Whether a process of a command is left, or cannot be told. Blocking."""
-    # Its group answers at once. Every process is read only for a group with a member, as
-    # one that ended and was not reaped yet is a member too.
-    return any(
-        platform_compat.pgroup_exists(pid) and platform_compat.linux_session_members(pid) != {}
-        for pid in leaders
-    )
+    # Its session, as a command can put a process in a group of its own (``timeout``, a job
+    # of ``set -m``), which then outlives the command's group.
+    return any(platform_compat.linux_session_members(pid) != {} for pid in leaders)

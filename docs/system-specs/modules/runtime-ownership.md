@@ -1470,7 +1470,7 @@ Kiro Crew knows of the shell commands that turn left without a result
 change, and a turn with no command open is told nothing.
 
 - **Stopped partway**, and that its later steps *may* never have run, is said when each of
-  them ran as its engine's death was announced and its process group has none left as the
+  them ran as its engine's death was announced and its session has no process left as the
   prompt is built: after a crash its processes are signalled one at a time, so a shell can
   reach its next step in between.
 - **May still be running, may have been stopped or may have finished** is said of any
@@ -1483,7 +1483,7 @@ ruled out or that could do harm: told only to check the current state, the model
 record above as the death is announced, before it is emptied
 (`agent_sdk.cut_commands_fabric.note_death`), and the chat keeps them until a later death
 finds the call with a result, so the last of several deaths still tells of the first one's
-command. Not seen: a process that left the command's process group (a daemon, a
+command. Not seen: a process that left the command's session (`setsid`, a daemon, a
 container, another host); and a command that finished by itself is told as stopped partway
 when it did so between the announcement and its signal, or when its result was not delivered
 and a background process that another call started is counted for it. Pinned by
