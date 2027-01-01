@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         MEMORY_DB_FILE,
         SQLITE_SIDECAR_SUFFIXES,
         AliasCheckUnavailable,
+        _library_and_task_store,
         _path_probe_stall_key,
         _PathProbeBusy,
         _probe_busy_response,
@@ -107,7 +108,7 @@ def _open_rb_nofollow(path: str) -> int:
         try:
             real = pinned_fs.fd_real_path(fd)
             if real is not None and real != path:
-                if _is_live_memory_store_file(real) or is_sensitive_path(real):
+                if _is_live_store_file(real) or is_sensitive_path(real):
                     _refuse_if_unverified(real)
                     raise OSError(errno.ELOOP, "the open reached another file", path)
         except BaseException:
@@ -122,11 +123,12 @@ def _open_rb_nofollow(path: str) -> int:
     return platform_compat.open_file_for_shared_read(path)
 
 
-def _is_live_memory_store_file(path: str) -> bool:
-    """Whether *path* is the Global V1 ``memory.db`` or one of its SQLite sidecars.
+def _is_live_store_file(path: str) -> bool:
+    """Whether *path* is a database the gateway holds open, or one of its SQLite sidecars.
 
-    The gateway holds that database open through its memory store, and closing ANY
-    descriptor of a file releases every POSIX record lock the process holds on it.
+    Those are the Global V1 ``memory.db`` on every platform, plus the Knowledge
+    library and task store on POSIX. Closing ANY descriptor of a file releases
+    every POSIX record lock the process holds on it.
     SQLite locks the database and its ``-shm`` that way, so one plain open and close
     here leaves the store writing with no lock another process can see; that
     process's next close may delete the ``-wal`` the store still writes through, and
@@ -138,11 +140,17 @@ def _is_live_memory_store_file(path: str) -> bool:
         target = os.stat(path)
     except OSError:
         return False
-    store = os.path.join(config_dir(), MEMORY_DB_FILE)
-    for name in (store, *(store + suffix for suffix in SQLITE_SIDECAR_SUFFIXES)):
-        with contextlib.suppress(OSError):
-            if os.path.samestat(target, os.stat(name)):
-                return True
+    home = config_dir()
+    stores = [home / MEMORY_DB_FILE]
+    if platform_compat.IS_POSIX:
+        # Windows closes do not drop these locks; avoid probing a library link
+        # there, which could resolve to a network share on every file view.
+        stores.extend(_library_and_task_store(home))
+    for store in stores:
+        for suffix in ("", *SQLITE_SIDECAR_SUFFIXES):
+            with contextlib.suppress(OSError):
+                if os.path.samestat(target, os.stat(f"{store}{suffix}")):
+                    return True
     return False
 
 
@@ -381,7 +389,7 @@ def _space_variant_probe(path: str, raw: str) -> str | None:
         found = _probe_request_path(candidate)
         if not found.path or not found.is_file or not _same_checked_path(found.path, candidate):
             return None
-        if _is_live_memory_store_file(found.path) or is_sensitive_path(found.path):
+        if _is_live_store_file(found.path) or is_sensitive_path(found.path):
             return None
         if credential_alias_refused(os.stat(found.path), found.path):
             return None
@@ -399,8 +407,8 @@ def _open_checked_file_once(
 ) -> _CheckedFile | _OpenDenied:
     """The open-and-check half of the file-serving security prefix, for one name.
 
-    validate -> sensitive-path check (the floor, and the live memory store files
-    of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow``
+    validate -> sensitive-path check (the floor, and the live store files
+    of :func:`_is_live_store_file`) -> is-file -> ``_open_rb_nofollow``
     (through the validated directory chain where the platform can walk one) ->
     fstat (cap enforced only when *fstat_cap* is passed), then RETURNS the
     checked open file object. What happens to the bytes afterwards is
@@ -449,7 +457,7 @@ def _open_checked_file_once(
     if not path:
         _refuse_if_unverified(raw_path)
         return _OpenDenied("invalid_path", raw_path)
-    if _is_live_memory_store_file(path):
+    if _is_live_store_file(path):
         return _OpenDenied("sensitive_path", path)
     if is_sensitive_path(path):
         _refuse_if_unverified(path)
@@ -458,7 +466,7 @@ def _open_checked_file_once(
         return _OpenDenied("not_found", path)
     # A second name of a refused file is refused BEFORE the open as well: closing any
     # descriptor of a file drops every record lock this process holds on it (see
-    # _is_live_memory_store_file), so a hard link to a database the gateway holds open
+    # _is_live_store_file), so a hard link to a database the gateway holds open
     # must not be opened and closed here.
     try:
         before: os.stat_result | None = os.stat(path)

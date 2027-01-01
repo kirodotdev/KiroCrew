@@ -5058,20 +5058,32 @@ transfer may hold its worker for a long time on a healthy mount.
   database directly with member/store integrity validation. This is not an OS
   confidentiality promise. Global V1's existing file-tool behavior is unchanged.
   The dashboard file API is the exception, because it runs inside the gateway,
-  which holds `<data home>/memory.db` open through its memory store: closing any
+  which holds `<data home>/memory.db`, the Knowledge library
+  (`workspace/knowledge/knowledge.db`) and `tasks/tasks.db` open: closing any
   descriptor of a file releases every POSIX record lock the process holds on it,
   so one viewer read would leave the store writing with no lock another process
   can see, and that process's next close may delete the `-wal` and split the
   database. The shared open prefix (`pinned_io._open_checked_file`, behind
   file-read, file-raw, file-download, file-stream, file-sheet and the office
-  previews) and `/api/file-watch` therefore refuse `memory.db` and its `-wal`,
-  `-shm` and `-journal` as `sensitive_path`, matched by file identity, before any
-  open (`_is_live_memory_store_file`). The python engine of `/api/file-grep`
+  previews) and `/api/file-watch` therefore refuse those three and their `-wal`,
+  `-shm` and `-journal` as `sensitive_path` on POSIX, matched by file identity, before any
+  open (`_is_live_store_file`); Windows keeps only the `memory.db` check, because
+  closing a descriptor there does not drop the library's or task store's locks.
+  The python engine of `/api/file-grep`
   skips the same files in its walk without opening them; ripgrep reads them in
   its own process, whose close cannot release the gateway's locks, and reports
   nothing from them because they are binary. A raw copy of a live WAL database
   is not a snapshot anyway; `kirocrew memory backup` and `memory export` read it
-  through SQLite.
+  through SQLite. The dashboard export runs inside the gateway too, so its file walk
+  hands the library and every named store's databases to SQLite and never opens them,
+  and refuses a second name of a file before the open
+  (`portability_export._walk_contained`, `_open_verified`). Such a database that fails
+  a check (a second hard link, or a linked or unreadable folder on its selected tree's
+  path) stops the export by name, because a backup that reports success must not lack it.
+  An app's snapshot, which
+  opens every file it copies, runs in a child process from its private scratch folder,
+  with working-directory imports disabled
+  (`host_exports_sdk._snapshot_apart`). Pinned by `test_memory_db_descriptor_locks.py`.
   The memory audit enumerates declared stores, labels every finding by store,
   and reports missing/unreadable V2 databases rather than treating them as clean.
   V2 facts, lessons and episodes are scanned from the one SQLite authority;
