@@ -24,7 +24,7 @@ import pytest
 from acp_frame_replay_harness import CORPUS, fixture_dir_name, read_fixture
 
 from kiro_crew.acp import batch_guard, batch_guard_tokens
-from kiro_crew.acp._dispatch import classify_notification
+from kiro_crew.acp._dispatch import classify_notification, liveness_key
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
@@ -191,12 +191,15 @@ def test_a_call_that_changes_is_read_once_per_change(runtime_fabric_on, reads):
     assert reads.commands == 2
 
 
-def test_a_member_keeps_no_long_text_it_was_read_from(runtime_fabric_on):
+def test_a_member_keeps_a_long_text_as_the_digest_of_all_of_it(runtime_fabric_on):
+    event = _shell("c", "echo " + "Xx" * 500_000)
     window = batch_guard.BatchWindow()
-    batch_guard.note_dispatched(window, _shell("c", "echo " + "x" * 1_000_000))
+    batch_guard.note_dispatched(window, event)
     said, _klass = window._members["c"].reading
+    whole = (batch_guard._command_of(event), batch_guard._input_text(event))
     kept = [part for part in said if isinstance(part, str)]
-    assert len(kept) == 2 and max(map(len, kept)) <= 512
+    assert kept == [liveness_key(text) for text in whole]
+    assert max(map(len, kept)) <= 512
 
 
 # ── what makes a reading stale ──
