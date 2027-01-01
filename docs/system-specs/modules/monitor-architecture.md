@@ -304,6 +304,43 @@ one side has, counting a shadow wake while the old patrol was not active as `old
 stopped` and an old stale or recheck wake with a `fixed:` row after it (before that item's
 next old wake) as `fixed before the shadow looked`; it counts the old quiet ticks and lists the refused ones.
 
+**A patrol wake kept on disk** (`channel_host/patrol_keep.py`, with
+`channel_servers.patrol_wake_outbox` on when the gateway started; not in an LTS build; part of
+#59689). Only the patrol's delivery step changes: its clock, holds, bounds and gate stay the
+ones above. A claimed loop is an active, gated default patrol of a dashboard board (its own, a
+Bot's or a crew member's) watching that board's own ledger with the fixed payload
+(`patrol_wake.admits`); a Slack or Discord conductor, an edited row and a plain loop stay on
+the old fire. For a claimed loop `firing._run_fire_cycle` calls `PatrolKeep.fire` instead of
+its claim and callback:
+- No cycle claim is written and `last_fire_ts` is not stamped before the turn starts, so the
+  row's fingerprint (`cycle_count`, `last_fire_ts`, `monitor.gate_fallbacks`) is the charge's
+  until the write-back, and a kill before it never loads as `interrupted_cycle`.
+- The wake, with the briefs the gate staged and that fingerprint, is written to
+  `events/patrol-outbox.db` first. A row that cannot be written falls back to today's fire.
+- It is handed to today's turn starter by `channel_host/patrol_wake.hand`, whose sent mark is
+  kept on the same row ([channel-host](channel-host.md) "A conductor patrol wake handed over in
+  process").
+- Delivered, or already ran: today's delivered settlement (`_settle_fire_cycle`) is the
+  write-back (the count, `last_fire_ts`, the wake counters and the marker cleared, one write),
+  then the outbox row goes. Marked but not on disk: charged the same way and never sent again;
+  the loop then owes one plain patrol turn at once (its marker set again, a pulled-forward tick),
+  in which the conductor reads the board, since the kernel already counts those items as
+  reported.
+- Kept back (busy, held, still loading, or pending in a running turn): the same entry stays,
+  the marker stays set, and the loop re-arms with the refused-fire backoff. The next tick
+  sends that entry before the gate (`PatrolKeep.owes`), so the gate never consumes its marker,
+  and the hand-over's checks keep a second send from starting a second turn.
+- Stale, refused or ended: the entry goes and the marker gives today's one fallback turn.
+
+At a claimed loop's first tick in a process, whatever armed it (an overdue row at boot, its
+timer, a worker's push, Run now), `PatrolKeep.owes` reads the outbox before the gate
+(`PatrolOutbox.at_start`): a kept wake whose marker is still set and whose fingerprint still
+matches is sent again instead of reading the board; any other row is dropped. With the switch
+off, or on an older build, there is no keeper and the file is not opened; a kept wake's marker
+then gives one plain fallback turn. A kill after the turn started and before the write-back
+gives one turn more there, as a kill between a turn and its settlement does today. The
+clock, holds and gate moving to the Event side is a later step. Tests: `test/test_patrol_keep.py`.
+
 Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,
 inserted by `nudge_dashboard_fire._work_ledger_needs_you`): each open item that is `stale`

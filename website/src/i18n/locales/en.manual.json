@@ -10031,6 +10031,8 @@
         "wake_policy_at_claim_effect": "On, one that is no longer allowed never runs.",
         "missed_minute_at_start": "Send a recurring message missed while {{productName}} was stopped",
         "missed_minute_at_start_effect": "On, one due in the 10 minutes before {{productName}} started comes once, late. Off, it is skipped.",
+        "patrol_wake_outbox": "Resend work reports cut off by a {{productName}} restart",
+        "patrol_wake_outbox_effect": "On, dashboard chats that hand out work keep their reports through a restart. Slack and Discord chats do not.",
         "failed_to_confirm": "Couldn't confirm that “{{name}}” was saved.",
         "lts_unavailable": "Not in this edition: this edition does not run it.",
         "lts_saved_on": "Not in this edition: this edition does not run it. It is still saved on; Turn off clears that saved value.",

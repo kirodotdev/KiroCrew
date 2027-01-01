@@ -17749,6 +17749,8 @@
         "wake_policy_at_claim_effect": "Ein: Was nicht mehr erlaubt ist, läuft nie.",
         "missed_minute_at_start": "Eine wiederkehrende Nachricht senden, die verpasst wurde, während {{productName}} gestoppt war",
         "missed_minute_at_start_effect": "Ein: Eine, die in den 10 Minuten vor dem Start von {{productName}} fällig war, kommt einmal, verspätet. Aus: Sie entfällt.",
+        "patrol_wake_outbox": "Von einem {{productName}}-Neustart unterbrochene Arbeitsberichte erneut senden",
+        "patrol_wake_outbox_effect": "An: Dashboard-Chats, die Arbeit verteilen, behalten ihre Berichte über einen Neustart. Slack- und Discord-Chats nicht.",
         "failed_to_confirm": "Es konnte nicht bestätigt werden, dass „{{name}}“ gespeichert wurde.",
         "lts_unavailable": "Nicht in dieser Edition: Diese Edition führt es nicht aus.",
         "lts_saved_on": "Nicht in dieser Edition: Diese Edition führt es nicht aus. Es ist weiterhin als an gespeichert; Ausschalten löscht diesen gespeicherten Wert.",

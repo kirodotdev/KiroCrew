@@ -4755,7 +4755,7 @@ The schema is the source of truth: a key needs a restart exactly when
 directions. Regenerated from that call, every marked path:
 
 - `agent.jail`, `agent.task_store_journal_mode`
-- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`
+- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`, `channel_servers.patrol_wake_outbox`
 - `dashboard.auto_open_browser`, `dashboard.cautious_boot`, `dashboard.entry_port`, `dashboard.loop_stall_exit_after_secs`, `dashboard.restore_sessions`, `dashboard.shared_crew.ssm`, `dashboard.shared_crew.ssm_port`, `dashboard.shared_crew.tailnet_direct`, `dashboard.shared_crew.tailnet_direct_https_port`, `dashboard.url`
 - `instances.enabled`, `instances.tunnel_base_port`
 - `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`

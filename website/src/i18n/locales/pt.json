@@ -18204,6 +18204,8 @@
         "wake_policy_at_claim_effect": "Ativado, a que não é mais permitida nunca é executada.",
         "missed_minute_at_start": "Enviar uma mensagem repetida perdida enquanto o {{productName}} estava parado",
         "missed_minute_at_start_effect": "Ativado, uma prevista nos 10 minutos antes de o {{productName}} iniciar chega uma vez, atrasada. Desativado, é ignorada.",
+        "patrol_wake_outbox": "Reenviar relatórios de trabalho cortados por um reinício do {{productName}}",
+        "patrol_wake_outbox_effect": "Ligado, os chats do painel que distribuem trabalho mantêm os relatórios após um reinício. Slack e Discord não.",
         "failed_to_confirm": "Não foi possível confirmar que “{{name}}” foi salvo.",
         "lts_unavailable": "Não está nesta edição: esta edição não o executa.",
         "lts_saved_on": "Não está nesta edição: esta edição não o executa. Ainda está salvo como ligado; Desligar apaga esse valor salvo.",

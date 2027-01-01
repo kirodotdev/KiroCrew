@@ -669,6 +669,7 @@ async def _bg_compact_switch(
 ) -> str:
     from kiro_crew import background_compaction_scope
     from kiro_crew.context import window_for_provider_client  # circular: context -> chat
+    from kiro_crew.dashboard.background_tasks import jobs_held
     from kiro_crew.dashboard.session_directive_apply import _slot_has_pending_interaction
     from kiro_crew.dashboard.slot_retention import kas_run_held
 
@@ -790,8 +791,10 @@ async def _bg_compact_switch(
         _bg_compact_put(_BG_COMPACT_SUMMARIES, session_key, record)
 
     try:
-        # A Kiro Workflows run or a background job lives in this KAS session: the
-        # discard refuses while one is held, under the same lock as its busy check.
+        # A Kiro Workflows run or a background job lives in this KAS session, and so
+        # does the turn a job's end starts: the discard refuses while one is held, under
+        # the same lock as its busy check. ``kas_run_held`` ends with the job, and the
+        # job's turn is often the next turn start, so that turn needs ``jobs_held``.
         discarded = await _context_cap_discard(
             state,
             slot,
@@ -800,6 +803,7 @@ async def _bg_compact_switch(
             # the checks above keeps the live session.
             hold=lambda: session_key in _BG_COMPACT_LAUNCHES
             or kas_run_held(state, slot)
+            or jobs_held(provider)
             or not background_compaction_scope.enabled(),
         )
     except BaseException:

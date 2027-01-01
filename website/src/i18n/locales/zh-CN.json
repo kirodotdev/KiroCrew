@@ -17294,6 +17294,8 @@
         "wake_policy_at_claim_effect": "开启后，不再允许的那条永远不会运行。",
         "missed_minute_at_start": "发送 {{productName}} 停止期间错过的重复消息",
         "missed_minute_at_start_effect": "开启后，{{productName}} 启动前 10 分钟内到时的消息会晚一点发送一次。关闭时跳过。",
+        "patrol_wake_outbox": "重发被 {{productName}} 重启中断的工作报告",
+        "patrol_wake_outbox_effect": "开启后，分派工作的仪表板聊天在重启后仍保留报告。Slack 和 Discord 聊天不会。",
         "failed_to_confirm": "无法确认“{{name}}”是否已保存。",
         "lts_unavailable": "此版本不提供：此版本不运行此功能。",
         "lts_saved_on": "此版本不提供：此版本不运行此功能。它仍保存为开启；点击关闭会清除该已保存的值。",

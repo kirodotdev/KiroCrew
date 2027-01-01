@@ -67,6 +67,7 @@ BEHIND_READY = (
     "kiro_crew.monitoring.controller",
     "kiro_crew.conductor_wake",
     "kiro_crew.dashboard.patrol_shadow",
+    "kiro_crew.channel_host.patrol_keep",
     "kiro_crew.crew_log.resolve",
     "kiro_crew.dashboard.handlers.remote_puller",
     "kiro_crew.dashboard.cloud_app_hosts_sweep",

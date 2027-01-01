@@ -3206,6 +3206,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.crewmate_threads"
   },
   {
+    "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+    "label": "Resend work reports cut off by a Kiro Crew restart",
+    "labelKey": "pages.settings.devSwitchesSection.patrol_wake_outbox",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.patrol_wake_outbox"
+  },
+  {
     "id": "developer.run-a-local-gateway",
     "label": "Run a local gateway",
     "labelKey": "pages.settings.developerPanel.run_a_local_gateway",

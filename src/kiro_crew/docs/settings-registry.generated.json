@@ -2363,6 +2363,15 @@
       "guidable": true
     },
     {
+      "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+      "label": "Resend work reports cut off by a Kiro Crew restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.patrol_wake_outbox",
+      "configKey": "channel_servers.patrol_wake_outbox",
+      "searchWords": "patrol wake outbox, conductor patrol restart, work ledger wake on disk, patrol wake sent again, missed check-in",
+      "guidable": true
+    },
+    {
       "id": "developer.run-a-local-gateway",
       "label": "Run a local gateway",
       "tab": "developer",
