@@ -84,16 +84,27 @@ def spec_has_mate_tools(spec: Any) -> bool:
     return _referenced(spec.get("tools"))
 
 
-def _read_template(name: str, workspace: str, project_dir: str | Path | None = None) -> dict | None:
-    """The spec file named *name* a session in *workspace* runs, project scope first.
+def _read_template(
+    name: str,
+    workspace: str,
+    project_dir: str | Path | None = None,
+    *,
+    declared: bool = False,
+) -> dict | None:
+    """The spec a session in *workspace* runs for *name*, project scope first.
 
-    Only the exact ``<name>.json`` / ``<name>.md`` candidates are read, never a
-    scan for a declared ``name``: this answers a wording question and must not
-    resolve a different template than the session's own reader would. A
-    candidate that exists but cannot be read answers ``None`` rather than
-    falling through to another scope.
+    The exact ``<name>.json`` / ``<name>.md`` candidates are read, and by default
+    nothing else. A candidate that exists but cannot be read answers ``None``
+    rather than falling through to another scope.
+
+    *declared* is for the agent name a chat runs, which a session finds by the
+    file that declares it: when neither scope has a candidate, the user-level spec
+    that declares *name* is read as a KAS session reads it (an app's agent is
+    ``<app>--<name>.json`` declaring ``<name>``). No spec declaring it, one that
+    cannot be read, or two that differ answer ``None``.
     """
     from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_sdk.agent_specs import AgentSpecUnreadable, load_agent_spec
     from kiro_crew.config.loader import default_project_dir
     from kiro_crew.config.paths import project_agents_dir
 
@@ -110,7 +121,12 @@ def _read_template(name: str, workspace: str, project_dir: str | Path | None = N
                 if not agent_mod._spec_path_is_safe(path, root):
                     return None
                 return agent_mod._read_spec_capped(path)
-    return None
+    if not declared:
+        return None
+    try:
+        return load_agent_spec(roots[-1], name)
+    except AgentSpecUnreadable:
+        return None
 
 
 def binding_has_mate_tools(binding: Any, member: str = "") -> bool:
@@ -351,13 +367,16 @@ WORK_SERVER = "kirocrew-work"
 def spec_selects_tool(spec: Any, server: str, tool: str) -> bool:
     """Whether *spec* mounts *server* with its *tool* selected.
 
-    Mounted means the server entry is present and not muted, ``tools`` names the
+    Mounted means the server entry is present and not muted, the spec does not
+    withhold the server whole (``agent_sdk.spec_withholds_server_whole``; a session
+    mutes such a server), ``tools`` names the
     server, *tool* itself or ``*``, and neither ``excludedTools`` nor the entry's
     ``disabledTools`` withholds *tool* (``excludedTools`` may not name the server
     either). ``allowedTools`` is not read: a governance ceiling that withholds the
     tool leaves it mounted and asking for approval (owner decision in
     docs/decisions, case N1).
     """
+    from kiro_crew.agent_sdk import spec_withholds_server_whole
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 
     if not isinstance(spec, dict):
@@ -365,6 +384,8 @@ def spec_selects_tool(spec: Any, server: str, tool: str) -> bool:
     servers = spec.get("mcpServers")
     entry = servers.get(server) if isinstance(servers, dict) else None
     if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
+        return False
+    if spec_withholds_server_whole(spec, server):
         return False
     names = (f"@{server}", f"@{server}/{tool}")
     refs = ("*", *names)
@@ -424,7 +445,7 @@ def _chat_spec(binding: Any) -> dict | None:
         return None
     name = member_chat_agent(bound or Path(AGENT_FILENAME).stem)
     if name != MATE_CONDUCTOR_AGENT:
-        return _read_template(name, getattr(binding, "workspace", "") or "")
+        return _read_template(name, getattr(binding, "workspace", "") or "", declared=True)
     root = paths_mod.mate_agents_dir()
     path = root / MATE_CONDUCTOR_AGENT_FILENAME
     if not path.is_file() or not agent_mod._spec_path_is_safe(path, root):
