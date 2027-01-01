@@ -6714,7 +6714,8 @@ Contract:
   message. So the gateway stores the rest of the pause as a one-shot wake-up of the chat
   ([channel-host](channel-host.md), "Schedules a chat sets for itself"): due when the sleep
   would have ended, with the wait's own `reason`, read from the running turn's open `wait`
-  call and never from the ping. The ping must come from an attested session, and the wake-up
+  call and never from the ping; a claude `wait` only for the ping under its own call id. The
+  ping must come from an attested session, and the wake-up
   has the rights `schedule` would give it on that turn (`wake_rights.setter_follows`), so no
   card is added and none is saved. The reply then carries `{"end_wait_kept": true}`, and the
   tool's text says that a new turn starts here in `<n>`s, so the agent ends its turn, answers

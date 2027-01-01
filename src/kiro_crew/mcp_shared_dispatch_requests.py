@@ -30,14 +30,12 @@ def _tool_call_name(params: dict[str, Any]) -> str | None:
 def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None") -> str:
     """The harness ACP ``toolCallId`` a ``tools/call`` was approved under, or ``""``.
 
-    The gateway-authored caller block wins; the request's own
-    ``_meta.progressToken`` (the same value, before the gateway promoted it) is
-    the fallback for the non-pooled topology, where no block is injected.
+    The gateway-authored caller block wins; the id the request's own ``_meta``
+    names (:func:`harness_call_id`, the same value before the gateway promoted it)
+    is the fallback for the non-pooled topology, where no block is injected.
     """
+    from kiro_crew.mcp_caller import harness_call_id
+
     if caller is not None and caller.tool_call_id:
         return caller.tool_call_id
-    meta = params.get("_meta")
-    token = meta.get("progressToken") if isinstance(meta, dict) else None
-    if isinstance(token, bool) or not isinstance(token, (str, int)):
-        return ""
-    return str(token)
+    return harness_call_id(params.get("_meta"))
