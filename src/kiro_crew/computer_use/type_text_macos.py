@@ -63,10 +63,17 @@ from kiro_crew.computer_use.types import (
     AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
     AX_VALUE,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
+    READBACK_UNCHANGED,
+    REFUSAL_SECURE_TARGET,
     SURFACE_DOCUMENT,
     SURFACE_NATIVE,
     AppRef,
     ComputerUseError,
+    DriverResult,
+    EffectFact,
+    ElementRec,
     SnapshotRequest,
 )
 from kiro_crew.messaging.graphemes import joins_previous
@@ -103,6 +110,10 @@ NOTE_NOTHING_CHANGED: Final = (
     ", but nothing that can be read there changed, so '{app}' may not have taken the text, "
     "or not all of it. Check before you type it again. If it is not there, click where it belongs with "
     'computer_click first (click_method "sky_click" while another app is in front)'
+)
+ERR_FIELD_NOT_FOCUSED: Final = (
+    "element {index} of '{app}' is a text field that did not take the focus (accessibility "
+    "error {code}), and nothing else was sent. Click it at its x and y"
 )
 _ERR_PASSWORD_FOCUS: Final = (
     "nothing was sent: '{app}' has a password field focused now, which is not the element "
@@ -560,6 +571,44 @@ def focus(app: AppRef, element: object) -> "tuple[int, bool]":
     return macos_ffi.ax_set_true(element, AX_FOCUSED), True
 
 
+def click(app: AppRef, rec: ElementRec, element: object) -> "DriverResult | None":
+    """A click in the text field *element*, which takes no press: it gets the app's focus, and
+    no action is sent. A password field is refused, as it is for typing. ``None`` for one that
+    cannot have the focus, as text in a row that is not edited now."""
+    label = app.bundle_id or app.name
+    if rec.secure:
+        kind = rec.subrole or rec.role
+        refused = REFUSAL_SECURE_TARGET.format(index=rec.index, app=label, subrole=kind)
+        return DriverResult(ok=False, text=refused)
+    if snapshot_macos.holds_focus(app, element):
+        text = f"element {rec.index} has the focus already"
+        same = EffectFact(READBACK_UNCHANGED, same_handle=True)
+        return DriverResult(ok=True, text=text, app=app, effect=same)
+    if macos_ffi.ax_settable_opt(element, AX_FOCUSED) is False:
+        return None
+    # Read before the write: the person can change apps while the focus is read back.
+    front = apps_macos.is_frontmost(app.pid)
+    served_call.check()
+    err, timed_out = macos_ffi.ax_set_true_bounded(element, AX_FOCUSED)
+    if err != macos_ffi.AX_ERR_SUCCESS and not timed_out:
+        text = ERR_FIELD_NOT_FOCUSED.format(index=rec.index, app=label, code=err)
+        return DriverResult(ok=False, text=text)
+    # Bounded, also for an app that stops answering: other calls wait for the keyboard's turn.
+    with macos_ffi.ax_read_scope(time.monotonic() + set_value_macos.READBACK_BUDGET_SECS):
+        held = not timed_out and effect.reread(
+            lambda: snapshot_macos.holds_focus(app, element), bool
+        )
+    did = f"focused element {rec.index}" if held else f"asked element {rec.index} to take the focus"
+    read = EffectFact(READBACK_MATCHED if held else READBACK_INCONCLUSIVE, same_handle=True)
+    return DriverResult(
+        ok=True,
+        text=f"{did} (a text field takes the focus rather than a press)",
+        app=app,
+        effect=effect.TIMED_OUT if timed_out else read,
+        took_focus=front if held or front is False else None,
+    )
+
+
 def borrows(key: str, flags: int) -> bool:
     """Is *key* one :func:`press` borrows the window for: no character, and no Command?
 
@@ -709,6 +758,7 @@ def _refuse_password_focus(app: AppRef) -> None:
 
 
 __all__ = [
+    "ERR_FIELD_NOT_FOCUSED",
     "ERR_KEYS_ELSEWHERE",
     "KEY_WAIT_SECS",
     "NOTE_NOTHING_CHANGED",
@@ -725,6 +775,7 @@ __all__ = [
     "aimed",
     "borrows",
     "check_keys",
+    "click",
     "focus",
     "in_turn",
     "is_native",
