@@ -3074,7 +3074,13 @@ node, into `title`, and the value is the first non-empty of `AXValue` and
 `AXDescription` (`snapshot_macos._first_text`). So a node never shows its title twice,
 and an untitled node, which is most of a tree, does not pay a second round trip for
 the title it already found empty. `AXDescription` comes last because an icon-only
-button carries its meaning only there. A secure field's value is not read at all.
+button carries its meaning only there. So does one with an arrow, a number or an "X" as its title
+or its value, though not one with blanks alone: where neither has a word (`types.is_word`), a
+button's description comes before its value. Where its title has none and its value field then holds
+one, that is its name (`ElementRec.iconic`): on the card, for the rule of what a press commits, for
+a run of the desktop agent, and right before a press. `ElementRec.beside_sign` says that the button shows such a
+sign, so the rule counts the text beside it for that button alone. A secure field's
+value is not read at all.
 An untitled form control (a role in `snapshot_macos.LABELLED_ROLES`: text fields and
 areas, pop-up and menu buttons, check boxes, sliders and the like) takes its title
 from `AXTitleUIElement`, the label a form lays out beside it (`Name:` before a text
@@ -3474,7 +3480,7 @@ turn-boundary signal kiro-cli does not have:
    there. Either compares `render.fingerprint` of the record it found with the
    addressed one before anything is pressed, focused, typed, set or scrolled, so
    the check is made on the element the action would reach. macOS compares the description too
-   of a control that was shown by that alone, as an icon button is: Play can be Pause by then. On a mismatch, or no
+   of a control that was named by that alone, as an icon button is, and the value of a button whose title has no word: Play can be Pause by then. On a mismatch, or no
    element at the index or position (or a Windows record with no position, -1), it
    performs nothing and returns `lookup_drift.refused`, a `DriftResult` carrying
    `DriftFact(index, now)` (`now` is `None` when the element is gone; on Windows a
@@ -10112,34 +10118,56 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   first ("Delete Grandma's birthday video"), or last in a language that puts it there; elsewhere it
   is a headline. So does everything else that takes a press and is no button or menu item, since a post, a
   row or a section of a page often has its whole text as its name. One function judges them all, by number
-  and at a point (`items._is_act`). With a price in it, "Reserve" and "Book" are such an act too. Two signs of Chinese or Japanese count as a word. A click on what is no button, link
+  and at a point (`items._is_act`). The text beside a sign tells of its own button alone, when that is pressed
+  by its number or by a key, and only where it begins with the act: "Delete this message for everyone"
+  beside an "X" is one, "How to delete your account", "Show payment form" and "永久删除" are none, and a
+  "Done" next to an "X" with "Delete photo" agrees to nothing. Return in a field takes such a button
+  only for a Send: "➤" with "Send" is one, an "X" with "Delete post" is none. With the focus not known,
+  on a button with no name or in a field whose name can be its text, and with Ctrl held, it counts each
+  of these texts as the name of a link.
+  With a price in it, "Reserve" and "Book" are such an act too. Two signs of Chinese or Japanese count as a word. A click on what is no button, link
   or menu itself counts as one on each of the three controls around it as well, since the Mac driver
   presses those when it takes no press. In a page that is only a button, a link, a menu item and what
   lists the press, by the name its system has for it ("press" on Linux); on a Mac, while nothing there lists it, all of them, since Chrome lists none
   before the driver's first press, which makes it do so. The title of the
   window or the dialog around it is not pressed. Opening a menu, scrolling and unfolding press nothing. Any
-  other action of a field ("AXConfirm", or "press" on Linux) counts as Return in it. Return counts in a chat app, in a
-  field for a message, and where the focus is not known or is on a button with no name; Space counts
-  in these last two as well. A page or a list that has the focus is known: Space only scrolls or
-  shows there. It scrolls on a link of a page too, with Shift or without, and Return with Shift or
+  other action of a field ("AXConfirm", or "press" on Linux) counts as Return in it. A card needs a sign:
+  the name of the control, what the reading says around it, or the key itself tells of such an act.
+  What nobody can tell asks nobody and is left to the engine, by a key as by a click: a button with
+  no name, a focus that is not known, a window that was not read whole. Return counts in a chat app,
+  also in one that was not read, and in a field for a message. Space presses what has the focus and
+  counts as a click on it. It scrolls on a link of a page, with Shift or without, and Return with Shift or
   without follows the link and is judged by its name. Return never counts in a search field, as a browser's
   address bar is one. "Message Search Team" is a field for a message, and "Message.txt" in a list is
-  none. In a text of several lines Return counts beside a button that sends, in a toolbar too, and also while that is
-  switched off, since the end of an upload can switch it on before the key comes; on
+  none. In a text of several lines Return counts beside a button that sends, in a toolbar too; on
   Windows and Linux, which do not tell such a text from a field of one line, in every field. Anywhere
   else Return presses the window's own button, so it is judged as a click on each that can be that
-  one, toolbars left out ("OK" under "Delete project"). In an app of the Mac it does so from a focused button too,
+  one, toolbars left out ("OK" under "Delete project"). A key presses no button that the reading shows
+  switched off, so beside one it asks nobody; a line break inside a typed text does, since the text
+  before it can switch the button on. In an app of the Mac it does so from a focused button too,
   where Space presses that one; in a web page both do, but from a closed list Return sends the form.
   A Mac field with no title and no label is called what its description says, as a page names its
   fields, also while a text is written in it. A line break inside a typed text counts as
   Return where it goes out as a key: on Windows, and on a Mac when the call names no element. At an
   end of a text it never does. The whole window counts, also what the reply had no room for, and a
-  text that a field gives as its name does not name it. What takes an act back ("Undo Send") never
+  text that a field gives as its name does not name it, nor does one that can be that
+  (`ElementRec.unread`). What takes an act back ("Undo Send") never
   asks. The word for it must stand right at the act, before it, or after it in a language that puts
   the act last, and no other act may be in the name: "Delete Undo", "撤回授权" and "Delete (cannot
   undo)" ask. A click on a button that is switched off does, since the text typed
-  before the click can switch it on. So do the shortcuts that send or quit, Alt+S and Ctrl+D
-  in Outlook on Windows and Ctrl+D in Explorer among them, and a delete key outside a field. The engine
+  before the click can switch it on. So do the shortcuts that quit, and those that send or delete in
+  one app alone (`items._KEYS_OF`: Alt+S, Ctrl+Return and Ctrl+D in Outlook, Command+Shift+D in
+  Mail, Ctrl+D in Explorer). A Mac's menu command is carried out whatever
+  has the focus, so those with Shift or Option that delete for good (in Finder, Mail, Outlook and
+  Photos) ask in a text too. Ctrl+Return counts as Return does,
+  and Ctrl+Shift+D in any other app where a button sends, in a chat or in a field for a message:
+  in an editor the one starts a line, and in a browser the other keeps a bookmark. Delete says what
+  it does, so it counts unless the focus is known to be in a text, where it takes a letter, a word or
+  a line. On a Mac Backspace is another name of that key, so the two names get one answer
+  (`items.on_a_mac`): Command+Backspace on an open photo asks as Command+Delete does. On Windows and
+  Linux Backspace is a key of its own, which goes back, and asks nobody. Return in an open menu of a Mac takes the
+  item alone. A shortcut with the logo key is the system's own on Windows and Linux
+  (`items.has_logo_key`) and asks nobody. The engine
   asks for the next call as soon as the one before is answered, so of several presses in one message
   the later ones are judged before the reply to the first has read the window again. So what the
   rule lets through is judged once more when its turn comes, by the same function, in the reading
@@ -10171,7 +10199,8 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   place that it has in the reading, as the reading itself is. So a part that turns from "Preview" to
   "Send" gets no press, and neither does one that turns from "Next" to "Yes" in a dialog called "Delete project",
   while a "Yes" in "Update finished" does. A control of the reading is judged by its number there as
-  well. On a Mac a part of a page that lists a press counts as well, and one with a text in it, since
+  well. A button that shows only a sign counts there by that sign alone, since each text beside it is
+  asked of what is there now. On a Mac a part of a page that lists a press counts as well, and one with a text in it, since
   Chrome lists no press before the first one. It goes by that text, judged as the name of a link is:
   above three words only by an act that stands first. So "Send" and "Delete project" count, and "How to
   delete your account" and "Your order has shipped" do not, also in a row that takes a press. While none lists a press it goes by
@@ -10184,8 +10213,10 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   judgement as on a system with no such rule: what has no name, a point where the hit test has no answer, also after it had
   one, and every point on Linux, which has no hit test. A reading that was cut off changes nothing in
   that. What this last check would stop now shows a card from the start (`commit_rule.commits` asks
-  it too), since the agent would only read the same again and be stopped again. The right button
-  opens a menu and commits nothing.
+  it too), since the agent would only read the same again and be stopped again. Before that early look
+  the switch and the operator's lists are asked (`commit_rule._may_look`): with Computer Use off, or for
+  an app that they keep out, nothing is read, the last reading alone tells, and the dispatch refuses
+  the call when it comes. The right button opens a menu and commits nothing.
   Everything else is refused: "Delete" at the number "Preview" had,
   a number with another control or none, and a window whose reading is gone. Nothing is pressed then,
   and the agent gets the window as it is now. A yes that a person gave on a card stays held to its

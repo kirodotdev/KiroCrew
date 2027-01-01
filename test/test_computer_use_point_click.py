@@ -27,7 +27,9 @@ against the shipped fake, given a role set and a scripted hit test:
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -121,6 +123,7 @@ def _at(local: "tuple[float, float]") -> "tuple[float, float]":
 _ON_OPEN = _at((30.0, 115.0))
 _ON_ROW_ONLY = _at((300.0, 120.0))
 _ON_SYSTEM_OVER_RENAME = _at((231.0, 228.0))
+_ON_SYSTEM = _at((100.0, 210.0))
 _ON_TWIN = _at((710.0, 305.0))
 _ON_NOTHING = _at((800.0, 500.0))
 
@@ -1054,6 +1057,63 @@ def test_a_part_that_was_read_is_judged_by_the_text_it_has_now(
     point_backend.hits[_ON_OPEN] = _hit(part, texts=(label,) if label else ())
     out = _judged(monkeypatch)
     assert len(point_backend.requests) == (label != "Delete"), out
+
+
+@pytest.mark.parametrize("name", ["Preview", "\u27a4", "1", ""])
+@pytest.mark.parametrize(
+    ("beside", "asks"),
+    [
+        ("Delete", True),
+        ("Delete all messages of this chat", True),
+        ("See how it looks before you send it.", True),
+        ("How to delete your account", True),
+        ("See what is new in this version", False),
+        ("", False),
+    ],
+)
+def test_each_text_of_a_button_there_counts_for_itself(
+    point_backend: _PointBackend, name: str, beside: str, asks: bool
+) -> None:
+    """An act anywhere in one is enough, whether the button shows its name as its title or value."""
+    for title in (name, ""):
+        texts = tuple(text for text in (beside, name) if text)
+        point_backend.hits[_ON_OPEN] = _hit(_OPEN, title=title, texts=texts)
+        _get_state()
+        call = {"app": FAKE_FILES_APP.name, "x": _ON_OPEN[0], "y": _ON_OPEN[1]}
+        assert commit_rule.commits(_SESSION, TOOL_CLICK, call) is asks, title
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"enabled": False},
+        {"enabled": True, "extra_denied_apps": [FAKE_FILES_APP.name]},
+        {"enabled": True, "allowed_apps": ["Another app"]},
+    ],
+    ids=["switched off", "app blocked", "app not listed"],
+)
+def test_a_window_that_may_not_be_read_is_not_looked_at_for_a_card(
+    point_backend: _PointBackend, keystone: Path, saved: "dict[str, Any]"
+) -> None:
+    """The last reading alone tells then, and the call is refused when it comes."""
+    delete = replace(_RENAME, title="Delete")
+    point_backend.stage_tree(FAKE_FILES_APP.key, replace(_TREE, children=(_ROW, delete)))
+    point_backend.hits[_ON_OPEN] = _hit(_OPEN, title="Delete")
+    _get_state()
+
+    drag = {"app": FAKE_FILES_APP.name, **_DRAG}
+
+    def asks(at: "tuple[float, float]") -> bool:
+        call = {"app": FAKE_FILES_APP.name, "x": at[0], "y": at[1]}
+        return commit_rule.commits(_SESSION, TOOL_CLICK, call)
+
+    assert asks(_ON_OPEN) and commit_rule.commits(_SESSION, TOOL_DRAG, drag) and point_backend.asked
+    point_backend.asked.clear()
+    keystone.write_text(json.dumps(saved), encoding="utf-8")
+    assert not asks(_ON_OPEN) and asks(_ON_SYSTEM_OVER_RENAME)
+    assert not commit_rule.commits(_SESSION, TOOL_DRAG, drag)
+    assert _click_at(_ON_OPEN).startswith(ERROR_PREFIX)
+    assert not point_backend.asked and not point_backend.requests
 
 
 @pytest.mark.parametrize("role", ["AXGroup", "AXCell"])

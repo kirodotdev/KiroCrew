@@ -1460,12 +1460,18 @@ def _addressed(
             yield lookup_drift.refused(rec.index, None)
             return
         same = render.fingerprint(found) == render.fingerprint(rec)
-        if same and not rec.title.strip() and (rec.described or what_changed.is_menu_item(rec)):
-            # An icon button is known by its description alone, so that is its title, and an
+        button = rec.iconic or found.iconic
+        bare = not rec.title.strip() and (rec.described or what_changed.is_menu_item(rec))
+        if same and (button or bare):
+            # An icon is known by its description alone, so that is its title, and an
             # item of a page's list by its value. It is read for itself: a field that was
-            # filled in shows its text instead.
+            # filled in shows its text instead. A button can be known by either.
             attribute = snapshot_macos.AX_DESCRIPTION if rec.described else AX_VALUE
-            text = macos_ffi.ax_str(element, attribute)
+            text = (
+                snapshot_macos._first_text(element, rec.role, rec.title)[0]
+                if button
+                else macos_ffi.ax_str(element, attribute)
+            )
             if macos_ffi.ax_read_timed_out():
                 raise stuck_windows.not_responding(app.bundle_id or app.name)
             same = credential_fields.text_key(text) == render.known_by(rec)[1]

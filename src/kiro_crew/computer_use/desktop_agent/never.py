@@ -574,6 +574,8 @@ def _committing(last: bool, drafts: "frozenset[str]" = _DRAFTS) -> _Terms:
 _ACT_OPENS, _ACT_CLOSES = _committing(last=False), _committing(last=True)
 #: The same with a price in the name, where a draft is an act too.
 _BUY_OPENS, _BUY_CLOSES = (_committing(last, frozenset()) for last in (False, True))
+#: Each act by itself, as :func:`_named` has it.
+_BY_ITSELF = _COMMITS_ALONE | frozenset(map(_named, (*_HARD, *_COMMITS)))
 #: Each act with what takes it back, as a label says it: at its start, and anywhere in it.
 _UNDONE_FIRST = tuple(
     f"{undo} {act}"
@@ -673,9 +675,20 @@ def commits_first(name: str) -> bool:
     return commits(name) and (first.opens(name) or last.closes(name))
 
 
+def begins_with_an_act(name: str) -> bool:
+    """Whether *name*, of any length, is such an act by itself or :func:`commits_first`."""
+    return commits_first(name) or (commits(name) and _named(name) in _BY_ITSELF)
+
+
 def sends(name: str) -> bool:
     """Whether a control called *name* sends off what is written beside it."""
     return commits(name) and _SENDING.named_in(name)
+
+
+def begins_with_a_sending(name: str) -> bool:
+    """:func:`begins_with_an_act`, where that act is a sending. In "Delete post" it is not."""
+    first = (_named(name) in _BY_ITSELF or _ACT_OPENS.opens(name)) and _SENDING.opens(name)
+    return commits(name) and (first or (_ACT_CLOSES.closes(name) and _SENDING.closes(name)))
 
 
 def only_answers(name: str) -> bool:
@@ -705,6 +718,8 @@ __all__ = [
     "APPS",
     "APP_NAMES",
     "app_refused",
+    "begins_with_a_sending",
+    "begins_with_an_act",
     "commits",
     "commits_first",
     "control_refused",
