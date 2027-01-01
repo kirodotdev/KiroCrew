@@ -53,6 +53,7 @@ from kiro_crew.constants import (
     relocate_glued_tail_marker,
     strip_control_comments,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.tables import render_tables, render_tables_with_metadata
 from kiro_crew.messaging.transport import TransportCapabilities
@@ -1245,6 +1246,12 @@ class Renderer(ABC):
                 event.tool_call_id, event.title, event.tool_kind, event.tool_purpose
             )
         elif event.kind == TOOL_RESULT:
+            if runtime_fabric_on():
+                from kiro_crew.hook_audit_fabric import ahead_of_hooks  # noqa: PLC0415 -- on only
+
+                # The call's hooks come next, with them the audit line of a command.
+                await ahead_of_hooks(self.on_tool_result(event.tool_call_id, event.tool_status))
+                return
             await self.on_tool_result(event.tool_call_id, event.tool_status)
         elif event.kind == TOOL_TITLE:
             await self.on_tool_title(event.tool_call_id, event.title, event.raw_title)

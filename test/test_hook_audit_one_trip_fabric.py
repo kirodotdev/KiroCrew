@@ -32,6 +32,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import test_kas_spec_hooks_channel_turn as channel_turns
 from acp_frame_replay_harness import CORPUS, read_fixture
 from chat_runner_coverage_helpers import _drive
 from clock_tick_helpers import assert_elapsed_at_least
@@ -63,6 +64,7 @@ from kiro_crew.providers.acp_turns import _to_llm_event
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.sel import SecurityEventLog
 from kiro_crew.shell_audit_record import _bundled_audit_entries
+from kiro_crew.slack.renderer import SlackRenderer
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_persistence import _agent_dir
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
@@ -728,6 +730,44 @@ async def test_a_run_cut_once_its_command_has_finished_leaves_the_line(
         left.append(len(_payloads(crew)) - sum(left))
     spec_hooks._cache.clear()
     assert left == lines
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turn_cut_while_slack_is_told_of_a_command_leaves_the_line(
+    crew: Path,
+    tmp_path: Path,
+    store: ScriptHookStore,
+    fabric: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A command that failed after the next call closed its card has the card written again,
+    ahead of its hooks."""
+    ((key, _index, entry),) = _bundled_audit_entries()
+    spec_hooks._cache.clear()
+    channel_turns._write_spec({key: [entry]})
+    monkeypatch.setattr(hooks_mod, "_global_script_hook_store", store)
+    call, asked, ended, *rest = channel_turns._shell_call(finished=True)
+    the_next = dataclasses.replace(call, tool_call_id="t2")
+    failed = dataclasses.replace(ended, tool_status="failed")
+    told = asyncio.Event()
+
+    async def append_task(*_args: Any, details: str = "", **_kwargs: Any) -> bool:
+        if "failed" in details:
+            told.set()
+            await _until_cut()
+        return True
+
+    slack = AsyncMock(append_task=append_task)
+    provider = channel_turns._Provider([call, asked, the_next, failed, *rest], tmp_path)
+    turn = channel_turns._driver(provider)
+    turn.renderer = SlackRenderer(slack, "C1", "t1", reactions_enabled=False)
+    run = asyncio.ensure_future(turn.run("run touch"))
+    await await_until(told)
+    await _cut(run)
+    await turn.renderer.close()  # As its dispatcher does: the card has a timer.
+    _drain()
+    spec_hooks._cache.clear()
+    assert _logged(crew) == ["touch /tmp/hooktest-ran"] * fabric
 
 
 @pytest.mark.asyncio
