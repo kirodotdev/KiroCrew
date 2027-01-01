@@ -1,5 +1,6 @@
 ---
 title: Wake on a stop signal -- only a worker's explicit report wakes its conductor, and a turn end or a close wakes nobody
+summary: "Shipped in [#18854](https://github.com/kirodotdev/KiroCrew/pull/18854): `conductor_wake.py` wakes only on `work_vocab.wake_statuses`, and `_wake_bound_conductor` no longer exists under `src/`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: Raymond Chen, with kirocrew-worker
 created: 2026-10-10

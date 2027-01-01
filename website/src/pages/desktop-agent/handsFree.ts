@@ -1,6 +1,6 @@
 /**
- * The desktop agent's hands-free voice session, apart from React: who an
- * utterance is for, the self-echo guard and barge-in. Pure, and no regex: text
+ * The desktop agent's hands-free voice session, apart from React: the agent's
+ * name said first, the self-echo guard and barge-in. Pure, and no regex: text
  * is cut into words with `Intl.Segmenter` and compared as casefolded tokens.
  *
  * An utterance begins when the capture level first reached speech for it
@@ -8,40 +8,28 @@
  * is of, so the agent's own voice heard back has stopped by the time its words
  * come.
  *
- * Every ended utterance gets one answer. The core rules run first:
- *
- * - its words mostly repeat what the agent was saying while it began: the
- *   agent's own voice (`echo`), never sent by itself. One that began in the
- *   moment after the voice stopped (`ECHO_TAIL_MS`) is the agent's own voice
- *   only when no follow-up window takes it, since a quick answer to a question
- *   repeats the question's words;
- * - it begins with the agent's name (the product name, or its first word) as
- *   whole tokens, after at most one greeting word ("Hey Kiro, ..."): meant for
- *   the agent, with that address taken out. The name said anywhere else
- *   addresses nothing, so talk about the agent goes to the rules below;
- * - it began within `FOLLOW_UP_MS` after a whole reply that ended on a question
- *   played to its end, or after a bare name: meant for the agent, as a
- *   follow-up;
- * - otherwise it is open, and the decision model is asked (`voice.addressed`).
- *   When no decision model answers, the first utterance that began within
- *   `FOLLOW_UP_MS` after the person started listening, or after any whole reply
- *   played to its end, is meant for the agent without the name.
+ * The person opened the session and sees that it listens, so every ended
+ * utterance is for the agent and is sent, with the agent's name taken out where
+ * it begins with it (`withoutAddress`). The one exception is the agent's own
+ * voice (`withoutLines`, `isEcho`), which the microphone can hear back.
  */
+
+import type { ReadLine } from '../../lib/spokenLines'
 
 /** The session closes after this long without an utterance meant for the agent. */
 export const SESSION_IDLE_MS = 5 * 60_000
 
-/** How long an utterance that begins needs no name: after the person started
- *  listening, after a reply played to its end and after a bare name. Also how
- *  long an utterance judged none can still be taken from the mark. */
-export const FOLLOW_UP_MS = 8_000
+/** The longest that words come after their sound: how long an idle close waits
+ *  for an utterance in progress, and how far back words no sound dates are
+ *  compared with what the agent's voice read aloud. */
+export const LATE_WORDS_MS = 8_000
 
 /** A session's capture runs one stream for many utterances, and the server ends
  *  a stream at its 300 s cap. Past this long the session ends the capture at the
  *  next quiet moment and starts the next one, so the cap never cuts speech. */
 export const ROLL_AFTER_MS = 240_000
 /** Past this long a capture ends even with an utterance in progress, whose
- *  words, the drain's last ones included, are kept as those of any capture that
+ *  words, the drain's last ones included, are sent as those of any capture that
  *  ended with no error: 20 s before the cap would end the stream with an error. */
 export const ROLL_LATEST_MS = 280_000
 
@@ -66,8 +54,8 @@ export const ECHO_SHARE = 0.6
 /** After this many echoes in one session, speech no longer stops a reply; the
  *  shortcut and the mic still do. */
 export const ECHO_STRIKES = 3
-/** An utterance that began this long after the agent's voice stopped is not
- *  its echo. */
+/** An utterance that began this long after a line stopped playing is not that
+ *  line's echo. */
 export const ECHO_TAIL_MS = 500
 /** Sound that went quiet this long before any words of it came was not speech:
  *  the utterance's onset is taken from a later sound. Long enough for the
@@ -128,15 +116,14 @@ const ADDRESS_MARKS = new Set([',', ':', ';', '.', '!', '?', '，', '、', '：'
 /** The words that may come before the name in an address, as in "Hey Kiro". */
 const GREETINGS: ReadonlySet<string> = new Set(['hey', 'hi', 'hello', 'ok', 'okay'])
 
-/** Whether *text* begins by addressing *name*: the name, or its first word, as
- *  its first whole tokens, or as the tokens right after one greeting word
- *  (`GREETINGS`); the whole name where both match. *rest* is *text* after that
- *  address and the marks that follow it, or *text* itself when it begins with
- *  none. The name said anywhere else is no address and stays in *text*. */
-export function leadingAddress(text: string, name: string): { named: boolean; rest: string } {
+/** *text* without the agent's name said first: *name*, or its first word, as its
+ *  first whole tokens, or as the tokens right after one greeting word
+ *  (`GREETINGS`); the whole name where both match. The marks that follow it go
+ *  with it. The name said anywhere else is no address and stays. */
+export function withoutAddress(text: string, name: string): string {
   const full = tokens(name)
   const heard = wordsOf(text)
-  if (full.length === 0 || heard.length === 0) return { named: false, rest: text.trim() }
+  if (full.length === 0 || heard.length === 0) return text.trim()
   const forms = full.length > 1 ? [full, full.slice(0, 1)] : [full]
   const starts = GREETINGS.has(heard[0].token) ? [0, 1] : [0]
   for (const i of starts) {
@@ -144,9 +131,9 @@ export function leadingAddress(text: string, name: string): { named: boolean; re
     if (!form) continue
     let end = heard[i + form.length - 1].end
     while (end < text.length && (isSpace(text[end]) || ADDRESS_MARKS.has(text[end]))) end++
-    return { named: true, rest: text.slice(end).trim() }
+    return text.slice(end).trim()
   }
-  return { named: false, rest: text.trim() }
+  return text.trim()
 }
 
 /** The share of *heard*'s words that appear in *spoken*, 0 for no words. */
@@ -162,76 +149,67 @@ export function isEcho(heard: string, spoken: readonly string[]): boolean {
   return echoShare(heard, spoken) >= ECHO_SHARE
 }
 
+/** Whether one line of *spoken* alone has every word of *heard*: two lines together can hold
+ *  the words of an answer that neither said. */
+export function oneLineSaidAll(heard: string, spoken: readonly string[]): boolean {
+  return spoken.some(line => echoShare(heard, [line]) === 1)
+}
+
+/** Whether *heard* is one of the lines *spoken*, whole, word for word. */
+export function isWholeLine(heard: string, spoken: readonly string[]): boolean {
+  const words = tokens(heard).join('\n')
+  return spoken.some(line => tokens(line).join('\n') === words)
+}
+
+/** The marks that end a sentence in a transcript. */
+const SENTENCE_ENDS = new Set(['.', '!', '?', '…', '。', '！', '？', '؟', '।', '۔'])
+/** The marks that change the word they touch, as in "-5", "$5", "5%" or "C++". */
+const SIGNS = new Set(['-', '−', '+', '#', '%', '°', '$', '€', '£', '¥'])
+
+/** *heard* without the lines of *played* it begins with (*off*), and the lines the rest can be an echo of:
+ *  each comes off whole and word for word, in the order they played, and only where a sentence of *heard*
+ *  ends with it. Null where none does. */
+export function withoutLines(heard: string, played: readonly ReadLine[]): { rest: string; off: readonly ReadLine[]; left: readonly ReadLine[] } | null {
+  const sign = (mark: string) => (SIGNS.has(mark) ? mark : '')
+  const signed = (text: string) => wordsOf(text).map(w => ({ ...w, token: sign(text[w.start - 1]) + w.token + sign(text[w.end]) }))
+  const words = signed(heard)
+  const endsSentence = (n: number) => n === words.length || [...heard.slice(words[n - 1].end, words[n].start)].some(mark => SENTENCE_ENDS.has(mark))
+  let n = 0
+  const off = played.filter(({ forms, whole }) => {
+    const line = whole && forms.map(signed).find(form => form.length > 0 && form.every((w, i) => w.token === words[n + i]?.token) && endsSentence(n + form.length))
+    if (line) n += line.length
+    return line
+  })
+  if (n === 0) return null
+  // Once the last line read came off, its sound is over.
+  const left = off.at(-1) === played.at(-1) ? [] : played.filter(line => !off.includes(line))
+  if (n === words.length) return { rest: '', off, left }
+  let at = words[n - 1].end
+  while (!SENTENCE_ENDS.has(heard[at])) at++
+  while (SENTENCE_ENDS.has(heard[at])) at++
+  return { rest: heard.slice(at).trim(), off, left }
+}
+
 /** Whether *line* ends as a question. */
 export function asksQuestion(line: string): boolean {
   const end = line.trimEnd()
   return end.endsWith('?') || end.endsWith('？') || end.endsWith('؟')
 }
 
-/** Where an utterance began against the agent's voice: while it played
- *  (`over`), within `ECHO_TAIL_MS` after it stopped (`tail`), or apart from it
- *  (`clear`). */
-export type VoiceAt = 'over' | 'tail' | 'clear'
-
-/** Where an utterance began, against the agent's voice. */
-export interface Heard {
-  /** Where it began against the agent's voice. */
-  voice: VoiceAt
-  /** It began within `FOLLOW_UP_MS` after a spoken question or a bare name. */
-  followUp: boolean
-  /** What the agent's voice read aloud from just before the utterance began
-   *  on (`playedSince`): only a line that played can be its echo. */
-  spoken: readonly string[]
-  /** The product name, from the brand source. */
-  productName: string
-}
-
-/** The core rules' answer for one utterance:
- *  - `agent`: meant for the agent; send `words`;
- *  - `name`: the name alone, nothing to send; the next utterance is a follow-up;
- *  - `echo`: the agent's own voice;
- *  - `open`: the core rules cannot tell; ask the decision model about `words`;
- *  - `empty`: no words. */
-export type Addressee =
-  | { to: 'agent'; words: string }
-  | { to: 'name' }
-  | { to: 'echo' }
-  | { to: 'open'; words: string }
-  | { to: 'empty' }
-
-export function addressee(utterance: string, heard: Heard): Addressee {
-  const words = utterance.trim()
-  if (tokens(words).length === 0) return { to: 'empty' }
-  // Begun while the voice played, words that repeat it are its echo. Begun in
-  // the moment after, they may be the answer to its question: a follow-up
-  // window takes them first.
-  const echoes = heard.voice === 'over' || (heard.voice === 'tail' && !heard.followUp)
-  if (echoes && isEcho(words, heard.spoken)) return { to: 'echo' }
-  const { named, rest } = leadingAddress(words, heard.productName)
-  if (named) return tokens(rest).length > 0 ? { to: 'agent', words: rest } : { to: 'name' }
-  if (heard.followUp) return { to: 'agent', words }
-  return { to: 'open', words }
-}
-
-/** One stretch of the agent's voice: from *since* to *ended* (null while it plays). */
-export interface PlaySpan {
-  since: number
-  ended: number | null
-}
-
-/** Where an utterance that began at *at* began against the agent's voice:
- *  inside any of *spans* (`over`), else within `ECHO_TAIL_MS` after one
- *  (`tail`), else `clear`. A reply plays as several stretches, and its echo can
- *  begin in one and end after the next began. */
-export function voiceAt(at: number, spans: readonly PlaySpan[]): VoiceAt {
-  if (spans.some(span => at >= span.since && (span.ended === null || at <= span.ended))) return 'over'
-  if (spans.some(span => span.ended !== null && at > span.ended && at <= span.ended + ECHO_TAIL_MS)) return 'tail'
-  return 'clear'
-}
-
 /** *words* after what the field holds, or *words* alone in an empty field. */
 export function afterFieldText(field: string, words: string): string {
   return field.trim() ? `${field.trimEnd()} ${words}` : words
+}
+
+/** Phrases a field was given, and where they began in it. */
+export interface ParkedPhrases { said: string; at: number }
+
+/** *words* put into *text* before *behind*, the phrases said after them, or at its end. The
+ *  person can have edited the text since: the phrases are looked for from their place on. */
+export function beforePhrases(text: string, words: string, behind: ParkedPhrases | null): string {
+  const from = behind?.said ? text.indexOf(behind.said, behind.at) : -1
+  const at = from < 0 && behind?.said ? text.indexOf(behind.said) : from
+  return at < 0 ? afterFieldText(text, words) : afterFieldText(afterFieldText(text.slice(0, at), words), text.slice(at))
 }
 
 /**
@@ -360,9 +338,6 @@ class Onset {
   private since: number | null = null
   private quietAt: number | null = null
   private stretch: number | null = null
-  /** The sound is kept until then, however long it is quiet, unless another
-   *  begins: a recognizer that is not ready can have no words of it yet. */
-  keep = 0
 
   constructor(private readonly floor: number) {}
 
@@ -397,7 +372,7 @@ class Onset {
 
   /** Whether an onset is kept at *now*. */
   heard(now: number): boolean {
-    return this.since !== null && (now < this.keep || !this.lapsed(now))
+    return this.since !== null && !this.lapsed(now)
   }
 
   clear(): void {
@@ -406,21 +381,13 @@ class Onset {
     this.stretch = null
   }
 
-  /** Whether the sound went quiet long enough that the next one is another. */
-  lapsed(now: number): boolean {
+  private lapsed(now: number): boolean {
     return this.quietAt !== null && now - this.quietAt >= SOUND_WITHOUT_WORDS_MS
   }
 
   private forget(now: number): void {
-    if (now >= this.keep && this.lapsed(now)) this.clear()
+    if (this.lapsed(now)) this.clear()
   }
-}
-
-/** When the first words of an utterance came, and whether the level meter
- *  showed the sound they are of. */
-export interface Came {
-  at: number
-  heard: boolean
 }
 
 /**
@@ -449,8 +416,12 @@ export class SpeechStart {
   private from: number
   /** When the utterance began, kept once its words came. */
   private began: number | null = null
-  /** What `came` says, kept once its words came. */
-  private first: Came | null = null
+  /** When those words came, while no sound dates `began`. */
+  private came: number | null = null
+  /** When those words came. */
+  private first: number | null = null
+  /** When its words last came. */
+  private last: number | null = null
 
   constructor(now: number) {
     this.from = now
@@ -458,19 +429,16 @@ export class SpeechStart {
 
   /** The capture level at *now*. */
   level(now: number, value: number): void {
-    // A new sound ends a kept one (`keep`) for both.
-    if (value >= SPEECH_ONSET_LEVEL && this.low.lapsed(now)) {
-      this.loud.clear()
-      this.low.clear()
-    }
     this.loud.level(now, value)
     this.low.level(now, value)
   }
 
   /** Words of the utterance in progress came at *now*. */
   words(now: number): void {
+    this.last = now
     if (this.began !== null) return
-    this.first = this.came(now)
+    this.first = now
+    if (this.sound(now) === null) this.came = now
     this.began = this.at(now)
   }
 
@@ -480,19 +448,24 @@ export class SpeechStart {
     return this.sound(now) ?? this.from
   }
 
-  /** When its first words came, and whether a sound dates `at`. */
-  came(now: number): Came {
-    return this.first ?? { at: now, heard: this.sound(now) !== null }
+  /** When the words heard at *now* first came, or null when a sound dates them
+   *  (`at`): undated ones are of some moment between `at` and this. */
+  undated(now: number): number | null {
+    return this.began !== null ? this.came : this.sound(now) === null ? now : null
+  }
+
+  /** When the words heard at *now* first came, also when a sound dates them. */
+  firstWords(now: number): number {
+    return this.first ?? now
+  }
+
+  /** When they last came: what plays only after that is not in them. */
+  lastWords(now: number): number {
+    return this.last ?? now
   }
 
   private sound(now: number): number | null {
     return this.loud.at(now) ?? this.low.at(now)
-  }
-
-  /** Keep the sound last heard until *until* (`Onset.keep`): the recognizer is
-   *  not ready for it. */
-  keep(until: number): void {
-    this.loud.keep = this.low.keep = until
   }
 
   /** Whether an utterance is in progress at *now*. */
@@ -500,12 +473,16 @@ export class SpeechStart {
     return this.began !== null || this.loud.heard(now)
   }
 
+  /** Whether the microphone hears them at *now*, also too quietly for `speaking`. */
+  hears(now: number): boolean {
+    return this.speaking(now) || this.low.heard(now)
+  }
+
   /** A capture starts at *now*: the next utterance begins after it. */
   reset(now: number): void {
     this.loud.clear()
     this.low.clear()
-    this.began = null
-    this.first = null
+    this.began = this.came = this.first = this.last = null
     this.from = now
   }
 
@@ -516,8 +493,7 @@ export class SpeechStart {
   ended(now: number, at: number): void {
     this.loud.keepGoing(now, at)
     this.low.keepGoing(now, at)
-    this.began = null
-    this.first = null
+    this.began = this.came = this.first = this.last = null
     this.from = now
   }
 }

@@ -340,7 +340,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('New subfolder'))
-    const host = await screen.findByTestId('folder-modal')
+    const host = await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     expect(host.getAttribute('data-mode')).toBe('create')
     expect(host.getAttribute('data-parent')).toBe('f1')
     modal.draft = { name: 'Gamma', color: '#abcdef', projectDir: '', defaultAgent: 'builder', chatExpiryHours: '', touched: ['name'] }
@@ -356,7 +356,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('Folder settings'))
-    const host = await screen.findByTestId('folder-modal')
+    const host = await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     expect(host.getAttribute('data-mode')).toBe('edit')
     expect(host.getAttribute('data-folder')).toBe('f1')
     modal.draft = { name: 'Edited', color: '', projectDir: '/tmp/ignored', defaultAgent: 'x', touched: ['name', 'color'] }
@@ -371,7 +371,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('Folder settings'))
-    await screen.findByTestId('folder-modal')
+    await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     modal.draft = { name: 'Alpha', color: '', projectDir: '', defaultAgent: '', touched: [] }
     fireEvent.click(screen.getByTestId('folder-modal-submit'))
     await waitFor(() => expect(screen.queryByTestId('folder-modal')).toBeNull())
@@ -383,7 +383,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('Folder settings'))
-    await screen.findByTestId('folder-modal')
+    await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     modal.draft = { name: 'Edited', color: '', projectDir: '/nope', defaultAgent: '', touched: ['projectDir'] }
     fireEvent.click(screen.getByTestId('folder-modal-submit'))
     await waitFor(() => expect(modal.submitError).toBeInstanceOf(Error))

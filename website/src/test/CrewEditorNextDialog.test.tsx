@@ -1464,6 +1464,25 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(await within(dialog).findByTestId('next-approvals-expanded')).toBeInTheDocument()
   })
 
+  it('says before Save when the save restarts the shared MCP servers for every chat', async () => {
+    mockCaps.preview.mockResolvedValue({
+      ...CAPS_VIEW, preview_token: 'tok-1', impact: [],
+      restarts: [
+        { field: 'restarts_part', part: 'mcp_broker', label: 'Restarts', after: 'the shared MCP servers' },
+        { field: 'restart_interrupts', part: 'mcp_broker', label: 'Interrupts', after: '...' },
+        { field: 'restart_scope', part: 'mcp_broker', label: 'Affects', after: 'Every chat on this gateway, not only this Bot' },
+      ],
+    } as CapabilityPreview)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    fireEvent.click(within(approvals).getByTestId('next-approval-toggle-fs_read'))
+    fireEvent.click(await within(approvals).findByTestId('next-approvals-save'))
+    const note = await within(dialog).findByTestId('next-approvals-restart')
+    expect(note.textContent).toContain('Changing this restarts the shared MCP servers')
+    expect(within(dialog).getByTestId('next-approvals-restart-scope')).toBeInTheDocument()
+  })
+
   it('threads hideKindBadge and the slug member_id to the Schedules pane', async () => {
     wakeProps.last = null
     const dialog = await openNew()

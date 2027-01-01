@@ -54,6 +54,8 @@ _READ_ONLY_BASH_PREFIXES: tuple[str, ...] = (
     "vm_stat",
     "uptime",
     "free",
+    # Only lets time pass: no option writes a file or runs a program.
+    "sleep",
     "readlink",
     "realpath",
     "basename",
@@ -959,8 +961,8 @@ _SHELL_EXPANSION_RE = re.compile(
     r"\$['\"{]"
     r"|\$[A-Za-z_][A-Za-z0-9_]*"
     r"|\$[0-9@*#?$!\-]"
-    r"|\{[^{}\s]*,[^{}\s]*\}"
-    r"|\{[^{}\s]*\.\.[^{}\s]*\}"
+    r"|\{[^{}\s,]*,[^{}\s]*\}"
+    r"|\{(?:[^{}\s.]|\.(?!\.))*+\.\.[^{}\s]*\}"
 )
 #: Pathname-expansion metacharacters. NOT part of the class above, because a glob
 #: is usually the argument itself in a read-only command (`ls *.py`) — it is

@@ -57,16 +57,15 @@ def _join_install_receipt_workers() -> None:
         waiter()
 
 
-#: Thread name ``metrics.provider._schedule_consent_check_locked`` gives its worker.
-#: Matched by name, like the exporter guard below: the module keeps no handle to the
-#: thread (only an in-flight flag), so the name is the one thing a test can find it by.
+#: Thread name ``tracing.provider.watch_config`` gives its read of the tracing switch.
+#: The metrics worker's thread has no name: its in-flight flag says whether it runs.
 _TELEMETRY_CONSENT_THREAD = "kirocrew-telemetry-consent"
 
 
-def _live_telemetry_consent_workers() -> list:
-    return [
-        t for t in threading.enumerate() if t.name == _TELEMETRY_CONSENT_THREAD and t.is_alive()
-    ]
+def _live_telemetry_consent_workers() -> list[str]:
+    provider = sys.modules.get("kiro_crew.metrics.provider")
+    looks = ["metrics"] if getattr(provider, "_check_in_flight", False) else []
+    return looks + [t.name for t in threading.enumerate() if t.name == _TELEMETRY_CONSENT_THREAD]
 
 
 def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":

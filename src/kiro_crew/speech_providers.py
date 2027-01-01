@@ -64,6 +64,7 @@ CHECK_TIMEOUT_SECS = 5.0
 
 #: The longest sentence a duplex voice provider may say about itself in Settings.
 MAX_DESCRIPTION_CHARS = 200
+MIN_CONVERSATION_SECS = 120
 #: The longest address of a duplex voice provider's page about itself.
 MAX_URL_CHARS = 300
 
@@ -201,6 +202,16 @@ def learn_more_url(provider: Any) -> str:
         return ""
     named = all(label.replace("-", "").isalnum() for label in labels) and labels[-1][0].isalpha()
     return url if named and "@" not in parts.netloc else ""
+
+
+def converses(provider: Any) -> bool:
+    """Whether *provider* is a ``ConversingProvider``: its model can talk with the person by
+    itself. Optional, so one built before it does not."""
+    secs = getattr(provider, "conversation_secs", None)
+    # Shorter than that, one session would be renewed before it is of use.
+    lasts = isinstance(secs, (int, float)) and secs >= MIN_CONVERSATION_SECS
+    can = getattr(provider, "converses", False) is True
+    return can and lasts and callable(getattr(provider, "open_conversation", None))
 
 
 def _checked_duplex(registry: Any) -> "Tuple[DuplexProvider, ...]":

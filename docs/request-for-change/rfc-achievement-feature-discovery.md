@@ -1,5 +1,6 @@
 ---
 title: Milestones for new-user feature discovery — one milestone table, quiet surfaces
+summary: "Ship 1 is on main from [#26512](https://github.com/kirodotdev/KiroCrew/pull/26512) (`src/kiro_crew/milestones.py`, `GET /api/milestones`) and [#26488](https://github.com/kirodotdev/KiroCrew/pull/26488) (the Explore panel), behind the default-off `explore` Feature Preview ([#27449](https://github.com/kirodotdev/KiroCrew/pull/27449)). Ship 2 (the peak counter and the `milestones_daily_nudge` task) is not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: zejiangg
 created: 2026-10-29

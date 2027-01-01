@@ -209,7 +209,7 @@ function diffScope(): { added: Record<string, Set<number> | typeof ALL_LINES>; b
   // commits, which would exempt exactly the moment a developer runs this locally to
   // check what they just wrote.
   const added: Record<string, Set<number> | typeof ALL_LINES> =
-    parseAddedLines(git(['diff', '-U0', '--no-color', from, '--', 'website/src']))
+    parseAddedLines(git(['diff', '--no-ext-diff', '-U0', '--no-color', from, '--', 'website/src']))
   for (const rel of git(['ls-files', '--others', '--exclude-standard', '--', 'website/src'])
     .split('\n').filter(Boolean)) {
     added[rel] = ALL_LINES

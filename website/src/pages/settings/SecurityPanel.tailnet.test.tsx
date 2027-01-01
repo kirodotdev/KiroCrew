@@ -199,6 +199,15 @@ describe('SecurityPanel — tailnet origin', () => {
     expect(sw).not.toHaveAttribute('aria-disabled')
   })
 
+  it.each(['off', 'active', 'unresolved', 'pinned'] as const)('%s: one visible line at the switch says what it lets pass', async state => {
+    await renderTailnet(status({ enabled: state !== 'off', governance_pinned: state === 'pinned', state }))
+
+    const line = screen.getByText('Lets devices on your tailnet reach this dashboard through tailscale serve.')
+    expect(line).toBeVisible()
+    // Read with the switch, so a screen reader says it before the press too.
+    expect(screen.getByRole('switch', { name: TITLE })).toHaveAccessibleDescription(line.textContent!)
+  })
+
   it('pinned: the control is DISABLED and carries the administrator note', async () => {
     // The precedence case: config says enabled, policy says no. `state` is the
     // single owner of that resolution, so the card must read off-and-locked even

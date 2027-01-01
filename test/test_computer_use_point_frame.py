@@ -38,7 +38,7 @@ from test_computer_use_point_click import _ON_OPEN, _TREE, _PointBackend
 
 from kiro_crew.computer_use import apps_macos
 from kiro_crew.computer_use import backend as cu_backend
-from kiro_crew.computer_use import floors
+from kiro_crew.computer_use import card_control, commit_rule, floors
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import overlay
 from kiro_crew.computer_use import service as cu_service
@@ -46,6 +46,7 @@ from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.backend import UnsupportedBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
+from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -451,6 +452,42 @@ class TestAfterAWaitForThePointer:
         out = _while_it_waits(held_lane, _REAL_POINTER_GESTURES[gesture], expire)
         assert f"state for '{FAKE_FILES_APP.bundle_id}' is " in out and "s old" in out, out
         assert _sent(frame_backend, gesture) == []
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "it moved", "another control"])
+def test_a_click_that_asked_nobody_goes_by_what_it_was_judged_in_after_the_wait(
+    frame_backend: _FrameBackend,
+    held_lane: _HeldLane,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    """Also when the window was read once more in that time."""
+    there: "list[PointHit | str]" = ["It did not answer."]
+    monkeypatch.setattr(frame_backend, "point_click_roles", frozenset({"AXButton"}))
+    monkeypatch.setattr(frame_backend, "point_target", lambda *_, **__: there[-1])
+    _get_state()
+    shared = cu_index.get_shared_index()
+    snap = shared.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+    args = {"app": _LABEL, "x": _X, "y": _Y, "click_method": CLICK_METHOD_GLOBAL}
+    allowed = commit_rule.judged(_SESSION, TOOL_CLICK, args)
+
+    def then() -> None:
+        if meanwhile == "it moved":
+            frame_backend.move(_SHIFTED)
+        elif meanwhile == "another control":
+            there.append(PointHit(role="AXButton", title="Send", frame=None, enabled=True))
+        shared.put(replace(snap, window_bounds=frame_backend.recorded), session_key=_SESSION)
+
+    def click() -> str:
+        return cu_tools.dispatch_tool(TOOL_CLICK, args, session_key=_SESSION, allowed=allowed)
+
+    out = _while_it_waits(held_lane, click, then)
+    refused = {
+        "it moved": _moved_text(),
+        "another control": card_control.OTHER_CONTROL.format(app=_LABEL),
+    }.get(meanwhile, "")
+    assert refused in out
+    assert len(_sent(frame_backend, "click")) == (meanwhile == "nothing"), out
 
 
 @pytest.mark.parametrize("verb", ["click", "drag"])

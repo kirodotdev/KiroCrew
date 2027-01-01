@@ -40,7 +40,7 @@ const {
 } = require("./external-scheme");
 const { sanitizeWindowState, trackFrameDrift, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
-const { registerCaptureSurface } = require("./capture-trust");
+const { isPopoutUrl, registerCaptureSurface } = require("./capture-trust");
 const { isLoopbackUrl } = require("./browser-view");
 const { shownRelayPane } = require("./relay-crew-window");
 const { runAnnotateOp } = require("./browser-annotate");
@@ -191,6 +191,8 @@ function createWindowLifecycle(options) {
     // Another shell owner's tray menu items, read on every tray rebuild
     // (close-hide-notice.js places them).
     trayExtraItems = () => [],
+    // Called once the person turned the menu bar icon off.
+    onTrayRemoved = () => {},
     // Whether a webContents's mic request may raise macOS's one-shot prompt
     // (runtime/window/session-security.js).
     mayAskForMic = () => true,
@@ -419,6 +421,7 @@ function createWindowLifecycle(options) {
       get IS_MAC() { return IS_MAC; },
       get IS_WIN() { return IS_WIN; },
       get isGatewayLocalForWindow() { return isGatewayLocalForWindow; },
+      get isPopoutUrl() { return isPopoutUrl; },
       get LINUX_FRAMELESS() { return LINUX_FRAMELESS; },
       get Menu() { return Menu; },
       get menuBarCanOverlap() { return menuBarCanOverlap; },
@@ -923,6 +926,7 @@ function createWindowLifecycle(options) {
     } else if (!show && tray) {
       tray.destroy();
       tray = null;
+      onTrayRemoved();
     }
   }
 

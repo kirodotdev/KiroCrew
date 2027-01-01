@@ -403,6 +403,12 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         bot_thread = ""
     caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
     caller_channel = _slack_channel_of(state, actual) if name == "cron_add" else ""
+    from kiro_crew.dashboard.cron_creator_agents import creating_agents, recorded_agents
+
+    # Read on the loop, where the run registry is changed.
+    agents = creating_agents(state, actual) if name == "cron_add" else ()
+    if name == "cron_add" and not agents:
+        agents = await asyncio.to_thread(recorded_agents, actual)
     loop = asyncio.get_running_loop()
     # An unreadable store loads as an EMPTY list, which the tools would answer as
     # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
@@ -456,6 +462,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                 person_tab=caller_is_person_tab,
                 bot_thread_key=bot_thread,
                 works_in_apps=in_apps,
+                agents=agents,
             )
         )
         # The chat folder a cron_add/cron_update names is checked, held and its
@@ -962,6 +969,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    if "hook" in body:
+        # A hook job runs an app's own backend hook; only that app makes one, through
+        # ctx.cron or its app.json (``cron_service.fields.check_hook_job``).
+        from kiro_crew.cron_service.fields import HOOK_JOB_APP_ONLY
+
+        return web.json_response(
+            {"error": HOOK_JOB_APP_ONLY, "code": "hook_job_app_only"}, status=400
+        )
     # Type-validate every string field BEFORE calling string methods on it.
     # A JSON array/dict/int in these fields would otherwise raise AttributeError
     # (.strip() on a non-str) -> HTTP 500. validate_string_field enforces
@@ -1883,6 +1898,15 @@ async def api_cron_update(request: web.Request) -> web.Response:
     # job does turns it off in the same write, as the MCP ``cron_update`` tool does.
     if request.get("app") and _APP_AUTO_RESETTING_FIELDS.intersection(kwargs):
         kwargs["approval_mode"] = ""
+    from kiro_crew.dashboard.handlers.change_cards import is_admitted_card_step
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+    from kiro_crew.dashboard.owner_identity import is_host_owner_dashboard_request
+
+    # The owner's own edit of a routine's words or time leaves it their routine. An update card
+    # is an agent's edit, which the owner only allowed.
+    own_hand = not (relayed_by_pane(request) or is_admitted_card_step(request))
+    if own_hand and is_host_owner_dashboard_request(request):
+        kwargs["by_owner"] = True
     try:
         job = await _persist_holding_folder(
             state,

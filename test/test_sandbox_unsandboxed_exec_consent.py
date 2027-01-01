@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from kiro_crew import sandbox
 from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS
 
 
@@ -236,6 +237,22 @@ class TestSetupSandboxConsent:
         assert "no agent can run on this host yet, chat included" in out
         assert "MCP tooling stays disabled" not in out
         assert returned == [True]
+
+    def test_a_container_on_such_a_host_is_sent_to_the_host_profile(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        """`kirocrew service install` in a container cannot change the host."""
+        _run_consent(
+            tmp_path,
+            monkeypatch,
+            kind="no_backend",
+            answer="",
+            remedy=sandbox.REMEDY_CONTAINER_APPARMOR_USERNS,
+        )
+        out = capsys.readouterr().out
+        assert "service install" not in out
+        # the fix, and again on a decline
+        assert out.count(sandbox.CONTAINER_APPARMOR_GUIDE_URL) == 2
 
     def test_sandbox_off_makes_no_claim_about_the_chat_agent(
         self, tmp_path, monkeypatch, capsys

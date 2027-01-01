@@ -791,8 +791,13 @@ class TestTheCallersFilterRunsBeforeTheCap:
 
         moment = time.time()
         for index in range(3):
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
             write_record(
-                agent_root, f"mine{index:03d}", app="mine", result="payload", mtime=moment - index
+                agent_root,
+                f"mine{index:03d}",
+                app="mine",
+                result="payload",
+                mtime=moment - 2 * index,
             )
         reads: list[str] = []
         real = subagent_persistence._panel_result_text

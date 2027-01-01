@@ -1,5 +1,6 @@
 ---
 title: Worker context cap -- the gateway trims a dispatched worker's KAS chat only on an expired cache
+summary: "Accepted 2026-11-03 as amended by an owner ruling: a warm cache is never trimmed, the worker line is 300K, and the switch is `session.worker_context_cap`, default off. [#29388](https://github.com/kirodotdev/KiroCrew/pull/29388) merged 2026-11-17: `dashboard/chat_turn/context_cap.py` reads the switch and trims a worker only on a cold cache; the worker seed (section 5.3) and the off-hot-path build (section 5.5) are not built (re-audited 2026-11-20 at `cdb601611f`). Phase 2 of `rfc-conductor-context-cap`, whose phase 1 shipped in [#22718](https://github.com/kirodotdev/KiroCrew/pull/22718). Verified at `ba317c8f61`: `_context_cap_trim` in `src/kiro_crew/dashboard/chat_turn/context_cap.py` returns `out_of_scope` for any slot agent outside `WAKE_RESET_AGENTS`, so a dispatched `kirocrew-worker` KAS chat grows until KAS summarizes it at 80% of its window. Tracking issue [#23037](https://github.com/kirodotdev/KiroCrew/issues/23037)."
 status: partial
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-22

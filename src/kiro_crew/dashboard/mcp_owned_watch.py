@@ -1,8 +1,8 @@
 """Who may keep a ``kirocrew-watch`` row, the server the gateway owns, through MCP events.
 
 ``kirocrew-watch`` reads pull requests with the owner's sign-in. A chat reaches it only
-through its own ``monitor_watch`` call with ``deliver: "events"``
-(``session_directive_apply_monitor._monitor_watch``): that call has passed the harness's
+through its own ``monitor_watch`` or ``monitor_start`` call with ``deliver: "events"``
+(``session_directive_apply_monitor._monitor_watch_events``): that call has passed the harness's
 own tool limits, core dispatch's ``managedToolPolicy``, the PreToolUse gate and the arm
 authorization before any row exists. The generic ``subscribe`` refuses the owned server
 (``mcp_event_sink``). What is asked here, before discovery and before each request a
@@ -16,8 +16,10 @@ only for a name this gateway offers:
 2. ``autonudge_authz.loop_hosting_refusal`` says nothing for the chat's slot (a chat with
    memory that is not persistent, or a remote credential's turn, hosts no watch). For a
    row it is the tab the row sends to, never another tab of the same session.
-3. The governance ceiling (policy and profile) permits ``kirocrew-core/monitor_watch`` for
-   the chat's agent and app, asked live every time, as the PreToolUse gate asks it.
+3. The governance ceiling (policy and profile) permits the tool that armed the row,
+   ``kirocrew-core/monitor_watch`` or ``kirocrew-core/monitor_start`` (a row saved without
+   one is ``monitor_watch``'s), for the chat's agent and app, asked live every time, as the
+   PreToolUse gate asks it.
 
 Like a monitor loop armed today, a row does not ask again whether the chat's later
 starts still carry the tool: the loop's tick reads only its own record
@@ -35,8 +37,12 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-#: The tool whose call creates a row, and whose ceiling each row is asked again.
+#: The tool whose call creates a row, and whose ceiling each row is asked again: the one
+#: the row names (``state.tool``), else this one, which armed every row saved before
+#: ``monitor_start`` could arm one.
 MONITOR_TOOL = "kirocrew-core/monitor_watch"
+#: The tools that arm a watch row.
+WATCH_TOOLS = frozenset({MONITOR_TOOL, "kirocrew-core/monitor_start"})
 
 
 async def owned_watch_permitted(
@@ -48,11 +54,14 @@ async def owned_watch_permitted(
     *,
     audit: bool = False,
     to: Optional[str] = None,
+    tool: Optional[str] = None,
 ) -> Optional[bool]:
     """Whether the chat *session_key*, bound to *agent* and *app*, may use owned *server*.
 
-    *to* is the address of the row asked about, whose tab is the one judged. Called only
-    once the server's own ``mcp`` ceiling said yes."""
+    *to* is the address of the row asked about, whose tab is the one judged, and *tool*
+    the tool that armed it, whose ceiling is asked (:data:`MONITOR_TOOL` when it names
+    none, or one that arms no watch). Called only once the server's own ``mcp`` ceiling
+    said yes."""
     from kiro_crew.autonudge_authz import loop_hosting_refusal
     from kiro_crew.channel_host.auto_boot import mcp_server_permitted
     from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab
@@ -85,7 +94,7 @@ async def owned_watch_permitted(
         mcp_server_permitted,
         session_key,
         agent,
-        MONITOR_TOOL,
+        tool if tool in WATCH_TOOLS else MONITOR_TOOL,
         app=app,
         audit=audit,
         tool_name="mcp_event_subscription",

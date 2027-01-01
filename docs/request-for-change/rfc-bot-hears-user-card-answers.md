@@ -1,5 +1,6 @@
 ---
 title: A Bot wakes for one turn when the user answers its card or runs its command
+summary: "Decided 2026-11-16 by the repository owner (buluoray) and shipped in [#32182](https://github.com/kirodotdev/KiroCrew/pull/32182), merged 2026-11-17. A Bot's own thread gets one hidden `[User action]` turn, once idle, after the owner answers its card or uses Run in terminal on its command (`dashboard/mate_user_actions.py`, queued by `dashboard/mate_thread_wakes.py`); the card lines point to `[CHANGE CARD RESULTS]` instead of repeating it. Verified at `c157748343`. Amended 2026-12-24 on maintainer bolichen97's [answer on #58068](https://github.com/kirodotdev/KiroCrew/issues/58068#issuecomment-8015946504): in every chat but a Bot's own, the agent continues by itself when a terminal command the user ran ends (`dashboard/terminal_run_wake.py`). Amended 2026-12-28 with the agent self-change design: in every chat but a Bot's own, a card's Apply, failed Apply or Undo continues the chat the same way (`dashboard/card_continuation.py`)."
 status: implemented
 author: buluoray, with kirocrew-worker
 created: 2026-11-16
@@ -14,7 +15,7 @@ superseded-by: []
 
 # RFC: A Bot wakes for one turn when the user answers its card or runs its command
 
-Status: implemented, the amendment of 2026-12-24 below included. The repository owner (buluoray) decided on 2026-11-16 to
+Status: implemented, the amendments of 2026-12-24 and 2026-12-28 below included. The repository owner (buluoray) decided on 2026-11-16 to
 keep this behaviour and to record it here, in the same pull request that builds
 it ([#32182](https://github.com/kirodotdev/KiroCrew/pull/32182)), which merged
 on 2026-11-17 (`dashboard/mate_user_actions.py`,
@@ -193,3 +194,37 @@ with no setting.
   show, and output held back because it looks like a credential.
 - It reuses the way a finished workflow continues its chat, and the chat shows a folded
   note that the command finished.
+
+## Amendment 2026-12-28: every other chat continues by itself after a card's answer
+
+Accepted with the agent self-change design: its RFC (`rfc-agent-self-change`) and the
+decision entry of 2026-12-28 that every change to Kiro Crew itself is a card a person
+presses in every mode, both added by the pull request that lands that design. Built
+by `dashboard/card_continuation.py`; it replaces "A card raised outside a Bot's own
+pinned thread sends nothing" of section 2.1.
+
+**Decision.** In every chat except a Bot's own thread, when a person presses a card
+the chat raised and it applies, partly applies or fails, or they press Undo and it
+undoes, the agent continues by itself, with one hidden `[Change card result]` turn
+that reads the outcome from `[CHANGE CARD RESULTS]`. Decline starts no turn: the
+person is there, and their next message carries it. A Bot's own thread keeps
+section 2.1.
+
+**Limits.**
+
+- One turn, started once the chat is idle. Answers close together share it. If the
+  person writes first, their message carries the results and no turn starts.
+- No turn after a Stop pressed since the answer (in the chat or in the channel thread
+  linked to it), at a usage limit, in a closed or replaced chat, or while the gateway
+  stops.
+- An Undo that was refused or failed, and an Apply that failed again after its first
+  failure was reported, start nothing: the block has nothing new to say, and the card
+  itself shows it.
+- An apply whose route already woke the chat (`REQ_CARD_OWN_WAKE`) starts no second
+  turn.
+- The turn is the gateway's, not a person's request, and it uses the chat's own
+  approval mode, as the 2026-12-24 amendment's does.
+
+**Design notes.** The idle wait, and the rule that it never runs into a turn, a queued
+message, an open approval or a Pause, is the 2026-12-24 amendment's, now shared by
+both in `dashboard/gateway_wake.py`.

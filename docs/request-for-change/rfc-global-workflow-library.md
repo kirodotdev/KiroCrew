@@ -1,5 +1,6 @@
 ---
 title: Global Workflow System — reusable definitions and TaskRunner composition
+summary: "The global definition library is on main: `workflows/library.py` persists definitions under `<KIROCREW_HOME>/workflow_library/`, the `workflow_library_list` MCP tool reads it, and Customize > Workflows carries the **Workflow library** and **Runs** views. [`../system-specs/modules/workflows.md`](../system-specs/modules/workflows.md) owns the shipped shape, including the import layering that keeps `library` below `service`. Slug persistence, promotion and chat `/workflow <slug>` invocation of a saved slug ship. Its §4 deletion non-goal and §13 question 3 are amended by [rfc-workflow-library-removal.md](rfc-workflow-library-removal.md)"
 status: implemented
 revision: v2
 author: Kyle Seaman, with Codex

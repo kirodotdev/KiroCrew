@@ -1,5 +1,6 @@
 # An opt-in `command_chains` setting checks each command of a shell chain
 
+Summary: `"command_chains": "each"` in a policy or profile checks each command of a shell chain against `commands`, at the tool-call gate and for a cron `command` body; strictest wins, unnamed means `whole`, and it only refuses more.
 Decided by: @bolichen97 (maintainer)
 Date: 2026-11-13
 

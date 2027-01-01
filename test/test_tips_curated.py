@@ -156,8 +156,8 @@ class TestCuratedTips:
                 "remote-crew",
                 (
                     "Settings > Remote Crew",
-                    "if disabled",
-                    "Enable remote crew management",
+                    "if it is off",
+                    "turn on **Use Remote Crew**",
                     "restart Crew",
                     "add the gateway",
                 ),

@@ -2,7 +2,8 @@
 
 A ``restart=True`` key is reloaded by the config watcher but no applier adopts it,
 so without the line the person sees the ``✅`` echo and nothing changes until a
-restart nobody asked for.
+restart nobody asked for. A key that restarts one part alone names that part and
+what restarting it interrupts, as the change card does.
 
 Every test writes under a temp data home; none touches ``~/.kiro/crew``.
 """
@@ -53,6 +54,23 @@ def test_a_restart_key_that_moved_asks_for_a_restart(home: Path, capsys, local: 
     _set(home, TOKEN_TYPE, "API_KEY", local=local)
     out = capsys.readouterr().out
     assert f"{HINT}: {TOKEN_TYPE} (kirocrew restart)" in out
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["base", "local"])
+def test_a_key_that_restarts_one_part_names_the_part_and_what_it_interrupts(
+    home: Path, capsys, local: bool
+) -> None:
+    """No gateway restart, but the broker restarts and resets chats: the line says so."""
+    from kiro_crew.config.component_parts import PARTS
+
+    _set(home, "mcp_gateway.idle_timeout_secs", "600", local=local)
+    out = capsys.readouterr().out
+    assert HINT not in out
+    assert (
+        f"A running gateway restarts {PARTS['mcp_broker'].label} alone to pick up: "
+        "mcp_gateway.idle_timeout_secs"
+    ) in out
+    assert f"  Interrupts: {PARTS['mcp_broker'].interrupts}" in out
 
 
 @pytest.mark.parametrize("local", [False, True], ids=["base", "local"])
@@ -146,3 +164,56 @@ def test_a_dropped_leaf_the_overlay_shadows_asks_for_nothing(home: Path, capsys)
     capsys.readouterr()
     _set(home, "tunnel", json.dumps({"relay_lease_url": url}))
     assert HINT not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("mcp_gateway.stub_servers", '["srv"]'),
+        ("mcp_gateway.poolable_servers", '["srv"]'),
+        ("mcp_gateway.stub_overrides", '{"srv": true}'),
+        ("mcp_gateway.cwd_use", '{"srv": "not_used"}'),
+        ("mcp_gateway.cwd_use_launch", '{"srv": "abc"}'),
+    ],
+)
+def test_a_setting_routed_in_place_names_no_restart(
+    home: Path, capsys, key: str, value: str
+) -> None:
+    """The live applier runs these as a Share press's own apply, so nothing restarts.
+
+    Seen on a real machine: ``config set mcp_gateway.stub_overrides`` printed that the
+    broker restarts, while the broker was kept and the server admitted in place.
+    """
+    _set(home, key, value)
+    out = capsys.readouterr().out
+    section, leaf = key.split(".")
+    assert json.loads((home / "config.json").read_text())[section][leaf] == json.loads(value)
+    assert HINT not in out
+    assert "A running gateway restarts" not in out
+    assert "Interrupts:" not in out
+
+
+_CHANNEL_SERVERS = json.dumps({"chat": {"command": ["chat-server"]}})
+RELAY_HINT = (
+    "Slack runs over the relay, so restart the gateway for a running instance to "
+    "pick up: channel_servers.servers.chat.command (kirocrew restart)"
+)
+
+
+def test_a_channel_server_change_over_the_slack_relay_asks_for_a_restart(
+    home: Path, capsys
+) -> None:
+    """The relay reads its channel claims once, so a save waits for a gateway restart."""
+    _set(home, "slack.transport", "relay")
+    capsys.readouterr()
+    _set(home, "channel_servers.servers", _CHANNEL_SERVERS)
+    assert RELAY_HINT in capsys.readouterr().out
+
+
+def test_a_channel_server_change_with_slack_on_its_socket_asks_for_nothing(
+    home: Path, capsys
+) -> None:
+    _set(home, "channel_servers.servers", _CHANNEL_SERVERS)
+    out = capsys.readouterr().out
+    assert "relay" not in out
+    assert HINT not in out

@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp, TriangleAlert } from 'lucide-react'
 
 import { ACP_BACKEND_KAS } from '../../api/acpBackend'
 import { apiErrorCode } from '../../api/apiError'
@@ -12,7 +12,6 @@ import { crewDisplayName } from '../../components/AgentSelector'
 import CrewAvatar from '../../components/CrewAvatar'
 import ErrorNotice from '../../components/ErrorNotice'
 import { HarnessLogo } from '../../components/HarnessLogo'
-import InfoTip from '../../components/InfoTip'
 import SimpleSelect from '../../components/SimpleSelect'
 import { SettingsCard, SettingsGroupHeader } from '../../components/settings'
 import { Btn, SearchInput } from '../../components/ui'
@@ -23,7 +22,7 @@ import { SlackSwitchSaved } from '../settings/SlackUnsavedMark'
 
 /** Rows shown before "Show more". Collapsed on every visit. */
 const COLLAPSED_ROWS = 4
-/** "Use default": the record's spelling for no pick of its own. */
+/** "Default": the record's spelling for no pick of its own. */
 const USE_DEFAULT = ''
 
 /** The refusals that name a model of the Bot's own the new harness does not serve, and the field each clears. */
@@ -104,9 +103,9 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
   if (!readout) return null
   const legacy = readout.source === 'legacy'
   const legacyNote = legacy && (
-    <div data-testid="bots-harness-legacy" className="flex items-start gap-1.5 text-[13px] leading-relaxed text-text">
-      <span>{i18nT('pages.developer.agentBackendTab.bots_legacy_note', { harness: nameOf(readout.harness) })}</span>
-      <InfoTip text={i18nT('pages.developer.agentBackendTab.bots_legacy_hint', { setting: 'agent.member_acp_backend' })} placement="top" />
+    <div data-testid="bots-harness-legacy" role="note" className="flex items-start gap-2 rounded-lg bg-warn-subtle px-3 py-2 text-[13px] leading-relaxed text-warn-text">
+      <TriangleAlert size={14} className="mt-[3px] shrink-0" aria-hidden />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{i18nT('pages.developer.agentBackendTab.bots_legacy_note', { harness: nameOf(readout.harness) })}</span>
     </div>
   )
   const noteAlone = legacyNote ? <div className="mb-6"><SettingsCard>{legacyNote}</SettingsCard></div> : null
@@ -118,7 +117,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
 
   const offered = (readout.harnesses ?? []).filter(id => !blocked(id))
   const pinOf = (bot: MemberRosterRow) => (Object.hasOwn(pins, bot.name) ? pins[bot.name] : USE_DEFAULT)
-  /** What "Use default" gives a Bot, picked or not: its own settings can keep it on Kiro Agent. */
+  /** What "Default" gives a Bot, picked or not: its own settings can keep it on Kiro Agent. */
   const inherited = (bot: MemberRosterRow) =>
     readout.inherits_kas?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
   const pick = async (bot: MemberRosterRow, harness: string, opener: string) => {
@@ -135,7 +134,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
 
   const choose = (bot: MemberRosterRow, harness: string, opener: string) => {
     if (save.isPending || harness === pinOf(bot)) return
-    // "Use default" never asks: that harness was accepted when it became the default.
+    // "Default" never asks: that harness was accepted when it became the default.
     if (!runsWithoutAsking(harness)) save.mutate({ bot, harness })
     // The question waits for the list to close, so it, not the picker, gets the focus.
     else layer.openLayer(() => void pick(bot, harness, opener))
@@ -187,7 +186,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
                 <CrewAvatar seed={bot.name} avatar={bot.avatar} size={24} />
                 <span className="min-w-0 flex-1 basis-28 break-words text-[13px] font-semibold text-text">{label}</span>
                 {cleared && <SlackSwitchSaved />}
-                <div className="w-full sm:w-72">
+                <div className={`w-full ${legacy ? 'sm:w-96' : 'sm:w-72'}`}>
                   <SimpleSelect
                     id={selectId}
                     aria-label={i18nT('pages.developer.agentBackendTab.bots_pick_label', { bot: label })}

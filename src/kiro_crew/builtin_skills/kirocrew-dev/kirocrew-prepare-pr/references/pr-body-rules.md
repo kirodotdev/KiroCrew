@@ -2,10 +2,10 @@
 
 Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (*PR description contract*). The ten template sections are in `pr-description-contract.md`.
 
-### Two checks, two strengths
+### Two checks, and CI's own
 
-`diff_signals.py --check-body` applies two rules, plus CI's template check, to the
-finished body. Both stop the loop (why: `references/rationale.md`):
+`diff_signals.py --check-body` applies two rules, plus every check CI makes on the
+body, to the finished body. Each stops the loop (why: `references/rationale.md`):
 
 | check | what it measures | on breach |
 |---|---|---|
@@ -25,6 +25,19 @@ section must hold either an `N/A -- <why>` line or a `Machine:`, `Before (...):`
 section, or a label left blank or holding only the template's `<...>` slots, is
 **exit 27** — run the loop in testing-conventions and record it, or ask the user
 when no machine can be had. The lowest code wins.
+
+Three more are CI's own checks, run before the push so that the first CI run does not
+find them:
+
+- **exit 29**: the diff hides, deletes, tightens or migrates something and
+  `## Backwards compatibility` has no `Reader:` line (`take_away_check.py`; the format
+  is in `docs/system-specs/common/take-away-changes.md`).
+- **exit 30**: `pr_evidence_check.py` says that the evidence is a placeholder or names
+  another head. It is printed only, until CI enforces it. Commit before you write the
+  `After (head <sha12>)` line: it compares with `HEAD`.
+- **exit 31**: a frontend file a user can see changed, and the body has neither a frame
+  nor `<!-- no-visual-delta -->` with a `**Why no screenshot:** <reason>` line. The
+  `no-screenshots` label is not visible from here: with it on the PR, ignore this code.
 
 ### Snapshot, not changelog
 
@@ -58,7 +71,7 @@ or was never filled in. Check each line below before every `gh pr create|edit`.
   frames: capture first, then open or edit the PR.
 - **An RFC's `status:` says what is true at merge.** A PR that adds or edits
   `docs/request-for-change/rfc-*.md` sets the front matter `status:` and its
-  `README.md` index row together: `accepted`, linking the maintainer's sign-off,
+  one-line `summary:` together: `accepted`, linking the maintainer's sign-off,
   once a maintainer accepted it on the PR; `draft` only when the body says the
   document lands as a draft and asks for acceptance. A code PR implements only an
   RFC that main already shows `accepted`, `in-progress`, `partial` or `implemented`.

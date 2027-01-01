@@ -64,6 +64,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -168,6 +169,15 @@ async def live_cadences(crons: Any, slug: str) -> set[str]:
     return {c for c in (cadence_of(j) for j in await reminder_jobs(crons, slug)) if c}
 
 
+async def running_cadences(crons: Any, slug: str) -> set[str]:
+    """The check-ins of *slug* whose job is enabled, so it fires.
+
+    A job paused outside the Schedules tab (``kirocrew cron pause``) is still
+    listed by :func:`live_cadences`, but the scheduler skips it.
+    """
+    return {c for j in await reminder_jobs(crons, slug) if j.enabled and (c := cadence_of(j))}
+
+
 _NAMES = {
     member_goals.CADENCE_DAILY: "Daily goal reminder",
     member_goals.CADENCE_WEEKLY: "Weekly report",
@@ -176,16 +186,29 @@ _NAMES = {
 }
 
 
-async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, Any]) -> None:
+async def sync_schedule(
+    crons: Any,
+    slug: str,
+    label: str,
+    schedules: dict[str, Any],
+    resume: Collection[str] = (),
+    hold: Mapping[str, str] | None = None,
+) -> None:
     """Make the store hold exactly the schedules *schedules* asks for, one per switch.
 
-    A cadence whose job already matches (one job, enabled, same cron expression,
+    A cadence whose job already matches (one job, same cron expression,
     timezone and name) is left as it is, run history included: saving one
     switch must not wipe the history of the others. A cadence that changed has
     its old schedule removed first, then a fresh one added with a new id when
     its switch is on: the cron store's installer contract replaces a managed
     job that way (no replace-in-place), so a run in flight only removes a dead
-    one.
+    one. A cadence whose jobs are all paused stays paused, its fresh job paused
+    too, unless it is in *resume*: the save turned that switch on, and a paused
+    job that otherwise matches is resumed in place (or added again when it was
+    removed since it was listed). *hold* maps a cadence to the id of a job to
+    pause again (a card's Undo of its resume): while that job is listed, the
+    cadence ends paused. A resume or hold that also changes the timing edits the
+    same job in the write that resumes or pauses it.
     """
     from kiro_crew.cron_service.schedule import LOCAL_TIMEZONE, default_timezone_name
 
@@ -203,10 +226,12 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
         wanted = bool(schedules.get(cadence))
         expr = cron_expr_for(cadence, schedules) if wanted else None
         name = f"{_NAMES[cadence]}: {label}"[:200]
+        paused = (bool(jobs) and not any(j.enabled for j in jobs) and cadence not in resume) or (
+            (hold or {}).get(cadence) in {j.id for j in jobs}
+        )
         if (
             wanted
             and len(jobs) == 1
-            and jobs[0].enabled
             and jobs[0].schedule.kind == "cron"
             and jobs[0].schedule.cron_expr == expr
             and (
@@ -215,6 +240,22 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             )
             and jobs[0].name == name
         ):
+            if jobs[0].enabled != paused or await crons.enable_job_async(
+                jobs[0].id, enabled=not paused
+            ):
+                continue
+            # The job was removed since it was listed: a fresh one is added below.
+        elif (
+            wanted
+            and len(jobs) == 1
+            and jobs[0].enabled == paused
+            and await crons.enable_job_async(
+                jobs[0].id,
+                enabled=not paused,
+                edits={"name": name, "cron_expr": expr, "timezone": tz},
+            )
+        ):
+            # A resume or hold that also changes the timing keeps the same job.
             continue
         for job in jobs:
             await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
@@ -238,6 +279,8 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             # a check-in runs in the Bot's thread whatever these flags say.
             persistent_session=False,
             minimal_context=True,
+            # Created paused in the same write, as a user pause leaves it.
+            enabled=not paused,
         )
 
 

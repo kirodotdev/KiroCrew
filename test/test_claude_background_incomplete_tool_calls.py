@@ -286,6 +286,12 @@ def _set_mtime(path: Path, seconds: int) -> None:
     os.utime(path, (seconds, seconds))
 
 
+#: A moment in 2020, on an even second, that the tests below step their hand-set stamps
+#: from. A volume that stores no date before 1980 keeps a stamp set in 1970 as that first
+#: date, so stamps meant to differ would tie there.
+_T0 = 1_600_000_000
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [64, 65, 453])
 async def test_any_number_of_background_calls_completes_the_turn(store, count) -> None:
@@ -323,12 +329,12 @@ async def test_calls_in_the_oldest_of_many_transcripts_complete(store) -> None:
     for number, call in enumerate(old):
         path = _agents(project) / f"agent-old{number}.jsonl"
         _append(path, _tool_use_row(call))
-        _set_mtime(path, 1_000_000 + number)
+        _set_mtime(path, _T0 + 2 * number)
     # Newer than both: 66 transcripts naming none of the calls.
     for number in range(66):
         path = project / SESSION / "subagents" / f"agent-new{number}.jsonl"
         _append(path, _filler(16))
-        _set_mtime(path, 2_000_000 + number)
+        _set_mtime(path, _T0 + 1_000_000 + 2 * number)
     client, frames = _client(work)
     _turn(frames, old)
 
@@ -387,9 +393,9 @@ async def test_the_newest_transcripts_are_read_wherever_they_sit(store, monkeypa
     for number in range(8):
         path = project / SESSION / "subagents" / f"agent-root{number}.jsonl"
         _append(path, _filler(16))
-        _set_mtime(path, 1_000_000 + number)
+        _set_mtime(path, _T0 + 2 * number)
     for number in range(1, len(BACKGROUND_CALLS) + 1):
-        _set_mtime(_agents(project) / f"agent-{number}.jsonl", 2_000_000 + number)
+        _set_mtime(_agents(project) / f"agent-{number}.jsonl", _T0 + 1_000_000 + 2 * number)
     client, frames = _client(work)
     _turn(frames, BACKGROUND_CALLS)
 
@@ -501,11 +507,11 @@ async def test_a_call_past_the_byte_budget_keeps_the_error(store, monkeypatch) -
     work, project = store
     monkeypatch.setattr("kiro_crew.acp.claude_background_calls._MAX_SCAN_BYTES", 4096)
     for number in range(1, len(BACKGROUND_CALLS) + 1):
-        _set_mtime(_agents(project) / f"agent-{number}.jsonl", 1_000_000 + number)
+        _set_mtime(_agents(project) / f"agent-{number}.jsonl", _T0 + 2 * number)
     # The newest transcript uses the whole budget before the agents' calls are reached.
     newest = project / SESSION / "subagents" / "agent-busy.jsonl"
     _append(newest, *[_filler(1024)] * 8)
-    _set_mtime(newest, 2_000_000)
+    _set_mtime(newest, _T0 + 1_000_000)
     client, frames = _client(work)
     _turn(frames, BACKGROUND_CALLS)
 

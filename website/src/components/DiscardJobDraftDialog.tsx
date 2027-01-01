@@ -15,14 +15,14 @@ export default function DiscardJobDraftDialog({ open, isEdit, onKeep, onDiscard 
         maxWidth={440}
         className="z-[110]"
         overlayClassName="z-[109]"
-        aria-describedby={isEdit ? undefined : 'discard-job-draft-body'}
+        aria-describedby="discard-job-draft-body"
         onOpenAutoFocus={() => { from.current = document.activeElement }}
         onCloseAutoFocus={e => { e.preventDefault(); if (from.current instanceof HTMLElement) from.current.focus() }}
       >
         <DialogHeader>
           <DialogTitle className="whitespace-normal">{isEdit ? i18nT('components.markdownPanel.discard_unsaved_changes') : i18nT('pages.kiroCrewAgentsPage.discard_new_schedule')}</DialogTitle>
         </DialogHeader>
-        {!isEdit && <DialogBody><DialogDescription id="discard-job-draft-body">{i18nT('pages.kiroCrewAgentsPage.discard_new_schedule_body')}</DialogDescription></DialogBody>}
+        <DialogBody><DialogDescription id="discard-job-draft-body">{isEdit ? i18nT('pages.kiroCrewAgentsPage.discard_schedule_changes_body') : i18nT('pages.kiroCrewAgentsPage.discard_new_schedule_body')}</DialogDescription></DialogBody>
         <DialogFooter className="flex-wrap">
           <Btn onClick={onKeep}>{i18nT('pages.kiroCrewAgentsPage.keep_editing')}</Btn>
           <Btn danger onClick={onDiscard}>{isEdit ? i18nT('components.markdownPanel.discard_changes_button') : i18nT('pages.kiroCrewAgentsPage.discard_schedule_confirm')}</Btn>

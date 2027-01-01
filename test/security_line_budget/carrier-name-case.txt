@@ -1,0 +1,2 @@
++4
+The shell walk lowers each carrier name before it compares it with the lower-case names (eval, source, a shell before -c or <<<, env -S, xargs, alias), so the walk as written finds the carriers the lowered walk finds. The xargs_at generator in shell_normalizer._xargs_reconstructed_command no longer fits on one line once it lowers the word, so black splits it over five.

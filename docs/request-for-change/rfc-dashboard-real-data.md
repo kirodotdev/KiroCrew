@@ -1,5 +1,6 @@
 ---
 title: Dashboard real data -- a crewmate's Dashboard page shows real values or says it does not, never an invented or stale value presented as real
+summary: "Nothing built; it changes no code. Verified at `5e7214b942`: `dashboard_agentic.check_write` checks type, depth, shape and size but takes no source or observed time; `dashboard_page_checks.py` has no check for numbers hard-coded in page text or for an undrawn `omitted` count; the save reply's `verification` says `data: \"synthetic\"` with no sentence on what `passed` means; `cron_script_context.crew_log_append` has no error convention; the `workers` fold reads `done` only from the worker's own `work_report`; `DAILY_PAGE_REVIEW` does not ask for `dashboard_snapshot`, which captures one 1280x800 viewport."
 status: draft
 author: kirocrew-worker, for the crewmate dashboard audit of 2026-10-30
 created: 2026-10-30

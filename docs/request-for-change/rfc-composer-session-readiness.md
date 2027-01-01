@@ -1,5 +1,6 @@
 ---
 title: Show per-session readiness in the composer, hold a message typed too early and send it exactly once when the session is ready
+summary: "Nothing built; it changes no code. Verified at `d9839eee5d`: the composer has no not-ready state, `composerSend.ts` already branches on the send-race conflict, `composer_locked` and the capacity codes (through `refusalMessage`) but has no branch for `session_loading`, and the gateway signals (`startup_complete`, `slotsPartial`, the memory-preparing task) do not reach it per session. Proposes a per-entry `readiness` field on the `slots` frame, a held \"will send when ready\" message (20 per session, in memory), and an automatic resend with a 60 s bound under the existing `Idempotency-Key`. Part A of [#35875](https://github.com/kirodotdev/KiroCrew/issues/35875); builds on the merged [#34887](https://github.com/kirodotdev/KiroCrew/pull/34887)."
 status: draft
 author: kirocrew agent session, directed by chenmingwei23
 created: 2026-11-12

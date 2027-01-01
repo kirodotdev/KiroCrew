@@ -472,7 +472,10 @@ class LibprocBackend:
             return None
         argv = platform_compat.darwin_process_argv(pid)
         if argv:
-            cmdline = " ".join(argv)
+            # Stripped as the /proc arm strips ``read_cmdline``: an empty first or
+            # last argument would otherwise leave an edge space that
+            # ``complete_command_match`` reads as a different command.
+            cmdline = " ".join(argv).strip()
         else:
             cmdline = platform_compat.darwin_process_path(pid) or ""
         return ProcessRow(pid=pid, started=facts.start_secs, cmdline=cmdline)

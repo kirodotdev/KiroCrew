@@ -1,5 +1,6 @@
 # An HTML browser read is a read and keeps only a fixed list of attributes
 
+Summary: The `browser` tool's `read` with `format: "html"` is a read (a read grant covers it, no card) and returns one document's structure only: every text node that is not empty becomes a single `…` (`format: "text"` gives the words), and an element keeps only attributes on fixed exact-name lists: structural ones and URL attributes rebuilt by the browser's URL parser to scheme, host and path (the read's own address and a popup notice's too, with no page title); every attribute but `alt` that holds label or hint text, a value, or which item is checked, selected, pressed or active (`title`, `placeholder`, `label`, `aria-label` and the like), every other attribute (`data-*`, `style`, `on*`, `srcset`, `value`, `meta` content) and every value the serializer would escape is dropped, and the kept free text (`alt`, `aria-roledescription`, `aria-keyshortcuts`) gets the gateway's redaction only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15 (structure only: 2026-12-22)
 

@@ -37,6 +37,9 @@ PROVIDER_REASON_BY_KIND: dict[ProviderErrorKind, str] = {
     ProviderErrorKind.TRANSIENT: "provider_transient",
 }
 
+#: GitHub adds these words to a rate-limit refusal only for a caller that is not signed in.
+_NOT_SIGNED_IN_WORDS = "authenticated requests get a higher rate limit"
+
 #: Reason code for a probe skipped because a process-wide GitHub schedule
 #: (:func:`shared_cooldown`) is still cooling down. Distinct from
 #: ``provider_rate_limited`` so a state history tells "GitHub refused this
@@ -66,6 +69,19 @@ def classify_cli_error(raw: str) -> ProviderErrorKind:
     from kiro_crew.taskq.adapters.github import parse_gh_stderr
 
     return PROVIDER_KIND_BY_CATEGORY[parse_gh_stderr(raw).category]
+
+
+def cli_failure(raw: str) -> tuple[ProviderErrorKind, str]:
+    """``gh`` stderr -> error kind and reason code; the reason names a missing sign-in.
+
+    Without a sign-in GitHub answers 60 REST requests an hour and no GraphQL one, and
+    refuses the rest in rate-limit words. The kind stays RATE_LIMITED, so the retries
+    and the REST fallback stay; only the reason says what to repair.
+    """
+    kind = classify_cli_error(raw)
+    if _NOT_SIGNED_IN_WORDS in raw.lower():
+        return kind, PROVIDER_REASON_BY_KIND[ProviderErrorKind.AUTHENTICATION]
+    return kind, PROVIDER_REASON_BY_KIND[kind]
 
 
 def _transient_os_error(error: BaseException | None) -> bool:

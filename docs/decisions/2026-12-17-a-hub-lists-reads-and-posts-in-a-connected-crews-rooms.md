@@ -1,5 +1,6 @@
 # A hub lists, reads and posts in a connected crew's rooms, and nothing else under Channels
 
+Summary: A hub lists, reads and posts in a connected crew's rooms through three exact remote crew proxy routes (`GET api/channels`, `GET api/channels/<id>`, `POST api/channels/<id>/messages`) and nothing else under Channels; with the Chat on a crew preview on, the hub's Channels page shows each connected crew's rooms in a section of its own under the crew's name, below the local rooms.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 

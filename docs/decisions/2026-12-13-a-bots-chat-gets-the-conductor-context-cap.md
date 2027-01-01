@@ -1,5 +1,6 @@
 # A Bot's own chat gets the conductor context cap, on by default, and a Bot's worker follows the worker cap
 
+Summary: A Bot's own chat (`kirocrew-mate-conductor`) is trimmed by the conductor context cap under `session.context_cap`, on by default, its wakes included; a Bot's worker (`kirocrew-mate-worker`) follows `session.worker_context_cap`; `reset_conversation` stays refused on a Bot's gateway-started turns.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-13
 

@@ -54,11 +54,14 @@ The electron-builder configuration lives in
   over the bottom divider line.
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
-  200-second ceiling. An update unpacks into a folder of its own inside the install
-  and then swaps the two versions by renaming (`build/installer-switch.nsh`); the
+  200-second ceiling. An update unpacks into a folder of its own inside the install,
+  has Windows write every file to the disk (about 6 s, as in a first install), so that a
+  power cut after the swap leaves a whole version, and then swaps the two versions by
+  renaming (`build/installer-switch.nsh`); the
   previous version's uninstaller is not run. One that the app had unpacked while it
   ran (`runtime/update/win-prepare.js`, `--prepare`) shows no window. Any other skips
-  the wizard's decision pages, shows the native extraction progress and closes by
+  the wizard's decision pages, shows the native extraction progress, then a bar without
+  an end while the files are written, and closes by
   itself, also when an older app starts it with `/S --updated`. Kiro Crew is started
   again with `--force-run`, which every quit of the app asks for, and when the switch of an
   update that lay unpacked ended an app a person had just opened: it comes back as the new
@@ -716,6 +719,14 @@ same way). Key details:
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
+- **Windows `bin\kirocrew.exe`** — the same script also writes this launcher
+  from pip's own distlib stub (`pip/_vendor/distlib/t64.exe`; nothing new is
+  compiled). It starts the bundled `python.exe` by full path with
+  `-s -P -m kiro_crew`, the command line the `.cmd` beside it produces, so
+  `kirocrew stop` and the desktop app recognise the gateway either way. cmd.exe
+  reads the arguments of the `.cmd` first, so a caller with free text runs the
+  `.exe`. `kirocrew.cmd` stays: the app finds the bundle by that name, and the
+  agent shells' `.cmd` forwarder runs it.
 - **macOS/Linux `bin/` console scripts are relocatable** — pip writes every
   console script in `bin/` (`httpx`, `tqdm`, `f2py`, ...) with a `#!` naming the
   build machine's absolute `bin/python3.12` (or distlib's `/bin/sh` +

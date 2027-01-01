@@ -1,5 +1,6 @@
 ---
 title: Conductor round reset -- a conductor drops its chat context at a round close
+summary: "Shipped in [#18113](https://github.com/kirodotdev/KiroCrew/pull/18113) (`5665e9310217`); verified at `a84f616557`. `_CONDUCTOR_CORE_GRANTS` in `src/kiro_crew/agent_parts/spec_grants.py` grants `reset_conversation`; `apply_session_directive` in `src/kiro_crew/dashboard/session_directive_apply.py` admits it from a person's turn and, through `_refuse_unvouched_wake_reset`, from a conductor's own self-armed patrol wake when nothing waits on a person; `autonudge_authz.py` records the self-arm for a conductor slot (`WAKE_RESET_AGENTS` in `autonudge_selfarm.py`); the goal-conductor skill and `_CONDUCTOR_SYSTEM_PROMPT` carry the drop-your-chat step."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-08

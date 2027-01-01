@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.mcp import (
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE, redact_mcp_headers
+from kiro_crew.mcp_file_save import read_mcp_text
 from kiro_crew.mcp_provenance import MARKER_KEY, MOUNT_ONLY_KEY
 from kiro_crew.mcp_server_policy import policy_refusal_response
 from kiro_crew.mcp_utils import (
@@ -486,7 +487,7 @@ def _load_kirocrew_config_strict() -> dict | None:
     success.
     """
     try:
-        text = _mcp._kirocrew_mcp_json().read_text(encoding="utf-8")
+        text = read_mcp_text(_mcp._kirocrew_mcp_json())
     except FileNotFoundError:
         return {}
     except UnicodeDecodeError:

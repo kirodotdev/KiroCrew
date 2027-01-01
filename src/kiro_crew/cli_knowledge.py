@@ -227,6 +227,8 @@ def _knowledge(args) -> int:
         return 0
     verb = "Deleted" if apply else "Would delete"
     print(f"[{mode}] {len(results)} duplicate document(s):\n")
+    # A stored file name can carry terminal control codes, so each printed value
+    # is confined to one line with none live.
     for r in results:
         print(f"  {verb}: {_cell(r['loser'])}  ({r['items_deleted']} chunks)")
         print(f"      keep: {_cell(r['winner'])}   [{_cell(r['reason'])}]")

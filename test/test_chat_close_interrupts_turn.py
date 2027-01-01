@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
-from test_dashboard_chat import _provider_mock
+from dashboard_chat_helpers import _provider_mock
 
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.dashboard.chat_utils import effective_session_key

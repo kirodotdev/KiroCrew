@@ -116,6 +116,21 @@ _POSTED_BEHIND = (
     'nothing changed, click the same point with click_method "sky_click"'
 )
 
+#: After an ``auto`` click that found no control to press and went to the app as an event. It says
+#: nothing of the last state: an app that did not answer in time was not looked at.
+_POSTED_NO_CONTROL = (
+    ". No single control to press was found at that point, so the click was sent to the app as an "
+    "event, and many apps ignore one. If nothing changed, click the same point with click_method "
+    '"sky_click"'
+)
+
+#: The same where a control is that changed since: no way to press it before it is read.
+_POSTED_ANOTHER = (
+    ". The control at that point is not as the last computer_get_state showed it: it appeared, "
+    "moved or changed since. So the click was sent to the app as an event, and many apps ignore "
+    "one. Call computer_get_state before you click there again"
+)
+
 
 def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
     """Caveat for a Cmd shortcut posted to *app* while it is not frontmost.
@@ -189,6 +204,7 @@ def _page_never_drawn(app: AppRef, rec: ElementRec) -> DriverResult:
     return DriverResult(
         ok=False,
         text=_REFUSAL_PAGE_NEVER_DRAWN.format(index=rec.index, app=app.bundle_id or app.name),
+        unsupported=True,
     )
 
 
@@ -197,6 +213,7 @@ def _page_takes_no_press(app: AppRef, rec: ElementRec) -> DriverResult:
     return DriverResult(
         ok=False,
         text=_REFUSAL_PAGE_TAKES_NO_PRESS.format(index=rec.index, app=app.bundle_id or app.name),
+        unsupported=True,
     )
 
 
@@ -220,4 +237,6 @@ def _action_failed(app: AppRef, rec: ElementRec, action: str, err: int) -> Drive
             app=app.bundle_id or app.name,
             detail=detail,
         ),
+        unsupported=err
+        in (macos_ffi.AX_ERR_ACTION_UNSUPPORTED, macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED),
     )

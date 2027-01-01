@@ -1,5 +1,6 @@
 # A page's notice for a read it made by itself draws nothing while the connection banner shows
 
+Summary: While the connection banner shows, a notice for a read the page made by itself draws nothing, its fixed sentence and its Retry included; a failed press, a failed save, an unsent message, and a failure that began before the outage or stays after it, still show. Supersedes the 2026-12-15 entry.
 Decided by: buluoray (maintainer, @buluoray)
 Date: 2026-12-24
 Supersedes: 2026-12-15-a-pages-retry-beside-a-waiting-notice-hides-while-the-connection-banner-shows.md

@@ -25,6 +25,27 @@ active, which cycle it is on, and the countdown to the next wake. Open it to set
 a goal, change the seconds between wakes, adjust the cycle cap, or stop the loop
 yourself.
 
+When the chat also holds a schedule its agent set with the `schedule` tool, the
+control opens on a list instead: the chat's goal loop or pull request watch,
+then each schedule. A watch on MCP events (`deliver: "events"`, below) is not
+in it; find it with `list(kind: "subscriptions")` and end it with `cancel`.
+Each row acts on itself only, with **More** holding the rest; Pause shows only
+while the row is running:
+
+| Row | Button | In **More** |
+|---|---|---|
+| Schedule | **Run now** while on and not running, **Resume** when paused | Pause, Stop and remove |
+| Goal loop | **Run now** while active (it also releases an approval hold), **Resume** when stopped before its goal; none once finished | Pause, Edit, Stop and remove |
+| Pull request watch | **Resume** when stopped and it can go on | Pause, Edit, Stop and remove |
+
+A schedule has no Edit: to change its time or text, remove it and ask the agent
+for a new one. **Stop and remove** asks you to confirm. While the chat holds
+neither a loop nor a watch, the list has an **Add a wake-up** line that offers
+both. An editor opened from the list has **All wake-ups**, which goes back to
+it. A chat with no schedule keeps the views above: you type a goal in the
+editor, and its **Add a wake-up** line offers the pull request watch. On a
+phone the views open as a sheet at the bottom.
+
 ## Timing
 
 The interval is the gap between wakes, and it is **deadline-preserving**: your
@@ -156,16 +177,36 @@ You can ask what the current watch is doing, or stop it, at any time.
 
 In a dashboard chat, on GitHub, the agent can also pass `deliver: "events"` to
 `monitor_watch`. Then no loop is armed: the chat is subscribed to the pull
-request on the gateway's own `kirocrew-watch` MCP server, and each change that
-server sees when it checks wakes the chat once, with the wake instructions as
-its text; several pushes between two checks arrive as one wake. It needs
+request on the gateway's own `kirocrew-watch` MCP server, and the gateway
+applies the same watch rules to each check that server makes: it wakes the
+chat with the wake instructions when the watch above would, and stops it when
+the watch would. Its first check reads the pull request as it is now, so the
+first read that succeeds stops a watch on one already merged or closed (with
+`wake_on_terminal`, it wakes the chat once first). The answer to the call says
+the watch stopped only when that read came back in time; otherwise it says the
+watch is waiting for its first read. It needs
 `mcp_gateway.event_subscriptions.enabled` and `mcp_gateway.enabled` on, an
 inbox named in `channel_servers.wakes` (the local default does not count),
 then a restart, and the GitHub CLI (`gh`) signed in (see
 [Configuration](configuration.md)); otherwise the call is refused. A chat bound
 to Slack, Discord or another channel is refused too: there, leave `deliver`
 out.
-The cycle budgets, `wake_on_terminal` and `also_wake_on` are refused with it.
+It takes the same arguments and defaults as a watch without `deliver`, budgets
+and `wake_on_terminal` included, except `also_wake_on`, which is refused with
+it. Arming it again on the same pull request and interval with other settings
+is refused while that watch still runs; once it has ended, a new arm with
+other settings starts a new watch.
+
+`monitor_start` takes the same `deliver: "events"` for a gated loop on ONE
+github.com pull request, named in the message by its URL (or as `PR <number>`
+when the session log names a single one). The Event service then runs the gated
+loop's own rules on that pull request: it wakes the chat with your message only
+when a tick needs you, charges the loop's cycles and budgets, and ends after the
+last turn of a merged or closed pull request. While the watch is held for an
+unanswered approval, a merge or close found then ends it with no last turn. It has the same needs and the same
+dashboard-chat limit as the `monitor_watch` form, and it refuses `gate: false`,
+`watch` and `banner`. `list(kind: "subscriptions")` shows it, and `cancel` with
+its `evs_` id ends it; `monitor_stop` does not.
 
 ## Where loops work
 

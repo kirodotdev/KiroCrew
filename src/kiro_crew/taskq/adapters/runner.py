@@ -152,7 +152,7 @@ class RunnerAdmission:
         *,
         lane: RunnerLane | None = None,
         pressure: Callable[[], Any] | None = None,
-        admit_wait_secs: float = _DEFAULT_ADMIT_WAIT_SECS,
+        admit_wait_secs: float | Callable[[], float] = _DEFAULT_ADMIT_WAIT_SECS,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         ladder: RecoveryLadder | None = None,
@@ -171,7 +171,7 @@ class RunnerAdmission:
             self._store_src = store
         self.lane = lane or RunnerLane(name=f"{name}-lane")
         self._pressure = pressure
-        self._admit_wait = max(0.0, float(admit_wait_secs))
+        self._admit_wait_src = admit_wait_secs
         self._clock = clock
         self._sleep = sleep
         self._ladder = ladder
@@ -214,12 +214,18 @@ class RunnerAdmission:
             None,
             lane=self.lane,
             pressure=self._pressure,
-            admit_wait_secs=self._admit_wait,
+            admit_wait_secs=self._admit_wait_src,
             clock=self._clock,
             sleep=self._sleep,
             ladder=self._ladder,
             name=self._name,
         )
+
+    @property
+    def admit_wait_secs(self) -> float:
+        """The defer interval as it reads now (a callable source is read at each use)."""
+        src = self._admit_wait_src
+        return max(0.0, float(src() if callable(src) else src))
 
     @property
     def store(self) -> TaskStore | None:
@@ -534,13 +540,13 @@ class RunnerAdmission:
                 await self._db(
                     store.defer,
                     task_id,
-                    wait=self._admit_wait,
+                    wait=self.admit_wait_secs,
                     reason=reason,
                 )
             except TaskStoreUnavailable:
                 logger.debug("taskq runner: defer of %s failed", task_id, exc_info=True)
         logger.info("taskq runner: %s deferred (%s)", task_id, reason)
-        await self._sleep(min(self._admit_wait, _MAX_ADMIT_SLEEP_SECS))
+        await self._sleep(min(self.admit_wait_secs, _MAX_ADMIT_SLEEP_SECS))
 
     async def admit(
         self,
@@ -653,7 +659,7 @@ class RunnerAdmission:
                     if rec.state in CLAIMABLE:
                         # Deferred, or in a recovery backoff: wait it out, then retry.
                         wait = max(0.0, float(rec.next_run_at or 0.0) - self.now())
-                        await self._sleep(min(wait or self._admit_wait, _MAX_ADMIT_SLEEP_SECS))
+                        await self._sleep(min(wait or self.admit_wait_secs, _MAX_ADMIT_SLEEP_SECS))
                         continue
                     raise RunnerTaskCancelled(f"{task_id} is {rec.state} under another owner")
                 claimed_generation = claimed.generation
@@ -1623,7 +1629,9 @@ def runner_admission_for(
     adaptive controller's effective cap clamped under the user's ceiling --
     so one controller decision moves the subagent queue and the runner lane
     together. ``agent.adaptive_concurrency_mode`` read live from *cfg*
-    selects ``fixed``; ``agent.admit_wait_secs`` is the defer interval.
+    selects ``fixed``; ``agent.admit_wait_secs`` is the defer interval, read at
+    each defer from the manager's live copy (``SubagentManager.apply_limits``)
+    and from *cfg* for a manager that keeps none.
     """
 
     def _store() -> TaskStore | None:
@@ -1638,6 +1646,11 @@ def runner_admission_for(
 
     agent_cfg = getattr(cfg, "agent", None)
     wait = float(getattr(agent_cfg, "admit_wait_secs", _DEFAULT_ADMIT_WAIT_SECS) or 0.0)
+    wait = wait or _DEFAULT_ADMIT_WAIT_SECS
+
+    def _admit_wait() -> float:
+        return float(getattr(manager, "_taskq_admit_wait_secs", wait) or wait)
+
     if pressure is None:
         try:
             from kiro_crew.resource_status import cached_admission_check
@@ -1654,7 +1667,7 @@ def runner_admission_for(
         _store,
         lane=RunnerLane(_cap, mode=_mode, name="runner-lane"),
         pressure=pressure,
-        admit_wait_secs=wait or _DEFAULT_ADMIT_WAIT_SECS,
+        admit_wait_secs=_admit_wait,
         require_store=bool(getattr(agent_cfg, "task_queue_enabled", True)) if agent_cfg else False,
         store_error=_store_error,
         ladder=ladder,

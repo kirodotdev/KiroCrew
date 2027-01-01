@@ -148,6 +148,10 @@ UIA_IsControlElementPropertyId = 30016
 #: of its own. Read LIVE and only on a ``Window`` element (``snapshot_windows``), never
 #: cached: the cached walk would pay a fetch for it on every node.
 UIA_NativeWindowHandlePropertyId = 30020
+#: ``HelpText``, mostly a tooltip, and ``FullDescription``, which Windows 10 has from 1703 on.
+#: Read live by ``point_hit_windows`` off a control with no word in its name.
+UIA_HelpTextPropertyId = 30013
+UIA_FullDescriptionPropertyId = 30159
 
 # TreeScope flags. Subtree = element + all descendants.
 TreeScope_Element = 1
@@ -184,6 +188,7 @@ ExpandCollapseState_LeafNode = 3
 #: neither on nor off, so it renders no value.
 ToggleState_Off = 0
 ToggleState_On = 1
+ToggleState_Indeterminate = 2
 
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass

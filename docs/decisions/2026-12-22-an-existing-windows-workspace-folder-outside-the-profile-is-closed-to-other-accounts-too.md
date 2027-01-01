@@ -1,5 +1,6 @@
 # An existing Windows workspace folder outside the profile is closed to other accounts too
 
+Summary: On Windows, a workspace folder outside the user's profile that already exists is closed to the other accounts on the computer too, as a workspace folder Kiro Crew creates there is; the refusals and the one-time pass proposed in the issue's 2026-12-14 comment (for a session folder that carries a grant of its own for another account) are not part of it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 

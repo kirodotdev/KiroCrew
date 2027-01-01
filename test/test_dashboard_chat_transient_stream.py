@@ -169,18 +169,31 @@ class TestRunChatTransientRetryStreamFailure:
         return _stream, prompts
 
     @pytest.mark.parametrize(
-        ("misses", "reads_again", "stopped", "starts"),
-        [(1, True, False, 2), (9, True, False, 2), (1, False, False, 1), (1, True, True, 1)],
-        ids=["recovers", "misses-again", "shared-process", "stopped"],
+        ("misses", "reads_again", "stopped", "ahead", "each", "starts"),
+        [
+            (1, True, False, 0, 1, 2),
+            (9, True, False, 0, 1, 2),
+            (9, True, False, 0, 2, 2),
+            (1, False, False, 0, 1, 1),
+            (1, True, True, 0, 1, 1),
+            (9, True, False, 2, 1, 1),
+            (9, True, False, 1, 1, 2),
+            (9, True, False, 1, 2, 1),
+        ],
+        ids=["recovers", "misses-again", "misses-again-after-two", "shared-process", "stopped"]
+        + ["two-engines-ahead", "one-ahead", "one-ahead-and-two-more"],
     )
     @pytest.mark.asyncio
     async def test_a_start_that_could_not_read_the_organizations_settings_runs_once_more(
-        self, tmp_path, monkeypatch, misses, reads_again, stopped, starts
+        self, tmp_path, monkeypatch, misses, reads_again, stopped, ahead, each, starts
     ):
         """One more start inside the same turn: no second user row, no retrying row, no
-        prompt sent twice, and the model's own retries are untouched."""
+        prompt sent twice, and the model's own retries are untouched. A start ahead of the
+        message that failed while the claim waited for it takes the engines it spent off the
+        three of this message: with two spent one is left; with one spent two, in one start or,
+        where that one ends after its first engine, in two."""
         from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
-        from kiro_crew.agent_sdk import start_patience
+        from kiro_crew.agent_sdk import start_tries
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _run_chat
 
@@ -194,10 +207,15 @@ class TestRunChatTransientRetryStreamFailure:
         for exc in missed.values():
             exc.new_start_reads_again = reads_again
         claims = self._sessions_failing_at(state, client, missed)
-        claim, patient = state.sessions.get_or_create.side_effect, []
+        claim, one_try = state.sessions.get_or_create.side_effect, []
+        slot._crew_log_opened_sid, latched = "the-store-before", []
 
         async def _claim(*args, **kwargs):
-            patient.append(start_patience.PATIENT.get())
+            latched.append(slot._crew_log_previous_sid)
+            if not one_try:
+                start_tries.note_engines_spent(ahead)
+            one_try.append(start_tries.tries_once())
+            start_tries.note_engines_spent(each)  # as the provider does when they fail
             return await claim(*args, **kwargs)
 
         state.sessions.get_or_create.side_effect = _claim
@@ -215,8 +233,10 @@ class TestRunChatTransientRetryStreamFailure:
 
         recovers = starts > misses
         assert len(claims) == starts
-        # The second one is not ended early, however long the engine takes.
-        assert patient == [False, True][:starts]
+        # A provider starts a hung engine twice by itself; the claim's last start, once.
+        assert one_try == [{0: False, 1: None, 2: True}[ahead], True][:starts]
+        # Each start finds the crew log it supersedes on record, the second one too.
+        assert latched == ["the-store-before"] * starts
         assert len(prompts) == (1 if recovers else 0)
         told = [row["content"] for row in slot.messages if row["role"] == "error"]
         assert len(told) == (0 if recovers else 1)
@@ -460,6 +480,66 @@ class TestRunChatTransientRetryStreamFailure:
         # (finding #3, prevents a recovery-turn re-failure from looping).
         state.sessions.reset.assert_not_awaited()
         assert slot._posttoken_retry_used is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "unread, cuts, ran",
+        [
+            (("wake",), {1}, ["continue", "wake"]),
+            # The first wake's own turn is cut too, while the second waits in the queue.
+            (("wake", "wake 2"), {1, 3}, ["continue", "wake", "continue", "wake 2"]),
+            # A script cron's unread steer is automation too: arrival order, behind it.
+            (("wake", "cron"), {1}, ["continue", "wake", "cron"]),
+            (("cron", "wake"), {1}, ["continue", "cron", "wake"]),
+            (("stop",), {1}, ["stop"]),
+        ],
+    )
+    async def test_an_unread_wake_does_not_drop_the_continue_of_a_cut_turn(
+        self, tmp_path, monkeypatch, unread, cuts, ran
+    ):
+        """A cut turn is continued, then the work-ledger wake it never read runs.
+
+        A person's unread message still takes over from the continue.
+        """
+        from kiro_crew.acp.client import AcpError
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        captured: list = []
+        state = self._make_state(tmp_path, monkeypatch)
+
+        async def _stream(msg):
+            captured.append(msg)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial ")
+            if len(captured) == 1:
+                slot._pending_steers.extend(unread)
+                slot._steer_automation.update(
+                    {w: {"cycle": 1, "loop_id": "l1"} for w in unread if w.startswith("wake")}
+                )
+                slot._steer_attachment_meta["cron"] = {WIRE_AUTOMATION_META_KEY: True}
+            if len(captured) in cuts:
+                raise AcpError(self._TRANSIENT)
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        client = self._client(_stream)
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+
+        with patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock):
+            await _run_chat(state, slot, "hello")
+            await self._drain_bg(state)
+
+        def _ran(msg):
+            if "Continue from where it stopped" in msg:
+                return "continue"
+            return next(w for w in unread if msg.rstrip().endswith(w))
+
+        assert [_ran(m) for m in captured[1:]] == ran
+        gave_up = any("try again" in t for t in self._err_texts(slot))
+        assert gave_up is (unread == ("stop",))
 
     @pytest.mark.asyncio
     async def test_transient_post_token_suppressed_preserves_partial(self, tmp_path, monkeypatch):
