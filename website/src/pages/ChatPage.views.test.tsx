@@ -15,7 +15,7 @@ const seen = vi.hoisted(() => ({
   crewWindow: null as null | { onClose?: () => void; target: unknown },
   crewGuard: null as null | { onClose?: () => void },
   flyout: null as null | { onExpand: () => void; onDismiss: () => void; slots: { key: string }[] },
-  headerMenu: null as null | { onReveal?: () => void; onRename?: () => void },
+  headerMenu: null as null | { activeSlot?: string | null; onReveal?: () => void; onRename?: () => void },
   pinnedPrompt: null as null | { onToggleExpanded: () => void; onJump: () => void },
   toolGroups: [] as Array<{ onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number }>,
   welcome: null as null | { agentWelcome?: string; onSend?: (text: string) => unknown; moreOpenIn?: readonly string[]; setMoreOpenIn?: (next: () => readonly string[]) => void },
@@ -56,12 +56,12 @@ vi.mock('../components/SlotTagPopover', () => ({ default: () => null }))
 vi.mock('./chat/page/MobileTopBar', () => ({ default: () => null }))
 vi.mock('../guide/GuideRevealScope', () => ({ GuideRevealScope: ({ children }: { children: ReactNode }) => <>{children}</> }))
 vi.mock('./chat/ChatHeaderMenu', () => ({
-  ChatHeaderMenu: (p: { onReveal?: () => void; onRename?: () => void }) => { seen.headerMenu = p; return null },
+  ChatHeaderMenu: (p: { activeSlot?: string | null; onReveal?: () => void; onRename?: () => void }) => { seen.headerMenu = p; return null },
 }))
 vi.mock('./chat/SessionTitleControl', () => ({ default: () => null }))
 vi.mock('../components/InboundLinkChip', () => ({ default: () => null }))
 vi.mock('../components/ChatHeaderChips', () => ({ default: () => null }))
-vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb: () => null }))
+vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb: ({ menu }: { menu?: ReactNode }) => <>{menu}</> }))
 vi.mock('./chat', async (orig) => ({
   ...(await orig<typeof import('./chat')>()),
   PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
@@ -386,6 +386,20 @@ describe('ChatTitleOverlay', () => {
     render(<ChatTitleOverlay {...base({ embedMode: 'chat', popout: false, activityOpen: false, toggleAct, currentSlot: worker })} />)
     expect(screen.getByTestId('crew-worker-header')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-worker-open-panel')).toBeNull()
+  })
+
+  it('opens the session menu (Reload session) from a Crew worker header, which no sidebar row lists, beside the worker name', () => {
+    const worker = { key: 'slot-a', crew_root: 'root-1' } as never
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: worker })} />)
+    expect(screen.getByTestId('crew-worker-menu')).toBeInTheDocument()
+    expect(seen.headerMenu!.activeSlot).toBe('slot-a')
+    // The worker's row has no sidebar copy to reveal, and the breadcrumb has no title to rename.
+    expect(seen.headerMenu!.onReveal).toBeUndefined()
+    expect(seen.headerMenu!.onRename).toBeUndefined()
+    unmount()
+    // A phone carries the same menu in its top bar, so the header does not draw a second.
+    render(<ChatTitleOverlay {...base({ currentSlot: worker, titleInTopbar: true })} />)
+    expect(screen.queryByTestId('crew-worker-menu')).toBeNull()
   })
 
   it('toggles and jumps to the pinned prompt', () => {

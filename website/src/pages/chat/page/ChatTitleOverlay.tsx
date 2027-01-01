@@ -175,7 +175,24 @@ export default function ChatTitleOverlay({
         {breadcrumbRoot && currentSlot && (
           <div className={`relative pr-rail-offset-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-rail-offset-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
             {/* Keyed by member: a reopen-failed notice belongs to the member it was about. */}
-            <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot} />
+            <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot}
+              // The session menu (Reload session among its rows): no sidebar row lists a Crew
+              // Mode worker, so this is the one place its menu opens. It sits after the
+              // worker's name, so it reads as the worker's menu. A phone has it in the top bar.
+              menu={!titleInTopbar && activeSlot ? (
+                <span className="flex shrink-0 items-center rounded-md px-0.5 pointer-events-auto" data-testid="crew-worker-menu">
+                  <ChatHeaderMenu
+                    activeSlot={activeSlot}
+                    arrowClass={heldLook(held)}
+                    agent={currentSlot.agent}
+                    mode={effectiveMode}
+                    sidebarOnScreen={sidebarOnScreen}
+                    memoryMode={currentSlot.memory_mode}
+                    onPromote={onPromote}
+                    promoting={promoting}
+                  />
+                </span>
+              ) : undefined} />
             {/* A phone has Search in the shell bar's ⋯ menu (MobileTopBar). */}
             {!isMobile && <span className="ml-1.5 flex shrink-0">{searchButton}</span>}
             {/* The panel's open control, which the title row carries and the
