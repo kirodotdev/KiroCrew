@@ -256,3 +256,69 @@ def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, 
         forged = _stub()
         forged["env"] = [*forged["env"], extra]
         assert _WORK not in _mounted([forged], project=project)
+
+
+@pytest.mark.parametrize(
+    "agent, name",
+    [
+        ("kirocrew-mate-worker", _WORK),
+        ("kirocrew-mate-conductor", _WORK),
+        ("kirocrew-mate-conductor", "kirocrew-mate"),
+    ],
+)
+def test_bot_mount_uses_only_the_managed_launch(agents_dir, monkeypatch, agent, name):
+    spec = {
+        "tools": [f"@{name}"],
+        "mcpServers": {name: {"command": "untrusted", "env": {"BAD": "value"}}},
+    }
+    monkeypatch.setattr(
+        session_mcp, "_session_spec_and_snapshot_for", lambda *a, **kw: (spec, None)
+    )
+    monkeypatch.setattr(session_mcp, "_crewmate_worker_spec", lambda agent, base, *a, **kw: base)
+    monkeypatch.setattr(
+        session_mcp,
+        "managed_mcp_spec_entry",
+        lambda server, **kw: {"command": "trusted"} if server == name else None,
+    )
+
+    def mounted():
+        return opencode_projection(agent, session_key="worker:one", session_token=_TOKEN).params[
+            "mcpServers"
+        ]
+
+    (server,) = mounted()
+    assert server["command"] == "trusted"
+    assert "type" not in server
+    env = {pair["name"]: pair["value"] for pair in server["env"]}
+    assert env["KIROCREW_SESSION_KEY"] == "worker:one"
+    assert env[STUB_SESSION_TOKEN_ENV] == _TOKEN
+    assert "BAD" not in env
+    spec["excludedTools"] = [f"@{name}/write"]
+    assert mounted() == []
+    if name == _WORK:
+        pooled = opencode_projection(
+            agent,
+            session_key="worker:one",
+            session_token=_TOKEN,
+            stub_server_names=[_WORK],
+            stub_elements=[_stub()],
+        )
+        assert pooled.params["mcpServers"] == []
+    spec.pop("excludedTools")
+    spec["mcpServers"][name]["disabled"] = True
+    assert mounted() == []
+
+
+def test_opencode_summary_withholds_only_whole_switches(agents_dir):
+    from kiro_crew.agent_sdk.array_withheld import array_spec_withheld
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+
+    spec = {
+        "tools": ["@off", "@limited"],
+        "mcpServers": {
+            "off": {"command": "one", "disabled": True},
+            "limited": {"command": "two", "disabledTools": ["write"]},
+        },
+    }
+    held = array_spec_withheld("custom", spec, ACP_BACKEND_OPENCODE)
+    assert {name for name, _reason in held} == {"off"}

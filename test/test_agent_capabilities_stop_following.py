@@ -151,8 +151,8 @@ def _set_member_backend(home, backend):
         ("claude", (), None),
         ("claude", ("docs",), None),
         ("deepseek", ("docs",), "tool_limits_unsupported"),
-        ("opencode", (), "harness_unsupported"),
-        ("opencode", ("docs",), "harness_unsupported"),
+        ("opencode", (), None),
+        ("opencode", ("docs",), "tool_limits_unsupported"),
         ("goose", (), "harness_unsupported"),
     ],
 )
@@ -215,12 +215,12 @@ def test_kas_member_backends_apply_single_tool_limits_without_a_warning(editor):
 
 def test_unsupported_member_backend_warns_on_preview_and_save(editor):
     service, home, specs, parent = editor
-    _set_member_backend(home, "opencode")
+    _set_member_backend(home, "goose")
     body = {"revision": service.get("A")["revision"], "enroll": True}
     preview = service.preview("A", body)
     expected = {
         "code": "harness_unsupported",
-        "backend": "opencode",
+        "backend": "goose",
         "setting": "agent.member_acp_backend",
     }
     assert preview["backend_warning"] == expected
@@ -233,12 +233,12 @@ def test_default_backend_refusal_is_named_when_the_member_backend_is_fine(editor
     # agent.acp_backend and reach the same chat-start gate.
     service, home, specs, parent = editor
     config = json.loads((home / "config.json").read_text())
-    config["agent"] = {"member_acp_backend": "kas", "acp_backend": "opencode"}
+    config["agent"] = {"member_acp_backend": "kas", "acp_backend": "goose"}
     (home / "config.json").write_text(json.dumps(config), encoding="utf-8")
     loader._invalidate_config_cache()
     assert save(service, enroll=True)["backend_warning"] == {
         "code": "harness_unsupported",
-        "backend": "opencode",
+        "backend": "goose",
         "setting": "agent.acp_backend",
     }
 
@@ -246,7 +246,7 @@ def test_default_backend_refusal_is_named_when_the_member_backend_is_fine(editor
 def test_member_backend_refusal_is_named_before_the_default_backend(editor):
     service, home, specs, parent = editor
     config = json.loads((home / "config.json").read_text())
-    config["agent"] = {"member_acp_backend": "goose", "acp_backend": "opencode"}
+    config["agent"] = {"member_acp_backend": "goose", "acp_backend": "strands"}
     (home / "config.json").write_text(json.dumps(config), encoding="utf-8")
     loader._invalidate_config_cache()
     warning = save(service, enroll=True)["backend_warning"]
@@ -256,7 +256,7 @@ def test_member_backend_refusal_is_named_before_the_default_backend(editor):
 def test_harness_warning_also_names_limited_servers(editor):
     # Some member backends that load saved specs (codex) would refuse these next.
     service, home, specs, parent = editor
-    _set_member_backend(home, "opencode")
+    _set_member_backend(home, "goose")
     warning = save(service, [_LIMITED_DOCS], enroll=True)["backend_warning"]
     assert (warning["code"], warning["servers"]) == ("harness_unsupported", ["docs"])
 

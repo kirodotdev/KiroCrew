@@ -21,7 +21,7 @@ from typing import Any, Awaitable
 import pytest
 from integration import conftest as harness
 
-from kiro_crew import identity_stores, onboarding_sources, safety_override
+from kiro_crew import hooks, identity_stores, onboarding_sources, safety_override
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.config import bots_missing
 from kiro_crew.dashboard.handlers import kiro_usage_api
@@ -100,6 +100,16 @@ def test_the_reset_forgets_the_confirm_tools_memo(monkeypatch: pytest.MonkeyPatc
     harness._reset_home_bound_globals()
     assert governance._CONFIRM_PATTERNS_MEMO is None
     assert harness.home_bound_globals_are_clear()
+
+
+def test_the_reset_forgets_denied_command_rules(tmp_path: Path) -> None:
+    path = tmp_path / "denied_commands.json"
+    hooks.record_denied_state_save(path, "{}")
+    assert str(path) in hooks._DENIED_STATE_LAST_GOOD
+    assert str(path) in hooks._DENIED_STATE_GEN
+    harness._reset_home_bound_globals()
+    assert not hooks._DENIED_STATE_LAST_GOOD
+    assert not hooks._DENIED_STATE_GEN
 
 
 def test_the_reset_forgets_the_bots_of_the_last_home() -> None:

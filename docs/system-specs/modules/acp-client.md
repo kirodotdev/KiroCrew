@@ -2620,7 +2620,9 @@ The details below describe the Kiro and Claude paths implemented directly here:
     route also names a file that is not JSON or cannot be opened, and like the MCP
     writers takes an empty one, `loads_user_json(blank_ok=True)`, as no servers) that the
     WARNING and the user-facing message repeat; the reason never quotes the
-    file's content. Off the event loop a read may pause for a
+    file's content. For readable settings, `acp/session_mcp_refusal_text.py`
+    redacts and bounds user-provided names in native mount refusals before
+    they reach the log or dialog. Off the event loop a read may pause for a
     retry, so `session_mcp.native_settings_sources` brackets each pass with every
     file's identity and keeps a pass only when no file was replaced or rewritten
     while it ran. On POSIX the descriptor each first identity was read from stays
