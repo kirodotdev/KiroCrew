@@ -383,6 +383,50 @@ def test_a_model_claude_code_moved_off_is_not_named(
     assert tee.served_by(_claude_session(option, wrapped=wrapped)).get("model") == model
 
 
+@pytest.mark.parametrize("wrapped", [True, False])
+@pytest.mark.parametrize(
+    ("setting", "option", "answered", "model"),
+    [
+        ("opus", "opus", "claude-opus-5-5", "opus"),  # the setting's own name is kept
+        ("haiku", "haiku", "claude-3-5-haiku-20241022", None),
+        ("claude-opus-5-5[1m]", None, "claude-opus-5-5", None),
+        ("claude-opus-5-5", None, "claude-opus-5-5-20261101", None),
+        ("global.anthropic.claude-opus-5-5-v1:0", None, "claude-opus-5-5", None),
+        ("us.anthropic.claude-opus-5-5[1m]", None, "claude-opus-5", "claude-opus-5"),
+        # One dated release answered in place of another; a date or revision only one gives.
+        ("claude-opus-5-5-20261101", None, "claude-opus-5-5-20260915", "claude-opus-5-5-20260915"),
+        ("claude-opus-5-5-20261101", None, "claude-opus-5-5", None),
+        ("us.anthropic.claude-opus-5-5-20261101-v1:0", None, "claude-opus-5-5-20261101", None),
+        ("default", "default", "claude-opus-5-5", "claude-opus-5-5"),
+        ("opus", "claude-opus-4-8", "claude-opus-4-8", "claude-opus-4-8"),  # it moved the session
+        ("opus", "opus", "claude-sonnet-5", "claude-sonnet-5"),  # it moved this answer alone
+        ("opus", "opus", None, "opus"),  # an adapter that names no model
+        ("claude-opus-5-5", None, "claude-opus-5", "claude-opus-5"),
+        ("default", "default", "", ""),
+        ("opus", "opus", "", ""),  # it named one that is no usable name: not known
+        ("default", "default", None, ""),
+    ],
+)
+def test_a_claude_turn_names_the_model_that_answered(
+    monkeypatch, setting, option, answered, model, wrapped
+) -> None:
+    """*model* is None where the setting names what answered, so its own name is kept."""
+    monkeypatch.setattr("kiro_crew.metrics.harness.harness_of", lambda _client: "claude")
+    held = {
+        "acp_config_options": [{"id": "model", "currentValue": option or setting}],
+        "last_prompt_stats": SimpleNamespace(answered_by=answered),
+    }
+    fields = {"client": SimpleNamespace(**held)} if wrapped else held
+    given = tee.served_by(_session(served_model=setting, **fields)).get("model", "")
+    assert given == (setting if model is None else model)
+
+
+def test_only_claude_code_is_named_by_what_answered(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.metrics.harness.harness_of", lambda _client: "codex")
+    session = _session(last_prompt_stats=SimpleNamespace(answered_by="model-b"))
+    assert tee.served_by(session)["model"] == "model-a"
+
+
 def _closed_turn(ended_as: str | None, *, stopped: str = "", synthetic: bool = False) -> Any:
     """A turn whose terminal said *ended_as* (None: none came), through both of its notes."""
     turn = SimpleNamespace(

@@ -926,7 +926,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _panel_request = desktop_run.is_request(slot, {"meta": user_meta})
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue).
-    _crew_paused = crew_pause.holds_slot(slot)
+    _crew_paused = crew_pause.holds_send(slot, person=_person_send)
     _responsive_eligible = False
     # The responsive path records its send as the person's own
     # (`directive_user_origin=True`), so only a person's send may take it.
@@ -981,7 +981,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     )
 
     # Asked again after the replay await: a Pause all may have landed during it.
-    _crew_paused = _crew_paused or crew_pause.holds_slot(slot)
+    _crew_paused = _crew_paused or crew_pause.holds_send(slot, person=_person_send)
     if card_origin and (slot.turn_running or slot._turn_admission_reserved or _crew_paused):
         # Idle when the gate looked; a turn started since, or a Pause all landed. A
         # card never queues or steers, so it is refused rather than parked behind the
@@ -1849,8 +1849,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # `user` nor quoted into a linked thread as if someone typed it.
             _turn_kwargs["_turn_actor"] = "cron"
         elif _agent_origin:
-            # A hub conductor's send (rfc-conductor-remote-dispatch): a crew's
-            # turn, not a person's, so it is not filed under `user` either.
+            # A hub conductor's send (rfc-conductor-remote-dispatch): a crew's turn too.
             _turn_kwargs["_turn_actor"] = "crew"
         if _accepted_attachments:
             _turn_kwargs["_attachments"] = _accepted_attachments
@@ -1867,6 +1866,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _turn_gate.note_admission_ended(slot, turn_admission)
             state.push_slots_update()
 
+        _turn_gate.note_turn_opener(slot, _turn_kwargs)
         # Opened here so the turn task's copied context carries the record.
         turn_timing.begin(slot.key, "ws" if ws_mode else "sse", _timing_t0)
         turn_timing.mark("dispatched")

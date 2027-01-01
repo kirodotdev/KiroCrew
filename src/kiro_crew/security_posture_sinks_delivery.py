@@ -969,6 +969,12 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "signed and stored, since the inbox may be a service on another machine.",
     ),
     (
+        "Nudge loops run on the schedules' engine",
+        "scheduling/loops.py",
+        "The message of a loop job passes the URL and credential redactors before it is "
+        "signed and stored, as a schedule's text does, since its wake goes to the same inbox.",
+    ),
+    (
         "MCP event subscriptions a chat holds",
         "events/mcp_source.py",
         "The instruction of a `subscribe` call passes the URL and credential redactors before "

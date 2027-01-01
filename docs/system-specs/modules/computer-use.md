@@ -1737,7 +1737,9 @@ Three outcomes, and the third is the one that matters:
   one (a window on another virtual desktop is cloaked), so the driver also hands
   `run_launch` a `running_unread` check: `apps_windows.find_parked_window_for` asks
   `windows_ffi.window_list(include_parked=True)` for such a window of the target,
-  matched on its display name, executable or stem, never its title. The reply is
+  matched on its display name, executable or stem, never its title. A query that no
+  catalog entry matches is asked about too (Notepad has no `App Paths` entry), and the
+  app found passes the target policy before the reply names it. The reply is
   `ERR_LAUNCH_RUNNING_PARKED`, a plain refusal with no window in it, since nothing may
   read or drive a window the operator cannot see; it tells the model to ask the user to
   bring the window forward, then call `computer_list_apps`. A window fronted by
@@ -1838,8 +1840,17 @@ also read for some twenty apps on ordinary desktops.
   desktop between the two lists is in neither.
 - **Reading.** Many apps leave such a window out of `AXWindows` (Chrome, Finder, System
   Settings, PowerPoint, Excel) and still answer `AXFocusedWindow` and `AXMainWindow` with it,
-  so `snapshot_macos` asks those two by window id. Of several windows there,
-  `resolve_app` takes the one an app hands out. An app that hands out none is refused
+  so `snapshot_macos` asks those two by window id. Any other window there is asked for by its
+  own id (`macos_ffi.ax_windows_by_id`): the app's elements are gone through by number, from 0,
+  until one is a window with the id and the pid that are wanted. That is private too
+  (`_AXUIElementCreateWithRemoteToken`). It is done only for a window that
+  `macos_skylight.on_other_spaces` puts on another Space, that the app handed out nowhere and whose title in the window list is no refused one,
+  for at most 0.1 s and 1,000 numbers. A call that names one window looks for that one, and
+  the list for those with a title in the window list.
+  Measured with TextEdit: 1 to 3 ms for a window that is there, 32 to 54 ms for one that is
+  not. All checks of a window's title, its keys and its picture are the same for it. A macOS
+  without the symbol, and an app that has the window under a higher number, get what they had
+  before: of several windows there, `resolve_app` takes the one an app hands out, and an app that hands out none is refused
   (`ERR_OTHER_SPACE_UNREADABLE`), and no other window is read in its place. An app that did not
   answer keeps its own error, so a missing grant and a cold Electron app are handled as on
   the screen. `AXFocusedWindow`, `AXMainWindow` and an element's `AXWindow` get the messaging
@@ -1997,14 +2008,12 @@ gives the name that the list gives it (`with_windows` for both), or none.
   looked at (`AppRef.windows_cut`). All apps of a list are asked at once
   (`apps_macos.ask_at_once`, 1 s), and only for `computer_list_apps` (`backend.with_windows`):
   the setup check and the look for the app in front do not wait for it.
-- **On another Space** many apps hand out only their focused and their main window. That one has
-  a name. Another one there cannot be read or used, so it has none: the app's line says how many
+- **On another Space** many apps hand out only their focused and their main window. The others
+  are found by their id (see the section above), so each titled one has a name, whichever window
+  was used last. One that is not found cannot be read or used, so it has none: the app's line says how many
   there are (`AppRef.more_away`), and a request for one says that it is on another desktop
   (`_ERR_AWAY`). One whose title is missing or shortened in the window list can be a refused one: it is
-  not counted, and a request for it gets the one answer. The windows on this desktop keep their names. Which window has the focus in the
-  app decides this: text typed into the one here takes the focus, and the one there is out of
-  reach until the person uses it again or goes to that desktop (measured with TextEdit). For work
-  in both, the one on the other desktop comes first.
+  not counted, and a request for it gets the one answer. The windows on this desktop keep their names.
 - **Policy.** The window list's title and the app's own are both judged. A refused one on the
   screen, or one that neither gives in full, names none of the app's windows; one off the screen is left out by itself. An app that is refused as a
   whole is not asked for its windows.
@@ -2404,11 +2413,11 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   changes a byte offset or drops a symbol has one review boundary. The SkyLight
   framework and its recipe live in `macos_skylight.py`, the only module that loads a
   private framework. `macos_ffi.py` and its owners load none, which keeps them
-  reviewable against Apple's documentation. Their two private-but-stable lookups,
-  `_AXUIElementGetWindow` and libproc's `responsibility_get_pid_responsible_for_pid`,
+  reviewable against Apple's documentation. Their three private-but-stable lookups,
+  `_AXUIElementGetWindow`, `_AXUIElementCreateWithRemoteToken` and libproc's `responsibility_get_pid_responsible_for_pid`,
   are optional rows of `_OPTIONAL_FN_SPECS` in `macos_ffi_bind.py`, each with a
   documented fallback, and their callers read the bound function through that file's
-  `ax_get_window_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
+  `ax_get_window_function()` and `ax_from_token_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
   (`macos_ffi_window.py`). Their one private dictionary key, the session dictionary's
   `CGSSessionScreenIsLocked`, is held and read in `macos_ffi_window.py` alone, and its
   absence reads as unlocked.
@@ -3839,6 +3848,12 @@ shown". Detected as `len(children) >= limit` rather than by re-reading the array
 a real count (that would reintroduce the cost the cap exists to avoid), so a node
 with exactly the cap many children is treated as truncated too — a false positive
 costs one suppressed screenshot, a false negative is the disclosure.
+On Windows the children past the cap that the parent shows now take the place of hidden
+ones from the end of the first 512 (`windows_ffi_uia._with_children_in_view`, by the
+cached rectangles), so the rows a long list was scrolled to can be read and clicked. The
+read stays capped and counts as truncated. Such a list puts another row at the same
+`walk_position` once it is scrolled, so a record also carries `walk_place`, which child it
+is at every level in the app's own order, and the lookup's drift check compares it.
 
 **The truncation note says what stopped the walk** (`walk_stop.py`). The macOS and
 Windows walks record one code on `Snapshot.walk_stop` through `walk_stop.reason`, by
@@ -5988,9 +6003,9 @@ incidental. Each was measured on Windows 11:
   from the system volume). That refuses the Dock strip, its
   edge band, a magnified Dock, a neighbouring window's resize margin outside its
   frame, the menu bar and hosted menu extras. It also refuses while a mouse button is
-  held (`CGEventSourceButtonState` on the HID system state, which shows the operator's
-  own press; whether it shows a press another `global` gesture posted has not been
-  measured) and within 4 pt of a display corner. The snapshot leaves out the agent
+  held (`CGEventSourceButtonState` on the HID system state and the combined session
+  state: a button held over Screen Sharing shows only in the second, and a press
+  another `global` gesture posted shows in both) and within 4 pt of a display corner. The snapshot leaves out the agent
   cursor's own window, by the number its live child reported and only while that
   child's pid owns it ([Cursor Motion](#where-the-cursor-sits-macos)). Once every point
   is granted, the window list and the button state are read again, and a point no longer
@@ -8697,11 +8712,14 @@ The UI is three pieces under `website/src/pages/settings/`:
   (`holder_hint`), which the desktop app itself, being Kiro Crew's own, does not
   get; with no holder named it names the grant alone and its hint adds that the app
   may be Terminal or the desktop app (`holder_hint_unknown`). Its two buttons: on
-  the Accessibility step with a named holder, where a click can have macOS ask,
+  either grant's step with a named holder, where a click can have macOS ask,
   **Open System Settings**, which opens the step's pane, and **Ask macOS for
-  Accessibility**, until the app answers a click with anything but `no_click`
-  (`offered` from `useAccessibilityAsk`, which the card reads too), since no later
-  click can have macOS ask then; else Run check and **Open System Settings**. A
+  Accessibility** or **Ask macOS for Screen Recording** (`ASK_LABEL`), after which the
+  app opens the pane with its permission guide, until the app answers a click with
+  anything but `no_click` (`offered` from `useGrantAsk`, which the card reads too), since no later
+  click can have macOS ask then. While the dialog shows that a check did not pass
+  (`checkFailedKey`, whose text says to run the check), **Run check** stands there in place of
+  **Open System Settings**, which the ask opens anyway. Else Run check and **Open System Settings**. A
   `reopen` step's heading says to quit and reopen the holder, else the app that
   started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
   Crew from the desktop app or a terminal you keep open. For a `self` answer, where
@@ -8774,9 +8792,9 @@ The UI is three pieces under `website/src/pages/settings/`:
   one row to the other instead of being replaced): the dialog's heading for the
   step, with its hint and, where the heading asks for a restart, its restart line,
   and of its buttons only the grant ones, two at most in one group: **Open System
-  Settings** for its pane and, for Accessibility in the macOS desktop app with a
+  Settings** for its pane and, in the macOS desktop app with a
   named holder, on a gateway that app started (`canAskForGrant`), **Ask macOS for
-  Accessibility** until the app answers a click with anything but `no_click`. A
+  Accessibility** or **Ask macOS for Screen Recording** until the app answers a click with anything but `no_click`. A
   step that asks for a restart gets no button there. The card also shows
   the problem's reason (`verify_failed_macos` for a failed check on the built-in
   macOS driver, `verify_waiting_macos` for one that had not ended), one primary action
@@ -8908,7 +8926,7 @@ macOS driver takes one direct capture (see Setup), and macOS may then ask for
 Screen Recording or whether the app may capture the screen. That capture runs only
 from the owner's `verify` POST (the handler refuses an app token and every other
 user), never from a status read or a probe. The card's **Ask macOS for
-Accessibility** button and each **Allow** on the Permissions card call
+Accessibility** and **Ask macOS for Screen Recording** buttons and each **Allow** on the Permissions card call
 `window.computerUseGrantAPI.ask(grant)` from their click handler (`requestGrant`
 in `computerUseSetup.ts`), and the one IPC channel `computer-use:ask-grant`
 answers the first check that fails, in order:
@@ -9770,7 +9788,7 @@ names them only once the chips were painted on a face on screen (`noteContextSee
 over the resting icon goes without them, and the agent looks at the window its title names.
 Where the chat has no room for the entry, the run does not start and the words' turn says so. A send often reads the app again first; when that read finds the same text and document it keeps
 the id, and otherwise what it found stays out, since nobody saw it. A panel that gets
-the keys back with no run live summons again, so its chips are of the app the person came from.
+the keys back with no run live, or only sub-agents of one at work, summons again, so its chips are of the app the person came from. So does opening such a run, for a panel that kept the keys.
 
 **Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
 a desktop session when it is the run's session, when its dashboard slot (named
@@ -9840,13 +9858,17 @@ that did not start leaves it.
 work. At each end of the desktop chat's turn (`queue_cycle._end_desktop_agent_turn`)
 `turn_over` asks whether a sub-agent of the chat, at any depth, still runs, waits to
 start, waits on a card or has to report, or a report of theirs
-is on its way into the chat, queued there or being summed up. While one is, the run stays
+is on its way into the chat, queued there or being summed up, or whether an approval card of the
+chat that its turn went on without is open, or its answer still on its way to the agent
+(`deferred_approvals.work_waits_on_card`): the call the person allows late then finds a run to
+act in, instead of a decline for a request that is over. A yes the agent was told of and has not
+used keeps no run. While there is such work, the run stays
 as it is, its `State` carries `run.helpers: true`, and its sub-agents keep the desktop. A
 watch looks once a second and ends the run after two looks in a row that found nothing,
 so it also ends where no turn follows, as after a stop of one sub-agent. Computer Use turned
 off closes the run with that turn or at the next look, whatever still works. Every turn the
 chat has meanwhile is the run's, whoever started it: Stop is on screen and the takeover
-poll runs. The answer comes from one read of the truth (`subagent_manager/spawn_tree.py`,
+poll runs. What the sub-agents do comes from one read of the truth (`subagent_manager/spawn_tree.py`,
 `tree_at_work`): the registered runs, their reports and follow-ups still out, the admission
 window, the starts in flight and the task store's waiting rows, each by the root session it
 carries, so a sub-agent's own queued sub-agent counts too. The published queue depth is not
@@ -9904,6 +9926,112 @@ a second press (`escalate=False`). The answer waits `STOP_WAIT_SECS`; past it th
 Stop for, and every ask answers `desktop_agent_busy`. A second press joins the same work. The
 hold refuses all desktop acts from the first moment.
 
+**Routines** (`dashboard/desktop_routine.py`). A routine is a scheduled job that works in
+apps as a run of the desktop agent (`CronJob.works_in_apps`). Only `cron_add` with
+`works_in_apps: true` makes one, with a name, a message and a time and nothing else, no channel
+either, at most once a day since every run opens a chat, and only from the panel's own chat
+while its turn does the person's own request (`refusal`): the call's session is that chat's, the
+run is running and is that chat's, and the turn is the owner's (`_turn_owner_sent`). So a
+sub-agent, a job, a routine's own turn, an app, another chat and anyone else's words make none.
+A call that did not come through the gateway's route is refused
+(`CallerContext.works_in_apps`). While sub-agents of the panel's request still work, the owner's
+own words in that chat on the chat page count as theirs. **No card is shown for it**: the
+repository owner decided so on 2026-12-26. Whatever the chat's own permission mode asks for
+before `cron_add` stays (Normal asks, Trust and YOLO do not). The tool's answer states
+as facts (`MADE`) the routine's name, its time, that it works in apps, that it is removed on the Schedule
+page, and that somebody must be there then to allow each step unless its Approval is set to Trust there. It gives no order to say them: with one
+the model often answered in another language than the request's. It is stored at its very time (`strict_schedule`).
+
+The mark counts only as Kiro Crew wrote it: the record of a routine is signed as an auto
+approval is (`auto_vouch`), and one that was changed outside loses it. So does one that
+an update changes in anything it stores but its name, its folder, its note and its approval mode (`apply_job_update`),
+from the Schedule page, the tool or the CLI; pause and resume are no update. The job is paused with it, with a note on
+the Schedule page (`CronJob.end_routine`), and an import does the same, listed in its summary:
+resumed, it is an ordinary job. Any other job the panel makes is an ordinary job from the start.
+
+When one is due, the scheduler hands it over (`cron_fire._cron_callback`). It never waits. In
+this order: a one-shot more than `LATE_SECS` (10 minutes) past its time is missed, unless the
+person runs it by hand; no run goes on or is being stopped, and no desktop chat has a turn or an
+ask's words on their way; the scheduler's gates (the host sign-in wait and the fire-time
+governance); the mark could be checked; fewer than `MAX_LIVE_SLOTS` chats are open; the feature
+preview and Computer Use are on; the screen is not locked, and that could be read; and the panel
+answered in time (`panel_takes_run`, the question of `open_in_app` with `run: true`), which it
+does with Ask Kiro Crew on in the app and once the app took its report of a run. That report says
+`show`: the app first puts a hidden panel on the screen, without the keys, and takes the report
+only when its window is visible (`broughtUp`), so Stop and the run's cards are there to see. An app
+from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
+while the panel is asked counts. The panel's page has to be loaded to answer. So the `State` says
+`routine_due` when a routine is due within `READY_SECS` (2 minutes), and the app, which reads it
+every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. A routine
+that is due before that first read is skipped. The panel stays on the screen after the run. Then it opens a new panel
+chat, as New does, which is
+the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
+does (`DesktopAgent.start`), so Stop, the takeover pause, the sub-agents, the cards and the chat's
+own permission mode are an ask's. A new chat is on Normal,
+where every click and keystroke asks, so with nobody there the run is not done.
+
+**Trust is the owner's own switch**, the job's Approval field on the Schedule page (or the CLI), which
+no tool call can set (`_refuse_tool_auto_approval`). A Shared Crew teammate cannot set it, nor start the
+routine or resume it, and an agent cannot start or resume one in a turn that runs a teammate's words
+(`routines.start` in `OWNER_RULES`, `cron_shared._refuse_teammate_routine`). They may pause it or take it
+off Trust, and the Schedule page holds the rest (`RoutineStart.tsx`). The owner decided that no card is shown when a routine is made
+([comment 8146252368](https://github.com/kirodotdev/KiroCrew/pull/61115#issuecomment-8146252368)) and that
+Trust can be set on one routine
+([comment 8161844728](https://github.com/kirodotdev/KiroCrew/pull/61115#issuecomment-8161844728)). It is the one setting that may change and
+leave a routine one, Normal and Trust only; every other change ends the routine and takes Trust
+away (`end_routine`). While it holds, every call of the run goes without a card, a command as much
+as a click: not one app's steps alone. Deny rules and the policy hold as in any chat on Trust
+(`run_mode.routine_trusts`).
+The chat's own mode is never written: the run lends the job's (`run_mode.lent_to_chat`), read at
+each call, while the hold says that this run goes on. So the chat is on Normal once the run is over or
+failed, and after a gateway that went down in the middle.
+
+**It is taken back for good, for the chat and for every sub-agent under it, the moment something
+ends it** (`run_mode.take_back`), and never found out at a later call: a turn that asks for nothing
+would hide it. Words end it wherever they are let in, before their turn starts:
+
+- a turn that is not the routine's own (`turn_entry`, where every turn of a chat starts, from the panel, the
+  chat page, a linked Slack thread, the Crew API or a wake-up);
+- a turn of a Discord, Telegram or Teams conversation that resumed the chat, which runs under the chat's key
+  and passes no `turn_entry` (`turn_gate.run_channel_turn`, which every channel's turn passes);
+- text that reaches a running turn (`forget_turn_requester`: a steer from the page or a channel, a typed answer
+  or reason);
+- a person's message that waits in the chat's queue (`queue_append`, by who sent it);
+- text queued as context (`append_pending_context`), except Kiro Crew's own note about a call that leaked as
+  text (`own_note`, which its one caller sets; the entry's text and source are any sender's to choose);
+- a person's words to one of its sub-agents (`api_spawn_steer`) or workflows (`kas_workflows._noted`).
+
+So do a Stop (`DesktopAgent.run_changed`, and `note_user_stop` for one written in such a conversation), the
+job's removal, and an update that ends the routine or its Trust, also when Trust is
+set again before the run is over. That is read from what the store holds, after each save and each
+load (`run_mode.jobs_stored`): a save that failed ends nothing, and a change from the CLI counts once the
+scheduler reads it, at most one poll later. A question to a side chat or in a reply thread goes to another session and
+ends nothing. What counts as the routine's run (`routine_runs`, for the two minutes at a card) is
+kept apart, so the run itself goes on, on the chat's own mode.
+
+The run's request
+entry is its own (`DESKTOP_AGENT_ROUTINE_ROUTES`): the shortest route, which puts a connector, a file
+or a command before the app, is for a person who is there to allow it. A routine works in the app
+itself, and uses one of those only when its words ask for it; nothing of the app in front is in the
+entry. A notice opens the chat
+and names the routine (`meta.routine`), and the opened run in the panel shows that name above its
+steps, beside Stop, so a person who comes back sees what started it.
+
+Anything missing skips the run (`run_skipped`: neither a success nor a failure) with one line in
+the job's history, such as "Not run: the Mac was locked". The person's Stop is recorded the same
+way with `run_row`, as "Stopped by you", and ends the run, not the schedule. The history row
+of a skipped run of any job has the status `skipped` and that of a stopped one `stopped`; the
+Schedule page shows them as a grey "Not run", with no duration, and a grey "Stopped". A turn that
+ends on an error, or with no answer, is the job's failure, and so is a run that stood at a card for two
+minutes with no answer (`CARD_SECS`), its own or a sub-agent's: it ends there as at a Stop, which closes the
+card, with "Not done: nobody was there to allow one of its steps". Its turn waits at every card meanwhile, also at one
+that another chat's turn goes on from after 30 s (`run_mode.routine_runs`), and the panel shows the card as in any
+request. While only sub-agents still work the person can ask for something else in the field, which joins the
+run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust, and every card, a sub-agent's
+too, waits as in any chat, since somebody is there. A steer alone leaves the two minutes on, and the line then says "one of its steps was not allowed in
+time". A failure is as any other: it counts toward the job's auto-pause
+and tells the person as any job's does. The job's `timeout_secs` ends the run as a Stop does.
+
 - **Step 1c of the chokepoint.** For a desktop caller a mutating tool
   (`MUTATING_TOOLS`) runs only while the run is `running` and the caller's root is
   the run's own session. A caller with an unattested key has no root, and is a
@@ -9949,8 +10077,15 @@ hold refuses all desktop acts from the first moment.
   could not answer the cancel, and the stop would fall to the hard reset about
   11 s after the press.
 - **Takeover.** While the run is running, a daemon thread polls every 75 ms
-  `CGEventSourceSecondsSinceLastEventType` (the HID system state) for a key down,
-  a mouse button down or a scroll. Input newer than the run's start, its last
+  `CGEventSourceSecondsSinceLastEventType` for a key down, a mouse button down or a
+  scroll, on the HID system state and the combined session state, and takes the newer
+  (`macos_ffi.seconds_since_input`, which the pointer rule and the drawing's touch watch
+  read too). The input of a person who controls the Mac over Screen Sharing shows only
+  in the session state. What the gateway posts to an app (`CGEventPostToPid`,
+  `sky_click`, typing with a borrowed key window) shows in neither, with the app in
+  front or behind, and a `global` event shows in both at the same moment (measured on
+  macOS 26.2). Keystrokes another program posts to the session, such as a script through
+  System Events, read as the person's. Input newer than the run's start, its last
   Resume, the moment the first app it drove was named and every input already decided is
   noticed at a poll and decided once
   `PANEL_INPUT_SETTLE_SECS` (0.3 s) have passed since then. It pauses the whole run with
@@ -10039,7 +10174,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `routine_due`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -10084,7 +10219,7 @@ first that applies):
 
 | The mark | What it says |
 |---|---|
-| a bell | an approval or a question waits, until it is answered or a Stop is on its way, or a run left a step to the person (`needs-you`), until it was seen; the ghost waves and the ring beats, both again every 1.8 s |
+| a bell | an approval or a question waits, until it is answered or a Stop is on its way, or a run left a step to the person (`needs-you`), until it was seen; the ghost and the ring hold still, since a card can wait for hours |
 | a microphone, or a speaker | the panel listens, or reads a reply aloud; while the microphone is on it comes before an ending nobody read, which shows once the listening is over |
 | two bars | the run is paused |
 | a check, a square, a red triangle | the run is done, stopped or not done |
@@ -10105,7 +10240,7 @@ focus goes to a button of it. Stop is reachable in every live state, a card and 
 | Point at the icon: the row or the card comes with Stop first | always, but on an older shell without `pinsPanelOrigin` |
 | Press the icon: the opened run comes with Stop in its head row | always |
 | Tab onto the icon, then to Stop | while the panel has the keyboard |
-| The shortcut, pressed again: it stops the run itself | while a shortcut is set and registered |
+| The shortcut: it stops the run itself; while only sub-agents work the first press opens the run with its field and Stop, and the next one stops | while a shortcut is set and registered |
 | Stop in the menu bar item's menu: it stops the run itself | while the menu bar icon is on |
 
  Tab onto the icon opens
@@ -10141,7 +10276,7 @@ bring it under a pointer that rests on the ghost. The face grows right for it, f
 36 to 70 pt, inside room the window took first, like any other change of size, so the
 ghost never moves. On the other faces it ends the first row in a group of its own, always in view. The click that
 activates the panel, while another app has the keys, does nothing on the page but on this
-button: a person may click only to get to the panel, and Send, a choice or Allow under the
+button and on what opens the run (the icon of a run, and its one-row face beside Stop): a person may click only to get to the panel, and Send, a choice or Allow under the
 pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
 keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
@@ -10149,7 +10284,7 @@ keys by a click, heard without them or within 200 ms after them; keys the shell 
 silent on macOS, and no event is trusted to come: once a press was stopped every later one
 goes on, until the keys are seen to go, so the panel always answers a second click. The page hears where that
 press went down and came up (`desktop-agent:first-click`). It marks the press as input on the
-panel, or the takeover check would pause a run for it, and presses the button if both places
+panel, or the takeover check would pause a run for it, and presses the button or opens the run if both places
 are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
 so there such a click only activates the panel. While a recording the shortcut sent is still
 written down its request goes by itself, so the panel counts as live to the shell, has no
@@ -10243,7 +10378,7 @@ speech comes in, a filled one while a reply is read aloud, a quarter arc that tu
 while a send is on its way and a three-quarter arc while the run works, a dashed amber
 ring while it is paused, a dashed muted one that turns while a Stop is on its way, a
 full muted one once stopped, a green one that draws closed once done, a red one when
-not done or when the voice failed, and a 3 pt ring that beats twice, again and again, while a card,
+not done or when the voice failed, and a steady 3 pt ring while a card,
 or a step a fast run left to the person, waits. It is lucide's `Circle` drawn at 36 pt (`DesktopAgentGhost.tsx` `OrbRing`), so
 each length in `desktopAgentIsland.css` is in its 1.5 pt units. Under reduced motion
 each ring rests in a still form. The ghost's pose
@@ -10405,7 +10540,7 @@ it back to the one-row face, and Escape never stops a run. An approval or questi
 card is a face of its own (`data-card`) that opens from the calling icon as the person attends, under the
 unmoved head row with Stop in the slot, and holds until it is answered; a card taller
 than the room scrolls only its body under that head row, so Stop stays in view. One card at a
-time, the approval first; the ghost waves (pose-8) and the ring beats. Once it
+time, the approval first; the ghost takes pose-8 and the ring holds still. Once it
 is answered, the panel goes back to the run's face, or to the opened run if the
 person had it open. An error during a run, or an approval's notice, opens the island once while the person attends. A Pause or Resume that did not go through is
 an error of the live run alone (`controlFailed`): once the run is over nothing is left to
@@ -10632,7 +10767,7 @@ same way. Both hide their scrollbars at rest and fade the edge that hides more o
 them, as the cards do (`useScrollEdgesY` with `edgeMask`, marking `data-more-above`
 and `data-more-below`), measured again each time they follow: at the newest row the
 top, where the start is out of view, and the foot once scrolled up. A running run reads as done once the chat's turn ended with its reply in
-and no sub-agent of it works, by the State's `run.helpers` or their own frames, whichever comes first (a send that is out keeps the panel live by itself): the gateway ends a running run right there (`hold.turn_ended`),
+and no sub-agent of it works, by the State's `run.helpers` or their own frames, whichever comes first, and no approval card of the chat is open (a send that is out keeps the panel live by itself): the gateway ends a running run right there (`hold.turn_ended`),
 but the State frame that says so can come after the chat's own end, so the head row
 then drops `Working in`, the step's spinner, Pause and Stop without waiting for it. While
 the turn still runs or the reply still streams the run stays live, so Stop stays; a
@@ -10699,7 +10834,9 @@ directory say, in one of their own (`approvalBoxes`, `callPayload`), never the a
 own reason for the call (`isToolPurposeKey`); two boxes each show their name, a first-use AWS card
 shows the gateway's text there, which names the account and role, a call titled in the
 agent's own words names what the tool says it does under them (`approvalCall`), and a
-sub-agent's spawn says why it asks. The body and the
+sub-agent's spawn says why it asks. Its request is one plain sentence, `Start a helper: <task>?`, with
+at most 80 characters of the task (`helperTask`); when the gateway sent more, or cut the task itself (its notice ends the text, `taskCut`), all it sent is
+behind the card's Details. The body and the
 command's box hide their scrollbars at rest, so each fades
 the edge that hides more of it (`useScrollEdgesY` with `edgeMask`, the chat's
 command cue, marking `data-more-below` and `data-more-above`): the foot while more
@@ -10791,8 +10928,9 @@ card answers as before. A stop request that failed opens
 the card again, and a stop while nothing is live locks nothing. The card is the chat's own (`selectSlotPendingApproval`), so a card the
 gateway resolved (`approval_resolved`) goes as it does in the chat, and the panel
 never shows one the gateway no longer holds: a run stopped by the person settles its
-native card as `rejected` (the stop rejected the call it waited on), and a run that is
-`idle` with no turn running settles it as `stale` (`resolveNativeApprovalRows`). A
+native card as `rejected` (`resolveNativeApprovalRows`: the stop rejected the call it
+waited on). No other state of the run or its turn settles a card, since a card outlives
+the turn that asked (`cardOutlivesTurn`): Allow and Deny stay until the gateway closes it. A
 paused run keeps its card, and so does a stop for Computer Use turned off, which
 leaves the turn waiting; a coordinator card is never settled by the run. Once a stop
 other than Computer Use turned off has ended the run, the panel shows none of the
@@ -10844,7 +10982,14 @@ only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
 and a quit while it is out sends none. A press after it answered is another Stop; a
 second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
-second press reaches, as in the chat. A shortcut that reaches the panel while its run
+second press reaches, as in the chat. While only sub-agents of the run work, the
+panel does not listen and the opened run is not on screen (nor while its row still covers it),
+the panel's report says `askFirst`: then a press gives the panel the keys and sends
+`desktop-agent:open-field`. The page marks that press as input on the panel, as it does the
+activating click, and opens the run with its field; the shell takes the
+next press as its stop whatever the panel made of the first, a hung page included. The
+report can be a moment behind: a press just as the chat's turn starts again may open first.
+An older page never says it and an older app does not hear it, so there one press stops. A shortcut that reaches the panel while its run
 is live raced the panel's report and is the panel's stop. Escape never stops a run,
 and Computer Use turned off moves the hold itself and sends none. A send the chat
 refused stops the run `ask` set going only when no Stop was pressed since the send. A
@@ -10990,7 +11135,7 @@ for a document that loads later). A screen lock, which leaves the window on scre
 behind it, sends the same notice (`powerMonitor`'s `lock-screen`, emitted on macOS
 and Windows only, as for the dashboard's relay in `session-lock.js`, which reaches
 only dashboard views), and until `unlock-screen` a press or the tray's Ask starts
-nothing; a press during a run still stops it. The Ask app's Quit sends it too
+nothing; a press during a run still stops it, at once also while only sub-agents work. The Ask app's Quit sends it too
 (`askAppQuit`, above), and changes nothing else. The way back is
 `desktop-agent:panel-shown`, sent when the window's own `show` event fires (after a summons
 that showed it), at an unlock and after that Quit, while the window shows and no lock
@@ -11676,8 +11821,9 @@ from the last one's own tail by the level alone, so the server says it: an endpo
 speech past the final's audio was confirmed carries `next_began` (stt-streaming.md,
 "The model-free endpoint"), passed through `useStreamingStt`, `useVoiceInput`,
 `useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. The utterance after
-a marked endpoint takes no question window and leaves it to the next one (the
-name-only window, opened by the name's own endpoint, still takes it), and no roll
+a marked endpoint takes no reply's window and leaves it to the next one (the
+name-only window, opened by the name's own endpoint, still takes it, and so does the
+window after the person's start, which nothing on that capture predates), and no roll
 ends the capture before that utterance's own end; a capture's start forgets the
 mark. Sound of the reply's own at
 `SPEECH_ONSET_LEVEL` can date a quiet answer before its follow-up window, which then
@@ -11743,7 +11889,37 @@ end, because nothing counts until the turn is over and nothing is still queued,
 playing or being synthesized (voice-streaming.md, "the reply ledger"). A window
 opens only while a session is open, takes one utterance, the first that began in it
 (one that began before it opened leaves it to the next), and closes with the
-session. These are all the core rules take without consent.
+session.
+
+*The turn window: no name with no decision model.* Two moments open one window of
+`FOLLOW_UP_MS` (`turn`), and the newer one replaces the older. One is the session's
+first capture, from the moment it records: only the person opens a session (the
+shortcut, the microphone button or **Retry**), and a capture that the session starts by
+itself (`roll`, a stream that ended) opens nothing. The other is the end of a whole
+reply, by the ledger above, whatever it ended with; a reply that was stopped, talked
+over or not heard opens none, and neither does one whose turn ended
+late, after another sentence began. After a reply that ended on a question the window takes
+the utterance as a follow-up, before the check and with no regard to the echo tail, as
+above. In every other case the utterance goes through all the rules above first, the
+echo rule with its tail among them, and then to the check. The window takes it only
+when the check answers `unjudged`: no decision model answered. An `act`, a `reply` or a
+`none` of a model decides alone.
+The window also asks when the words came (`SpeechStart.came`): the sound that dates them
+began in its 8 s, and they came at the latest `SOUND_WITHOUT_WORDS_MS` after those, so a
+noise that never stops does not hold it open. A speech model still loading
+(`voice.download`) gets the first sound only once it is ready: that sound is kept until
+its words came or the window's time from there is over (`keep`), or another sound
+begins. Words of no sound the meter showed began at some moment up to
+`SOUND_WITHOUT_WORDS_MS` before they came: the window takes them when all of that lies
+in it, and they use it up when any of it does, unless they repeat what the voice said.
+Echo uses up no window, and any other utterance that began in one does, also one said
+with the name. The spans of the agent's voice are kept over the opening of a session, so
+the tail of a reply that this press cut off is still echo. The cost, which the owner
+accepted: words said to somebody else in those 8 s can go to the agent. A sound the
+recognizer writes as a word can go there too. A sentence that holds what the decision
+gate refuses to send (`scrub_reason`: a credential, an address that looks like it
+collects data) is `none` instead of `unjudged`, and so is one longer than the clip: only
+a press or the name sends it.
 Anything else goes to `POST .../addressed` with the agent's last spoken line (else its
 last written one) and whether it spoke within 8 s. `voice.addressed` is a
 `DECISION_POINT_NAMES` entry with one Choice over `act`, `reply` and `none`, on the
@@ -11759,8 +11935,10 @@ state carries the utterance, the last line and the front app's name, each clippe
 `ADDRESSED_TEXT_MAX_CHARS` (2,000) and the route's body cap fits them (decisions.md,
 section 18). An answer counts only at or above `ADDRESSED_ACT_P_MIN`
 (0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`
-(all three in `addressed.py`); no consent, a slow provider, a missed wait, no answer, a
-low score, a failure, a request past the panel's deadline and every client error read as `none`.
+(all three in `addressed.py`); no
+consent, a slow provider, a missed wait, no answer and a failure at the provider read as
+`unjudged`, which holds the utterance as a `none` does unless the turn window takes it; a
+low score, a request past the panel's deadline and every client error read as `none`.
 
 **What each answer does.** `act` and `reply` are the person's send, as a typed send
 (there is no planner yet, so a reply is a send too), unless a later utterance's words
@@ -11821,10 +11999,11 @@ way, begun while the voice played or in the tail.
 
 ### A duplex voice provider
 
-One backend may hear the person and speak in one session. Core ships none: an edition
-registers it through the optional `SpeechProviderRegistry.duplex_providers()`
-(`platform-context.md`), read once at boot and kept for the life of the process
-(`speech_providers.duplex_providers`), and with none registered nothing is offered. The agent stays
+One backend may hear the person and speak in one session. Core has one, Amazon Nova Sonic
+(below), and an edition adds its own through the optional
+`SpeechProviderRegistry.duplex_providers()` (`platform-context.md`), read once at boot and kept
+for the life of the process. `speech_providers.duplex_providers` lists core's first. None is on
+until the owner picks it. The agent stays
 the one that thinks: it writes every word that is spoken, and who an utterance is for is
 decided as above.
 
@@ -11846,7 +12025,7 @@ stands. One press at a time looks at that, writes and ends the sessions. **Turn 
 whose text is damaged, nobody is picked, and the owner picks again; one that can not be
 read is an error, 503 `duplex_choice_unread`. When the row's read
 fails, it shows an error with **Retry** and no button, also over what it showed before. The setup card's **Live conversation** row
-(`DuplexVoiceRow.tsx`) reads it and draws nothing when no provider is registered and
+(`DuplexVoiceRow.tsx`) reads it and draws nothing when no provider is listed and
 none is recorded. Each provider has its name, a line that says when it hears the person,
 how that ends and that it speaks the replies with **Speak replies** on, its own sentence, and one button: **Use** and
 its name. The one in use has a check mark and reads "Acme Live is on", beside **Turn off**,
@@ -11865,7 +12044,10 @@ the other desktop agent routes, then 503 `duplex_busy` past two sessions. What e
 needs is told in an `error` frame, since a page reads no status off a refused handshake:
 `duplex_off` without Computer Use, the preview or voice input (`voice_input_on`:
 `stt.enabled`, and `stt.provider` not `off`), `duplex_provider_changed` when *name*, the
-provider the conversation opened with, is not the owner's choice now. The start and the
+provider the conversation opened with, is not the owner's choice now. A
+provider that does not start answers one of three words the page has a sentence for
+(`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`); any other answer is
+`duplex_failed`, and its text reaches nobody. The start and the
 end are audited, with no words. Its module loads with the first request.
 
 | The page sends | It gets |
@@ -11914,6 +12096,7 @@ is opened in its place.
 | Computer Use, by the owner | `duplex_off` at once | `duplex_off` at the handshake |
 | Computer Use by policy, the preview, voice input | `duplex_off` within 2 s | the same |
 | The choice: another provider, or none | `duplex_provider_changed` at once by the row, within 2 s by hand | the named provider is refused, another is never put in its place |
+| The owner's AWS confirmation (Amazon Nova Sonic), withdrawn or replaced | `duplex_provider_changed` at once by the row, within 2 s by hand | the next start reads the new one; with none, `duplex_not_ready` |
 | The panel | its socket closes, and the session with it, a start still under way included | nothing is open |
 | The gateway | its socket closes, which is a failure | the grant is read from the record again |
 
@@ -11928,13 +12111,95 @@ ends the conversation as at `duplex_off` and closes the socket at once, with the
 draft keeps the same words. A record that can not be written ends nothing, and the owner's press answers 500.
 
 **A normal stop.** `stop` makes the gateway call `end_audio()` and relay the last
-transcripts until the provider ends its events, for 3 s at most, then close. A provider
+transcripts until the provider ends its events, for 5 s at most, then close. A provider
 that raises there, is not done in time, or sends `Ended` with a code other than `done` ends
 with `duplex_failed`. A grant that goes at any moment of it ends it with that grant's own
 code (audited `revoked`), so the page does not take the provider for a failed one. A gateway that stops meanwhile closes with 1001. At that frame, or at a close
 with another code than 1000, the page keeps the words it has, shows the capture's error once
 and opens nothing new. No audio, no word and no provider message is stored or logged.
 Pinned by `test_duplex_voice.py` and `test_spoken_match.py`, whose table holds what two public models said in 420 turns.
+
+**Amazon Nova Sonic** (`duplex_nova.py`) is core's own provider: Amazon Nova 2 Sonic in Amazon
+Bedrock, in the person's AWS account.
+
+- **Its settings are the owner's AWS confirmation** (`aws_consent.SERVICE_BEDROCK_VOICE`), which
+  holds the profile, the region and the account, in a file the agent cannot write. No config key
+  names any of them. The row takes both from its form, as `bedrock-kb` does, starts from the
+  Amazon Transcribe profile. **Confirm and enable** there records the confirmation and picks the
+  provider, in one press; when the pick fails, the row shows the error and **Use**. While it is on,
+  the row shows the confirmed account, profile and region and only **Turn off**; after that, **Use**
+  and **Withdraw confirmation**. A choice made after the press stands over it, also when another confirmation is on its way by then.
+  Under the profile field a line says what to type and what to run without a profile, and links the
+  guide's section on getting one. While the field is empty, **Confirm and enable** shows disabled
+  with the reason beside it, and AWS is asked nothing. A picked provider
+  whose confirmation was withdrawn elsewhere is not "on": the row asks for it again. While AWS does not say whose keys they are, for example after a
+  sign-in ran out, the row says so, that a new sign-in helps when it is that, with **Retry**, which asks AWS again (`fresh=1`), before and
+  after the confirmation. The route
+  refuses a confirmation without a profile name, and one for a region without the model
+  (`duplex_nova.REGIONS`): such a region answers nothing at all.
+- **Each start** reads the confirmation, takes the profile's keys once, and asks AWS which account
+  these very keys are (`_checked_keys`). Another account, which also takes the confirmation away,
+  one that can not be read, or a confirmation changed meanwhile is `duplex_not_ready`. The same keys
+  then sign the stream. It opens
+  `InvokeModelWithBidirectionalStream`, whose IAM action is `bedrock:InvokeModel`, and waits for
+  the service's answer, which comes only once sound goes in. A 403 that names that action is
+  `duplex_no_permission`; every other refusal, and no answer in 4 s, is `duplex_no_answer`. The
+  account may take 7.5 s, since a profile can get its keys from a program that signs in and takes a
+  role (`credential_process`); slower than that is `duplex_no_answer` too. Such a program can not
+  be stopped from here, so only one lookup of a profile runs at a time. The
+  service's text holds the caller's ARN and is never shown or logged. The keys are kept in memory
+  alone. A session stands only on the very record it was let in with
+  (`NovaSession.still_confirmed`): a withdrawn or replaced one ends it as another choice does.
+- **The stream** is HTTP/2 with signed events, over `awscrt` and the event classes of
+  `amazon-transcribe`, both of the `voice-aws` extra, and through the configured proxy. Without the
+  extra or the AWS CLI the row says what to install, with this gateway's own Python where its pip
+  works, else the packages alone.
+- **The agent stays the one that thinks.** The model has one tool, which stays in the module: it
+  passes the person's words on. A sentence goes back as that tool's answer while it waits, else as
+  a message, and both say "read this". What it says else is not the sentence, so it is not played.
+- **It ends the turn** (`ends_utterances`), 1.1 to 1.5 s after the last word. A long turn comes in
+  parts of a few seconds while the person still speaks, each a final transcript, and only then ends:
+  the turn is over when the model goes on with it (the call of its tool, or words it
+  says), but never while the person still speaks. After speech over a reply it can call no tool and
+  only go on with the reply.
+- **It has no word for a stop.** So sound is told apart by the words that came before it (`spoken_match.says`), and what
+  comes for no open sentence has no `say_id`. Words asked for twice are read in that order: the
+  first reading is the stopped sentence's, and the new one falls back if no second comes.
+- **At the microphone's end** quiet goes on, so that the service ends the turn a person was in, and
+  after 0.8 s of it, once no turn is open, comes one short text to read. The service takes its input
+  in order: when it begins to read that text, it has told every word of the sound before it, and the
+  session ends cleanly. Nobody hears it. A turn in between can leave it unread, so it is asked again
+  after 1.5 s. All else is a failure, so the page says that last words may be missing: core's limit of
+  5 s, quiet the service does not take, an end by the service. Neither silence nor what this computer
+  heard would do as a sign: the service can be silent for 1.9 s in an open turn and late with its
+  first word, and a pause in a sentence looks here like two. Measured on 2026-12-28 in 96 sessions,
+  half of them with the sound in one burst, as after a stall: no word came after that text was begun,
+  and with sound in real time it was begun 0.35 to 0.65 s after it was sent. Asked to end the stream
+  instead, the service drops a turn that is not over. Pinned by `test_duplex_nova_last_words.py`,
+  over many conversations in simulated time.
+- The service ends a stream after 8 minutes. The page starts a new capture after 4, and core stops
+  at 5, so nothing renews one.
+
+Measured on 2026-12-28 with recordings of people (the FLEURS test set), against the local
+recognizer with its default model on the same files. Wrong characters in 20 Chinese sentences:
+12.4% against 18.2%; in 10 of them with a noisy room added at 10 dB, 13.1% against 30.3%. Wrong
+words in 20 English ones: 5.0% against 7.3%, and with noise 5.5% against 14.1%. It wrote 25 of 25
+Chinese sentences as given. Amazon does not list Chinese, and the row says so.
+
+Known limit: a person who changes language with no reply in between. English right after Chinese was
+not heard in 8 of 20 pairs, and in none of 20 with a reply between them, nor from English to Chinese.
+After one English sentence of six that were tried, Chinese came back in English.
+
+Known limit: the agent's name. The service writes "Kiro" at the start of a sentence as "hero" or
+"hiro", so `leadingAddress` does not take it, and without a decision model the sentence is held for
+one press of **Send**, as for every recognizer: the icon pulses, and the row with **Send** shows
+while the pointer is on it, for 8 s. Measured on 2026-12-28 with system voices, by that rule: "Kiro, ..." was
+taken in 8 of 60 English sentences and "Hey Kiro, ..." in 46 of 60 (the local recognizer with its
+default model, on the same files: 5 of 30 and 5 of 30), and none of 30 Chinese ones, whichever way
+they began. The name in the system text changes nothing, since the transcript does not follow that
+text. The model's own judgement by sound, with a first word close to the name, took 40 of 60, but
+also 12 to 17 of 108 sentences for somebody else, so it is not used: words that were not meant for
+the agent must not go out. Pinned by `test_duplex_nova.py`.
 
 **In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session keeps the
 provider picked as it opens. While one is picked and Computer Use is on, listening needs
@@ -11961,7 +12226,8 @@ on (`live_voice_failed`, by the code in `sttProviders.ts`). At its longest time 
 closes the same way with a status line and no failure (`live_voice_stopped`). In both cases the next
 conversations use speech-to-text until the choice changes or the page is loaded again
 (`skipped`), so a service that is down need not be turned off first. Computer Use off and on
-again is no change of choice. An end the owner made
+again is no change of choice. A start refused with one of the three words of its own is not
+skipped: the voice error names what to do, and the next conversation asks the same provider. An end the owner made
 (`duplex_off`, `duplex_provider_changed`) reads "Listening stopped", the page reads the
 `State` again, and the next start uses what is picked then. A sentence heard in part is not read again; the later ones go to
 text-to-speech. Pinned by the `*duplex*` tests under `website/src`.
@@ -12035,7 +12301,9 @@ and `already_granted` read the grants again at once.
 **The guide** (`website/electron/runtime/permission-guide/`) is the window main shows
 after an ask answers `asked` or `already_asked`: a `type: "panel"` `BrowserWindow`,
 frameless, transparent, not resizable, at the floating level, shown with
-`showInactive()` so System Settings keeps focus, and titled
+`showInactive()` so System Settings keeps focus, never focusable (`focusable: false`),
+so the password macOS asks for after the drop goes to its own window, while a click and
+the drag still reach the page (`acceptFirstMouse`), and titled
 Kiro Crew, so the self denylist covers it. It loads `/desktop-agent/guide?grant=<word>`
 on the dashboard origin through `loadDashboardWithToken`, navigates nowhere else, and
 admits its page as a local surface while it is open. The page
@@ -12641,7 +12909,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer) and the key window the keyboard verbs borrow (`key_window`); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()`, `ax_from_token_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
@@ -12664,6 +12932,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
 | `dashboard/desktop_run_end.py` | When the desktop agent's run is over (its turn, its sub-agents, their reports), the watch that ends it where no turn does, and what the one Stop ends |
+| `dashboard/desktop_routine.py` | A scheduled job that works in apps: who may make one, and a run of it in a new panel chat |
 | `subagent_manager/spawn_tree.py` | One chat's whole spawn tree: what of it still has work, and a stop of all of it |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |
@@ -12671,6 +12940,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `spoken_match.py` | Whether a duplex voice provider's words are the sentence core asked for |
 | `computer_use/desktop_agent/voice_choice.py` | The duplex voice provider the owner picked |
 | `dashboard/duplex_voice.py` | One duplex voice session: the frames and the two rules |
+| `duplex_nova.py` | Core's own duplex voice provider, Amazon Nova Sonic: the signed stream, the session, what the row says |
 | `dashboard/handlers/desktop_agent_voice.py` | The duplex voice socket and the choice routes |
 | `dashboard/handlers/desktop_agent_sessions_routes.py` | The three strict internal routes of the session tools, the `desktop_agent_open` frame and the desktop agent's tenth owner route, `.../opened`, the panel's answer |
 | `mcp_tools/catalog/desktop_sessions.py`, `mcp_tools/desktop_sessions.py` | The session tools' declarations, loaded only for a chat that has the tools (`mcp_tools.GIVEN_DOMAINS`), and their handlers |

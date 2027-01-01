@@ -311,6 +311,7 @@ _APPEND_CLASSIFICATIONS = {
         ("parts.append", "_pinned", 1),
         ("parts.append", "_prefs", 1),
         ("parts.append", "_rules_block", 1),
+        ("parts.append", "_scratch_block", 1),
         ("parts.append", "_session_head.agent_prompt_block(block_prompt)", 1),
         ("parts.append", "_slack.block", 1),
         ("parts.append", "_turn_neutralized", 1),

@@ -270,7 +270,7 @@ describe('StrandsProvidersCard extra headers', () => {
     fireEvent.click(within(editor).getByRole('button', { name: 'Add header' }))
     fireEvent.change(within(editor).getByLabelText('Header name'), { target: { value: 'Authorization' } })
     fireEvent.change(within(editor).getByLabelText('Header value'), { target: { value: 'v' } })
-    expect(within(editor).getByText('The key or the client sets this header, so it cannot be added here.')).toBeTruthy()
+    expect(within(editor).getByText('The key or the client sets this header. It cannot be added here.')).toBeTruthy()
     const save = within(editor).getByRole('button', { name: 'Save' }) as HTMLButtonElement
     expect(save.disabled).toBe(true)
     fireEvent.click(save)

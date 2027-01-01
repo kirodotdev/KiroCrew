@@ -125,6 +125,16 @@ describe('a sentence given to the provider', () => {
   })
 })
 
+it.each(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer'])('a start refused with %s says so, and the next conversation asks the same provider again', code => {
+  const { provider, got, closed } = open()
+  act(() => provider.get({ type: 'error', code }))
+  expect(got).toEqual([{ type: 'error', code }])
+  expect(closed).toHaveBeenCalledTimes(1)
+  act(() => { endVoiceSession(); beginVoiceSession() })
+  opened.push(voiceSessionSocket(STT))
+  expect(FakeSocket.all.map(s => s.url)).toEqual([LIVE, LIVE])
+})
+
 describe('a provider that ends while the capture runs', () => {
   it.each([
     ['its socket breaks', 'duplex_failed', (s: FakeSocket) => s.drop(1006)],

@@ -197,7 +197,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES _DELEGATED_OVERLAP_LEAF_REASONS
         _CREW_PRECREATE_READONLY_FILE_LEAVES _CREW_PRECREATE_HIDDEN_DIR_LEAVES
         _MD_NOTEBOOK_PRECREATE_CONTENT _LIVE_TARGET_PRECREATE_CONTENT _EMPTY_CEILING_DOCUMENT
-        _CEILING_TEMP_PREFIX _move_into_place
+        _CEILING_TEMP_PREFIX _move_into_place _CREW_MASKED_PLACEHOLDER_LEAVES
+        _ceiling_document _created_documents _make_nested_ceiling_parent
         """.split()),
     "kiro_crew.sandbox_seals": tuple("""
         _sealable_absent_ceilings SandboxCeilingUnsealable _warn_unsealed_ceiling
@@ -296,8 +297,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _PROBE_MULTITHREADED_REASON _probe_reason_is_multithreaded_collapse
         _PROBE_CHILD_GONE_ERRNOS _PROBE_HANDSHAKE_TIMEOUT_SECS
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS REMEDY_APPARMOR_USERNS
-        REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_USERNS_DENIED
+        REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_WSL_NO_USER_NS REMEDY_USERNS_DENIED
         REMEDY_MOUNT_DENIED _remedy_for_step _LINUX_REMEDY_GUIDANCE _linux_remedy_guidance
+        _WSL_DISTRO_NAME_RE _WSL_NAME_HINT wsl_distro_name
         _close_probe_fds _PROBE_CHILD_FD_SWEEP_CAP _fd_sweep_ranges _close_fd_ranges
         _probe_failure _probe_harness_failure _probe_child_unshare _probe_child_make_private
         _probe_bind_libc _probe_child_thread_count _probe_write_identity_maps
@@ -316,7 +318,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SSH_VISIBLE_TIERS _ssh_dir_masked _tier_lists_ssh _forward_ssh_auth_sock
         _forward_for_effective_tier _forwards_without_consent ssh_auth_sock_consent_notice
         unsandboxed_exec_permitted_by _bundled_cli_invocation
-        _apparmor_userns_restricted _no_backend_guidance _classify_unavailable _config_not_read _platform_allows_unsandboxed
+        _apparmor_userns_restricted _no_backend_guidance _classify_unavailable _config_not_read _config_unread_cause _platform_allows_unsandboxed
         CONFIG_MISSING CONFIG_UNREADABLE
         agent_confinement_evidence agent_confinement_is_kirocrew_own _warn_mode_off_unconfined
         _warn_first_party_unconfined_once _first_party_no_backend_passthrough
@@ -450,6 +452,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_aliases",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
+            "kiro_crew.sandbox_precreate",
             "kiro_crew.sandbox_run_dir",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",

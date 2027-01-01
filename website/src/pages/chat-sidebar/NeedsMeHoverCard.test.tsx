@@ -487,7 +487,7 @@ describe('NeedsMeHoverCard', () => {
     const box = await screen.findByTestId('needs-me-reply')
     fireEvent.change(box, { target: { value: 'my take' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    await screen.findByText('Someone else replied first, so this reply was not sent.')
+    await screen.findByText('Your reply was not sent. Someone else replied first.')
     // The composer's notice would offer to send the composer's draft instead: none is published.
     expect(sendRaceNoticeFor('gate')).toBeNull()
     expect((box as HTMLTextAreaElement).value).toBe('my take')
@@ -658,6 +658,11 @@ describe('needsMeCard model', () => {
     ], undefined, { settled: new Set(['mine\u0000m-mine']) })
     expect(asks).toHaveLength(1)
     expect(asks[0]).toMatchObject({ kind: 'approval', requestId: 'mine' })
+  })
+
+  it('shows the command of a card whose exact command cannot be granted', () => {
+    const [ask] = collectAsks([permission({ full_command: undefined, shown_command: './build.sh', tool_input: '{"command":"./build.sh"}' })], undefined)
+    expect(ask).toMatchObject({ kind: 'approval', command: './build.sh' })
   })
 
   it('never parses the display title for the tool name', () => {

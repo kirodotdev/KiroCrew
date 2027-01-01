@@ -900,6 +900,8 @@ class DashboardState:
         # Chats the boot's resume after restart took from the records and has not
         # handed to a resume run yet; a restart or stop records them as cut.
         self._boot_resume_held: list[str] = []
+        # Set once the boot's resume has ended: no run waits on a chat still held.
+        self._boot_resume_settled: bool = False
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart
@@ -1301,6 +1303,7 @@ class DashboardState:
     request_approval = _dashboard_services.request_approval
     pending_coordinator_approvals = _dashboard_services.pending_coordinator_approvals
     linked_session_busy = _dashboard_services.linked_session_busy
+    linked_session_provider = _dashboard_services.linked_session_provider
     _audit_and_broadcast_approval = _dashboard_services._audit_and_broadcast_approval
     _audit_approval = _dashboard_services._audit_approval
     resolve_state_approval = _dashboard_services.resolve_state_approval

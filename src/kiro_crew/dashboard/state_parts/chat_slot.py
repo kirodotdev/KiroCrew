@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew._facade_bindings import own_methods
@@ -111,6 +112,9 @@ class _ChatSlot:
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
+        "_stopped_generation",
+        "_stopped_turn_ended",
+        "_stopped_on",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -135,6 +139,7 @@ class _ChatSlot:
         "_rejection_reasons",
         "_deferred_approvals",
         "_late_answers",
+        "_card_answers_out",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -213,6 +218,7 @@ class _ChatSlot:
         "_coordinator_approvals",
         "_full_chat_waits",
         "_linked_session_busy",
+        "_linked_session_provider",
         "_has_reader_flag",
         "_compacting",
         "_preparing_count",
@@ -267,6 +273,7 @@ class _ChatSlot:
         "_subagent_deliveries_inflight",
         "_reports_held",
         "_held_reports",
+        "_person_stops",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -276,6 +283,7 @@ class _ChatSlot:
         "_tool_stall_retries",
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
+        "_owed_cut_turn",
         "_transient_ladder_started",
         "_retry_wait_until",
         "_turn_retries",
@@ -428,6 +436,7 @@ class _ChatSlot:
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
+        "_yolo_creator",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
         "_wake_card_wrote",
@@ -436,6 +445,7 @@ class _ChatSlot:
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
+        "_turn_person_asked",
         "_run_automation_started",
         "_turn_owner_sent",
         "_turn_teammate_sent",
@@ -697,6 +707,9 @@ class _ChatSlot:
     _turn_lineage: tuple[int, int]
     _turns_started: int
     _unstarted_generation: int
+    _stopped_generation: int
+    _stopped_turn_ended: bool
+    _stopped_on: Callable[[], object | None] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
@@ -721,6 +734,7 @@ class _ChatSlot:
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
+    _card_answers_out: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
@@ -744,6 +758,7 @@ class _ChatSlot:
     _coordinator_approvals: Callable[[str], list[dict]] | None
     _full_chat_waits: Callable[[str], bool] | None
     _linked_session_busy: Callable[[str], bool] | None
+    _linked_session_provider: Callable[[str], object | None] | None
     _has_reader_flag: bool
     _compacting: bool
     _preparing_count: int
@@ -817,6 +832,7 @@ class _ChatSlot:
     _subagent_deliveries_inflight: int
     _reports_held: bool
     _held_reports: list[dict[str, Any]]
+    _person_stops: int
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
@@ -825,6 +841,7 @@ class _ChatSlot:
     _stale_recovery_exhausted_emitted: bool
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
+    _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
     _retry_wait_until: float
     _turn_retries: dict[str, int]
@@ -893,6 +910,8 @@ class _ChatSlot:
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool
+    #: The chat whose agent created this one (``yolo_lineage``). Memory only.
+    _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
     _wake_card_wrote: bool
@@ -901,6 +920,7 @@ class _ChatSlot:
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
+    _turn_person_asked: bool
     # True until a turn or steer not positively established as automation runs.
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool

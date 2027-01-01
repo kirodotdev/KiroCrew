@@ -126,6 +126,37 @@ class _Asked:
         self.answered.set()
 
 
+class HeldWait:
+    """The one wait for files other programs hold (``history_metadata_line.wait_out_hold``)
+    that every read of a pass, or of the start's restore, takes its part of: many held files
+    must not add their waits together."""
+
+    __slots__ = ("spent",)
+
+    def __init__(self) -> None:
+        self.spent = 0.0
+
+
+_held_wait: contextvars.ContextVar[HeldWait | None] = contextvars.ContextVar(
+    "transcript_held_wait", default=None
+)
+
+
+def shared_held_wait() -> HeldWait | None:
+    """The wait this read shares with others, None for a read of its own, as a turn's is."""
+    return _held_wait.get()
+
+
+@contextlib.contextmanager
+def sharing_held_wait(held: HeldWait) -> Iterator[None]:
+    """Have the reads in here share *held*."""
+    token = _held_wait.set(held)
+    try:
+        yield
+    finally:
+        _held_wait.reset(token)
+
+
 class Reader:
     """A thread that reads for somebody else, and how long it has waited for that so far.
 
@@ -312,6 +343,7 @@ class _Pass(Generic[K, T]):
         patient: bool,
     ) -> None:
         self._patient = patient
+        self._held = shared_held_wait() or HeldWait()
         self._read = read
         self._items = items
         self._name = name
@@ -365,7 +397,7 @@ class _Pass(Generic[K, T]):
             self._work(reader)
 
     def _work(self, reader: object) -> None:
-        with Reader() as reading:
+        with sharing_held_wait(self._held), Reader() as reading:
             while True:
                 with self._lock:
                     if self._reader is not reader:

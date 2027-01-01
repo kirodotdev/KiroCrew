@@ -177,14 +177,14 @@ _MAX_PANEL_TABS_PER_APP = 8
 
 #: Most file-menu rows one app may contribute, mirroring `MAX_FILE_MENU_ITEMS_PER_APP`
 #: in `fileMenuContributions.tsx`. Lower than the command cap because these rows are not
-#: a searchable list: every one of them lands in three menus a reader opens by hand, and
+#: a searchable list: every one of them lands in menus a reader opens by hand, and
 #: a menu long enough to scroll is worse than a missing row. Enforced on both sides --
 #: a cap only the manifest enforces truncates silently in the menu instead.
 _MAX_FILE_MENU_ITEMS_PER_APP = 10
 
 #: The file-menu surfaces a contributed row may attach to. Data rather than a branch, so
 #: adding a surface is this line plus a render site, never an evaluator edit.
-FILE_MENU_SURFACES = frozenset({"file-overflow", "tree-context", "folder-row"})
+FILE_MENU_SURFACES = frozenset({"file-overflow", "tree-context", "folder-row", "file-change-row"})
 
 #: The node kinds a `when.kinds` filter may name.
 _FILE_MENU_KINDS = frozenset({"file", "dir"})

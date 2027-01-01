@@ -126,7 +126,7 @@ export default function NotificationCard({
         )}
         {trailing}
         {!muted && !n.acked && !settled && (
-          <span className={`w-1.5 h-1.5 rounded-full animate-dot-breathe ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
+          <span className={`w-1.5 h-1.5 rounded-full ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
         )}
       </div>
     </>
