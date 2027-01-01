@@ -334,7 +334,7 @@ async def test_a_paused_turn_keeps_no_use_and_its_resume_keeps_one(tmp_path, mon
     from kiro_crew import crew_pause
 
     monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: True)
-    monkeypatch.setattr(crew_pause, "owe_turn", lambda _key: True)
+    monkeypatch.setattr(crew_pause, "owe_turn", lambda _key, **_: True)
     assert await _dashboard_turn(tmp_path / "paused", monkeypatch) == []
     # Resume all lifts the hold and runs the owed turn again.
     monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: False)

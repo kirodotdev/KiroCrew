@@ -109,7 +109,7 @@ class TestPrivateLoginDir:
             assert mode == 0o700, (rel, oct(mode))
 
     @_needs_posix_bash
-    def test_guard_refuses_symlinked_dir_with_bash(self, tmp_path):
+    def test_guard_refuses_symlinked_dir_with_bash(self, tmp_path, umask_022):
         # Plant a symlink where $KC_LOGIN_DIR should be a real directory: the
         # exact attack the guard exists to stop.
         (tmp_path / ".kirocrew").mkdir()
@@ -123,7 +123,7 @@ class TestPrivateLoginDir:
         assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755
 
     @_needs_posix_bash
-    def test_guard_refuses_symlinked_parent_with_bash(self, tmp_path):
+    def test_guard_refuses_symlinked_parent_with_bash(self, tmp_path, umask_022):
         # The parent level gets the same treatment: a link at $HOME/.kirocrew
         # is refused before the guard creates or chmods anything beneath it.
         elsewhere = tmp_path / "attacker"

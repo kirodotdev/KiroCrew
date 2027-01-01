@@ -1794,6 +1794,8 @@ _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
         "test/test_mcp_oauth_banner.py",
         "TestAnnotationFailsOpen.test_either_lookup_raising_fails_open",
     ): 1,
+    # Its rows patch dashboard, router and store modules, never an ACP facade.
+    ("test/test_crew_api_owner_bot_health.py", "_patch"): 1,
     ("test/test_session_core_audit.py", "test_resolve_agent_model_serves_cache_within_ttl"): 1,
     ("test/test_subagent_shared_scratch.py", "TestSpawnersMountTheTreeWindow._install_capture"): 5,
 }

@@ -329,6 +329,13 @@ describe('usePreviewFlagRevision', () => {
     expect(seen[seen.length - 1]).not.toBe(afterEvent)
   })
 
+  it('changes when another tab clears the storage', () => {
+    const { result } = renderHook(() => usePreviewFlagRevision())
+    const before = result.current
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: null })) })
+    expect(result.current).not.toBe(before)
+  })
+
   it('ignores unrelated storage keys', () => {
     const seen: number[] = []
     renderHook(() => { seen.push(usePreviewFlagRevision()) })
@@ -502,7 +509,7 @@ describe('Settings > Developer > Feature Previews', () => {
       screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
     await waitFor(() => expect(screen.getByTestId('feature-previews-save-error').textContent)
-      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Artifact Deploy” was switched back/i))
+      .toMatch(/only the owner of this Kiro Crew can change feature previews\. “Artifact Deploy” was switched back/i))
     act(() => { __resetPreviewFlagServerSyncForTests() })
   })
 

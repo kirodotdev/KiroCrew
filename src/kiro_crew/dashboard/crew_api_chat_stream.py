@@ -307,6 +307,10 @@ class _Turn:
     closing: int = 0
     #: How often its readers were let go while the turn runs on (:meth:`let_go`).
     let_goes: int = 0
+    #: ``crew_api_chat_cancel`` stops it (:func:`close_turn`).
+    stopping: bool = False
+    #: The task that held the turn's session when the turn opened (:func:`session_holder`).
+    holder: Any = None
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         cost = (len(text) or 1) if size is None else size
@@ -419,6 +423,9 @@ class _Book:
     #: Per message id of ``expected``, its slot key and the turn it joins when it is
     #: steered (:func:`joined`).
     joins: dict[str, tuple[str, _Turn | None]] = field(default_factory=dict)
+    #: Per message id that waits in a chat's queue, the futures of those who ran it
+    #: (:func:`expect_queued`): its own send can still wait on ``expected``.
+    takers: dict[str, list[asyncio.Future[_Turn]]] = field(default_factory=dict)
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
@@ -439,6 +446,13 @@ def running(state: Any, key: str) -> _Turn | None:
     """The record of the turn running in the slot *key*, or ``None``."""
     records = book(state)
     return records.turns.get(key) if records is not None else None
+
+
+def slots_with_a_turn(state: Any) -> list[Any]:
+    """The open chats whose running turn has a record."""
+    records = book(state)
+    keys = records.turns if records is not None else ()
+    return [slot for key in keys if (slot := state._slots.get(key)) is not None]
 
 
 def turn_start(state: Any, key: str) -> tuple[int, str] | None:
@@ -538,16 +552,45 @@ def forget(state: Any, message_id: str) -> None:
         records.joins.pop(message_id, None)
 
 
+def session_holder(state: Any, session_key: str) -> Any:
+    """The task that holds *session_key*'s turn permit, or None."""
+    held_by = getattr(getattr(state, "sessions", None), "turn_holder", None)
+    return held_by(session_key) if callable(held_by) and session_key else None
+
+
+def expect_queued(state: Any, message_id: str) -> asyncio.Future[_Turn]:
+    """A future of the record of the turn that takes the waiting message *message_id*.
+    Several can wait on one message; :func:`forget_queued` drops one."""
+    waiting: asyncio.Future[_Turn] = asyncio.get_running_loop().create_future()
+    records = book(state)
+    if records is not None:
+        records.takers.setdefault(message_id, []).append(waiting)
+    return waiting
+
+
+def forget_queued(state: Any, message_id: str, waiting: asyncio.Future[_Turn]) -> None:
+    """Drop *waiting*, which :func:`expect_queued` made for *message_id*."""
+    records = book(state)
+    if records is None:
+        return
+    left = [one for one in records.takers.get(message_id, []) if one is not waiting]
+    if left:
+        records.takers[message_id] = left
+    else:
+        records.takers.pop(message_id, None)
+
+
 def open_turn(
     state: Any,
     slot: Any,
     turn: int,
     start_mid: str = "",
     message_ids: tuple[str, ...] = (),
+    session_key: str = "",
 ) -> None:
     """Open the record of crew-log turn *turn* of *slot*, whose last row when the
-    turn opened has the ``meta.mid`` *start_mid* and which answers the messages
-    *message_ids* (:func:`sent_ids`). Never raises."""
+    turn opened has the ``meta.mid`` *start_mid*, which answers the messages
+    *message_ids* (:func:`sent_ids`) and runs on *session_key*. Never raises."""
     try:
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
@@ -568,11 +611,13 @@ def open_turn(
             created_at=int(time.time()),
             model=agent if isinstance(agent, str) else "",
             message_ids=message_ids,
+            holder=session_holder(state, session_key),
         )
         for message_id in message_ids:
             waiting = records.expected.pop(message_id, None)
-            if waiting is not None and not waiting.done():
-                waiting.set_result(record)
+            for one in (waiting, *records.takers.pop(message_id, [])):
+                if one is not None and not one.done():
+                    one.set_result(record)
         # A steer already written went to the turn before this one.
         written = set(getattr(slot, "_steer_send_ids", {}).values()) if records.joins else ()
         for message_id, (key, _) in records.joins.items():
@@ -718,7 +763,7 @@ def open_run(state: Any, session_key: str) -> tuple[str, int] | None:
             return None
         turn = int(getattr(slot, "_disk_older_durable_count", 0) or 0)
         turn += durable_row_count(slot.messages) + 1
-        open_turn(state, slot, turn)
+        open_turn(state, slot, turn, session_key=session_key)
         record = running(state, slot.key)
         if record is None or record.turn != turn:
             return None
@@ -1197,19 +1242,30 @@ def drop(state: Any, key: str) -> None:
     _add(state, key, _DROP)
 
 
-def close_turn(state: Any, key: str, turn: int, result: str | None) -> None:
-    """End the record of turn *turn* of slot *key* with *result*. Never raises."""
+def close_turn(state: Any, key: str, turn: int, result: str | None) -> str | None:
+    """End the record of turn *turn* of slot *key* with *result*. Never raises. Returns the
+    result the turn's other events give, None when *result* is.
+
+    A turn the Crew API stops whose agent does not confirm has its session restarted, and
+    its runner reads that as a failure: the record ends ``cancelled``, as its caller was
+    told. So does a scheduled run cut between an attempt that died and its retry.
+    """
     try:
         records = book(state)
         if records is not None and records.starts.get(key, (None,))[0] == turn:
             del records.starts[key]
         record = records.turns.get(key) if records is not None else None
         if records is None or record is None or record.turn != turn:
-            return
+            return result
         del records.turns[key]
+        if record.stopping and (
+            result == "failed" or (record.elsewhere and result in (None, "incomplete"))
+        ):
+            result = "cancelled"
         record.end(result or "incomplete")
     except Exception as exc:  # noqa: BLE001 - the turn never fails for it
         logger.warning("Crew API chat stream record not closed: %s", type(exc).__name__)
+    return result
 
 
 class _Builder:

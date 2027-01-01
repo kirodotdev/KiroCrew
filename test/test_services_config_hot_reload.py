@@ -1158,6 +1158,7 @@ class TestLLMPoolReconfigure:
             "knowledge.pool_idle_ttl_secs",
             "knowledge.extraction_pool_size",
             "knowledge.extraction_backend",
+            "knowledge.extraction_effort",
         )
         assert pool._config_sub is sub
 

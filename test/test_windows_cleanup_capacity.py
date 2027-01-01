@@ -108,6 +108,30 @@ def test_last_slot_is_atomic_and_refund_is_idempotent(kernel):
     assert not pc._WINDOWS_TREE_ADMISSIONS
 
 
+def test_a_running_backend_leaves_every_slot_to_the_starts(kernel):
+    """A pinned tree is charged from its first drain on, until it is retired."""
+    for pid in (100, 200, 300):
+        kernel.add(pid)
+        assert pc.pin_windows_process_tree(pid, "10") is True
+    first, second = pc.reserve_windows_tree_cleanup(), pc.reserve_windows_tree_cleanup()
+    with pytest.raises(pc.WindowsCleanupCapacityError):
+        pc.reserve_windows_tree_cleanup()
+    pc.release_windows_tree_reservation(first)
+    pc.release_windows_tree_reservation(second)
+
+    kernel.denied.add(1000)
+    with pytest.raises(OSError, match="fixture denied"):
+        pc.kill_process_tree_pinned(100, "10")
+    pc.reserve_windows_tree_cleanup()
+    with pytest.raises(pc.WindowsCleanupCapacityError):
+        pc.reserve_windows_tree_cleanup()
+    # A stop is never refused for want of a slot, and the tree that failed is swept later.
+    assert pc.kill_process_tree_pinned(200, "10") is True
+    kernel.denied.clear()
+    assert pc.retry_pending_windows_process_trees() == (100,)
+    pc.reserve_windows_tree_cleanup()
+
+
 def test_capacity_refuses_import_before_open_and_does_not_close_owned_handle(kernel):
     for _ in range(2):
         pc.reserve_windows_tree_cleanup()

@@ -1,0 +1,72 @@
+/* The glow over a decision card in flight (flightLayer.ts). Its colours are the
+   --fx-* set derived from the theme's accent (palette.ts), written on the layer. */
+.decision-flight-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 9;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--decision-glint) 90%, transparent), color-mix(in srgb, var(--fx-main) 85%, var(--fx-neighbour)) 60%, var(--fx-main));
+  box-shadow: 0 0 24px 6px color-mix(in srgb, var(--fx-main) 70%, transparent);
+}
+
+/* The card's one title while it opens (trayMotion.ts): its first line, --title-lh tall,
+   shows whole and its later lines at --title-rest. A mask reads only alpha, so black
+   stands for "shown" (the CuedScrollBox masks write it the same way). */
+[data-shared-title] {
+  --decision-title-fade: linear-gradient(black var(--title-lh), color-mix(in srgb, black var(--title-rest), transparent) var(--title-lh));
+}
+
+/* The tray's two controls stand one over the other: under a finger each reaches 44px, away from the
+   other, so the two never share a tap. */
+@media (pointer: coarse) {
+  [data-tray-control]::after { content: ''; position: absolute; inset: -16px -9px -2px; }
+  [data-tray-control] ~ [data-tray-control]::after, [data-tray-control] ~ * > [data-tray-control]::after { inset: -2px -9px -16px; }
+  /* In the line under the open cards: down to the window's edge and short of the card. A phone's two are 44px wide and share an edge. */
+  [data-card-gear] [data-tray-control]::after { inset: -5px -9px -13px; }
+  [data-card-gear='phone'] [data-tray-control]::after { inset: -4px 0; }
+  /* The icon in the top bar reaches away from the button beside it. */
+  [data-testid='decision-bar-icon']::after { content: ''; position: absolute; inset: -8px -4px -8px -12px; }
+  /* Under the bar: short of the name chip above it. */
+  [data-hung] [data-testid='decision-bar-icon']::after { inset: -4px -6px -8px; }
+}
+
+/* The icon under a Bot's name, or where the bar had no room or no place for it: over the page (`hang`). Text passes under it, so its
+   edge is the tray's own (`data-tray-plate`); no button beside it needs the line. */
+[data-testid='decision-bar-slot'][data-hung]:not([data-place='page']) { position: absolute; }
+[data-hung] [data-bar-pill] > :first-child { box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-float); }
+[data-hung] [data-testid='decision-bar-line'] { display: none; }
+/* A sheet or a drawer that opens under the bar has that place: the name chip steps out for it, and so does this. */
+[data-hung][data-covered] { opacity: 0; pointer-events: none !important; }
+[data-hung][data-covered] * { pointer-events: none !important; }
+
+/* The settings panel grows out of the button it hangs from (the popover's own entry). */
+[data-tray-panel][data-state] { transform-origin: calc(100% - 21px) calc(100% + 59px); }
+[data-tray-panel='card'][data-state] { transform-origin: calc(100% - 13px) calc(100% + 21px); }
+[data-tray-panel='phone'][data-state] { transform-origin: calc(100% - 22px) calc(100% + 26px); }
+@media (prefers-reduced-motion: reduce) { [data-tray-panel][data-state] { animation: none; } }
+
+/* The plate between the tray and the top bar changes size on every frame: nothing else is laid out for it. */
+[data-testid='decision-icon-flight'] { contain: layout style; }
+
+/* A tray over the page goes under a dialog that takes the whole window. Most dialogs stand at `body`, over the
+   shell and all in it; the few drawn inside the shell start at z 50 (`dialogOver`). */
+[data-dialog-over] [data-tray-floats] { z-index: 49; }
+/* While its cards make way for one that came (`rowKeep`). Over the row's own inline snap. */
+[data-loose] { scroll-snap-type: none !important; }
+/* A phone's open card, and the cards beside it (`TrayCard`), leave a sideways finger to the row (`cardSwipe`). A box
+   that scrolls asks for itself: the browser reads this no further out than the nearest one. */
+[data-phone-row] [data-card-large], [data-phone-row] [data-card-large] :is([data-card-evidence], [data-card-answers], [data-cued-scroll]), [data-phone-row] [data-testid='decision-tray-count'] { touch-action: pan-y; }
+/* The same in a wide tray while a card stands open (`rowPan`). A press on that card's title closes it. */
+[data-row-pans], [data-row-pans] :is([data-card-evidence], [data-card-answers], [data-cued-scroll]) { touch-action: pan-y; }
+[data-row-pans] [data-stage='open'] [data-testid='decision-card-title'] { cursor: pointer; }
+
+/* A card beside a phone's open one (`TrayCard`) is dimmed as one: --beside (`rowMotion`) says how far beside it is, for its
+   veil and for its Bot, which stands out of the veil. Its Send looks as it does on the open card, so a switch changes no
+   button's colour, and nothing here has a time of its own. A card without --beside gets no filter. */
+[data-phone-row] [data-decision-send] { transition-property: transform; }
+[data-testid='decision-card'] [data-fly='rider'] { filter: brightness(calc(1 - .3 * var(--beside))); }
+/* Each card of a phone's row has a layer of its own from the start, so one that only changes place is not painted again.
+   Never given as a motion starts: WebKit can leave a card out of the frames in which it makes its layer. */
+[data-phone-row] [data-testid='decision-card'] { will-change: transform; }

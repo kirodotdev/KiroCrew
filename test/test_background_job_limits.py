@@ -275,9 +275,14 @@ def test_a_due_job_with_no_provider_is_retried_each_minute(
 ):
     asked: list[str] = []
     here = [False]
-    monkeypatch.setattr(
-        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: asked.append(task.id) or here[0]
-    )
+
+    def crew_stop(_s, sid, task, reason, notice) -> bool:
+        asked.append(task.id)
+        if here[0]:
+            bt.STORE.mark_crew_stop(sid, task.id, reason, notice)
+        return here[0]
+
+    monkeypatch.setattr(dash_bt, "crew_stop", crew_stop)
     _start("j", manual_clock)
     timers.fire()
     assert asked == ["j"] and timers.wait() == limits.RETRY_SECS
@@ -288,13 +293,35 @@ def test_a_due_job_with_no_provider_is_retried_each_minute(
     assert asked == ["j", "j", "j"] and timers.live() == []
 
 
+def test_a_job_the_macos_swap_watch_holds_is_asked_again_once_it_lets_go(
+    limit, timers, manual_clock, monkeypatch
+):
+    asked: list[str] = []
+    held = [True]
+
+    def crew_stop(_s, sid, task, reason, notice) -> bool:
+        asked.append(task.id)
+        if not held[0]:
+            bt.STORE.mark_crew_stop(sid, task.id, reason, notice)
+        return True  # a held job's stop is the watch's: crew_stop records nothing
+
+    monkeypatch.setattr(dash_bt, "crew_stop", crew_stop)
+    _start("j", manual_clock)
+    timers.fire()
+    assert asked == ["j"] and timers.wait() == limits.RETRY_SECS
+    held[0] = False  # the watch's kill failed and gave the job back
+    timers.fire()
+    assert asked == ["j", "j"] and timers.live() == []
+
+
 def test_a_stop_that_raises_keeps_the_other_deadlines(limit, timers, manual_clock, monkeypatch):
     asked: list[str] = []
 
-    def crew_stop(_state, _sid, task, _reason, _notice) -> bool:
+    def crew_stop(_state, sid, task, reason, notice) -> bool:
         if task.id == "bad":
             raise RuntimeError("no answer")
         asked.append(task.id)
+        bt.STORE.mark_crew_stop(sid, task.id, reason, notice)
         return True
 
     monkeypatch.setattr(dash_bt, "crew_stop", crew_stop)

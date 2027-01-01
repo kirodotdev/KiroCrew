@@ -272,6 +272,8 @@ interface SidePanelProps {
    *  history in, which only ChatPage's transcript state can drive. */
   pins?: ChatPin[]
   pinsLoading?: boolean
+  /** The pins list read failed (`useChatPins().listFailed`). */
+  pinsLoadFailed?: boolean
   onJumpToPin?: (messageTs: string, mid?: string) => void
   onPutPinInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin?: (id: string) => void
@@ -382,7 +384,7 @@ export default function SidePanel({
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
-  pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin,
+  pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
@@ -452,7 +454,7 @@ export default function SidePanel({
   // would close.
   const { data: summaryMeta } = useQuery({
     queryKey: ['session-summary', slot],
-    queryFn: () => api.sessionSummary(slot),
+    queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     // No slot (a host whose thread is not confirmed yet) ⇒ nothing to ask about.
     enabled: !!slot,
     staleTime: Infinity,
@@ -777,14 +779,25 @@ export default function SidePanel({
     const dirtyIds = new Set(dirty.map(t => t.id))
     const lastCopyLive = lastCopy.filter(t => !dirtyIds.has(t.id))
     const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
+    // A mounted file or artifact tab's comment draft, or comments a full
+    // localStorage refused, are lost or left behind when the batch unmounts its
+    // panel without that panel's own close guard. They are named here and,
+    // once confirmed, discarded through that panel so a draft's saved copy
+    // does not come back on reopen.
+    const withComments = liveTargets.flatMap(tab => {
+      const handle = panelHandles.current.get(tab.id)
+      return handle?.hasUnsavedComments() ? [{ tab, handle }] : []
+    })
     const ask = batchCloseConfirm(
       dirty.map(tab => ({ name: tab.title, path: tab.path })),
       shells,
       lastCopyLive.map(tab => ({ name: tab.title, path: tab.path })),
       unreadLive.map(tab => ({ name: tab.title, path: tab.path })),
+      withComments.map(({ tab }) => ({ name: tab.title, path: tab.path })),
     )
     if (ask && !await confirm(ask)) return
     if (currentSlotRef.current !== slot) return
+    withComments.forEach(({ handle }) => handle.discardComments())
     liveTargets.forEach(tab => handleCloseTab(tab.id))
   }
   // The chip's × and middle-click. A file or artifact tab whose panel is
@@ -975,7 +988,7 @@ export default function SidePanel({
               separator={i > 0 && t.id !== activeId && dynamicTabs[i - 1].id !== activeId}
               instantLayout={resizing || slotSwitched || dimAnimating}
               onSelect={() => { void requestActive(t.id, activeId) }}
-              onClose={() => handleCloseTabs([t])}
+              onClose={() => closeTabFromChip(t)}
               onCloseDirect={() => closeTabFromChip(t)}
               closeOthersDisabled={dynamicTabs.length === 1}
               closeRightDisabled={i === dynamicTabs.length - 1}
@@ -1411,7 +1424,7 @@ export default function SidePanel({
                   onFileOpen={onFileOpen}
                   onFolderOpen={openSideChatFolder}
                   onArtifactOpen={onArtifactOpen}
-                  pins={pins} pinsLoading={pinsLoading} onJumpToPin={onJumpToPin} onPutPinInComposer={onPutPinInComposer} onUnpin={onUnpin}
+                  pins={pins} pinsLoading={pinsLoading} pinsLoadFailed={pinsLoadFailed} onJumpToPin={onJumpToPin} onPutPinInComposer={onPutPinInComposer} onUnpin={onUnpin}
                   slotTitle={slotTitle} chatMode={chatMode}
                   remoteEnvironmentName={remoteEnvironment?.name}
                   navLinks={navLinks} navResolving={navResolving}

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from kiro_crew import mcp_core
+from kiro_crew.mcp_reply_limit import limited, page_limit
 from kiro_crew.mcp_tools.catalog.desktop_sessions import (  # noqa: F401
     FIND_TOOL,
     NO_TITLE_WORDS,
@@ -58,7 +59,9 @@ def sessions_overview(name: str, args: dict[str, Any]) -> str:
     sk, err = _verified("the sessions were not read")
     if err:
         return err
-    d = mcp_core._get(OVERVIEW_ROUTE, session_key=sk, timeout=30)
+    # Whole rows are left out by the gateway, which knows them, when the engine takes less.
+    room = f"?{urllib.parse.urlencode({'room': page_limit()})}" if limited() else ""
+    d = mcp_core._get(f"{OVERVIEW_ROUTE}{room}", session_key=sk, timeout=30)
     if not isinstance(d, dict) or d.get("ok") is not True:
         return _refusal(d, "the sessions could not be read")
     d.pop("ok", None)

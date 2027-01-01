@@ -19,6 +19,9 @@ import ast
 import importlib
 import pathlib
 
+import pytest
+import source_corpus
+
 SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 HANDLER = SRC / "dashboard" / "handlers" / "mcp.py"
 
@@ -141,6 +144,8 @@ def _calls(tree: ast.AST, func_name: str, callee: str) -> bool:
     return False
 
 
+@source_corpus.untraced()
+@pytest.mark.xdist_group(name="tree_scan_test_mcp_stub_freeze_ratchet")
 def test_every_section_writer_freezes_the_alias_first() -> None:
     tree = ast.parse(_handler_family_text())
     writers = _functions_writing_guarded_keys(tree)

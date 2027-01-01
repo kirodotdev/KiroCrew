@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from unittest.mock import MagicMock
 
+import aiohttp
 import pytest
 from relay_client_helpers import (
     OWNER,
@@ -20,6 +21,7 @@ from relay_client_helpers import (
     stop,
 )
 
+from kiro_crew.http_proxy import ProxyUnavailable
 from kiro_crew.relay_client.client import STATE_CONNECTED
 from kiro_crew.relay_client.connection import HostConnection, RelayTimings, env_proxy_for
 from kiro_crew.relay_client.token_source import HostCredential
@@ -156,3 +158,57 @@ def test_the_operating_systems_proxy_settings_are_never_read(
     assert env_proxy_for("https://lease.example/") == "http://proxy.example:3128"
     monkeypatch.setenv("NO_PROXY", "lease.example")
     assert env_proxy_for("https://lease.example/") is None
+
+
+def test_a_bare_host_and_port_proxy_gets_an_http_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
+    # aiohttp raises InvalidURL for a proxy with no scheme; the shared resolver adds one.
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "proxy.example:3128")
+    assert env_proxy_for("wss://relay.example/v1/host") == "http://proxy.example:3128"
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("ALL_PROXY", "socks5://s.example:1080"),
+        ("HTTPS_PROXY", "socks5h://s.example:1080"),
+        ("HTTPS_PROXY", "user:pw@proxy.example:3128"),
+    ],
+)
+def test_a_proxy_aiohttp_cannot_dial_through_is_refused_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ProxyUnavailable) as raised:
+        env_proxy_for("wss://relay.example/v1/host")
+    assert isinstance(raised.value, aiohttp.ClientError)
+    assert "pw" not in str(raised.value)
+
+
+def test_an_unusable_proxy_for_a_bypassed_host_still_dials_directly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("ALL_PROXY", "socks5://s.example:1080")
+    monkeypatch.setenv("NO_PROXY", "relay.example")
+    assert env_proxy_for("wss://relay.example/v1/host") is None
+
+
+@pytest.mark.asyncio
+async def test_a_socks_proxy_ends_the_dial_naming_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("ALL_PROXY", "socks5://s.example:1080")
+    session = MagicMock()
+    conn = HostConnection(
+        session=session,
+        url="wss://relay.example/v1/host",
+        credential=HostCredential(TOKEN, crew_kind="personal", owner_user_id=OWNER),
+        ingress=MagicMock(),
+        binding=("personal", OWNER),
+        client_version="0.0.0-test",
+        timings=RelayTimings(),
+    )
+    end = await conn.run()
+    assert end.detail == "dial failed: ProxyUnavailable"
+    session.ws_connect.assert_not_called()

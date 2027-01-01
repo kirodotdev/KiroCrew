@@ -34,6 +34,7 @@ from kiro_crew.events.api import (
     Refused,
     Sender,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,23 @@ def match_event(
         "coalesce": f"sub:{row['id']}",
     }
     return {"id": f"evt_{row['id']}_{occurrence}", "type": TYPE_MATCH, "data": data}
+
+
+def addresses_in(path: Path) -> set[str]:
+    """Every address a row of the store at *path* sends to: its own, and the one a send
+    written ahead names. Read with no source running; empty when there is no store yet.
+    Raises ``sqlite3.Error`` or ``OSError`` when it cannot be read."""
+    if not path.exists():
+        return set()
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=10.0)
+    try:
+        made = db.execute("PRAGMA table_info(subscription)").fetchall()
+        raws = db.execute("SELECT to_address, pending FROM subscription").fetchall() if made else []
+    finally:
+        db.close()
+    found = {raw[0] for raw in raws}
+    found.update(json.loads(raw[1])["to"] for raw in raws if raw[1])
+    return found
 
 
 class LocalEvents:
@@ -484,10 +502,12 @@ class LocalEvents:
         return [(raw["id"], raw["pending"]) for raw in raws]
 
     def _mark(self, id: str, pending: str, reason: str) -> None:
-        """Mark *id* retrying while *pending* is still the send it owes."""
+        """Mark *id* retrying while *pending* is still the send it owes. A row its source
+        holds (``state.held``, a holder's pause) keeps the reason it was held for."""
         with self._db() as db:
             db.execute(
-                "UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?",
+                """UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?
+                     AND json_extract(state, '$.held') IS NOT 1""",
                 (HEALTH_RETRYING, reason[:NOTE_MAX], id, pending),
             )
 
@@ -520,8 +540,13 @@ class LocalEvents:
                     "events: the inbox refused %s for %s; it is dropped", event["id"], id
                 )
                 with self._db() as db:
+                    # Dropped; a held row keeps the reason it is held for.
                     db.execute(
-                        """UPDATE subscription SET pending=NULL, health=?, reason=?
+                        """UPDATE subscription SET pending=NULL,
+                             health=CASE WHEN json_extract(state, '$.held') IS 1
+                               THEN health ELSE ? END,
+                             reason=CASE WHEN json_extract(state, '$.held') IS 1
+                               THEN reason ELSE ? END
                            WHERE id=? AND pending=?""",
                         (
                             HEALTH_RETRYING,
@@ -539,10 +564,14 @@ class LocalEvents:
         elif error is not None:
             self._mark(id, pending, f"the inbox could not be reached: {type(error).__name__}")
             raise error
+        # An older send answered while the source holds the row (``state.held``) keeps the
+        # row's health and reason: the hold is still the truth.
         with self._db() as db:
             db.execute(
-                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?, health=?,
-                     reason='' WHERE id=? AND pending=?""",
+                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?,
+                     health=CASE WHEN json_extract(state, '$.held') IS 1 THEN health ELSE ? END,
+                     reason=CASE WHEN json_extract(state, '$.held') IS 1 THEN reason ELSE '' END
+                   WHERE id=? AND pending=?""",
                 (event["id"], self._clock(), HEALTH_OK, id, pending),
             )
         return delivery_id

@@ -726,7 +726,7 @@ async def api_computer_use_config_get(request: web.Request) -> web.Response:
 # ── PUT ──
 
 
-async def _refresh_app_agents() -> None:
+async def _refresh_app_agents(state: Any) -> None:
     """Rewrite every enabled app's agent configs after an enable flip. Never raises.
 
     App agents copy the same gated ``kirocrew-computer`` entry as the host spec. Each
@@ -735,10 +735,18 @@ async def _refresh_app_agents() -> None:
     taken inside that lock elsewhere. The keystone is read live under each app's lock
     and every enable flip runs its own pass, so overlapping saves still end on the
     final setting. A failure leaves that app on its old server set until the next
-    gateway start.
+    gateway start. An app the gateway is still starting holds its lock until it is up, which
+    can take a minute: it is rewritten then, and this does not wait for it.
     """
-    from kiro_crew.apps import bridges
+    from kiro_crew.apps import boot_start, bridges
     from kiro_crew.apps.manager import app_lifecycle_lock
+
+    async def _refresh(name: str) -> None:
+        try:
+            async with app_lifecycle_lock(name):
+                await asyncio.to_thread(bridges.refresh_app_agents_if_enabled, name)
+        except Exception:
+            logger.warning("app agent refresh failed for %s", name, exc_info=True)
 
     try:
         apps = await asyncio.to_thread(bridges.list_apps)
@@ -749,11 +757,12 @@ async def _refresh_app_agents() -> None:
         name = info.get("name") or ""
         if not name or not info.get("enabled"):
             continue
-        try:
-            async with app_lifecycle_lock(name):
-                await asyncio.to_thread(bridges.refresh_app_agents_if_enabled, name)
-        except Exception:
-            logger.warning("app agent refresh failed for %s", name, exc_info=True)
+        if boot_start.is_starting(name, backend=False):
+            late = asyncio.create_task(_refresh(name))
+            state._background_tasks.add(late)
+            late.add_done_callback(state._background_tasks.discard)
+        else:
+            await _refresh(name)
 
 
 async def api_computer_use_config_save(request: web.Request) -> web.Response:
@@ -1079,11 +1088,11 @@ async def apply_enable_change(request: web.Request) -> tuple[bool, int]:
             computer_use_turned_off,
         )
 
-        computer_use_turned_off()
+        computer_use_turned_off(request.app.get("state"))
 
     async with _get_config_lock():
         spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "computer-use enable change")
-    await _refresh_app_agents()
+    await _refresh_app_agents(request.app.get("state"))
 
     from kiro_crew.dashboard.handlers.sessions import _reset_all_sessions
 
@@ -1167,6 +1176,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # computer-use service and (on macOS) the native driver, and this handler
     # module is imported by the handlers package at gateway boot. Keeping the boot
     # path free of that graph matters for a feature that is off by default.
+    from kiro_crew.computer_use import card_control
     from kiro_crew.computer_use.desktop_agent.identity import UNRESOLVED_PREFIX
     from kiro_crew.computer_use.tools import dispatch_tool, refuse_while_stopping
 
@@ -1235,6 +1245,8 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
 
     # Read here, on the loop: a stop and a new prompt may pass a call that waits for a worker.
     turn = driving().turn_of(resolved_session)
+    # So is what a person's yes to it is for, which after its turn is no reading at all.
+    allowed = card_control.release(resolved_session, tool, args, turn)
     # A chat's own call belongs to no run, and needs nothing of the app to dispatch.
     run = ""
     if resolved_session.startswith(SUBAGENT_CONVERSATION_PREFIX):
@@ -1269,6 +1281,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
                 agent=resolved_agent,
                 app=resolved_app,
                 attested=attested,
+                allowed=allowed,
                 # ALWAYS False, and deliberately so. No inference from this process
                 # can establish that a human approved THIS call:
                 #

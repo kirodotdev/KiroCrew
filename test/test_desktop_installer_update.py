@@ -325,6 +325,29 @@ class TestVerification:
         assert target.read_bytes() == b"MZinstaller"
         assert list(desktop.staging_dir().iterdir()) == [target]
 
+    def test_staging_drops_what_earlier_updates_left(self, headless):
+        release = self._release()
+        staging = desktop.staging_dir()
+        run_copy = staging / f"{desktop.RUN_COPY_PREFIX}0123"
+        run_copy.mkdir(parents=True)
+        (run_copy / "0.0.1-KiroCrew-Setup.exe").write_bytes(b"MZ")
+        (staging / "0.0.1-KiroCrew-Setup.exe").write_bytes(b"MZ")
+        other = staging / "not-ours"
+        other.mkdir()
+
+        async def download(_release, dest: Path) -> None:
+            dest.write_bytes(b"MZinstaller")
+
+        target = asyncio.run(
+            desktop.stage(
+                release,
+                PUBLISHERS,
+                download=download,
+                signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+            )
+        )
+        assert sorted(staging.iterdir()) == sorted([target, other])
+
     def test_a_read_during_a_siblings_replace_costs_neither_stager_the_installer(
         self, headless, monkeypatch
     ):
@@ -608,6 +631,14 @@ class TestHelper:
         assert f"'{doubled}\\python.exe'" in script
         assert f"O{quote}B" not in script.replace(quote * 2, "")
 
+    def test_too_little_disk_space_is_said_in_words(self):
+        """The installer leaves the old version in place and exits 5 for it."""
+        script = desktop.helper_script(_plan())
+        space = script.index(
+            "$proc.ExitCode -eq 5) { throw 'the disk has too little free space; an update needs about 2 GB' }"
+        )
+        assert space < script.index("$proc.ExitCode -ne 0) { throw")
+
     def test_it_waits_then_reverifies_a_locked_copy_then_installs_then_checks(self):
         script = desktop.helper_script(_plan())
         order = [
@@ -817,19 +848,14 @@ class TestBootHandOff:
         lines = ["Kiro Crew gateway is not running.", *([] if alive else [f"  {ended}"])]
         assert capsys.readouterr().out.splitlines() == [*lines, "  Start it with: kirocrew gateway"]
         if alive:
-            # A helper still waiting or installing: the next start hands off as before.
-            with pytest.raises(SystemExit):
-                asyncio.run(update_boot_apply.apply_armed_update_at_boot())
-            assert len(boot["handoffs"]) == 1
-            return
+            return  # A start made now: test_desktop_start_after_install.py.
         assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
         assert boot["handoffs"] == []
         assert update_next_start.read().pending_apply_error == ended
 
-    def test_a_helper_ended_while_its_installer_runs_is_handed_off_again(
+    def test_a_helper_ended_while_its_installer_runs_is_not_called_ended(
         self, boot, monkeypatch, capsys
     ):
-        """The installer may still be replacing files, so this start does not serve from them."""
         from kiro_crew import cli_server_status
 
         def refused(*_args, **_kwargs):
@@ -840,7 +866,7 @@ class TestBootHandOff:
             '{"version": "0.13.1", "phase": "started", "pid": 4242, "installer": 4343}',
             encoding="utf-8-sig",
         )
-        # The helper (4242) is gone; its installer (4343) and the next helper (777) run.
+        # The helper (4242) is gone; its installer (4343) runs.
         monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid != 4242)
         monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
         with pytest.raises(SystemExit):
@@ -849,9 +875,6 @@ class TestBootHandOff:
             "Kiro Crew gateway is not running.",
             "  Start it with: kirocrew gateway",
         ]
-        with pytest.raises(SystemExit):
-            asyncio.run(update_boot_apply.apply_armed_update_at_boot())
-        assert len(boot["handoffs"]) == 1
 
     def test_a_helper_gone_at_the_check_leaves_no_record_to_end_a_later_arm(
         self, boot, monkeypatch

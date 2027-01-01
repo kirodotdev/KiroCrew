@@ -25,7 +25,7 @@ describe('questionName', () => {
 describe('answerRestoredNotice', () => {
   it('names the question', () => {
     expect(answerRestoredNotice([{ question: 'Which region?' }]))
-      .toBe('The agent stopped waiting for "Which region?", so your answers weren\'t sent. They\'re in the composer; send them if you still want to.')
+      .toBe('The agent stopped waiting for "Which region?". Your answers are in the composer to send if you still want to.')
   })
 
   it('falls back to the unnamed wording rather than rendering empty quotes', () => {
@@ -38,12 +38,12 @@ describe('answerRestoredNotice', () => {
 describe('answerRestoredCommandCenterNotice', () => {
   it('names the session and the question', () => {
     expect(answerRestoredCommandCenterNotice('Which region?', 'Review worker'))
-      .toBe('The agent in "Review worker" stopped waiting for "Which region?", so your answers weren\'t sent. They\'re in that session\'s composer; send them if you still want to.')
+      .toBe('The agent in "Review worker" stopped waiting for "Which region?". Your answers are in that session\'s composer to send if you still want to.')
   })
 
   it('names only the question when the session title is unknown', () => {
     expect(answerRestoredCommandCenterNotice('Which region?', undefined))
-      .toBe('The agent stopped waiting for "Which region?", so your answers weren\'t sent. They\'re in that session\'s composer; send them if you still want to.')
+      .toBe('The agent stopped waiting for "Which region?". Your answers are in that session\'s composer to send if you still want to.')
     expect(answerRestoredCommandCenterNotice('Which region?', '  ')).not.toContain('The agent in')
   })
 

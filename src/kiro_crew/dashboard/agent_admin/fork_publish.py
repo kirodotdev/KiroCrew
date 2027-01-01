@@ -134,7 +134,7 @@ async def api_agent_fork(request: web.Request) -> web.Response:
         # unreadable sidecar is not "never forked", and reading it as one would
         # fork the crew's own copy again and rebind the crew to that new copy.
         try:
-            fork = agent_state.get_fork_info(source_name, strict=True)
+            fork = await asyncio.to_thread(agent_state.get_fork_info, source_name, strict=True)
         except Exception as exc:
             err = _sidecar_unverifiable(source_name, exc)
             return web.json_response(
@@ -441,7 +441,7 @@ async def api_agent_publish(request: web.Request) -> web.Response:
         # Only a private copy can be published: publishing a template that is
         # already shared would silently duplicate it, and publishing another
         # crew's copy would leak their customization.
-        fork = agent_state.get_fork_info(source_name)
+        fork = await asyncio.to_thread(agent_state.get_fork_info, source_name)
         if not fork or fork["private_to"] != crew:
             return web.json_response(
                 {
@@ -739,7 +739,7 @@ async def api_agent_reset(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     async with _get_config_lock():
         agents_dir = kiro_agents_dir_path()
-        fork = agent_state.get_fork_info(name)
+        fork = await asyncio.to_thread(agent_state.get_fork_info, name)
         if not fork or fork["private_to"] != crew:
             return web.json_response(
                 {"error": f"'{name}' is not {crew}'s private copy", "code": "not_a_private_copy"},

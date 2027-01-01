@@ -133,8 +133,6 @@ async def test_a_document_added_over_mcp_is_extracted_on_the_pools_own_kas(
         monkeypatch.setattr(
             mcp_core, "read_local_secret", lambda *_a, **_kw: headers["X-Internal-Secret"]
         )
-        # The search caches its store in a module global: close it on every thread.
-        monkeypatch.setattr(mcp_core, "_KNOWLEDGE_CACHE", None)
 
         signed_out = await asyncio.to_thread(
             kas_route.kiro_cli_signed_out,
@@ -145,11 +143,7 @@ async def test_a_document_added_over_mcp_is_extracted_on_the_pools_own_kas(
         assert gw.state.sessions._configured_bg_backend() != "kas"
 
         before_ingest = len(_launches(launch_log))
-        try:
-            added, found = await asyncio.to_thread(_add_and_search, headers, DOC_TITLE)
-        finally:
-            if mcp_core._KNOWLEDGE_CACHE is not None:
-                mcp_core._KNOWLEDGE_CACHE[1]._close_all_for_tests()
+        added, found = await asyncio.to_thread(_add_and_search, headers, DOC_TITLE)
         window = _launches(launch_log)[before_ingest:]
         print("add_document answered:", added)
         print("kiro-cli launches:", [e["argv"] for e in _launches(launch_log)])
@@ -191,17 +185,13 @@ async def test_a_document_added_over_mcp_is_extracted_on_the_pools_own_kas(
         assert _process_gone(pid), pid
 
         # The next document starts it again, and the gateway's exit stops it.
-        try:
-            added, _ = await asyncio.to_thread(
-                _add_and_search,
-                headers,
-                "Spice drawer inventory",
-                DOC_CONTENT + "The drawer below holds the cumin.\n",
-                f"{DOC_SOURCE_URI}-drawer",
-            )
-        finally:
-            if mcp_core._KNOWLEDGE_CACHE is not None:
-                mcp_core._KNOWLEDGE_CACHE[1]._close_all_for_tests()
+        added, _ = await asyncio.to_thread(
+            _add_and_search,
+            headers,
+            "Spice drawer inventory",
+            DOC_CONTENT + "The drawer below holds the cumin.\n",
+            f"{DOC_SOURCE_URI}-drawer",
+        )
         assert not added.startswith("Could not add the document"), added
         assert len(runtimes) == 2, runtimes
         second_pid = runtimes[1]._pid

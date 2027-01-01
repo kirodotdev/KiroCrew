@@ -17,14 +17,13 @@ from __future__ import annotations
 import itertools
 import json
 import re
-import shutil
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import crew_log as lg
@@ -240,9 +239,7 @@ def _drive(page: dict[str, Any], fields: dict[str, Any], scenario: str, **data: 
     *data* is handed to the scenario as constants. ``REDUCED=True`` among them turns
     reduced motion on for the whole run.
     """
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.skip("node is needed to run the page's own script")
+    require_node()
     html = page["view"]["html"]
     island = {**dashboard_frame.read_payload(fields), "version": 0, "generation": "g"}
     constants = {"REDUCED": False, **data}

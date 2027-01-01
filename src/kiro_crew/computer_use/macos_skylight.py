@@ -413,39 +413,62 @@ def on_other_spaces(window_ids: "Iterable[int]") -> "frozenset[int]":
     A window on no Space (an app's hidden helper, one of a background launch, a minimized
     one on some versions) is not among them. Empty when macOS lacks one of the three reads.
     """
+    return _by_space(window_ids, current=False)
+
+
+def on_current_space(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that belong to the Space on the screen, shown there or not.
+
+    A hidden app's windows and a minimized one do, and an app's helpers on no Space do not.
+    """
+    return _by_space(window_ids, current=True)
+
+
+def on_no_space(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that macOS says are on no Space. One that could not be asked about
+    is not among them."""
+    _active, spaces = _spaces_by_window(window_ids)
+    return frozenset(window_id for window_id, found in spaces.items() if not found)
+
+
+def _by_space(window_ids: "Iterable[int]", *, current: bool) -> "frozenset[int]":
+    active, spaces = _spaces_by_window(window_ids)
+    return frozenset(
+        window_id for window_id, found in spaces.items() if found and (active in found) is current
+    )
+
+
+def _spaces_by_window(window_ids: "Iterable[int]") -> "tuple[int, dict[int, list[int]]]":
+    """The Space on the screen, and the Spaces of each window that could be asked about."""
     spi = _get_spi()
     if None in (spi.connection, spi.active_space, spi.spaces_for_windows):
-        return frozenset()
+        return 0, {}
     connection = c_int32(int(spi.connection()))
     active = int(spi.active_space(connection))
     if not active:
-        return frozenset()
-    found = set()
-    for window_id in window_ids:
-        spaces = _spaces_of(spi, connection, int(window_id))
-        if spaces and active not in spaces:
-            found.add(int(window_id))
-    return frozenset(found)
+        return 0, {}
+    asked = {int(w): _spaces_of(spi, connection, int(w)) for w in window_ids}
+    return active, {window_id: found for window_id, found in asked.items() if found is not None}
 
 
-def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int]":
-    """The ids of the Spaces *window_id* is on."""
+def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int] | None":
+    """The ids of the Spaces *window_id* is on, or ``None`` when that could not be read."""
     libs = macos_ffi._frameworks()
     number = c_void_p(
         libs.cf.CFNumberCreate(None, macos_ffi.K_CF_NUMBER_SINT32, ctypes.byref(c_int32(window_id)))
     )
     if not number:
-        return []
+        return None
     array = result = None
     try:
         array = c_void_p(libs.cf.CFArrayCreate(None, (c_void_p * 1)(number), 1, None))
         if not array:
-            return []
+            return None
         result = c_void_p(spi.spaces_for_windows(connection, _SPACES_ALL, array))
         if not result:
-            return []
+            return None
         ids = [macos_ffi.cf_number_int(item) for item in macos_ffi.cf_array_items(result)]
-        return [space for space in ids if space]
+        return [space for space in ids if space] if all(ids) else None
     finally:
         for ref in (result, array, number):
             if ref:
@@ -976,13 +999,40 @@ def _begin_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> bo
     when that cannot be read, for the same reason: the click may then go unnoticed by
     a background renderer, which the refreshed tree shows, while a release of the
     operator's own frontmost app takes their focus away and nothing reports it.
+
+    In front, but with the keyboard in a panel of another app (:func:`_keys_elsewhere`),
+    a renderer drops the click, and the record that it is active is no news to it. So it
+    hears first that it is not. It ends active, as it was, so there is nothing to undo,
+    and the panel keeps the keyboard.
     """
-    if apps_macos.is_frontmost(pid) is not False:
+    front = apps_macos.is_frontmost(pid)
+    if front and _keys_elsewhere(pid):
+        psn = _process_serial_number(spi, pid)
+        _post_activation(spi, psn, activation_record(window_id, focused=False))
+        time.sleep(_DELAY_FOCUS_SETTLE)
+        try:
+            _activate(spi, pid=pid, window_id=window_id)
+        except ComputerUseError:
+            # Not left with the word that it is inactive.
+            _activate(spi, pid=pid, window_id=window_id)
+    if front is not False:
         return False
     if spi.get_front_process is not None:
         _answer_for(spi, pid)
     _activate(spi, pid=pid, window_id=window_id)
     return True
+
+
+def _keys_elsewhere(pid: int) -> bool:
+    """Does another app than *pid* have the keyboard? ``False`` when that cannot be read.
+
+    A panel can take it without its app coming to the front, as Kiro Crew's own does.
+    """
+    with (
+        macos_ffi.ax_system_wide() as everything,
+        macos_ffi.ax_owned_attr(everything, "AXFocusedApplication") as (app, _err),
+    ):
+        return macos_ffi.ax_pid(app) not in (0, int(pid))
 
 
 def _activate(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None:
@@ -1017,6 +1067,8 @@ __all__ = [
     "click_recipe",
     "key_window",
     "key_window_records",
+    "on_current_space",
+    "on_no_space",
     "on_other_spaces",
     "sky_click",
 ]

@@ -111,7 +111,8 @@ class TestTheListingBoundsWhatItRetains:
             log = unit / reader.LOG_FILE
             log.write_text("", encoding="utf-8")
             # Ascending write time, so the LAST created is the newest.
-            os.utime(log, (1_700_000_000 + index, 1_700_000_000 + index))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(log, (1_700_000_000 + 2 * index, 1_700_000_000 + 2 * index))
             names.append(unit.name)
         assert reader  # the module under test is importable from here
         return names if newest_first_names else list(reversed(names))

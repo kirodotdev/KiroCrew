@@ -33,6 +33,7 @@ import { compareText } from '../../i18n/format'
 import { parseErrorCode, parseErrorField } from '../../utils/errorReport'
 import ErrorNotice from '../ErrorNotice'
 import { specFieldErrorText } from './workerKitErrors'
+import { PartRestartNote, partRestartFromRows } from '../settingRef/RestartRequiredBadge'
 
 /** How a grant participates in the server/verb hierarchy. */
 type GrantKind =
@@ -406,6 +407,7 @@ export default function CrewApprovalsEditor({
 
   const onCount = grants.filter(effectiveOn).length
   const expanded = preview?.impact.some(i => i.approval_expanded)
+  const restart = partRestartFromRows(preview?.restarts)
 
   // Built-in tools stay a flat list: atomic allowedTools entries with no server.
   const toolGrants = grants.filter(g => g.kind === 'tool')
@@ -527,6 +529,7 @@ export default function CrewApprovalsEditor({
           {i18nT('crewApprovalsEditor.expansion_warning')}
         </div>
       )}
+      {restart && <PartRestartNote words={restart.words} wide={restart.wide} testId="next-approvals-restart" />}
       {(prepare.error || save.error) && (
         /* No hand-off: the toggles the user set stay on screen (dirty draft is
            preserved) so they can retry; surfaced through the shared ErrorNotice. */

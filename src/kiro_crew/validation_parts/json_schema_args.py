@@ -277,6 +277,9 @@ class _Walk:
         self.refs: dict[str, Any] = {}
         #: Each pattern's verdict on a string, so alternatives start no second child for it.
         self.matched: dict[tuple[str, str], bool | None] = {}
+        #: The caller's own bounds on the pattern checks (:func:`validate_mcp_tool_arguments`).
+        self.pattern_value_len = _PATTERN_VALUE_MAX_LEN
+        self.before_pattern: Callable[[str, int], None] | None = None
 
     def size_of(self, value: Any) -> int:
         if isinstance(value, str):
@@ -590,7 +593,14 @@ def _reject_malformed_keyword_shapes(schema: dict[str, Any], _path: str) -> None
 
 
 def validate_mcp_tool_arguments(
-    arguments: Any, input_schema: Any, *, _path: str = "arguments", _depth: int = 0
+    arguments: Any,
+    input_schema: Any,
+    *,
+    _path: str = "arguments",
+    _depth: int = 0,
+    pattern_value_len: int = _PATTERN_VALUE_MAX_LEN,
+    before_pattern: Callable[[str, int], None] | None = None,
+    matched: dict[tuple[str, str], bool | None] | None = None,
 ) -> None:
     """Validate untrusted tool ``arguments`` against a declared MCP
     ``inputSchema`` (a JSON Schema subset). Raises :class:`ValidationError`.
@@ -633,8 +643,19 @@ def validate_mcp_tool_arguments(
     A float with no fraction (``3.0``) satisfies ``integer``, as in JSON
     Schema. In an ``integer``-only slot it is rewritten IN PLACE to ``int``
     inside ``arguments``, so the tool receives ``3``.
+
+    *pattern_value_len* is the longest string a ``pattern`` is checked on.
+    *before_pattern* is called before each child process a ``pattern`` starts, with the
+    path and how many verdicts *matched* holds, and may raise :class:`ValidationError` to
+    end the check: a caller with bounds of its own on number or time sets them there.
+    *matched* keeps each pattern's verdict on a string. Calls given the same dict start one
+    child process for each pair between them; without it a call keeps its own.
     """
     walk = _Walk(input_schema)
+    walk.pattern_value_len = pattern_value_len
+    walk.before_pattern = before_pattern
+    if matched is not None:
+        walk.matched = matched
     walk.measure(arguments, _path, _depth)
     _check(arguments, input_schema, _path, _depth, walk)
     for (_, key), holder in walk.ints.items():
@@ -718,10 +739,13 @@ def _check(
         pattern = schema.get("pattern")
         if isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
+                if walk.before_pattern is not None:
+                    walk.before_pattern(_path, len(walk.matched))
                 walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
                 walk.matched[pattern, arguments] = _bounded_pattern_search(
                     pattern,
                     arguments,
+                    max_value_len=walk.pattern_value_len,
                     on_timeout=lambda: walk.spend(_MCP_ARGS_PATTERN_TIMEOUT_STEPS, _path),
                 )
             verdict = walk.matched[pattern, arguments]

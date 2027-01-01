@@ -357,7 +357,7 @@ export default function CommandBarOverlay({
   const { seedNewSession, activateIndex } = useCommandBarOverlayActivation({
     open, onClose: closeFromRow, scope, setScope, query, setQuery, setDebounced, selected, setSelected, inputRef,
     setUsage, setArgCommand, pendingRow, setPendingRow, setActionError, dialogRunRef,
-    commandById, commandByIdRef, chatFoldersRef, dispatch, navigate, queryClient,
+    commandById, commandByIdRef, chatFoldersRef, dispatch, store, navigate, queryClient,
     slots, rowsAnswerTheQuery, scopeLoading, scopeFetching,
     refetchSessions, refetchArtifacts, refetchFolders, refetchMates,
   })

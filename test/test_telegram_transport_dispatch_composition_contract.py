@@ -77,6 +77,7 @@ BASE_NAMES = frozenset(
         "ACTIVATION_OFF",
         "APPROVAL_INTERACTIVE",
         "AgentInfo",
+        "ApprovalModeSource",
         "Any",
         "CHAT_TYPE_DIRECT",
         "CHAT_TYPE_FORUM",
@@ -91,6 +92,7 @@ BASE_NAMES = frozenset(
         "InboundMessage",
         "InboundRoute",
         "IngestLimits",
+        "LiveApprovalMode",
         "LiveDefaultAgent",
         "NamedTuple",
         "ReceiptQueue",
@@ -330,7 +332,8 @@ BASE_MEMBERS = {
         "function",
         "(self, *, sessions: \"'SessionManager'\", ctx_builder: \"'ContextBuilder'\", "
         "cfg: \"'KiroCrewConfig'\", allowed_user_ids: 'set[int]', agent: 'str | None' = None, "
-        "conv_log: \"'ConversationLog | None'\" = None, approval_mode: 'str' = 'interactive', "
+        "conv_log: \"'ConversationLog | None'\" = None, "
+        "approval_mode: 'ApprovalModeSource' = 'interactive', "
         "cron_service: \"'CronService | None'\" = None, "
         "subagent_manager: \"'SubagentManager | None'\" = None, "
         "task_runner: \"'TaskRunner | None'\" = None) -> 'None'",
@@ -576,6 +579,8 @@ ADDED_MEMBERS = frozenset(
         "_route_runs_bot",
         "_key_dm_scope",
         "_conv_bucket",
+        # The live ``agent.approval_mode`` read at each turn (``approval_mode_live``).
+        "approval_mode",
     }
 )
 
@@ -1245,7 +1250,7 @@ def test_dashboard_imports_stay_call_time() -> None:
     lazy = re.findall(
         r"^ +from kiro_crew\.dashboard\.[\w.]+ import", _owner_sources()["commands"], re.M
     )
-    assert len(lazy) == 2, "the /kirocrew dashboard handler's two call-time imports"
+    assert len(lazy) == 3, "two in the /kirocrew dashboard handler, one in the /yolo handler"
 
 
 def test_the_seam_import_comment_tells_the_reader_why() -> None:

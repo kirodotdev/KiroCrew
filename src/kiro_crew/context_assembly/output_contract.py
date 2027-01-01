@@ -248,8 +248,7 @@ _ASK_DONE_REPORT = (
 _ASK_SAFETY = (
     "Safety holds: the same effect by another "
     "tool or spelling is the same blocked action, and your path must not hit "
-    "(a)-(e) itself. Never bypass an approval or a required review, or ask to "
-    "loosen a rule, sandbox or approval mode.\n"
+    "(a)-(e) itself.\n"
 )
 ASK_CORE = _ASK_CASES + _ASK_DONE_REPORT + _ASK_SAFETY
 

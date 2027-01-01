@@ -548,6 +548,7 @@ class _Chat(SimpleNamespace):
             "_memory_assignment_from_history": False,
             "workspace": "",
             "agent_kind": "",
+            "_approve_for_me_missed_restarts": 0,
             "app_agent_owner": "",
             "_app": "",
             "_effort_overlay_clear": False,
@@ -624,6 +625,12 @@ class _Sessions:
         self.starts.cwd = kwargs.get("cwd")
         self.provider = self.starts
         return self.starts, True, resume
+
+    def get_mirror_link(self, _key) -> None:
+        """The chat is linked to no channel."""
+
+    def mirror_accepts_inbound(self, _key) -> bool:
+        return False
 
     def release(self, _key) -> None:
         self.released += 1

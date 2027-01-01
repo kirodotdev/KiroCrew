@@ -532,33 +532,48 @@ def vector_generation(self: KnowledgeStore) -> int | None:
     return None if row is None else int(row[0])
 
 
+def _add_column(db: sqlite3.Connection, alter: str) -> None:
+    """Run *alter*, an ``ALTER TABLE ... ADD COLUMN``; a column already there counts as added.
+
+    ``_migrate`` reads a table's columns and then adds the missing ones with no lock held in
+    between, so two stores opening one library at once both add each column it lacks. SQLite
+    has no ``ADD COLUMN IF NOT EXISTS``, and the second ``ALTER`` fails with ``duplicate column
+    name`` on the column the first one added. Any other error is raised.
+    """
+    try:
+        db.execute(alter)
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+
+
 def _migrate(self: KnowledgeStore):
     """Add columns that may be missing in older databases."""
     cols = {r[1] for r in self.db.execute("PRAGMA table_info(items)").fetchall()}
     if "namespace" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN namespace TEXT DEFAULT 'default'")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN namespace TEXT DEFAULT 'default'")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_items_namespace ON items(namespace)")
     # Embedding provenance: which embed setup produced the stored vector, and when.
     # NULL on existing rows -> treated as stale, re-embedded on the next sig-gated
     # rebuild (manual or watcher self-heal).
     if "embedding_sig" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN embedding_sig TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN embedding_sig TEXT")
     if "embedded_at" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN embedded_at TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN embedded_at TEXT")
     # Whole-doc extracted-text hash, the cross-source de-dup key (knowledge/dedup.py).
     # NULL on legacy rows -> they fall back to the fuzzy (embedding) dedup tier.
     if "content_hash" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN content_hash TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN content_hash TEXT")
     # When this chunk was stored from a failed extraction call (no entities, no
     # summary, through no fault of the text). NULL on legacy rows and on every
     # chunk whose call returned a reply, so a NULL claims what the row always did.
     if "extraction_failed_at" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
     # Line figures of a document the chunker cut (knowledge/partial_index.py). NULL
     # on every chunk of a whole document, and on legacy rows, which never said.
     for col in ("indexed_lines", "document_lines"):
         if col not in cols:
-            self.db.execute(f"ALTER TABLE items ADD COLUMN {col} INTEGER")
+            _add_column(self.db, f"ALTER TABLE items ADD COLUMN {col} INTEGER")
     # Index created here (not in the CREATE TABLE DDL) so it runs only after the
     # column is guaranteed to exist: on a pre-existing DB the DDL block's
     # CREATE TABLE IF NOT EXISTS is a no-op and the column is added by the ALTER
@@ -593,11 +608,11 @@ def _migrate(self: KnowledgeStore):
     )
     job_cols = {r[1] for r in self.db.execute("PRAGMA table_info(ingestion_jobs)").fetchall()}
     if "items_failed" not in job_cols:
-        self.db.execute("ALTER TABLE ingestion_jobs ADD COLUMN items_failed INTEGER DEFAULT 0")
+        _add_column(self.db, "ALTER TABLE ingestion_jobs ADD COLUMN items_failed INTEGER DEFAULT 0")
     self._ensure_vector_generation()
     src_cols = {r[1] for r in self.db.execute("PRAGMA table_info(sources)").fetchall()}
     if "sync_status" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN sync_status TEXT DEFAULT 'pending'")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN sync_status TEXT DEFAULT 'pending'")
     # One pass over rows that still carry a blob copy of the status: repair
     # the column where it was never written, then retire the copy, so later
     # opens find nothing to do.
@@ -646,23 +661,25 @@ def _migrate(self: KnowledgeStore):
             (_without_sync_status(row["properties"]), row["id"], row["properties"]),
         )
     if "summary_topic" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN summary_topic TEXT")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN summary_topic TEXT")
     if "summary_themes" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN summary_themes TEXT")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN summary_themes TEXT")
     # Who reads the source: NULL is Global (every bot, and every row made before
     # this column), a member id is that one bot (``knowledge/audience.py``).
     if "audience" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN audience TEXT")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN audience TEXT")
     # Backfill columns on the document-state tables. Each table itself is
     # created by ``_init_schema``, which runs first on every construction, so
     # only the per-column ALTERs belong here.
     ffs_cols = {r[1] for r in self.db.execute("PRAGMA table_info(folder_file_state)").fetchall()}
     if "status" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN status TEXT DEFAULT 'pending'")
+        _add_column(
+            self.db, "ALTER TABLE folder_file_state ADD COLUMN status TEXT DEFAULT 'pending'"
+        )
     if "error_message" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN error_message TEXT")
+        _add_column(self.db, "ALTER TABLE folder_file_state ADD COLUMN error_message TEXT")
     if "merged_into_source_id" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN merged_into_source_id TEXT")
+        _add_column(self.db, "ALTER TABLE folder_file_state ADD COLUMN merged_into_source_id TEXT")
     # The extracted-text hash, in the same domain as items.content_hash --
     # see _OWNERSHIP_HASH_COL. Deliberately NOT backfilled: it can only be
     # derived from a row's own items, and a legacy row that owns nothing has
@@ -671,7 +688,7 @@ def _migrate(self: KnowledgeStore):
     # next time the file is scanned. A backfill that guessed instead would be
     # the data-loss shape this feature already had to remove once.
     if "text_hash" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN text_hash TEXT")
+        _add_column(self.db, "ALTER TABLE folder_file_state ADD COLUMN text_hash TEXT")
     # Consecutive non-terminal attempt count, the bound on crash recovery --
     # see the CREATE TABLE comment. Existing rows start at 0, including any
     # already stuck in 'scanning': that is deliberate, so a database carrying
@@ -680,18 +697,22 @@ def _migrate(self: KnowledgeStore):
     # paying for its extraction calls) on every sweep for as long as the
     # source exists.
     if "attempts" not in ffs_cols:
-        self.db.execute(
-            "ALTER TABLE folder_file_state ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+        _add_column(
+            self.db, "ALTER TABLE folder_file_state ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
         )
     # artifact_item_state -- per-artifact item-group tracking for the
     # aggregate "Artifacts" KB source, keyed by artifact slug.
     ais_cols = {r[1] for r in self.db.execute("PRAGMA table_info(artifact_item_state)").fetchall()}
     if "name" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN name TEXT")
+        _add_column(self.db, "ALTER TABLE artifact_item_state ADD COLUMN name TEXT")
     if "status" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN status TEXT DEFAULT 'active'")
+        _add_column(
+            self.db, "ALTER TABLE artifact_item_state ADD COLUMN status TEXT DEFAULT 'active'"
+        )
     if "merged_into_source_id" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN merged_into_source_id TEXT")
+        _add_column(
+            self.db, "ALTER TABLE artifact_item_state ADD COLUMN merged_into_source_id TEXT"
+        )
     # The artifact kind AS INGESTED. Reconcile needs it to tell an
     # artifact whose kind changed while sync was off (stale chunks, must
     # be reaped) from one the user merely excluded by narrowing
@@ -699,21 +720,21 @@ def _migrate(self: KnowledgeStore):
     # Legacy rows carry NULL, which reconcile treats as "cannot tell"
     # and leaves alone; the next ingest of that artifact backfills it.
     if "kind" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN kind TEXT")
+        _add_column(self.db, "ALTER TABLE artifact_item_state ADD COLUMN kind TEXT")
     # agent_item_state -- per-document item-group tracking for the aggregate
     # "Auto-added" KB source the agent writes to.
     agent_cols = {r[1] for r in self.db.execute("PRAGMA table_info(agent_item_state)").fetchall()}
     if "status" not in agent_cols:
-        self.db.execute("ALTER TABLE agent_item_state ADD COLUMN status TEXT DEFAULT 'active'")
+        _add_column(self.db, "ALTER TABLE agent_item_state ADD COLUMN status TEXT DEFAULT 'active'")
     if "merged_into_source_id" not in agent_cols:
-        self.db.execute("ALTER TABLE agent_item_state ADD COLUMN merged_into_source_id TEXT")
+        _add_column(self.db, "ALTER TABLE agent_item_state ADD COLUMN merged_into_source_id TEXT")
     # The document's own REDACTED locator, attached to agent-source search
     # hits so a citation names where the document came from instead of the
     # aggregate's control uri. Legacy rows carry NULL, which citation
     # enrichment treats as "unknown" and falls back to agent://; the next
     # add of that document backfills it.
     if "source_uri" not in agent_cols:
-        self.db.execute("ALTER TABLE agent_item_state ADD COLUMN source_uri TEXT")
+        _add_column(self.db, "ALTER TABLE agent_item_state ADD COLUMN source_uri TEXT")
     # The orphan sweep is NOT here any more -- see `reclaim_orphans`. The
     # constructor runs on the event loop before the socket binds, and the
     # sweep is data-scaled and writer-locked, so on a large store it

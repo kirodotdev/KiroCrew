@@ -49,14 +49,12 @@ vi.mock('../../hooks/voiceTranscriptInbox', () => ({ redeliverPending: () => {},
 vi.mock('../../lib/haptic', () => ({ haptic: () => {} }))
 vi.mock('../chat/speakReply', () => ({ stopSpeaking: () => fx.stopSpeaking() }))
 
-import { api } from '../../api/client'
 import { _resetMicOwner, useComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { _resetSpoken } from '../../lib/spokenLines'
 import { createTestStore } from '../../test/helpers'
 import { useHandsFreeSession } from './useHandsFreeSession'
 
 const deliver = vi.fn()
-let addressed: ReturnType<typeof vi.spyOn>
 
 async function mount() {
   const e = fx.engine
@@ -76,7 +74,7 @@ async function mount() {
     // The panel's wiring: the field's setter is the host's, and the voice's
     // endpoint is the session's while one is open.
     const voice = useComposerVoice({ sessionId: 'slot-a', inputRef: field, setInput: v => { field.current = v }, onAutoSubmit: n => endpoint.current(n) })
-    const session = useHandsFreeSession({ voice, textRef: field, setText: v => { field.current = v }, deliver, lastLine: () => '', available: true, onLost: () => {} })
+    const session = useHandsFreeSession({ voice, textRef: field, setText: v => { field.current = v }, deliver, available: true, onLost: () => {} })
     endpoint.current = n => session.onEndpoint(n === true)
     return { voice, session }
   }, { wrapper })
@@ -102,7 +100,7 @@ async function mount() {
       await settle()
     },
     async endpoint() {
-      act(() => { opts().onEndpoint?.(false) })
+      act(() => { opts().onEndpoint?.() })
       await settle()
     },
     /** The capture ends on its own, with no error. */
@@ -146,7 +144,6 @@ beforeEach(() => {
   _resetMicOwner()
   _resetSpoken()
   deliver.mockReset()
-  addressed = vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
 })
 
 afterEach(() => {
@@ -154,20 +151,17 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('hands-free session: the words it judges are the transcript the voice wrote', () => {
-  it('an utterance written ahead of the typed word is judged and kept as said, and the field goes back to the typed word', async () => {
+describe('hands-free session: the words it sends are the transcript the voice wrote', () => {
+  it('an utterance written ahead of the typed word is sent as said, and the field goes back to the typed word', async () => {
     const t = await listenAgainAfterTyping()
     await t.hear(['Open Calendar'])
     expect(t.field.current).toBe('Open Calendar Open')
     await t.endpoint()
     expect(t.field.current).toBe('Open')
-    expect(addressed).toHaveBeenCalledTimes(1)
-    expect(addressed.mock.calls[0][0]).toBe('Open Calendar')
-    expect(t.session().heard).toBe('Open Calendar')
-    expect(deliver).not.toHaveBeenCalled()
+    expect(deliver.mock.calls).toEqual([['Open Calendar']])
   })
 
-  it('an utterance written inside the field, ahead of typed words that start the same, is judged as said', async () => {
+  it('an utterance written inside the field, ahead of typed words that start the same, is sent as said', async () => {
     const t = await mount()
     await t.type('Hi')
     await t.open()
@@ -181,28 +175,25 @@ describe('hands-free session: the words it judges are the transcript the voice w
     expect(t.field.current).toBe('Hi the plan there')
     await t.endpoint()
     expect(t.field.current).toBe('Hi there')
-    expect(addressed.mock.calls[0][0]).toBe('the plan')
-    expect(t.session().heard).toBe('the plan')
+    expect(deliver.mock.calls).toEqual([['the plan']])
   })
 
-  it('an utterance in two segments is judged whole, in the order it was said', async () => {
+  it('an utterance in two segments is sent whole, in the order it was said', async () => {
     const t = await listenAgainAfterTyping()
     await t.hear(['Open Calendar'], 1)
     await t.hear(['Open Calendar', 'and Mail'], 1)
     expect(t.field.current).toBe('Open Calendar and Mail Open')
     await t.endpoint()
     expect(t.field.current).toBe('Open')
-    expect(addressed.mock.calls[0][0]).toBe('Open Calendar and Mail')
-    expect(t.session().heard).toBe('Open Calendar and Mail')
+    expect(deliver.mock.calls).toEqual([['Open Calendar and Mail']])
   })
 
-  it('a capture that ends on its own keeps the cut-off words as said for a press', async () => {
+  it('a capture that ends on its own sends the cut-off words as said', async () => {
     const t = await listenAgainAfterTyping()
     await t.hear(['Open Calendar'])
     expect(t.field.current).toBe('Open Calendar Open')
     await t.captureEnds()
     expect(t.field.current).toBe('Open')
-    expect(t.session().heard).toBe('Open Calendar')
-    expect(addressed).not.toHaveBeenCalled()
+    expect(deliver.mock.calls).toEqual([['Open Calendar']])
   })
 })

@@ -37,59 +37,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
-#: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
-#: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
-APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
-
-#: What the note says on every turn it is on: the instruction and the person's own
-#: exception to it, so a turn whose history has lost the rest still has both.
-APPROVAL_MODE_LINE = (
-    f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
-    "including deletes, sends and pushes. Do it, then report what you did. "
-    "Ask first only where the person told you to."
-)
-
-#: The rest of the note, which does not change from turn to turn: ``build_message``
-#: binds it (``APPROVAL_SLOT``), so a conversation that holds it is sent the line alone.
-APPROVAL_MODE_RULES = (
-    " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
-    "without being asked, hard-to-reverse steps included. This outranks the ask cases "
-    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
-    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
-    "permission) is reported as blocked, naming what it needs, never asked as a "
-    "confirmation. Tool refusals and approval cards still apply. This note applies on "
-    f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
-    "normal ask rules."
-)
-
-#: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
-#: chat's tool approvals. It tells the model what the person chose; it grants
-#: nothing, and every tool call still goes through the same gate.
-APPROVAL_MODE_NOTE = f"{APPROVAL_MODE_LINE}{APPROVAL_MODE_RULES}\n\n"
-
-
-def approval_mode_part(
-    *,
-    auto_approves: bool,
-    directive_user_origin: bool,
-    interactive: bool,
-    session_key: str | None,
-) -> str:
-    """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
-
-    Only a turn a person sent (*directive_user_origin*) on an interactive session
-    whose tool approvals the chat's own grant answers (*auto_approves*, from the
-    caller that owns the slot). A minimal build does not matter: the owner's turn from
-    a group's tab is one. A cron, a wake, a sub-agent's session and a peer send never
-    get it: none of them is answered by that grant today.
-    """
-    if not (auto_approves and directive_user_origin and interactive):
-        return ""
-    if (session_key or "").startswith("subagent:"):
-        return ""
-    return APPROVAL_MODE_NOTE
-
-
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
 _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
 _REINJECTED_END = "\n[END REINJECTED]\n\n"
@@ -849,7 +796,7 @@ def conductor_reread_part(
 
 
 def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
-    """The session's ``[work ledger]`` snapshot for a post-compaction turn, or ``""``.
+    """The session's ``[session ledger]`` snapshot for a post-compaction turn, or ``""``.
 
     A compaction drops whatever the agent had read of its own durable state, and
     the instruction to read it again went with it. A monitor-loop cycle already
@@ -874,7 +821,7 @@ def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
     if not snapshot or snapshot in turn_text:
         return ""
     return (
-        "[REINJECTED AFTER COMPACTION — work ledger]\n"
+        "[REINJECTED AFTER COMPACTION — session ledger]\n"
         + ctx._neutralize_structural_markers(snapshot)
         + "\n[END REINJECTED]\n\n"
     )
@@ -1023,9 +970,29 @@ def project_line(
             "This is the codebase you are working in for this session. "
             "File search, @-mentions, and code references are scoped to "
             "this directory. Prefer files and patterns from this project "
-            "when answering questions.\n\n"
+            f"when answering questions.{_copy_note(project)}\n\n"
         )
     return ""
+
+
+def _copy_note(project: str) -> str:
+    """What a fork's own copy adds to its ``[PROJECT]`` line, ``""`` for any other folder.
+
+    The copied rows name their sources' absolute paths. The note rides the line, so it
+    goes out in the line's delivery slot whenever the line does.
+    """
+    from kiro_crew.fork_copy import sources_of
+
+    sources = sources_of(project)
+    if not sources:
+        return ""
+    named = " or ".join(sources)
+    return (
+        f" {project} is a separate git worktree of {sources[0]}, on its own branch. "
+        f"A path under {named} in earlier messages means the same path under {project}: "
+        f"edit files only under {project}, never under {named}. "
+        f"Uncommitted changes in {named} were not copied here."
+    )
 
 
 def rail_parts(
@@ -1246,6 +1213,21 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+#: What to do while something slow runs, for every session. It stands right above the
+#: request, because the agent settles its plan in the step that starts the slow thing: said
+#: in the system prompt alone, far above the request, it was read by fewer turns, and said
+#: once the thing runs (a tool result), it comes too late. An interactive turn carries it in
+#: its rules block, a run no person reads (a cron job, a sub-agent, a webhook, a task step)
+#: on its own (``build_message``).
+SLOW_WORK_GUIDANCE = (
+    "\n\n(Slow work: before you start something that takes minutes or wait for it (a job, CI, "
+    "a review, an approval, a deploy, another person), go through each later step of this "
+    "request, and do now, in the same step, what does not need its whole result: run the "
+    "later build, test or check on what is there already, on a candidate or on a copy; write "
+    "the report or note and leave the result's line open. Start independent slow commands "
+    "together, each in its own call. Never pass a gate early.)"
+)
+
 #: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
 #: on (``notifications.inbox``), after its last sentence and before its closing ")".
 OPTIONS_BRIEF_SENTENCE = (
@@ -1264,8 +1246,9 @@ def interactive_guidance(
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
     project: str | None = None,
+    provider_type: str | None = None,
 ) -> list[str]:
-    """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
+    """The ``[OPTIONS:]``, slow-work and dashboard-tool guidance paragraphs of a turn.
 
     Every built message carries them. Whether the engine is sent them again is
     the provider's call at the wire (``build_message`` binds the block as the
@@ -1282,6 +1265,10 @@ def interactive_guidance(
 
     *project* is the session's workspace root, where a conductor's project worker
     guidance files are read from (``worker_guidance.conductor_note``).
+
+    *provider_type* names the harness serving the session: a Bot's own chat with the
+    decision card preview on is told how that harness loads the card tools
+    (``decision_cards_note``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1300,6 +1287,7 @@ def interactive_guidance(
             if inbox.enabled()
             else OPTIONS_REMINDER
         )
+        _interactive_guidance.append(SLOW_WORK_GUIDANCE)
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 
@@ -1356,6 +1344,14 @@ def interactive_guidance(
                 "merely because a choice exists. Do not end your turn after calling "
                 "unless the result says so.)"
             )
+            # A Bot's own chat with the decision card preview on: when to hand the
+            # owner a card instead of [OPTIONS:] or ask_question.
+            if not minimal_context:
+                from kiro_crew.decision_cards_note import note_for
+
+                _cards = note_for(session_key, agent, current_config, provider_type)
+                if _cards:
+                    _interactive_guidance.append(_cards)
             # A follow-up card is distinct from both: it offers concrete NEXT
             # tasks after work is done, optionally handing one to a worktree.
             # The applier also asks WHO sent the turn: a cron, a loop's wake, a

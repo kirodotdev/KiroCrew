@@ -276,6 +276,25 @@ async def test_a_cancel_takes_only_its_own_message(
 
 
 @pytest.mark.asyncio
+async def test_a_message_that_a_hard_stop_spares_outlives_a_crash(
+    dash_state, installed, tmp_path, clock, monkeypatch
+) -> None:
+    """The save that the stop moves forward holds the message the chat took after the press,
+    and not the one that waited before it."""
+    async with _client(dash_state) as client:
+        slot = await _queue_and_save(dash_state, client, ("before", "after"))
+        dash_state.sessions.stop_turn = AsyncMock()
+        slot._stop_state = "soft_pending"
+        spare = {slot._queue[1]["id"]}
+        assert (await stop_slot_turn(dash_state, slot, force=True, spare=spare))["ok"] is True
+        assert [item["content"] for item in slot._queue] == ["after"]
+    after = _Process(tmp_path, clock, monkeypatch)
+    assert after.cards() == ["after"]
+    await after.boot_drain()
+    assert after.ran == ["after"]
+
+
+@pytest.mark.asyncio
 async def test_a_card_whose_record_is_gone_waits_for_a_person(
     tmp_path, dash_state, installed, clock, monkeypatch
 ):

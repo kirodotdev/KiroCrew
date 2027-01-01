@@ -189,8 +189,8 @@ class TestLoadAll:
         store = WorkflowRunStore(base_dir=tmp_path)
         store.save("wf_new", {"run_id": "wf_new"})
         store.save("wf_old", {"run_id": "wf_old"})
-        os.utime(store.runs_dir / "wf_old.json", (1_000_000, 1_000_000))
-        os.utime(store.runs_dir / "wf_new.json", (2_000_000, 2_000_000))
+        os.utime(store.runs_dir / "wf_old.json", (1_600_000_000, 1_600_000_000))
+        os.utime(store.runs_dir / "wf_new.json", (1_601_000_000, 1_601_000_000))
         assert [r["run_id"] for r in store.load_all()] == ["wf_old", "wf_new"]
 
     def test_corrupt_and_idless_files_are_skipped(self, tmp_path) -> None:

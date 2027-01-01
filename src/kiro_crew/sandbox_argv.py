@@ -51,6 +51,7 @@ from kiro_crew.sandbox_leaves import (
     _crew_home_entries,
 )
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
+from kiro_crew.sandbox_precreate import _created_documents
 from kiro_crew.sandbox_run_dir import (
     _LAUNCHER_SCRIPT_SUFFIX,
     _SANDBOX_ARTIFACT_PREFIX,
@@ -209,6 +210,19 @@ def _log_refusals(refusals: tuple[sandbox_plan.Refusal, ...] | list[sandbox_plan
     """Log each refusal a plan made, in the order the plan made them."""
     for refusal in refusals:
         logger.warning(refusal.message, *refusal.args)
+
+
+def _carveout_candidates(request: sandbox_plan.SandboxRequest) -> tuple[str, ...]:
+    """The ``extra_writable_dirs`` spellings the plan validates, for the host to probe.
+
+    The namespace plan folds crew-home alias spellings and validates the folded
+    spelling, so the host probes that one; the Seatbelt plan validates them as given.
+    """
+    if request.backend == sandbox_plan.BACKEND_NAMESPACE:
+        aliases = request.crew_home_aliases
+        fold = sandbox_plan.fold_crew_home_alias
+        return tuple(fold(path, aliases) for path in request.extra_writable_dirs)
+    return tuple(request.extra_writable_dirs)
 
 
 def _carveout_probes(candidates: tuple[str, ...]) -> dict[str, sandbox_plan.CarveoutProbe]:
@@ -554,6 +568,16 @@ def _live_plan_host(
         broken_names=broken_hook_names,
         refuse_hard_links=True,
     )
+    # The configured hooks folder's own files get the same hard-link check. Its links are
+    # not followed, so nothing is sealed or checked through them.
+    _linked_kiro_hook_files(
+        [folder for folder in configured_hooks if os.path.realpath(folder) not in hook_roots],
+        _resolution_entries,
+        replaceable,
+        is_scanned=None,
+        refuse_hard_links=True,
+        through_links=False,
+    )
     # A hook link that stops at a name that is not there: Seatbelt denies creating the
     # name, and the namespace plan decides whether its existing holding folder can be
     # sealed after every mount in the plan is known.
@@ -812,6 +836,15 @@ def _live_plan_host(
         )
         if guard not in readonly_ancestor_guards
     )
+    # A literal write deny on the project folder itself makes ``access(W_OK)`` on it
+    # false, and build tools that check it (Gradle 9) refuse to run. Its own guard is
+    # rendered as an unlink deny instead, which still refuses renaming it.
+    folder = request.project_folder
+    roots = (
+        set() if namespace or not folder else {os.path.normpath(folder), os.path.realpath(folder)}
+    )
+    project_root_guards = tuple(g for g in project_ancestor_guards if g in roots)
+    project_ancestor_guards = tuple(g for g in project_ancestor_guards if g not in roots)
     # On the namespace backend, the folder of each app that declares a credential mask,
     # ``apps/<app>``, is pinned AFTER every mask instead of with the other pins before
     # them; the set of pinned folders stays the same. A keep-data uninstall, and an install
@@ -915,7 +948,7 @@ def _live_plan_host(
             app_dir_pins.setdefault(os.path.realpath(guard), guard)
     caller_ancestor_guards = tuple(g for g in caller_ancestor_guards if g not in caller_after_masks)
 
-    carveout_probes = tuple(_carveout_probes(sandbox_plan.carveout_candidates(request)).values())
+    carveout_probes = tuple(_carveout_probes(_carveout_candidates(request)).values())
     operator_paths, operator_exceptions = configured_readonly_layer()
     # Every installed app's folder is read-only too, its ``data/`` writable, except the
     # folder of an app this spawn installs or runs a lifecycle script for. Call-time
@@ -1027,6 +1060,7 @@ def _live_plan_host(
         *install_root_targets,
         *readonly_ancestor_guards,
         *project_ancestor_guards,
+        *project_root_guards,
     ]
     # A symlinked data home gives each sealed checkout root a second, canonical
     # spelling; the installer's carve-out is probed under both.
@@ -1102,6 +1136,7 @@ def _live_plan_host(
         install_root_targets=install_root_targets,
         readonly_ancestor_guards=readonly_ancestor_guards,
         project_ancestor_guards=project_ancestor_guards,
+        project_root_guards=project_root_guards,
         caller_ancestor_guards=caller_ancestor_guards,
         mask_parent_pins=mask_parent_pins,
         git_control_readonly=git_control.readonly,
@@ -1276,32 +1311,33 @@ def _build_launcher_script(
     masked path happens here: every identity the launcher checks was observed by the
     pre-spawn passes in :func:`namespace_argv` and arrives as data.
     """
+    plan = _spawn_plan(
+        sandbox_plan.BACKEND_NAMESPACE,
+        sandbox_level,
+        strip_python_env=strip_python_env,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        extra_hidden_dirs=extra_hidden_dirs,
+        seal_hidden_dirs=seal_hidden_dirs,
+        extra_hidden_dir_ids=extra_hidden_dir_ids,
+        extra_alias_credential_ids=extra_alias_credential_ids,
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
+        extra_private_dir_ids=extra_private_dir_ids,
+        extra_readonly_windows=extra_readonly_windows,
+        extra_writable_dirs=extra_writable_dirs,
+        extra_expose_files=extra_expose_files,
+        fail_closed_file_masks=fail_closed_file_masks,
+        required_mask_targets=required_mask_targets,
+        mask_occupants=mask_occupants,
+        crew_home_aliases=crew_home_aliases,
+        published_file_record=published_file_record,
+        exec_cwd=exec_cwd,
+        project_folder=project_folder,
+        permission_rule_leaves=permission_rule_leaves,
+        configured_hooks_dirs=configured_hooks_dirs,
+    )
     return sandbox_launcher.render_namespace_launcher(
-        _spawn_plan(
-            sandbox_plan.BACKEND_NAMESPACE,
-            sandbox_level,
-            strip_python_env=strip_python_env,
-            forward_ssh_auth_sock=forward_ssh_auth_sock,
-            extra_hidden_dirs=extra_hidden_dirs,
-            seal_hidden_dirs=seal_hidden_dirs,
-            extra_hidden_dir_ids=extra_hidden_dir_ids,
-            extra_alias_credential_ids=extra_alias_credential_ids,
-            extra_visible_dirs=extra_visible_dirs,
-            extra_private_dirs=extra_private_dirs,
-            extra_private_dir_ids=extra_private_dir_ids,
-            extra_readonly_windows=extra_readonly_windows,
-            extra_writable_dirs=extra_writable_dirs,
-            extra_expose_files=extra_expose_files,
-            fail_closed_file_masks=fail_closed_file_masks,
-            required_mask_targets=required_mask_targets,
-            mask_occupants=mask_occupants,
-            crew_home_aliases=crew_home_aliases,
-            published_file_record=published_file_record,
-            exec_cwd=exec_cwd,
-            project_folder=project_folder,
-            permission_rule_leaves=permission_rule_leaves,
-            configured_hooks_dirs=configured_hooks_dirs,
-        )
+        plan, _created_documents(plan.sensitive_files)
     )
 
 
@@ -1371,6 +1407,11 @@ def namespace_argv(
     child bind-mounts empty dirs over credential paths before exec.
     The child retains the real UID/GID.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])
@@ -1674,6 +1715,11 @@ def sandbox_exec_argv(
     Returns (new_argv, tmp_profile_path).  Caller should delete the
     profile file after the child exits.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])

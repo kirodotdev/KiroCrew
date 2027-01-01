@@ -175,7 +175,9 @@ def window_identity(window_id: int) -> "WindowIdentity | None":
         for entry in cf_array_items(described):
             window = _window_info(entry) if cf_is(entry, dict_type) else None
             if window is not None and window.window_id == wanted and window.bounds is not None:
-                return WindowIdentity(pid=window.pid, layer=window.layer, bounds=window.bounds)
+                return WindowIdentity(
+                    pid=window.pid, layer=window.layer, bounds=window.bounds, title=window.title
+                )
         return None
     finally:
         libs.cf.CFRelease(described)

@@ -156,7 +156,7 @@ def test_a_watch_poll_during_a_tear_does_not_read_sharing_as_turned_on(
     cfg_file.write_text(json.dumps(_SETTINGS))
     applied: list[bool] = []
 
-    async def _apply(*, launch_approved: bool = False) -> dict:
+    async def _apply(*, launch_approved: bool = False, admit: bool = True) -> dict:
         applied.append(launch_approved)
         return {"applied": True}
 
@@ -188,3 +188,65 @@ def test_a_watch_poll_during_a_tear_does_not_read_sharing_as_turned_on(
         )
 
     assert applied == [], "a torn file must not read as sharing turned on"
+
+
+def test_a_share_apply_reads_the_config_off_the_event_loop(
+    cfg_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read probes the file on disk; a slow mount must not hold chat replies."""
+    import threading
+
+    from kiro_crew.config import live
+
+    cfg_file.write_text(json.dumps(_SETTINGS))
+    orch = _orch(KiroCrewConfig.load())
+    real = live.load_last_valid
+    threads: list[threading.Thread] = []
+
+    def recording(prev: KiroCrewConfig | None) -> KiroCrewConfig:
+        threads.append(threading.current_thread())
+        return real(prev)
+
+    monkeypatch.setattr(live, "load_last_valid", recording)
+    loop_threads: list[threading.Thread] = []
+
+    async def share() -> object:
+        loop_threads.append(threading.current_thread())
+        return await orch._apply_mcp_stub()
+
+    asyncio.run(share())
+    assert threads and loop_threads[0] not in threads
+
+
+class _UnshareFirst:
+    """A broker lock an Unshare holds first: it removes the last routed server and
+    stops the broker before the waiting apply gets the lock."""
+
+    def __init__(self, cfg_file: Path, orch: gw.GatewayOrchestrator) -> None:
+        self._cfg_file = cfg_file
+        self._orch = orch
+
+    async def __aenter__(self) -> None:
+        unshared = {**_SETTINGS, "mcp_gateway": {"enabled": False, "stub_servers": []}}
+        self._cfg_file.write_text(json.dumps(unshared))
+        self._orch._mcp_stub_servers_started = frozenset()
+        self._orch._mcp_gateway_manager = None
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+def test_a_broker_restart_waiting_for_the_lock_does_not_serve_an_unshared_server(
+    cfg_file: Path,
+) -> None:
+    """The restart read the roster before the Unshare took the lock and finished."""
+    cfg_file.write_text(json.dumps(_SETTINGS))
+    orch = _orch(KiroCrewConfig.load())
+    orch._start_remote_only_subscriptions = MagicMock()
+    orch._mcp_overlay_refresh_lock = _UnshareFirst(cfg_file, orch)
+
+    out = asyncio.run(orch._apply_mcp_stub(restart=True))
+
+    orch._init_mcp_gateway.assert_not_awaited()
+    assert out["stub_servers"] == []
+    assert orch._cfg.mcp_gateway.stub_servers == []

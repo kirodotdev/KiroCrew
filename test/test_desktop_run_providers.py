@@ -26,9 +26,10 @@ from test_computer_use_desktop_fast_run import (  # noqa: F401 -- fixtures, requ
 )
 
 from kiro_crew import decision_models
-from kiro_crew.computer_use.desktop_agent import addressed, loop
+from kiro_crew.computer_use.desktop_agent import decide, loop
 from kiro_crew.config.sections import DECISION_PROVIDER_ENDPOINT_DEFAULT as HOSTED
 from kiro_crew.config.sections import DecisionProviderConfig, DecisionsConfig
+from kiro_crew.decision_thresholds import REALTIME_LATENCY_MS
 from kiro_crew.decisions import consent, gate, impl_systemone
 from kiro_crew.decisions import log as log_mod
 from kiro_crew.decisions.impl_systemone import ProviderHttpError, ProviderKeyMissingError
@@ -95,7 +96,7 @@ async def test_a_fast_run_is_the_same_with_every_model(
     use, mac, held, kind: str, request_text: str  # noqa: F811
 ) -> None:
     use(kind, Model())
-    assert addressed.qualifies(gate.capabilities())
+    assert decide.qualifies(gate.capabilities())
     assert (await _run(request_text)).kind == loop.DONE
     assert (mac.body, mac.typed_keys) in (("hello world", ""), (None, "12+30="))
 
@@ -125,7 +126,7 @@ async def test_a_model_that_cannot_answer_leaves_the_request_to_the_agent(
 
 def test_a_model_that_declares_no_speed_is_not_asked(use) -> None:
     use("acme", Model(), latency_ms=None)
-    assert not addressed.qualifies(gate.capabilities())
+    assert not decide.qualifies(gate.capabilities())
 
 
 @pytest.mark.parametrize(
@@ -146,3 +147,44 @@ def test_options_an_answer_leaves_out_count_as_the_next_one(
     raw = {"type": "choice", "choice": "a", "probabilities": said}
     [answer] = impl_systemone._from_wire({"answers": {"which": raw}}, [question]).values()
     assert answer.next_p == pytest.approx(next_p)
+
+
+@pytest.mark.parametrize(
+    ("caps", "ok"),
+    [
+        (None, False),
+        (SimpleNamespace(), False),
+        (SimpleNamespace(latency_ms=True), False),
+        (SimpleNamespace(latency_ms=250.0), False),
+        (SimpleNamespace(latency_ms="250"), False),
+        (SimpleNamespace(latency_ms=REALTIME_LATENCY_MS + 1), False),
+        (SimpleNamespace(latency_ms=REALTIME_LATENCY_MS), True),
+        (SimpleNamespace(latency_ms=40), True),
+    ],
+)
+def test_only_a_declared_realtime_provider_qualifies(caps: Any, ok: bool) -> None:
+    assert decide.qualifies(caps) is ok
+
+
+@pytest.mark.parametrize(
+    ("latency_ms", "status"),
+    [(REALTIME_LATENCY_MS, "active"), (REALTIME_LATENCY_MS + 1, "too_slow"), (None, "too_slow")],
+)
+def test_the_row_names_a_model_too_slow_for_a_run(
+    monkeypatch: pytest.MonkeyPatch, latency_ms: "int | None", status: str
+) -> None:
+    """The card's row reads the point's own speed rule, and no other row does."""
+    from kiro_crew.dashboard.handlers import decisions as handler
+
+    monkeypatch.setattr(handler, "_sampling_admits_anybody", lambda *_a: True)
+    monkeypatch.setattr(gate, "capabilities", lambda *_a: SimpleNamespace(latency_ms=latency_ms))
+    monkeypatch.setattr(gate, "last_failure", lambda *_a: "")
+    state = {
+        "enabled": True,
+        "endpoint": HOSTED,
+        "desktop_app_text": True,
+        "desktop_app_text_endpoint": HOSTED,
+    }
+    rows = {row["id"]: row["status"] for row in handler._points(state, permits=True, answers=True)}
+    assert rows[decide.POINT] == status
+    assert "too_slow" not in {v for k, v in rows.items() if k != decide.POINT}

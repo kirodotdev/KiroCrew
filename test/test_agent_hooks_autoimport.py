@@ -1211,13 +1211,15 @@ class TestKiroHooksAutoimport:
             record.levelno == logging.WARNING and "skipping" in record.getMessage()
             for record in caplog.records
         ), caplog.text
-        assert sel_calls == [
-            (
-                "autoimport",
-                "",
-                "cannot resolve hooks_dir",
-                {"field": "hooks_dir", "value": str(hooks_dir)},
-            )
+        # On Windows the loop can surface at iterdir() instead: 3.12's own resolve()
+        # returns it unrefused on CI's windows-2025 runner image, and iterdir() then
+        # raises WinError 1921, so the folder is skipped as unreadable.
+        reasons = ["cannot resolve hooks_dir"]
+        if sys.platform == "win32":
+            reasons.append("cannot read hooks_dir")
+        assert sel_calls in [
+            [("autoimport", "", reason, {"field": "hooks_dir", "value": str(hooks_dir)})]
+            for reason in reasons
         ]
 
     def test_kiro_hooks_autoimport_handles_valueerror_on_entry_resolve(

@@ -69,6 +69,10 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+
+# ``Process.join`` with a timeout imports it, and :meth:`~SessionIndexWorkerSupervisor.reap`
+# joins at a restart, when an update may have removed this interpreter's files.
+import multiprocessing.connection
 import os
 import signal
 import sys
@@ -108,7 +112,8 @@ INDEX_OPTIMIZE_EVERY_PASSES = 60
 #: parent-side ways this child would otherwise be retired -- the supervisor's own
 #: ``terminate`` and ``multiprocessing``'s daemon reaping -- so the only thing
 #: that can retire an orphan is the orphan. Slicing the wait bounds how long one
-#: can overlap its replacement, whatever the pause.
+#: can overlap its replacement, whatever the pause. The two exits a gateway makes in order,
+#: a stop and an in-place restart, end the child themselves (``pre_exec_stops``).
 _PARENT_CHECK_SECS = 5.0
 
 #: Restart backoff for a child that dies. Doubles from the first to the last
@@ -132,6 +137,10 @@ _MAX_RAPID_RESTARTS = 5
 #: is WAL and every write is one transaction, so an abrupt kill cannot leave a
 #: torn row -- the wait is courtesy to finish a pass, not a correctness need.
 _SHUTDOWN_GRACE_SECS = 5.0
+#: The same wait when the gateway is about to end, which somebody waits for. It is enough
+#: for a child between two passes. A pass in progress is cut: the next start's first pass
+#: finds the same difference and indexes it.
+EXIT_GRACE_SECS = 0.25
 
 
 def _configure_child_logging(log_level: int) -> None:
@@ -413,6 +422,15 @@ class SessionIndexWorkerSupervisor:
             _LOGGER.warning(
                 "Session search index writer not started: the transcript "
                 "directory is not an existing absolute path"
+            )
+            self._gave_up = True
+            return False
+        if not os.path.exists(sys.executable):
+            # An update removed the folder this gateway runs from, so no child of it can
+            # start again. Terminal too: the next start has its own interpreter.
+            _LOGGER.warning(
+                "Session search index writer not started: this gateway's Python is gone. "
+                "Search falls back to scanning the transcripts until the next start."
             )
             self._gave_up = True
             return False

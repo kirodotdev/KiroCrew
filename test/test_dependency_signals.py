@@ -80,6 +80,7 @@ class TestSignal:
             source="github",
             retry_at=NOW + 30,
             detail="word " * 120,
+            as_of=NOW,
         )
         back = DependencySignal.from_dict(sig.to_dict())
         assert back == sig

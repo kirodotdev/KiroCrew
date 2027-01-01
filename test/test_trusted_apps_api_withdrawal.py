@@ -208,7 +208,7 @@ def test_uninstall_reports_a_trust_grant_it_could_not_drop(home: Path, tmp_path:
     # grant, while the name stays armed for whatever is installed under it next.
     assert result.ok is False
     assert result.error_code == "trust_grant_not_removed"
-    assert "not uninstalling" in result.error
+    assert "could not be removed" in result.error
     assert "code" in result.to_dict()
     # Nothing was destroyed, so the user can fix the cause and retry.
     assert appmanager.get_app(_APP) is not None
@@ -838,7 +838,7 @@ async def test_uninstall_route_refuses_before_running_anything_destructive(
             body = await resp.json()
             assert body["code"] == "trust_grant_not_removed"
             assert body["retryable"] is True
-            assert "Nothing has been changed" in body["error"]
+            assert "was not uninstalled" in body["error"]
 
     assert destructive == []
 

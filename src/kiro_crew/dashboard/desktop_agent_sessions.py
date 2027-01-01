@@ -685,16 +685,21 @@ def overview_rows(entries: list[Entry]) -> list[Entry]:
 
 def overview(roster: Roster, budget: int | None = None) -> dict[str, Any]:
     """The ``sessions_overview`` answer for the whole *roster*, in at most *budget*
-    characters when the caller's engine has a limit: whole rows, the ones that wait for the
+    UTF-16 units when the caller's engine has a limit: whole rows, the ones that wait for the
     person first, and ``say`` and ``more`` count what it holds."""
     shown = overview_rows(roster.entries)
     answer = _overview_of(roster, shown)
-    if budget is not None and len(json.dumps(answer, ensure_ascii=False)) > budget:
+    if budget is not None and _units(answer) > budget:
         shown = sorted(shown, key=lambda e: e.state != STATE_WAITING)
-        while shown and len(json.dumps(answer, ensure_ascii=False)) > budget:
+        while shown and _units(answer) > budget:
             shown.pop()
             answer = _overview_of(roster, shown)
     return answer
+
+
+def _units(answer: dict[str, Any]) -> int:
+    text = json.dumps(answer, ensure_ascii=False)
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _overview_of(roster: Roster, shown: list[Entry]) -> dict[str, Any]:

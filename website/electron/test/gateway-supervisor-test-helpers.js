@@ -161,7 +161,6 @@ function harness(overrides = {}) {
     dialog: overrides.dialog
       || { showMessageBox: async () => ({ response: 1 }) },
     shell: { showItemInFolder: () => {} },
-    ipcMain: { on: () => {}, removeListener: () => {} },
     port,
     backendUrl: overrides.backendUrl || `http://localhost:${port}`,
     home: "/virtual/kirocrew-home",

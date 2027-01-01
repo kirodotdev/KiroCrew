@@ -53,6 +53,13 @@ describe('createSettingsProvider — search', () => {
     expect(titles.some(t => t.includes('Theme') || t === 'Mode')).toBe(true)
   })
 
+  it('finds the notification choice setting by its former full label', async () => {
+    const { nav } = navigate()
+    const p = createSettingsProvider(nav, OFFERED)
+    const arr = await run(p, 'Learn when to ping from my answers')
+    expect(arr[0]?.id).toBe('settings:notifications.let-me-choose-how-bots-notify-me')
+  })
+
   it('ranks an exact keyword hit above scattered label subsequences', async () => {
     // Regression: "yolo" is y-o-l-o scattered through "Your Role", whose label
     // subsequence used to outrank the auto-approve entry that carries the

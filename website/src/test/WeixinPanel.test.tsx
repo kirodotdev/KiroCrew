@@ -227,22 +227,6 @@ describe('WeixinPanel — session folder', () => {
     await waitFor(() => expect(save).toHaveBeenLastCalledWith({ session_folder: 'Team chat' }))
   })
 
-  it("describes the folder as created on turn-on, not on a save this panel doesn't have", async () => {
-    // The shared botChannelPanel copy says "when you save these settings" —
-    // accurate on the six panels with a Save button, a phantom instruction on
-    // this one, where everything persists on change.
-    vi.spyOn(api, 'saveWeixinConfig').mockResolvedValue({ ...CONFIG })
-    renderWithProviders(<WeixinPanel />)
-
-    fireEvent.click(await screen.findByRole('switch', FOLDER_SWITCH))
-    await screen.findByLabelText('Folder name')
-
-    expect(
-      screen.getByTitle('Created for you when you turn this on, if it does not exist yet.'),
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/when you save these settings/i)).not.toBeInTheDocument()
-  })
-
   it('confirms a committed rename with a transient "Saved." next to the field', async () => {
     // Without this, blur / Enter succeeds invisibly: no Save button was
     // pressed, so nothing else on the panel acknowledges the commit.

@@ -61,8 +61,9 @@ MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_LISTED_ROWS = 100_000
 
 #: Most writes held at once, running or queued. Past it a post's row is dropped with
-#: a warning: a stalled data home then costs at most this many parked rows on one
-#: thread of this module's own, never the shared executor DNS and the rest use.
+#: a warning, and the backlog's drain logs how many were: a stalled data home then
+#: costs at most this many parked rows on one thread of this module's own, never
+#: the shared executor DNS and the rest use.
 MAX_PENDING_WRITES = 256
 
 #: Longest channel, ts, thread or file id kept on a row; Slack's are under 30.
@@ -90,6 +91,8 @@ _full_reported: set[str] = set()
 #: that closes before its post's row is written cannot leave a count behind.
 _pending = 0  # process-cache-ok: live in-flight count, every test drains it to zero
 _pending_lock = threading.Condition()
+#: Rows dropped at the cap since the backlog last drained; logged once it does.
+_dropped = 0  # process-cache-ok: reset to zero each time the backlog drains
 #: The pending rows' writes, oldest first; :func:`_write_next` takes from the front.
 _queue: deque[Callable[[], None]] = deque()  # process-cache-ok: emptied as every test drains
 
@@ -255,22 +258,29 @@ def record_off_loop(
     already cut to its cap. With :data:`MAX_PENDING_WRITES` already held, the row is
     dropped instead.
     """
-    global _pending
-    with _pending_lock:
-        held = _pending
-        if held < MAX_PENDING_WRITES:
-            _pending += 1
-    if held >= MAX_PENDING_WRITES:
-        logger.warning("slack posts: %d writes are pending; a %s post is not recorded", held, kind)
-        return
+    global _dropped, _pending
     # Timed here, not when the writer gets to it: a queue that waits past UTC
     # midnight must not move the row to the next day. A message or stream is timed
     # by its own ts, so a post made just before midnight whose answer arrives after
     # it stays in its own day; an upload has no ts and keeps the time it arrived.
-    accepted = _ts_time(ts) or _now()
-    row = build_row(
-        kind, channel, ts, thread_ts=thread_ts, file_id=file_id, sender=sender, at=accepted
-    )
+    # Built before a slot is taken, so a field that cannot be rendered holds none.
+    try:
+        accepted = _ts_time(ts) or _now()
+        row = build_row(
+            kind, channel, ts, thread_ts=thread_ts, file_id=file_id, sender=sender, at=accepted
+        )
+    except Exception:
+        logger.warning("slack posts: could not build a %s post's row", kind, exc_info=True)
+        return
+    with _pending_lock:
+        held = _pending
+        if held < MAX_PENDING_WRITES:
+            _pending += 1
+        else:
+            _dropped += 1
+    if held >= MAX_PENDING_WRITES:
+        logger.warning("slack posts: %d writes are pending; a %s post is not recorded", held, kind)
+        return
 
     def write() -> None:
         try:
@@ -351,10 +361,17 @@ def _drop_one() -> None:
 
 
 def _release() -> None:
-    global _pending
+    global _dropped, _pending
     with _pending_lock:
         _pending -= 1
+        dropped = _dropped if _pending <= 0 else 0
+        if dropped:
+            _dropped = 0
         _pending_lock.notify_all()
+    if dropped:
+        logger.warning(
+            "slack posts: %d posts were not recorded while the writer was behind", dropped
+        )
 
 
 def drain_for_shutdown(timeout: float = SHUTDOWN_DRAIN_SECONDS) -> bool:

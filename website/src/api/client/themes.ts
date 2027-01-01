@@ -5,7 +5,22 @@
  */
 
 import type { ClientTransport } from './transport'
+import { asFirstScreenRead } from '../readGate'
 import type { TranslucentPanelsStored } from '../../utils/liquidGlass'
+
+/** `POST /api/themes/{slug}/refresh`: the install response plus what changed. */
+export interface ThemeRefreshResult {
+  ok: true
+  slug: string
+  refresh: {
+    type: 'github' | 'local'
+    url?: string
+    path?: string
+    previous_commit: string | null
+    commit: string | null
+    changed: boolean
+  }
+}
 
 export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const branding = {
@@ -41,6 +56,11 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
         headers: { 'Content-Type': 'application/zip', ..._sk },
         body: file,
       }).then(j),
+    /** Re-install an installed pack from the GitHub repo or folder its install
+     *  recorded. The server reads the source from that record; nothing in the
+     *  request can name one. */
+    refreshTheme: (slug: string) =>
+      post('/api/themes/' + encodeURIComponent(slug) + '/refresh', {}).then(j) as Promise<ThemeRefreshResult>,
     updateTheme: (slug: string, body: object) => put('/api/themes/' + encodeURIComponent(slug), body).then(j),
     deleteTheme: (slug: string) => del('/api/themes/' + encodeURIComponent(slug)).then(j),
     themeDetail: (slug: string) => fetch('/api/themes/' + encodeURIComponent(slug)).then(j),
@@ -51,10 +71,12 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
     themeBoot: () => {
       const w = window as { __mcThemeBoot?: Promise<Response> }
       const early = w.__mcThemeBoot
-      if (!early) return fetch('/api/theme/boot').then(j)
+      // The page's look is part of its first screen.
+      const ask = () => asFirstScreenRead(() => fetch('/api/theme/boot'))
+      if (!early) return ask().then(j)
       w.__mcThemeBoot = undefined
       return early
-        .then(r => (r.ok ? r : fetch('/api/theme/boot')), () => fetch('/api/theme/boot'))
+        .then(r => (r.ok ? r : ask()), ask)
         .then(j)
     },
     updateThemeConfig: (body: {

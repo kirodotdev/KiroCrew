@@ -35,6 +35,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -145,6 +146,8 @@ class WeixinDispatcher:
     construction.
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -156,7 +159,7 @@ class WeixinDispatcher:
         typing_cache: "TypingTicketCache | None" = None,
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder
@@ -317,6 +320,7 @@ class WeixinDispatcher:
                 original_text=original_text,
                 original_attachments=original_attachments,
                 images=images,
+                staged_paths=attachment_temp_paths,
             )
         finally:
             if attachment_temp_paths:
@@ -379,6 +383,7 @@ class WeixinDispatcher:
         original_text: str = "",
         original_attachments: tuple[str, ...] = (),
         images: Sequence[str] = (),
+        staged_paths: Sequence[str] = (),
     ) -> None:
         """Session acquisition + turn dispatch for one already-ingested message.
 
@@ -387,6 +392,7 @@ class WeixinDispatcher:
         ``inbound.attachments`` and rewrites the text with temp paths that are gone
         after a restart. They exist for the durable inbound spool. ``images`` are
         the pictures ingestion downloaded, which the persisted row keeps a copy of.
+        ``staged_paths`` is every path ingestion saved (``ChannelTurn.staged_paths``).
         """
         assert self.client is not None
         # ── Mid-turn concurrency: check the CURRENT-generation key for an
@@ -486,6 +492,7 @@ class WeixinDispatcher:
                 auto_approve_session=None if guest else lambda: safety_override().is_active(),
                 minimal_context=guest,
                 deny_all_tools=guest,
+                staged_paths=tuple(staged_paths),
                 # Pictures upload only from the provider's OWN resolved cwd and its
                 # `$KIROCREW_SCRATCH`, read when the provider binds: on a session's
                 # first turn there is no provider before this point.
