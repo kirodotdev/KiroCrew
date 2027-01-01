@@ -33,8 +33,8 @@ const pem = readFileSync(process.argv[3]);
 const log = [], out = [], probes = [], opened = [];
 let wall = 1e12, step;
 Date.now = () => wall;
-const timers = [], realTimeout = setTimeout;
-globalThis.setTimeout = (run, ms) => { timers.push({ run, ms }); return { unref() {} }; };
+const timers = [], waits = new Set(), realTimeout = setTimeout;
+globalThis.setTimeout = (run, ms) => { waits.add(ms); timers.push({ run }); return { unref() {} }; };
 const fire = () => { for (const { run } of timers.splice(0)) run(); };
 const { setKeepAlive } = net.Socket.prototype;
 net.Socket.prototype.setKeepAlive = function (on, ms) {
@@ -132,7 +132,7 @@ async function send(url, body) {
   }
   const plain = keptConnection(new URL('http://127.0.0.1/'));
   const options = [https.globalAgent, agents[0]].map((agent) => ({ ...agent.options }));
-  console.log(JSON.stringify({ log, out, probes, opened, plain, options }));
+  console.log(JSON.stringify({ log, out, probes, opened, plain, options, waits: [...waits] }));
   for (const server of servers) { server.close(); server.closeAllConnections(); }
 })();
 """
@@ -226,6 +226,7 @@ def test_a_dead_connection_costs_one_reset_and_the_message_is_sent_once(play):
         *_asked(5),
     ]
     assert ran.out == [_KEPT, _KEPT, _RESET, _KEPT, _KEPT]
+    assert ran.waits == [2_000]
 
 
 @pytest.mark.parametrize("asked", ["nothing", "hangs up"])

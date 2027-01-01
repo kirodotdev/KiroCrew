@@ -8941,6 +8941,7 @@ while Node loads it. The installed file stays as it is. Each row of `EDITS` is o
 | Row | As shipped | Changed |
 |---|---|---|
 | `history-in-one-pass` | every model request adds the chat's messages to an empty context one by one and copies all of them again at each step | the engine's own `withMessages` takes the whole list in one step |
+| `summary-in-one-pass` | the request that sums up a chat (`/compact`, or a history close to the limit) adds its messages the same way | the same step |
 | `tool-index-on-first-use` | every model request indexes the description of every tool for a text search, while the engine finds its tools by id | the index is built when something first reads it |
 | `server-changes-sent-together` | every change of one of a chat's MCP servers sends the state and the tools of all its servers, and makes the tool list, the context breakdown and the slash commands from all of them | changes that come close together are sent once |
 | `model-connection-kept` | a model request (`/v1/responses`) that goes through no proxy gets Node's default agent, which closes a connection after 5 idle seconds, so nearly every message first waits for a new one | the connection is kept for 240 idle seconds, and asked before a message goes over it |
@@ -8975,12 +8976,12 @@ gateway's prewarm, which is given the same argv, leaves an entry that is there a
   1.25 seconds.
 
 What the preload says on the engine's stderr is logged whole and redacted under
-`kirocrew.engine.edits` (`log_line`, called by `_drain_stderr`). A row that is left out and a
-change that failed are warnings, and at the default level `gateway.log` has only those. The rows
-in force and each collection are info lines (`kirocrew gateway -v`). Of an engine whose output is
-not recorded, as in a temporary chat, nothing is logged. The `edits:` row of `kirocrew doctor`
-says from the installed file which rows fit, and names the `--require` flag that its `spawn:` row
-leaves out.
+`kirocrew.engine.edits` (`log_line`, called by `_drain_stderr`), and is not kept among the last
+lines that an engine's death is reported with. A row that is left out and a change that failed
+are warnings, and at the default level `gateway.log` has only those. The rows in force and each
+collection are info lines (`kirocrew -v gateway`). Of an engine whose output is not recorded, as
+in a temporary chat, nothing is logged. The `edits:` row of `kirocrew doctor` says from the
+installed file which rows fit, and names the `--require` flag that its `spawn:` row leaves out.
 
 Whoever moves the engine version runs one command on the new file:
 `python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the

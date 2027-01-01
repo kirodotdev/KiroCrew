@@ -62,6 +62,23 @@ class EngineEdit:
     needs: tuple[str, ...] = ()
 
 
+#: The engine's context of a model request, and its message, as the preload's `withAll` takes
+#: them: all messages at once come to what one by one does.
+_CONTEXT = (
+    '(this,"ModelContext")}messages=[];constructor(e=[]){this.messages=e}'
+    "static empty(){return new t}"
+    "withNewMessage(e){return new t([...this.messages,e]).removeDuplicateFiles()}",
+    "withMessages(e){return new t([...e]).removeDuplicateFiles()}",
+    "removeDuplicateFiles(){let e=new Set,n=this.messages.map(r=>{"
+    'let i=r.entries.filter(o=>{if(o.type==="document"&&o.document.type==="file"){'
+    "if(e.has(o.document.path))return!1;e.add(o.document.path)}return!0});return new ",
+    "(r.role,i,{messageId:r.messageId,forcedRole:r.forcedRole,"
+    "userAuthored:r.userAuthored})});return new t(n)}",
+    '(this,"ContextChatMessage")}role;entries;messageId;forcedRole;userAuthored;'
+    'constructor(e,n,r,i=!1){let o=typeof r=="object"?r:{messageId:r,forcedRole:i};'
+    "this.role=e,this.entries=n,this.messageId=o.messageId||",
+)
+
 EDITS = (
     # Each request adds the history's messages to a context one by one, and each step copies
     # every message it holds. The engine's own `withMessages` takes the whole list in one
@@ -71,20 +88,14 @@ EDITS = (
         "history-in-one-pass",
         find="e.reduce((r,i)=>r.withNewMessage(i),",
         put="__kiroCrew.withAll(e,",
-        needs=(
-            '(this,"ModelContext")}messages=[];constructor(e=[]){this.messages=e}'
-            "static empty(){return new t}"
-            "withNewMessage(e){return new t([...this.messages,e]).removeDuplicateFiles()}",
-            "withMessages(e){return new t([...e]).removeDuplicateFiles()}",
-            "removeDuplicateFiles(){let e=new Set,n=this.messages.map(r=>{"
-            'let i=r.entries.filter(o=>{if(o.type==="document"&&o.document.type==="file"){'
-            "if(e.has(o.document.path))return!1;e.add(o.document.path)}return!0});return new ",
-            "(r.role,i,{messageId:r.messageId,forcedRole:r.forcedRole,"
-            "userAuthored:r.userAuthored})});return new t(n)}",
-            '(this,"ContextChatMessage")}role;entries;messageId;forcedRole;userAuthored;'
-            'constructor(e,n,r,i=!1){let o=typeof r=="object"?r:{messageId:r,forcedRole:i};'
-            "this.role=e,this.entries=n,this.messageId=o.messageId||",
-        ),
+        needs=_CONTEXT,
+    ),
+    # So does the request that sums up a chat (`/compact`, or a history close to the limit).
+    EngineEdit(
+        "summary-in-one-pass",
+        find="loadedItems:f}).reduce((R,P)=>R.withNewMessage(P),",
+        put="loadedItems:f}).reduce((R,P,i,all)=>i?R:__kiroCrew.withAll(all,R),",
+        needs=_CONTEXT,
     ),
     # Each request indexes the description of every tool for a text search, and the engine
     # finds its tools by id.
@@ -303,9 +314,13 @@ function say(level, facts) {
 
 function edited(source) {
   const text = Buffer.isBuffer(source) ? source : Buffer.from(source);
+  const places = new Map();  // rows share texts, and each search reads the whole file
   const only = (part) => {
-    const at = text.indexOf(part);
-    return at !== -1 && text.indexOf(part, at + 1) === -1 ? at : -1;
+    if (!places.has(part)) {
+      const at = text.indexOf(part);
+      places.set(part, at !== -1 && text.indexOf(part, at + 1) === -1 ? at : -1);
+    }
+    return places.get(part);
   };
   const inForce = [], notFound = [], cuts = [];
   for (const { name, find, put, needs } of EDITS) {
@@ -378,13 +393,15 @@ def apply(argv: list[str]) -> list[str]:
         return argv
 
 
-def log_line(line: str) -> None:
-    """Log *line* of an engine's stderr, whole and redacted, when the preload wrote it: as a
-    warning when a change is left out or failed."""
+def log_line(line: str) -> bool:
+    """Whether the preload wrote *line* of an engine's stderr. If so it is logged, whole and
+    redacted: as a warning when a change is left out or failed."""
     level, _, said = line.partition(" ")
-    if said.startswith("kirocrew.engine.edits "):
-        severity = logging.WARNING if level == "[WARN]" else logging.INFO
-        logger.log(severity, "%s", redact_log_via_context(said))
+    if not said.startswith("kirocrew.engine.edits "):
+        return False
+    severity = logging.WARNING if level == "[WARN]" else logging.INFO
+    logger.log(severity, "%s", redact_log_via_context(said))
+    return True
 
 
 def _counts(text: bytes, edit: EngineEdit) -> dict[str, int]:

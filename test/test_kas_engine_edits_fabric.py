@@ -50,8 +50,8 @@ def _texts(edit: EngineEdit) -> tuple[str, ...]:
 
 
 #: The stand-in. It plays what the file it is given holds and prints what came of it: the messages
-#: a history's context holds and how many copies that took, and the same for a context that held
-#: two messages before; what two searches of a tool index answer and how often it was built before
+#: a history's context holds and how many copies that took, the same for a context that held two
+#: messages before, and for the request that sums the history up; what two searches of a tool index answer and how often it was built before
 #: and after each; what three MCP tools are made of, how many checks of their arguments were made
 #: and how many they have; what each chat sent while its servers changed; how long the agent of
 #: each model request keeps an idle connection; at which of its looks, one every 10 s, the engine
@@ -62,7 +62,7 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 const a = () => undefined;
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const out = { contexts: [], copies: [], built: [], checks: [] };
+const out = { contexts: [], copies: [], summed: [], built: [], checks: [] };
 Object.assign(out, { sent: [], kept: [], collected: [], late: [] });
 
 let copies = 0, built = 0;
@@ -71,12 +71,17 @@ const Message = class t { static { a$message'made';
   copies += 1; } };
 const Context = class t { static { a$context$with_messages${dedupe}Message$copied };
 const assemble = (e, start) => ${history}start);
+const ask = (e, { loadedItems }) => [...e, ...loadedItems];
+const sumUp = (e, f) => ask(e, { ${summary}Context.empty());
 for (const history of input.histories) {
   const messages = history.map(({ role, entries, ...rest }) => new Message(role, entries, rest));
   copies = 0;
   out.contexts.push(assemble(messages, Context.empty()).messages);
   out.copies.push(copies);
   out.contexts.push(assemble(messages, new Context(messages.slice(-2))).messages);
+  copies = 0;
+  out.contexts.push(sumUp(messages, messages.slice(0, 1)).messages);
+  out.summed.push(copies);
 }
 
 const textOf = (e, n, r) => n + ' ' + r;
@@ -239,8 +244,8 @@ process.stdout.write(JSON.stringify(out) + '\\n');
 
 
 def _engine_source() -> str:
-    history, index, servers, model, garbage, delay, check = EDITS
-    texts = {"history": history.find, "servers": servers.find}
+    history, summary, index, servers, model, garbage, delay, check = EDITS
+    texts = {"history": history.find, "summary": summary.find, "servers": servers.find}
     texts |= dict(zip(("index", "filled", "searched"), _texts(index), strict=True))
     texts |= dict(zip(("posted", "reset", "again"), _texts(model), strict=True))
     texts |= dict(zip(("closes", "made", "active", "turns"), _texts(garbage), strict=True))
@@ -371,6 +376,9 @@ def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tm
     sizes = [len(history) for history in _histories()]
     assert shipped.out["copies"] == [size * (size + 1) // 2 for size in sizes]
     assert changed.out["copies"] == sizes
+    asked = [size + min(size, 1) for size in sizes]  # one more message, when there is a history
+    assert shipped.out["summed"] == [size * (size + 1) // 2 for size in asked]
+    assert changed.out["summed"] == asked
     # Built at once twice as shipped; with the change, by the first search of each index.
     assert shipped.out["built"] == [1, 1, 2, 2]
     assert changed.out["built"] == [0, 1, 1, 2]
@@ -404,7 +412,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     left_out = [row.name for row in hit]
     said = _line([name for name in _NAMES if name not in left_out], left_out)
     assert changed.said == [said, *[_COLLECTED] * ("garbage-returned-when-quiet" not in left_out)]
-    works = ("copies", "built", "sent", "kept", "collected", "late", "checks")
+    works = ("copies", "summed", "built", "sent", "kept", "collected", "late", "checks")
     for name, work in zip(_NAMES, works, strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
     line = kas_engine_edits_fabric.doctor_line(engine).splitlines()[0]
@@ -619,8 +627,19 @@ def test_a_node_that_cannot_change_the_text_runs_the_engine_as_shipped(run, tmp_
     assert [line.split("] ")[0] for line in ran.said] == ["[WARN"]
 
 
+def test_a_change_that_throws_leaves_the_engine_as_shipped(run, tmp_path):
+    engine = _write(tmp_path / "acp-server.mjs", _engine_source())
+    broken = kas_engine_edits_fabric._preload((EngineEdit("broken", find=None, put=""),))
+    ran = run(engine, preload=broken)
+    assert ran.out["copies"][-1] == 820
+    assert [line.split(":")[0] for line in ran.said] == [
+        '[WARN] kirocrew.engine.edits {"asShipped"'
+    ]
+
+
 async def _logged(lines: list[str], caplog, *, recording: bool = True) -> list[tuple[str, str]]:
-    """What the gateway logs, from info level up, of an engine that writes *lines* on stderr."""
+    """What the gateway logs, from info level up, of an engine that writes *lines* on stderr.
+    The last words it would report of the engine's death have none of the preload's lines."""
     stderr = asyncio.StreamReader()
     stderr.feed_data("\n".join(lines).encode())
     stderr.feed_eof()
@@ -634,6 +653,8 @@ async def _logged(lines: list[str], caplog, *, recording: bool = True) -> list[t
     with caplog.at_level(logging.INFO):
         await runtime_liveness._drain_stderr(runtime)
     assert stderr.at_eof()
+    own = [line for line in lines if "kirocrew.engine.edits" not in line]
+    assert runtime._stderr_lines == (own if recording else [])
     return [(record.levelname, record.getMessage()) for record in caplog.records]
 
 

@@ -1010,8 +1010,8 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                     from kiro_crew.engine_heap_fabric import note_stderr  # noqa: PLC0415 -- on only
 
                     note_stderr(self, text)
-                    if self.recording_allowed:
-                        kas_engine_edits_fabric.log_line(text)
+                    if self.recording_allowed and kas_engine_edits_fabric.log_line(text):
+                        self._stderr_lines.pop()  # never the last words of a dead engine
                 if not self._saw_auth_failure and is_auth_failure_output(text):
                     self._saw_auth_failure = True
                 # Same sink, same reason as the auth latch: matched
