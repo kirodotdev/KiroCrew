@@ -62,6 +62,7 @@ class RestoreJournal:
         self._path = self._home / JOURNAL_FILENAME
         self._doc: dict[str, Any] = self._empty("", "")
         self._lock_fd: int | None = None
+        self._preflighted_names: frozenset[str] | None = None
 
     @staticmethod
     def _empty(run_id: str, manifest_sha256: str) -> dict[str, Any]:
@@ -134,9 +135,14 @@ class RestoreJournal:
         that was never written. A journal that cannot be READ is an error, not a fresh
         start. *names* is the manifest's file list: when given it is preflighted whole
         (:func:`preflight_manifest`) before the lock is taken or anything is written.
+        On Windows, *names* is required so case collisions are detected before any write.
         """
-        if names is not None:
-            preflight_manifest(names)
+        names_list: list[str] | None = list(names) if names is not None else None
+        if names_list is not None:
+            preflight_manifest(names_list)
+            self._preflighted_names = frozenset(names_list)
+        else:
+            self._preflighted_names = None
         self._lock()
         try:
             stored = self._read()
@@ -161,6 +167,11 @@ class RestoreJournal:
         if not isinstance(entry, dict):
             return False
         return sha256 in (entry.get("sha256"), entry.get("postRewriteSha256"))
+
+    def check_preflighted(self, rel: str) -> None:
+        """Raise if rel was not in the preflighted manifest (Windows case collision guard)."""
+        if self._preflighted_names is not None and rel not in self._preflighted_names:
+            raise ValueError(f"path was not in the preflighted manifest: {rel!r}")
 
     def mark_applied(self, rel: str, sha256: str, post_rewrite_sha256: str | None = None) -> None:
         entry: dict[str, str] = {"sha256": sha256}
@@ -222,6 +233,21 @@ def preflight_manifest(names: Iterable[str], *, windows: bool | None = None) -> 
 
     seen: dict[str, str] = {}
     bad = [rel for rel, parts in zip(rels, split) if _windows_cannot_write(parts, True, seen)]
+
+    # R3-4: Check for file-versus-directory collisions on case-insensitive Windows.
+    # A file "Guide" collides with directory "guide" needed for "guide/index.md".
+    dir_keys: set[str] = set()
+    for parts in split:
+        # Collect all directory prefixes needed for this file
+        for i in range(1, len(parts)):
+            dir_key = "\\".join(p.lower() for p in parts[:i])
+            dir_keys.add(dir_key)
+    for rel, parts in zip(rels, split):
+        # Check if this file's path matches any needed directory prefix
+        file_key = "\\".join(p.lower() for p in parts)
+        if file_key in dir_keys:
+            bad.append(rel)
+
     if bad:
         shown = ", ".join(_safe_name(rel) for rel in bad[:20])
         raise ValueError(f"the bundle holds names Windows cannot write as given: {shown}")
@@ -321,6 +347,7 @@ def apply_file(
     synced before the journal entry is written.
     """
     parts = _split_rel(rel)
+    journal.check_preflighted(rel)  # Reject paths not in the preflighted manifest (R1-6)
     staged_sha = _sha256(data)
     if journal.is_applied(rel, staged_sha):
         return False
