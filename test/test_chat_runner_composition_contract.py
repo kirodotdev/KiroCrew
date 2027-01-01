@@ -517,6 +517,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_approval_opener",
         "_outside_text",
         "_listed_sender",
+        "_outside_sender",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",

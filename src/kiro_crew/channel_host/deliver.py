@@ -829,7 +829,9 @@ def _start_loop_turn(
     row = session_deliver.write_origin_row(
         slot, str(nudge.get("shown") or prompt), origin, extra_meta=meta
     )
-    marks: dict[str, Any] = {"_card_origin": True, "_sound_automation": True} if untrusted else {}
+    marks: dict[str, Any] = {}
+    if untrusted:
+        marks = {"_card_origin": True, "_outside_sender": True, "_sound_automation": True}
     if listed and not untrusted:
         marks["_listed_sender"] = True
     turn = _run_chat(

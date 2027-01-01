@@ -58,9 +58,6 @@ _MAX_PLAN_CHARS = 16000
 
 #: Option kinds a person may pick. Anything else on a request is not offered.
 _OFFERED_KINDS = frozenset({"allow_once", "allow_always", "reject_once", "reject_always"})
-#: The kinds a plan handoff does not offer a person: approve once or reject, as the
-#: chat's own plan request (``KasWorkflowRouter._answer`` sends one once).
-_STANDING_KINDS = frozenset({"allow_always", "reject_always"})
 
 
 #: Control actions a person may send, and the method each maps to.
@@ -311,11 +308,7 @@ class PendingApproval:
             "title": self.title,
             "path": self.path,
             "command": self.command,
-            "options": [
-                {**dict(o), "grant": self._card_grant(o)}
-                for o in self.options
-                if not (self.is_plan and o.get("kind") in _STANDING_KINDS)
-            ],
+            "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,

@@ -438,12 +438,17 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
       ],
     })
   const labels = () => within(screen.getByTestId('kas-approval')).getAllByRole('button').map(b => b.textContent)
+  const EC2 = 'aws ec2 commands that cannot be undone'
   const SESSION: KasOptionGrant = { scope: 'session', match: null, sessionLimits: ['ask before a write'] }
 
   it.each<[string, KasOptionGrant | null | undefined, string]>([
     ['the Bot limit it covers for the session', SESSION, 'Allow for this session: ask before a write'],
     ['every limit it covers', { ...SESSION, sessionLimits: ['ask before a write', 'ask before a push'] }, 'Allow for this session: ask before a write and ask before a push'],
     ['the session alone when the gateway names no limit', { scope: 'session', match: null }, 'Allow for this session'],
+    ['the cloud service it covers for this run alone', { scope: 'run', match: null, runLimits: [EC2] }, `Allow for this run: ${EC2}`],
+    ['the same beside what an always allow covers', { scope: 'step', match: 'command', runLimits: [EC2] }, `Allow · Allow for this run: ${EC2}`],
+    ['the session limit beside what an always allow covers', { scope: 'step', match: 'command', sessionLimits: ['ask before a write'] }, 'Allow · Allow for this session: ask before a write'],
+    ['nothing more for an always allow that covers the step alone', { scope: 'step', match: 'command' }, 'Allow'],
     ['nothing more for a yes to one call', { scope: 'once', match: null }, 'Allow'],
     ['nothing more from a gateway that sends no grant', undefined, 'Allow'],
   ])('says %s', (_what, grant, label) => {
@@ -463,11 +468,11 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-allow'))
   })
 
-  it("keeps the name of an always allow, whose grant is the step's", async () => {
+  it("keeps the name of an always allow in front of what else it covers", async () => {
     const approval = allowOnce(SESSION)
     approval.options.splice(1, 0, { optionId: 'o-always', kind: 'allow_always', name: 'Always allow', grant: { ...SESSION, scope: 'step', match: 'command' } })
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[approval]} />)
     fireEvent.pointerDown(button(/more answers/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow', 'Deny'])
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow · Allow for this session: ask before a write', 'Deny'])
   })
 })

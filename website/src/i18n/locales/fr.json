@@ -1372,6 +1372,7 @@
         "watch_new_activity": "Nouvelle activité",
         "watch_terminal": "A atteint son état cible",
         "watch_idle": "Rien de nouveau pour l'instant",
+        "allow_run_for": "Autoriser pour cette exécution : {{scopes}}",
         "needs_approval": "Approbation requise",
         "group_summary_completed": "terminé",
         "stop_body_warn": "L'exécution s'arrête maintenant. Une étape en plein tour est interrompue et peut laisser des modifications partielles. Les étapes déjà terminées gardent leurs résultats, et tu peux réessayer les étapes arrêtées plus tard.",

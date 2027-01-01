@@ -1289,6 +1289,7 @@
         "watch_terminal": "Atingiu o estado-alvo",
         "watch_idle": "Nada novo ainda",
         "needs_approval": "Precisa de aprovação",
+        "allow_run_for": "Permitir nesta execução: {{scopes}}",
         "group_summary_completed": "concluído",
         "stop_body_warn": "A execução termina agora. Uma etapa que está no meio de um turno é interrompida e pode deixar alterações parciais. As etapas já concluídas mantêm seus resultados, e você pode tentar novamente as etapas paradas mais tarde.",
         "input_required": "obrigatório",

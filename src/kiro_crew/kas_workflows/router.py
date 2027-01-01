@@ -1133,21 +1133,12 @@ class KasWorkflowRouter:
                 )
             covers = gate if standing else covers
         sent_id = option_id
-        if kind == "reject_always" and approval.is_plan:
-            # A plan offers no Always (``PendingApproval.to_payload``): one that still
-            # arrives rejects it once.
-            sent_id = next(
-                (o["optionId"] for o in approval.options if o.get("kind") == "reject_once"),
-                option_id,
-            )
-        if kind == "allow_always":
+        if kind == "allow_always" and not approval.is_plan:
             # Crew's Trust model (gap 21): a step's tool is only ever answered
             # allow-ONCE in KAS, so no rule persists in KAS that would skip Crew's
             # deny-rule screen. "Always" is Crew's own step grant, recorded only
             # when the call has a grant key; one without (a command it could not
             # read, or an input over its cap) is allowed this once and asks again.
-            # A plan's too: it offers approve once or reject, as the chat's own
-            # plan request does, so the step's next plan asks its person again.
             once = _allow_once(approval.options)
             if once is None:
                 # Left held: the person can still reject it.

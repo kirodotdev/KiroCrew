@@ -256,9 +256,8 @@ nobody watches.
   the switch call; an unknown version counts as older. An older engine keeps a
   loaded session's saved message 0, so its tools and its instructions would
   disagree: below the minimum a chat starts with workflows off and no tool names,
-  and one warning line per engine process names both versions. The engine Kiro
-  Crew pins (`acp/kas_pin.py`) is older until the pin moves, so until then no chat
-  gets the workflow tools. The Workflows tab and its routes keep their own gate.
+  and one warning line per engine process names both versions. The Workflows tab and
+  its routes keep their own gate.
 - Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
   the value, `enabled: true` or `enabled: false`. KAS saves it on the session record,
   keeps it on a load that states none, and applies a stated value over the saved
@@ -417,7 +416,7 @@ Every run has a visible parent, the chat it belongs to:
   to", below). A run's parent is fixed once known.
 - **A run a Dashboard card's turn starts.** Kiro Agent asks no permission for
   `run_workflow`, so a card's turn can start a run. A run first seen while a
-  Dashboard card's turn runs on its chat's session (`card_send.card_turn_running`,
+  Dashboard card's turn runs on its chat's session (`card_send.page_turn_running`,
   read through the reader the turn hands `note_chat_session`) is stopped at once
   with the Stop button's cancel (`router_gate._stop_card_run`), and every request
   of its steps, a question included, is refused unasked. Its end writes one row in
@@ -474,6 +473,12 @@ Every run has a visible parent, the chat it belongs to:
   by a card's turn as well.
   A local app grant's turn holds the same mark as a Dashboard card's
   (`chat_runner`'s card mark), so a run it starts is stopped with the same row.
+  An untrusted sender's turn (`session_deliver.Origin.untrusted`: a chat app message from
+  someone not on the list, a server's event, a program's webhook) holds that mark too, with
+  `_outside_sender`, and its run is not stopped: it is `OUTSIDE` ("A step's request", below),
+  so each call waits for a person. The queue and a retry keep `_outside_sender` in memory
+  only: after a gateway restart or an edit of the waiting message, its turn's run is stopped
+  as a card's. One card's words in a batch make the whole turn a card's.
 - **Observe.** When a run ends, KAS wakes its parent with a model turn no client
   prompted. On a terminal `run_complete`, or a step's `info`, `warning` or `error`
   note to its parent (`wire.WAKING_NOTE_SEVERITIES`), the router sends the chat an
@@ -610,9 +615,11 @@ no-answer reply (`router_gate._run_refusal`).
    and so does, under the chat's Trust, a cloud command that cannot be undone
    (`security.soft_confirm`) of a CLI and service the owner has not allowed in the chat's
    session: `aws ec2` once, then `aws s3` once. The chat's own turn and its steps read and
-   write one record of those yeses (`dashboard.session_approvals`, in memory, so after a
-   gateway restart the first such command asks again), and the step's card names the services
-   in `grant.sessionLimits` as it names the limits. A yes also answers the parallel steps
+   write one record of those yeses (`dashboard.session_approvals`), and the step's card names
+   the services in `grant.sessionLimits` as it names the limits. The record is in memory. A
+   planned restart keeps it
+   ([2026-12-28](../../decisions/2026-12-28-a-planned-restart-keeps-a-sessions-yeses.md)),
+   and after any other gateway restart the first such command asks again. A yes also answers the parallel steps
    that wait on nothing but what it covers (`recheck_pending`'s `covered`). A run
    reads and adds to the session's record only where the chat's Trust answers for it
    (`router_gate._answer`): the chat's own runs, those a monitor's or loop's wake started
@@ -701,10 +708,9 @@ of it. A relayed pane's allow covers the one call, whatever the card says of the
 A person's allow meets every admission check again before it is sent, so a rule
 added while the step waited still refuses it. "Always" on a tool is sent to KAS as
 allow-once and recorded as the step grant above, so no rule persists in KAS that
-would skip Kiro Crew's screen. A plan request offers the person approve once or
-reject, as the chat's own plan request does (`_STANDING_KINDS`); an Always that
-still arrives for a plan is sent once, so KAS keeps no rule and the step's next plan
-asks its person again. When a chat's mode
+would skip Kiro Crew's screen. On a plan the option the person chose is sent to KAS
+unchanged and with no `_meta.kiro.consent` scope, so KAS saves an "Always allow"
+as a session rule on the step session, which ends with the step. When a chat's mode
 changes, `recheck_pending` judges its held tool approvals again, and one a rule now
 refuses is rejected. It approves a held step only where the change approves the
 chat's own held calls: the mode set to Trust or YOLO (`apply_approval_mode`'s sweep,
@@ -827,7 +833,7 @@ person, and what the router does with each for a step:
 | A Dashboard card's turn | no rung approves | a run first seen during such a turn is stopped and every request of its steps is refused ("A run a Dashboard card's turn starts", above) |
 | The batch write guard in `approve_tool` | refuses a write batched with an unfinished read (`batch_guard.screen_approval`) | not run: the router writes a step's answer itself |
 | The approval record `approve_tool` writes (`ApprovalMint`) | written on the chat's approval | not written, so the AWS access tool, `@kirocrew-secrets/call_api_with_secret` and a Crew-owned Connection's tools refuse a step's allowed call |
-| "Always" on a plan approval | answered through `approve_tool`, which sends the allow-once id (`once_for_always`) | not offered: approve once or reject; one that still arrives is sent once, so Kiro Agent keeps no rule |
+| "Always" on a plan approval | answered through `approve_tool`, which sends the allow-once id (`once_for_always`) | the option the person chose is sent unchanged, so Kiro Agent keeps an "Always allow" rule on the step session until the step ends |
 | A person's answer | the chat's approve route | `workflow.kas.approve` and `workflow.kas.question` (`handlers/kas_workflows.py`), refused by `_refusal` while `agent.kas_workflows` is off; an allow meets every admission check again |
 
 ### Questions
@@ -1689,8 +1695,9 @@ attaches, `policy.request_path`).
 Each approval of a run has an answer call of its own (`KasRunApproval`), so its
 buttons stay inactive until its own answer is in and its failure shows on it,
 whatever else is answered meanwhile. An answer reads as Kiro Agent named it,
-except one whose `grant.scope` is `session`: it reads "Allow for this session"
-with the limits of `grant.sessionLimits`, the chat card's own words
+except an allow that covers more: "Allow for this session" with the limits of
+`grant.sessionLimits`, the chat card's own words, or "Allow for this run" with the
+cloud services of `grant.runLimits`, each after an always allow's own name
 (`approvalOptionLabel`), but not in a relayed pane, where a yes covers one call.
 A run card's controls sit at its top right, and its Stop run under its "..."
 menu ("More actions for {{name}}"); no row of the steps tree has a Stop,

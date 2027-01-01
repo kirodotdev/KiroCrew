@@ -131,6 +131,10 @@ APPROVAL_OPENER_KEY = "_approval_opener"
 #: and never durable, as the sender above: a restart or an edit drops it, and the reply
 #: asks again.
 CHANNEL_REPLIES_KEY = "_channel_replies"
+#: Entry key: the card mark this entry carries is an untrusted chat app sender's, no page's
+#: (``_run_chat``'s ``_outside_sender``). Gateway-written and never durable, as the sender
+#: above: after a restart or an edit its turn is held to what a page's may do.
+OUTSIDE_SENDER_KEY = "_outside_sender"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -186,6 +190,14 @@ def stamp_channel_replies(owner: Any, queue_id: str, replies: frozenset) -> None
     for item in owner._queue:
         if item.get("id") == queue_id:
             item[CHANNEL_REPLIES_KEY] = frozenset(replies)
+            return
+
+
+def stamp_outside_sender(owner: Any, queue_id: str) -> None:
+    """Mark the queued entry *queue_id* as an untrusted sender's (:data:`OUTSIDE_SENDER_KEY`)."""
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[OUTSIDE_SENDER_KEY] = True
             return
 
 
@@ -1413,6 +1425,7 @@ class SlotQueueRepository:
             item.pop(LIVE_SENDER_KEY, None)
             item.pop(APPROVAL_OPENER_KEY, None)
             item.pop(CHANNEL_REPLIES_KEY, None)
+            item.pop(OUTSIDE_SENDER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

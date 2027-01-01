@@ -90,29 +90,38 @@ _last_send: dict[str, float] = {}
 #: written only by :func:`card_turn` (the exit guard of ``_run_chat``), so nothing
 #: that rewrites a session's approval policy can clear it. The spawn gate reads it.
 _running_card_turns: dict[str, int] = {}
+#: Session key -> how many of those are an outside sender's, which hold the card mark but
+#: are no page's (:func:`page_turn_running`).
+_running_sender_turns: dict[str, int] = {}
 
 
 class card_turn:
     """Marks *session_key* as running a card's turn for the length of a ``with`` block.
 
     Counted, because the ``/prompts get`` branch runs a nested turn on the same
-    session inside the outer one.
+    session inside the outer one. *outside_sender* says the words are an untrusted chat
+    app sender's, whose turn holds the same mark (``session_deliver.Origin.untrusted``).
     """
 
-    def __init__(self, session_key: str) -> None:
+    def __init__(self, session_key: str, *, outside_sender: bool = False) -> None:
         self._key = session_key
+        self._counts = [_running_card_turns]
+        if outside_sender:
+            self._counts.append(_running_sender_turns)
 
     def __enter__(self) -> None:
         with _lock:
-            _running_card_turns[self._key] = _running_card_turns.get(self._key, 0) + 1
+            for running in self._counts:
+                running[self._key] = running.get(self._key, 0) + 1
 
     def __exit__(self, *_exc: object) -> None:
         with _lock:
-            left = _running_card_turns.get(self._key, 0) - 1
-            if left > 0:
-                _running_card_turns[self._key] = left
-            else:
-                _running_card_turns.pop(self._key, None)
+            for running in self._counts:
+                left = running.get(self._key, 0) - 1
+                if left > 0:
+                    running[self._key] = left
+                else:
+                    running.pop(self._key, None)
 
 
 #: The routes through which a running turn hands work to something that is NOT that turn:
@@ -305,6 +314,16 @@ def card_turn_running(session_key: str) -> bool:
     """Whether a Dashboard card's turn is running on *session_key* right now."""
     with _lock:
         return _running_card_turns.get(session_key, 0) > 0
+
+
+def page_turn_running(session_key: str) -> bool:
+    """Whether a turn that holds the card mark and is no outside sender's runs on *session_key*.
+
+    A Dashboard card's own, or a local app grant's. What refuses a turn that hands work on
+    reads :func:`card_turn_running`; this is for what an untrusted sender's turn may do.
+    """
+    with _lock:
+        return _running_card_turns.get(session_key, 0) > _running_sender_turns.get(session_key, 0)
 
 
 #: Request key: whether the session the request names in ``X-Session-Key`` was running

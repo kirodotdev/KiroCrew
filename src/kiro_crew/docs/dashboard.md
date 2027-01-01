@@ -689,8 +689,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   computer that you connect. Turning this off stops sharing and never removes files.
 - **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
   started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
-  the whole gateway, not for one device. A chat picks up a change when its next session starts. It
-  has no effect until the agent backend is Kiro Agent.
+  the whole gateway, not for one device. A chat picks up a change with its next message. It has no
+  effect until the agent backend is Kiro Agent.
 - **Artifact Deploy**: Publishes an artifact to a public HTTPS URL in your own AWS account. Off by
   default: a deploy can cost money in your account, and anyone on the internet can open the page.
 - **MCP sign-in by Kiro Crew**: Chats on a supported harness, such as Kiro Agent, Claude or

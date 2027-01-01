@@ -301,11 +301,13 @@ export interface KasRunRow {
 }
 
 /** What picking an option grants. `session`: the yes is also kept for the chat's
- *  session, for each held Bot limit in `sessionLimits`. */
+ *  session, for each held Bot limit in `sessionLimits`; `run`: for this run alone,
+ *  for each cloud service in `runLimits`. A `step` yes may name either list too. */
 export interface KasOptionGrant {
-  scope: 'once' | 'step' | 'session'
+  scope: 'once' | 'step' | 'session' | 'run'
   match: 'command' | 'tool' | null
   sessionLimits?: string[]
+  runLimits?: string[]
 }
 
 export interface KasApprovalOption {

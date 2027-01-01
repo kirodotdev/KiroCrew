@@ -935,7 +935,9 @@ def _hands_off_queue_on_exit(
         from kiro_crew.dashboard import card_send
 
         card_mark = (
-            card_send.card_turn(effective_session_key(slot))
+            card_send.card_turn(
+                effective_session_key(slot), outside_sender=kwargs.get("_outside_sender") is True
+            )
             if kwargs.get("_card_origin") is True or _grant_of(slot)
             else None
         )
@@ -1241,6 +1243,8 @@ async def _run_chat(
     # live message, or a wake-up its turn set (``deny_override.turn_is_listed_senders``).
     _outside_text: bool = False,
     _listed_sender: bool = False,
+    # With *_card_origin*: an untrusted chat app sender's words, not a page's.
+    _outside_sender: bool = False,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1313,6 +1317,7 @@ async def _run_chat(
         _approval_opener=_approval_opener,
         _outside_text=_outside_text,
         _listed_sender=_listed_sender,
+        _outside_sender=_outside_sender,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,

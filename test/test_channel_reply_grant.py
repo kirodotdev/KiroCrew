@@ -241,9 +241,12 @@ def test_a_merge_run_ends_where_the_reply_destination_changes() -> None:
 def test_the_mark_is_kept_in_memory_only() -> None:
     owner = SimpleNamespace(_queue=[{"id": "q1", "content": "hi", "meta": {}}])
     repo.stamp_channel_replies(owner, "q1", frozenset({HOME}))
+    repo.stamp_outside_sender(owner, "q1")
     assert owner._queue[0][repo.CHANNEL_REPLIES_KEY] == {HOME}
+    assert owner._queue[0][repo.OUTSIDE_SENDER_KEY] is True
     durable = repo.durable_queue_entries(owner._queue)
-    assert all(repo.CHANNEL_REPLIES_KEY not in entry for entry in durable)
+    marks = {repo.CHANNEL_REPLIES_KEY, repo.OUTSIDE_SENDER_KEY}
+    assert all(not marks & entry.keys() for entry in durable)
 
 
 def test_a_codex_envelope_is_read_for_the_same_tool_only() -> None:

@@ -1288,6 +1288,7 @@
         "watch_new_activity": "Nuova attività",
         "watch_terminal": "Ha raggiunto lo stato previsto",
         "watch_idle": "Ancora niente di nuovo",
+        "allow_run_for": "Consenti in questa esecuzione: {{scopes}}",
         "needs_approval": "Richiede approvazione",
         "group_summary_completed": "completati",
         "stop_body_warn": "L'esecuzione termina subito. Un passaggio a metà turno viene interrotto e può lasciare modifiche parziali. I passaggi già completati conservano i loro risultati, e puoi riprovare i passaggi interrotti più tardi.",

@@ -129,12 +129,14 @@ def _kas_card_turn_reader(slot: Any) -> Callable[[], bool]:
     """Whether a Dashboard card's turn runs on the chat's session, read when a run is first seen.
 
     The mark the card's turn holds for its whole length (``card_send.card_turn``), on
-    the key its turns run on. The router stops a run first seen while it is set.
+    the key its turns run on. The router stops a run first seen while it is set. An
+    untrusted sender's turn holds the mark too, and its run goes on: no mode answers
+    for it (:func:`_turn_works_for_another`), so each call waits for a person.
     """
     from kiro_crew.dashboard import card_send
 
     def read() -> bool:
-        return card_send.card_turn_running(effective_session_key(slot))
+        return card_send.page_turn_running(effective_session_key(slot))
 
     return read
 

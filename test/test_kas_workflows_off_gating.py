@@ -471,7 +471,7 @@ async def test_a_switch_turned_on_after_admission_still_shows_a_steps_permission
 
 
 @pytest.mark.asyncio
-async def test_a_session_started_with_workflows_still_shows_a_steps_ask_after_the_switch_off(
+async def test_a_session_started_with_workflows_still_sends_a_steps_ask_here_after_the_switch_off(
     monkeypatch,
 ):
     # Given: a Kiro Agent chat whose session started with Kiro Workflows on, so it has the
@@ -489,7 +489,7 @@ async def test_a_session_started_with_workflows_still_shows_a_steps_ask_after_th
     # has a step ask
     flow = await _turn_kas_workflows(turn, off, reconnect=False, observes_run_parent=False)
 
-    # Then: the step's permission request is held for the person, not refused
+    # Then: the workflow router takes the step's permission request, to refuse it unasked
     assert flow is None
     assert _step_asks(runtime)
 

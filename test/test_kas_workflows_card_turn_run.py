@@ -411,3 +411,23 @@ async def test_a_run_a_full_mirror_refused_at_its_run_start(card, monkeypatch):
 
     # Then: only the card's run is stopped once routed, and its step refused
     assert (_cancels(rt), _sent(rt)) == (([wire.METHOD_CANCEL], ["no"]) if card else ([], ["yes"]))
+
+
+async def test_a_page_turn_beside_an_outside_senders_still_stops_its_run():
+    # Given: an untrusted sender's turn, and a card's turn nested in it on the same chat
+    router = _router([])
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    key = "dashboard:chat-1"
+
+    # When: one run starts in the sender's turn alone, and one in the card's
+    with card_send.card_turn(key, outside_sender=True):
+        sink.on_notification(wire.NOTIFY_RUN_START, {**_RUN_START, "workflowId": "w-sender"})
+        assert card_send.card_turn_running(key) and not card_send.page_turn_running(key)
+        with card_send.card_turn(key):
+            sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+    await async_wait_until(lambda: _cancels(rt))
+
+    # Then: only the card's run is stopped, and no mark is left behind
+    assert [p["workflowId"] for m, p in rt.calls if m == wire.METHOD_CANCEL] == ["w0"]
+    assert not card_send.card_turn_running(key) and not card_send.page_turn_running(key)
