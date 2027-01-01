@@ -8,6 +8,7 @@ members are (`portability_export._zip_date_time`), instead of failing the downlo
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -73,7 +74,7 @@ async def test_the_export_route_sends_and_imports_settings_dated_1975(tmp_path, 
     target.mkdir()
     (tmp_path / "import.zip").write_bytes(body)
     monkeypatch.setenv("KIROCREW_HOME", str(target))
-    apply_import_zip(tmp_path / "import.zip", mode="merge")
+    await asyncio.to_thread(apply_import_zip, tmp_path / "import.zip", mode="merge")
     assert json.loads((target / "config.json").read_text())["agent"]["model"] == "kept"
     assert (target / "crew-teams" / "teams.json").read_bytes() == (
         mc / "crew-teams" / "teams.json"

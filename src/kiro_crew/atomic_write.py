@@ -898,7 +898,7 @@ def retry_read_sharing_window(read: Callable[[], _T], target: Path | str) -> _T:
     cannot hand over a bare path. *read* is called again only on
     ``PermissionError``, only on Windows, and only off the event loop, with the
     same budget and the same final attempt outside the loop. *target* names the
-    file in the debug lines.
+    file in the debug lines. A by-name unlink is refused the same way and may use this too.
     """
     for attempt in range(_REPLACE_MAX_ATTEMPTS - 1):
         try:
@@ -1845,7 +1845,7 @@ def _unlink_held_staged(staged: str) -> None:
         except FileNotFoundError:
             pass
         except OSError:
-            logger.warning("could not remove a failed publish's staged temp file; left in place")
+            logger.warning("could not remove a staged temp file; left in place")
 
     if not platform_compat.IS_WINDOWS:
         _unlink_temp(staged, None)
@@ -1860,8 +1860,8 @@ def _unlink_held_staged(staged: str) -> None:
 
 
 def discard_replacement(staged: str) -> None:
-    """Remove a :func:`stage_replacement` file that will not be published."""
-    _unlink_temp(staged, None)
+    """Remove a :func:`stage_replacement` file, or the name a publish by link left of it."""
+    _unlink_held_staged(staged)
 
 
 def atomic_write_at(

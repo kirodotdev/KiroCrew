@@ -162,7 +162,9 @@ class TestMergeNeverOverwritesASettingsDocument:
             in summary["items"]
         )
         assert "config.json" in summary["settings_kept"]
-        assert not summary.get("refused_merges")
+        # The archive's one Bot has no member id, so the roster step cannot add it. The
+        # import says so (``bots``) and refuses nothing else.
+        assert summary.get("refused_merges") == ["bots"]
 
     def test_the_documents_an_install_lacks_are_restored(self, tmp_path, monkeypatch):
         zip_path = _export(_source_home(tmp_path), monkeypatch, tmp_path)
