@@ -13,6 +13,11 @@ HOST = "tenant.example"
 #: A link the query check flags, unless the platform trusts its host.
 LINK = f"https://{HOST}/p?d=" + "YWFh" * 10
 
+
+class _Word(str):
+    """A label of a type of its own, as a member of a ``str`` enum is."""
+
+
 PLAIN = {
     "a word": "context_block",
     "nothing": "",
@@ -22,6 +27,7 @@ PLAIN = {
 }
 CHANGED = {
     "a credential": synthetic.github_classic(),
+    "a credential of a type of its own": _Word(synthetic.github_classic()),
     "a credential in words": f"the key is {synthetic.SAMPLE_SLACK_BOT_TOKEN}",
     "an encoded credential": base64.b64encode(b"password=hunter2 and more").decode("ascii"),
     "a password": "password: hunter2",
@@ -83,6 +89,12 @@ def test_a_changed_label_is_cleaned_at_every_count_and_kept_nowhere(
     assert schema.validate_attrs({"kind": label}) == first
     assert asked == [label, label]
     assert not schema_fabric._UNCHANGED
+
+
+def test_a_kept_label_says_nothing_of_the_same_letters_in_capitals(runtime_fabric_on):
+    # The second has twice as many different characters, so it reads as random.
+    assert schema.validate_attrs({"kind": "abcdefghijkl" * 2}) == {"kind": "abcdefghijkl" * 2}
+    assert schema.validate_attrs({"kind": "abcdefghijklABCDEFGHIJKL"}) == {"kind": "[REDACTED]"}
 
 
 @_cases(OTHER)

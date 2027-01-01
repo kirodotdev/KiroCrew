@@ -103,6 +103,8 @@ async def test_a_persons_unreserved_build_is_submitted_in_its_first_step(timeout
     await asyncio.sleep(0)
     assert len(pool.builds) == 1 and asyncio.all_tasks() == tasks | {build}
     assert (_admission()._value, _admission().waiting) == (WIDTH - 1, 0)
+    (holder,) = (who for _since, who in _admission().holders.values())
+    assert holder == "_build.<locals>.<lambda>"
     pool.builds[0].set_result("built")
     assert await await_until(build, what="the build") == "built"
     await async_wait_until(lambda: _whole(_admission()))
@@ -120,6 +122,18 @@ async def test_only_a_background_build_takes_a_place_at_the_person_gate():
     slot.release()
     person.release()
     assert gate.running == 0 and _whole(_admission())
+
+
+async def test_a_build_is_admitted_at_the_priority_it_runs_at():
+    """Its own context says it, whoever's step submits it."""
+    pool, gate = _Pool(), cpu_lane._background_gate()
+    its_own = _context(StartPriority.BACKGROUND)
+    build = _person(executors._run_admitted(lambda: pool, KEY, WIDTH, its_own, lambda: None))
+    await async_wait_until(lambda: pool.builds)
+    assert gate.running == 1
+    pool.builds[0].set_result(None)
+    await await_until(build, what="the build")
+    await async_wait_until(lambda: gate.running == 0 and _whole(_admission()))
 
 
 @pytest.mark.parametrize("reserved", [True, False], ids=["reserved", "unreserved"])
