@@ -149,6 +149,8 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
     def test_a_pod_home_goes_with_the_clones_its_gateway_adopted_apps_from(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
     ) -> None:
+        # A Windows host is never also macOS, whose reclaim takes a POSIX directory lock.
+        monkeypatch.setattr(pod_runtime, "IS_MACOS", False)
         monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
         cfg = PodConfig.load()
         home = cfg.home_dir("served")

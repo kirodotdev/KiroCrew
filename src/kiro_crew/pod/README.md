@@ -669,9 +669,10 @@ printed apart, as a unit systemd still holds, with no reclaim line; one whose st
 cannot be read is printed in a section of its own, also with no reclaim line. The
 `--json` documents do not ask the unit state, so `--orphans` still lists such a
 HOME with `unused` `true`.
-Windows has no `/proc`, so there the `gateway.lock` probe alone decides: once the
-pod's own processes are gone, a HOME whose lock is still held is not listed, and
-`pod down` refuses to delete it. On Linux a process table that cannot be listed
+macOS and Windows have no `/proc`, so there the `gateway.lock` probe alone decides: a
+HOME whose lock is held is not listed, and `pod down` refuses to delete one whose lock
+is still held once the pod's own service is gone (it asks again for up to 15 s on
+macOS and 3 s on Windows, since the pod's own lock can clear a moment late). On Linux a process table that cannot be listed
 counts as in use too, so no HOME is deleted on a scan that did not happen.
 `pod ls --json --orphans` prints `{pods, orphans}` for a program: `pods` is the bare
 `--json` array, unchanged, and `orphans` lists every HOME left behind, the in-use ones

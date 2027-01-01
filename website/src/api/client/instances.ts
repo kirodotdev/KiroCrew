@@ -8,6 +8,12 @@ import type { InstanceBots, InstanceVersions, RemoteCrewApprovalState, RemoteCre
 import { toApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
+export interface PodCommandPaths {
+  root: string | null
+  registry: string | null
+  launcher: string
+}
+
 export interface InstanceTunnelStatus {
   instance_id: string
   state: 'disconnected' | 'connecting' | 'connected' | 'error' | 'stopped'
@@ -190,7 +196,7 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // gateway's own `instances_disabled` code, not to the status, so this
     // endpoint's other 403s (a non-owner caller, a Slack-origin request) still
     // journal — they are real authorization failures and a reader needs them.
-    listInstances: () => get('/api/instances').then(jInstancesDisabled) as Promise<{ active: boolean; instances: InstanceView[]; warm_set_cap: number; default_destination?: string; pane_relay?: boolean; sso: SsoStatus }>,
+    listInstances: () => get('/api/instances').then(jInstancesDisabled) as Promise<{ active: boolean; instances: InstanceView[]; warm_set_cap: number; default_destination?: string; pane_relay?: boolean; pod?: string; pod_paths?: PodCommandPaths | null; sso: SsoStatus }>,
     // Remote Crews reachable through the Kiro relay. Its routine refusals (signed out,
     // remote access off, a build that keeps it off) throw but are not journaled.
     // `offDomain`: how many listed Crews the dev relay domain setting alone left out.

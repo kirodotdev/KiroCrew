@@ -41,11 +41,11 @@ const MINT_WAIT = { timeout: 5000 }
 
 const TUNNEL_HOST = 'dash.example'
 
-function setHostname(hostname: string, protocol = 'https:') {
+function setHostname(hostname: string, protocol = 'https:', port = '') {
   // jsdom's window.location is read-only; redefine it for the test.
   Object.defineProperty(window, 'location', {
     configurable: true,
-    value: { ...window.location, hostname, protocol, host: hostname, origin: `${protocol}//${hostname}` },
+    value: { ...window.location, hostname, protocol, port, host: hostname, origin: `${protocol}//${hostname}` },
   })
 }
 
@@ -406,6 +406,61 @@ describe('InstancesViewport pane relay consumer', () => {
     expect(api.mintPaneRelayCapability).not.toHaveBeenCalled()
     // Nor is the front probed: the relay is never offered here.
     expect(health).not.toHaveBeenCalledWith('/api/health', expect.anything())
+  })
+
+  it.each([
+    ['a pod on its own link host', 'kc-pod-7462.localhost', '/instance-pane/cap-test/'],
+    ['a pod on its tagged link host', 'kc-pod-7462-3f9a01bc77de.localhost', '/instance-pane/cap-test/'],
+    ['the link host of another port', 'kc-pod-7463.localhost', 'http://kc-pod-7463.localhost:7778/?token=tok'],
+    ['another *.localhost name', 'kirocrew.localhost', 'http://kirocrew.localhost:7778/?token=tok'],
+  ])('on %s the pane loads from the right place', async (_label, hostname, src) => {
+    setHostname(hostname, 'http:', '7462')
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe(src), MINT_WAIT)
+  })
+
+  it('on a pod link host with the relay on, a crew that is not connected keeps its error panel and Retry', async () => {
+    setHostname('kc-pod-7462.localhost', 'http:', '7462')
+    const list = LIST_WITH_RELAY(true)
+    list.instances[0].status.state = 'error'
+    vi.mocked(api.listInstances).mockResolvedValue({ ...list, pod: 'demo' })
+    const store = createTestStore({
+      instances: { warm: {}, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: {} },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    expect(await screen.findByRole('button', { name: /Retry/i }, MINT_WAIT)).toBeInTheDocument()
+    expect(screen.queryByText(/config set instances\.pane_relay/)).toBeNull()
+  })
+
+  it('on a pod link host, a crew list that fails ends in the error panel with Retry, never in the setup command', async () => {
+    setHostname('kc-pod-7462.localhost', 'http:', '7462')
+    vi.mocked(api.listInstances).mockRejectedValue(new Error('offline'))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+      await act(async () => { vi.advanceTimersByTime(15_000) })
+      expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+      expect(screen.getByTestId('instances-viewport-panel-error')).toHaveTextContent('offline')
+      expect(screen.queryByText(/config set instances\.pane_relay/)).toBeNull()
+
+      // Retry reads the list again, not the crew, and the pane then loads.
+      vi.mocked(api.listInstances).mockResolvedValue({ ...LIST_WITH_RELAY(true), pod: 'demo' })
+      await act(async () => { screen.getByRole('button', { name: /Retry/i }).click() })
+      await waitFor(() => expect(document.querySelector('iframe[src^="/instance-pane/"]')).not.toBeNull(), MINT_WAIT)
+      expect(api.connectInstance).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      vi.mocked(api.listInstances).mockReset()
+    }
+  })
+
+  it('offers the relay steps, and no frame the crew would refuse, on a pod link host with the relay off', async () => {
+    setHostname('kc-pod-7462.localhost', 'http:', '7462')
+    vi.mocked(api.listInstances).mockResolvedValue({ ...LIST_WITH_RELAY(false), pod: 'demo' })
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    expect(await screen.findByText('kirocrew pod exec demo -- config set instances.pane_relay true', {}, MINT_WAIT)).toBeInTheDocument()
+    expect(document.querySelector('iframe')).toBeNull()
   })
 
   it('does not mint or mount when the relay is off on a non-loopback origin', async () => {

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Check, Copy, X } from 'lucide-react'
 import { copyCode, copyToClipboard } from '../../utils/clipboard'
 import { i18nT } from '../../i18n/t'
+import type { PodCommandPaths } from '../../api/client/instances'
 import type { ConfigSetHintsV1 } from '../../api/client'
 import { Input } from '../ui'
 import ErrorNotice from '../ErrorNotice'
@@ -88,6 +89,9 @@ export interface ConfigSetCommandRowProps {
   valuePlaceholder?: string
   /** Launcher prefixes from the gateway. Absent on an older gateway, for a non-owner, or before the status loaded. */
   hints?: ConfigSetHintsV1
+  /** The pod whose config the legacy command writes; empty for the main install. */
+  pod?: string
+  podPaths?: PodCommandPaths | null
 }
 
 /** The label a shell's command row carries. One literal key per branch so the catalog scanner sees each. */
@@ -120,6 +124,8 @@ export function ConfigSetCommandRow({
   initialValue,
   valuePlaceholder,
   hints,
+  pod,
+  podPaths,
 }: ConfigSetCommandRowProps) {
   const [text, setText] = useState(() => initialValue ?? configSetSampleValue(schemaType))
   const baseId = useId()
@@ -128,7 +134,7 @@ export function ConfigSetCommandRow({
   const decodedLabelId = `${baseId}-decoded-label`
 
   if (!hints) {
-    const legacyCommand = configSetCommand(configKey, cliValuePlaceholder(schemaType, valuePlaceholder))
+    const legacyCommand = configSetCommand(configKey, cliValuePlaceholder(schemaType, valuePlaceholder), pod, podPaths)
     return (
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1">

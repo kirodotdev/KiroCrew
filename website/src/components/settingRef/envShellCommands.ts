@@ -10,6 +10,9 @@
  * and the consumer (SettingRef.tsx) stays fully covered by the gate.
  */
 
+import type { PodCommandPaths } from '../../api/client/instances'
+import { shlexQuote } from '../../utils/posixQuote'
+
 /**
  * Shared validation regex for environment variable key names.
  * Imported by SettingRef.tsx to validate env-mode keys before rendering commands.
@@ -58,8 +61,12 @@ export const DO_NOT_TRACK_COMMANDS = {
  * input, never user-visible prose, and are excluded from string extraction
  * in eslint.i18n.config.js with rationale.
  */
-export function configSetCommand(key: string, placeholder: string): string {
-  return `kirocrew config set ${key} ${placeholder}`
+export function configSetCommand(key: string, placeholder: string, pod = '', paths?: PodCommandPaths | null): string {
+  const command = `config set ${key} ${placeholder}`
+  if (!pod) return `kirocrew ${command}`
+  const root = paths?.root ? `KIROCREW_POD_ROOT=${shlexQuote(paths.root)} ` : ''
+  const registry = paths?.registry ? `KIROCREW_POD_ENV_DIR=${shlexQuote(paths.registry)} ` : ''
+  return `${root}${registry}${shlexQuote(paths?.launcher ?? 'kirocrew')} pod exec ${shlexQuote(pod)} -- ${command}`
 }
 
 /**

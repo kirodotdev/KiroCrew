@@ -19,6 +19,17 @@ describe('PaneRelayCards', () => {
     expect(screen.getByText('kirocrew config set instances.pane_relay true')).toBeInTheDocument()
   })
 
+  it('names the pod in the command when this dashboard is a pod', () => {
+    renderWithProviders(<NonLoopbackCard name="devbox" pod="demo" dragStrip={null} />)
+    expect(screen.getByText('kirocrew pod exec demo -- config set instances.pane_relay true')).toBeInTheDocument()
+  })
+
+  it('targets the attached host registry and quotes its paths', () => {
+    const paths = { root: '/host/pod homes', registry: "/host/owner's pods", launcher: '/host/work tree/.venv/bin/kirocrew' }
+    renderWithProviders(<NonLoopbackCard name="devbox" pod="demo" podPaths={paths} dragStrip={null} />)
+    expect(screen.getByText(`KIROCREW_POD_ROOT='/host/pod homes' KIROCREW_POD_ENV_DIR='/host/owner'"'"'s pods' '/host/work tree/.venv/bin/kirocrew' pod exec demo -- config set instances.pane_relay true`)).toBeInTheDocument()
+  })
+
   it('says what the command turns on, then numbers the steps on the gateway machine', () => {
     renderWithProviders(<NonLoopbackCard name="devbox" dragStrip={null} />)
     expect(screen.getByText(i18nT('components.instancesViewport.pane_relay_enable_what'))).toBeInTheDocument()

@@ -24,7 +24,7 @@
 import { api } from '../api/client'
 import type { WarmConn } from '../store/instancesSlice'
 import { paneLog } from './paneLog'
-import { isEmbeddableLoopbackOrigin } from './tunnelOrigin'
+import { canLoadPaneDirectly } from './tunnelOrigin'
 
 function asPort(value: unknown): number | null {
   const n = typeof value === 'string' && value !== '' ? Number(value) : value
@@ -61,10 +61,10 @@ export function tokenParentPort(token: string): number | null {
  * never stores a credential the crew's CSP would refuse.
  */
 export async function paneCredentialFor(id: string, conn: WarmConn): Promise<WarmConn> {
-  const { protocol, hostname, port } = window.location
-  // A page that cannot embed a pane at all mounts none (InstancesViewport's
+  const { protocol, port } = window.location
+  // A page that cannot load a pane from its forward port mounts none there (InstancesViewport's
   // nonLoopbackOrigin), so a credential for it would only be a wasted mint.
-  if (!isEmbeddableLoopbackOrigin(protocol, hostname)) return conn
+  if (!canLoadPaneDirectly(window.location)) return conn
   const page = pagePort(protocol, port)
   const named = tokenParentPort(conn.token)
   if (page === null || named === null || named === page) return conn
