@@ -7,10 +7,10 @@ differs (:func:`_inputs` names them all). The next call then builds, so an answe
 always what a build at that moment gives.
 
 Everyone holds that object, so nobody may change it: its sections, lists, dictionaries
-and sets report every write (:func:`_written`). In a gateway a write goes through and is
-logged, and the next load builds anew; under :data:`STRICT_ENV`, which the tests set, a
-write by the product's own code raises. Code that has to change a configuration takes
-its own with ``load_memo.own_copy``.
+and sets report every write (:func:`_written`). In a gateway a write goes through, is
+logged, and has the settings read from the files again; under :data:`STRICT_ENV`, which
+the tests set, a write by the product's own code raises. Code that has to change a
+configuration takes its own with ``load_memo.own_copy``.
 """
 
 from __future__ import annotations
@@ -163,8 +163,10 @@ def _written(part: str) -> None:
 
     Raises under :data:`STRICT_ENV` when the product's own code writes, before the value
     changes. In every other case the write goes through, so the code that writes goes on
-    as it would with an object of its own, and the object is not handed out again. Names
-    the place and the kind of object, never a value or a key: a setting can hold a secret.
+    as it would with an object of its own, and no later load answers the object. A memo of
+    the configuration and the live watcher give it out too; in a gateway both read the
+    files again. Names the place and the kind of object, never a value or a key: a setting
+    can hold a secret.
     """
     global _kept
     module, line = _acting_for(sys._getframe(2))
@@ -177,11 +179,21 @@ def _written(part: str) -> None:
             "Take your own with kiro_crew.config.load_memo.own_copy."
         )
     _kept = None
-    if not strict and place not in _told:
+    if strict:
+        # A test sets its scene. A memo and a snapshot keep it, as with the fabric off.
+        return
+    # Lazy, as in the loader: ``config.live`` loads through this module.
+    from kiro_crew.config import live
+
+    # As after a save, but the watcher is not woken: code that writes at every call then
+    # costs it one reload per poll, not one per write.
+    loader_pipeline._invalidate_config_cache()
+    live.reread_on_next_tick()
+    if place not in _told:
         _told.add(place)
         logger.error(
-            "%s changed the configuration every caller shares (%s). The next load reads "
-            "the settings again; this code needs its own copy (load_memo.own_copy).",
+            "%s changed the configuration every caller shares (%s). The settings are read "
+            "from the files again; this code needs its own copy (load_memo.own_copy).",
             place,
             part,
         )

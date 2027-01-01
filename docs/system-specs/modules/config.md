@@ -2773,7 +2773,9 @@ own. Nobody may change the shared object, so code that assigns to a loaded confi
 to a list or table under it, takes its own first with `load_memo.own_copy(cfg)`, which hands
 *cfg* itself back when nobody shares it or the fabric is off. A write that forgets this
 still lands in a gateway; it is logged once per code place as an error that names the place,
-never a setting, and the next `load()` builds again. Under
+never a setting, and the settings are read from the files again, as after a save: by the next
+`load()`, the next ask of a memo and the live watcher's next tick. Only code that holds the
+object itself keeps the written value, until it takes another. Under
 `KIROCREW_STRICT_SHARED_CONFIG=1`, which `test/conftest_resets_shared_config.py` sets for
 every test, the same write raises and fails the test; what a test's own code loads there is
 an object of its own, which it may change to set its scene. Pinned by

@@ -9,6 +9,7 @@ from one of its own. ``_load`` loads as the product does: what a test loads is i
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import json
@@ -27,6 +28,7 @@ import pytest
 from kiro_crew.agent_sdk import backends
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import (
+    live,
     live_last_good,
     load_memo,
     loader,
@@ -295,6 +297,58 @@ def test_in_a_gateway_a_write_goes_through_and_is_logged_once(home, monkeypatch,
     assert fresh is not shared and "a-private-name" not in fresh.workspaces
 
 
+class Holders:
+    """The two places beside ``load()`` that give out the object again: a memo of the whole
+    configuration, as the context builder keeps one, and the live watcher's snapshot."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, shared: KiroCrewConfig) -> None:
+        self.watch = live.ConfigWatch()
+        monkeypatch.setattr(live, "_WATCH", self.watch)
+        self.watch.prime(shared, self.watch._current_fingerprint())
+        self.woken: list[None] = []
+        monkeypatch.setattr(self.watch, "notify_written", lambda: self.woken.append(None))
+        assert self.memo() is shared and live.snapshot() is shared
+
+    @staticmethod
+    def memo() -> KiroCrewConfig:
+        return load_memo.memoized("holders", KiroCrewConfig.load, lambda config: config)
+
+    def tick(self) -> KiroCrewConfig:
+        """The watcher's next look at the files, none of which has changed."""
+        asyncio.run(self.watch._cycle())
+        snapshot = live.snapshot()
+        assert snapshot is not None
+        return snapshot
+
+
+def test_in_a_gateway_a_written_object_is_given_to_nobody_again(home, monkeypatch):
+    """One forgotten copy changes a setting for everyone; it may not stay until a restart."""
+    monkeypatch.delenv(shared_config_fabric.STRICT_ENV)
+    saved = copy.deepcopy(_whole(_shared()))
+
+    def write(config: KiroCrewConfig) -> None:
+        config.agent.model = "stray"
+        config.hooks["stray"] = []
+
+    for _ in range(2):  # the log names a place once; what its writes cause is the same each time
+        shared = _shared()
+        holders = Holders(monkeypatch, shared)
+        _as_product(write, shared)
+        assert _whole(_load()) == saved
+        assert _whole(holders.memo()) == saved
+        assert _whole(holders.tick()) == saved
+        # Not woken: code that writes at every call costs the watcher one reload per poll.
+        assert holders.woken == []
+
+
+def test_what_a_test_arranged_stays_for_who_holds_it(home, monkeypatch):
+    """A test sets a scene in the snapshot by writing into it, as with the fabric off."""
+    shared = _shared()
+    holders = Holders(monkeypatch, shared)
+    shared.timezone = "Asia/Tokyo"
+    assert holders.memo() is shared and holders.tick() is shared
+
+
 def test_in_a_gateway_an_object_nobody_shares_is_its_callers_own(home, monkeypatch, caplog):
     """The load that read a changed file, and every load of a file that is missing."""
     monkeypatch.delenv("KIROCREW_STRICT_SHARED_CONFIG")
@@ -405,8 +459,8 @@ def test_readers_see_an_ordinary_configuration(home):
     assert repr(shared.agent) == repr(plain.agent)
     assert isinstance(shared, KiroCrewConfig) and isinstance(shared.agent, AgentConfig)
     assert shared.agent.__class__ is AgentConfig
-    for live in (False, True):
-        assert json.dumps(shared.to_dict(live=live)) == json.dumps(plain.to_dict(live=live))
+    for merged in (False, True):
+        assert json.dumps(shared.to_dict(live=merged)) == json.dumps(plain.to_dict(live=merged))
     assert sorted(shared.agents) == sorted(plain.agents)
     assert shared.hooks | {"more": 1} == plain.hooks | {"more": 1}
 
