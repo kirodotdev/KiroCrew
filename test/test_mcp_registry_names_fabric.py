@@ -22,7 +22,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 @pytest.fixture(autouse=True)
-def home(tmp_path, monkeypatch) -> Path:
+def home(tmp_path, _floor_monkeypatch) -> Path:
     """A home folder reached through a link, with a data home beside it."""
     (tmp_path / "real").mkdir()
     linked = tmp_path / "home"
@@ -30,9 +30,9 @@ def home(tmp_path, monkeypatch) -> Path:
         linked.symlink_to(tmp_path / "real", target_is_directory=True)
     except OSError:  # Windows without the privilege: a plain folder
         linked.mkdir()
-    monkeypatch.setattr(Path, "home", staticmethod(lambda: linked))
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
-    monkeypatch.delenv("KIRO_HOME", raising=False)
+    _floor_monkeypatch.setattr(Path, "home", staticmethod(lambda: linked))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    _floor_monkeypatch.delenv("KIRO_HOME", raising=False)
     return linked
 
 

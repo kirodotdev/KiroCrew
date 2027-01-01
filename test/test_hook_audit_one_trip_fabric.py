@@ -110,11 +110,11 @@ def store(tmp_path: Path) -> ScriptHookStore:
 
 
 @pytest.fixture(autouse=True)
-def _own_pools(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _own_pools(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Hook pools of this test's own, with every worker it held let go at the end."""
-    monkeypatch.setattr(hook_fire_timing, "_pool", None)
-    monkeypatch.setattr(hook_fire_timing, "_audit_pool", None)
-    monkeypatch.setattr(_Held, "made", [])
+    _floor_monkeypatch.setattr(hook_fire_timing, "_pool", None)
+    _floor_monkeypatch.setattr(hook_fire_timing, "_audit_pool", None)
+    _floor_monkeypatch.setattr(_Held, "made", [])
     yield
     _let_go()
     _drain()

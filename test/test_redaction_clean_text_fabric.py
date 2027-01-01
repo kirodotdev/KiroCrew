@@ -59,18 +59,19 @@ def ask(text: str, **how: Any) -> str:
 
 
 def inside(scope: contextvars.ContextVar, value: object, text: str) -> str:
-    token = scope.set(value)
+    outside = scope.get()
+    scope.set(value)
     try:
         return ask(text)
     finally:
-        scope.reset(token)
+        scope.set(outside)
 
 
 @pytest.fixture(autouse=True)
-def no_log_line_is_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_log_line_is_searched(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Only a test's own texts reach the search: a dashboard built earlier in this process
     leaves its live log handler behind, and that one redacts every line logged."""
-    monkeypatch.setattr(logging.getLogger("kiro_crew"), "handlers", [])
+    _floor_monkeypatch.setattr(logging.getLogger("kiro_crew"), "handlers", [])
 
 
 @pytest.fixture

@@ -104,11 +104,11 @@ def gate():
 
 
 @pytest.fixture(autouse=True)
-def _roomy_budget(monkeypatch):
+def _roomy_budget(_floor_monkeypatch):
     """Room for every turn, so the gate is the one place a prompt waits."""
     budget = AgentBudget(read_free=lambda: 4096, floor=0)
-    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
-    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
+    _floor_monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
+    _floor_monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
 
 
 @pytest.fixture(autouse=True)

@@ -55,10 +55,10 @@ each_check = pytest.mark.parametrize("ask", CHECKS.values(), ids=CHECKS)
 
 
 @pytest.fixture(autouse=True)
-def home(tmp_path, monkeypatch) -> Path:
+def home(tmp_path, _floor_monkeypatch) -> Path:
     """A data home spelled without links, holding one of everything a check asks about."""
     made = tmp_path.resolve() / "home"
-    monkeypatch.setenv("KIROCREW_HOME", str(made))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(made))
     _fill(made)
     return made
 
