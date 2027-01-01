@@ -3,7 +3,7 @@
 What `dashboard_snapshot` draws, its options and how to read its answer.
 
 **Look at the page.** `dashboard_snapshot` draws your applied page in the
-same offline run, over your real data, and returns a PNG file path; open it
+same offline run as the save check, over your real data, and returns a PNG file path; open it
 with your file-read tool. By default the picture is one 1280x800 view of the
 top of the page, as the person's tab shows it in the default light theme, so
 judge what it says as well as layout, colour, type and fit. Ask for more with
