@@ -218,25 +218,27 @@ def build(
     is_owner: Callable[[Any], bool],
     shared: bool,
     any_creator: bool = False,
+    own: Callable[[Mapping[str, Any], Any], bool] | None = None,
+    others: bool = True,
 ) -> list[dict[str, Any]]:
     """The chat rows of *rows* (sidebar rows of the live *slots*), oldest first by
-    ``created_at``, then by ``id``. A chat :func:`listed` refuses is left out.
+    ``created_at``, then by ``id``. A chat :func:`listed` refuses is left out, and every
+    chat when *others* is false, except one *own* names: an app's own chat
+    (``crew_api_app_chats``), which always carries its title.
 
     *models* is every id ``GET /v1/models`` lists to the owner; a chat whose agent is
     not one of them has a null ``model``. With *any_creator*, a title that
     :func:`maybe_cut` names is null.
     """
-    kept = [
-        row
-        for row in rows
-        if listed(
-            row,
-            slots.get(str(row.get("key") or "")),
-            is_owner,
-            shared=shared,
-            any_creator=any_creator,
-        )
-    ]
+    mine: set[str] = set()
+    kept = []
+    for row in rows:
+        slot = slots.get(str(row.get("key") or ""))
+        if own is not None and own(row, slot):
+            mine.add(row["key"])
+        elif not (others and listed(row, slot, is_owner, shared=shared, any_creator=any_creator)):
+            continue
+        kept.append(row)
     ids = {row["key"]: chat_id(id_key_bytes, row["history_key"]) for row in kept}
     out: list[dict[str, Any]] = []
     for row in kept:
@@ -257,7 +259,11 @@ def build(
             "id": ids[row["key"]],
             "object": OBJECT,
             "instance": instance,
-            "title": redacted_title(row.get("title")) if titles and whole else None,
+            "title": (
+                redacted_title(row.get("title"))
+                if (titles and whole) or row["key"] in mine
+                else None
+            ),
             "model": agent if isinstance(agent, str) and agent in models else None,
             # Only a parent that is itself listed: an id never points at a chat the
             # caller may not see.

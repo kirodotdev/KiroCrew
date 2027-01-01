@@ -77,11 +77,13 @@ from kiro_crew.dashboard import (
     crew_api_idempotency,
     tab_waits,
 )
+from kiro_crew.dashboard.crew_api_app_chats import GRANT_META_KEY
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_chat_when_busy import (
     CHOICES,
     FIELD,
+    QUEUE,
     STEER,
     cannot_wait,
     delivery_fields,
@@ -154,10 +156,15 @@ def named_chat_gone(request: web.Request) -> bool:
 
 
 def sent_meta(request: web.Request, meta: dict[str, Any]) -> dict[str, Any]:
-    """The *meta* of the send *request*: a message id counts only on this route's own."""
-    if isinstance(request.get(_TARGET_KEY), _Target):
-        return meta
-    return crew_api_chat_stream.without_message_ids(meta)
+    """The *meta* of the send *request*: a message id counts only on this route's own, and
+    the grant mark (``crew_api_app_chats``) is the one of the app this route found the chat
+    for, never a caller's."""
+    target = request.get(_TARGET_KEY)
+    kept = {key: value for key, value in meta.items() if key != GRANT_META_KEY}
+    if not isinstance(target, _Target):
+        return crew_api_chat_stream.without_message_ids(kept)
+    grant = getattr(target.ctx, "door_grant", "")
+    return {**kept, GRANT_META_KEY: grant} if grant else kept
 
 
 def _bad(request: web.Request, message: str) -> web.Response:
@@ -414,8 +421,11 @@ async def _sent(
     text: str,
     files: list[str],
     when_busy: str,
+    grant: str = "",
 ) -> web.StreamResponse:
+    from kiro_crew.dashboard.crew_api_app_chats import chat_closed
     from kiro_crew.dashboard.crew_api_chat_stream_route import _find
+    from kiro_crew.dashboard.crew_api_closed_chats import closed_own
     from kiro_crew.dashboard.crew_api_conversations import audit
     from kiro_crew.dashboard.relay_archive import relay_archive_refusal
 
@@ -424,15 +434,16 @@ async def _sent(
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat, grant))
+        closed = bool(grant) and found is None and await closed_own(state, chat, grant)
     except Exception as exc:
         logger.warning("Crew API chat message not sent: %s", type(exc).__name__)
         return _unavailable(request)
     if loading is not None:
         return loading
     if found is None:
-        await audit(request, OPERATION, "found=no")
-        return _not_found(request)
+        await audit(request, OPERATION, "found=closed" if closed else "found=no")
+        return chat_closed(request) if closed else _not_found(request)
     row, slot, ctx = found
     await audit(request, OPERATION, "found=yes" + (f" files={len(files)}" if files else ""))
     # Before the send: a busy read-only chat would queue the message first.
@@ -503,7 +514,9 @@ def _answer(chat: str, message_id: str, status: str, response_id: str | None) ->
     )
 
 
-async def _taken(request: web.Request, chat: str, message_id: str) -> web.StreamResponse | None:
+async def _taken(
+    request: web.Request, chat: str, message_id: str, grant: str = ""
+) -> web.StreamResponse | None:
     """The answer to a retry whose first request kept none: ``accepted`` when the saved chat
     holds *message_id*, else ``None``. Never ``no_turn``: whether a run was cut short is not
     known here. Sends nothing."""
@@ -512,7 +525,7 @@ async def _taken(request: web.Request, chat: str, message_id: str) -> web.Stream
 
     state = request.app.get("state")
     try:
-        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat, grant))
         if loading is not None:
             raise RuntimeError("the saved chats are still loading")
         if found is None:
@@ -535,10 +548,12 @@ async def _taken(request: web.Request, chat: str, message_id: str) -> web.Stream
 
 
 async def _send(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.crew_api_app_chats import caller_grant
     from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
     from kiro_crew.dashboard.handlers._shared import read_bounded_json
 
-    if (denied := await _host_owner_refusal(request, OPERATION)) is not None:
+    grant = caller_grant(request)
+    if not grant and (denied := await _host_owner_refusal(request, OPERATION)) is not None:
         return denied
     # Made before the body is read: aiohttp clones only a request whose body is unread.
     template = request.clone(remote=request.remote or "")
@@ -560,7 +575,10 @@ async def _send(request: web.Request) -> web.StreamResponse:
         files = crew_api_chat_files.named(body)
     except ValueError as exc:
         return _bad(request, str(exc))
-    when_busy = body.get(FIELD, STEER)
+    if grant and ("files" in body or body.get(FIELD, QUEUE) != QUEUE):
+        # An app's message waits its turn: it never steers one, and takes no file.
+        return _bad(request, f"an app sends text only, and {FIELD} may only be queue")
+    when_busy = body.get(FIELD, QUEUE if grant else STEER)
     if when_busy not in CHOICES:
         return _bad(request, f"{FIELD} must be steer or queue")
     text = body["text"]
@@ -570,10 +588,10 @@ async def _send(request: web.Request) -> web.StreamResponse:
     return await crew_api_idempotency.run_once(
         request,
         body,
-        lambda: _sent(request, template, chat, text, files, when_busy),
-        replay=lambda again, message_id, _stream: _taken(again, chat, message_id),
+        lambda: _sent(request, template, chat, text, files, when_busy, grant),
+        replay=lambda again, message_id, _stream: _taken(again, chat, message_id, grant),
     )
 
 
-#: The machine owner only: no app credential reaches it.
-api_chat_message_send = owner_route(_send, OPERATION)
+#: The machine owner, and an app on its own chats (``crew_api_app_chats``).
+api_chat_message_send = owner_route(_send, OPERATION, app_route=("POST", MESSAGES_PATH))
