@@ -1,5 +1,6 @@
 ---
 title: Crew's own memory is copied to the Kiro account and can be loaded once into a new Crew
+summary: "Nothing of it is on main; it changes no code. Proposes copying Crew's built-in memory stores to the person's Kiro account (off by default; the owner turns it on with `memory.cloud_sync_enabled`, and `capabilities.memory_cloud_sync` can forbid it), deleting the account copy from Kiro Files or when a Crew is removed without changing local memory, and a one-time load into a new home; the implementation is open as [#56249](https://github.com/kirodotdev/KiroCrew/pull/56249)."
 status: draft
 author: garretmoon, with Kiro Crew
 created: 2026-12-21
