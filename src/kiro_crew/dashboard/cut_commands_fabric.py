@@ -26,8 +26,11 @@ from kiro_crew.cut_answer_fabric import already_shown
 from kiro_crew.dashboard import cut_turn
 from kiro_crew.dashboard.chat_utils import _redact_tool_field, folder_round_row_id
 from kiro_crew.dashboard.mate_thread_wakes import reporting_creator
-from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, parse_cls_meta
-from kiro_crew.dashboard.worker_recovery import WHY
+from kiro_crew.dashboard.state import (
+    POSTTOKEN_RECOVERY_PREFIX,
+    TURN_OPENING_INJECT_KINDS,
+    parse_cls_meta,
+)
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
 from kiro_crew.tool_row_prefix import tool_row_kind
 
@@ -74,13 +77,14 @@ async def with_cut_turn(
     turn: _ChatTurn, prompt: str, rows: list[dict[str, Any]], *, goes_on: bool
 ) -> str:
     """*turn*'s *prompt*, with what it adds on the cut turn it *goes_on* with, which is in
-    *rows*, as does a worker resumed after a restart or a death.
+    *rows*. An automatic resume goes on with one as well, and whatever it names as the cause,
+    an engine's death before that can have cut a command of the turn.
 
     Read as each prompt is built, so the last of several deaths still tells of a command the
     first one cut, and in the prompt alone: the turn's message stays the runner's own words,
     which a retry sends again and the model steps know it by.
     """
-    if not (goes_on or WHY["restart"] in turn.message or WHY["runtime_died"] in turn.message):
+    if not goes_on and POSTTOKEN_RECOVERY_PREFIX not in turn.message:
         return prompt
     rows = _turn_rows(turn.slot, rows, turn._current_replay_message)
     told = ""

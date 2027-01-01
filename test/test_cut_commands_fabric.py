@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import os
 import secrets
 import shlex
@@ -51,7 +52,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.cut_commands_fabric import at_death, note_death
 from kiro_crew.cut_answer_fabric import ALREADY_SHOWN
-from kiro_crew.dashboard import cut_commands_fabric, worker_recovery
+from kiro_crew.dashboard import cut_commands_fabric, transient_resume, worker_recovery
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn.regenerate_swap import RegenerateTarget
 from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG, _MANUAL_RESUME_MSG
@@ -59,6 +60,7 @@ from kiro_crew.hooks import ToolHookResult
 from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+from kiro_crew.timed_out_call import build_timed_out_continuation
 
 linux_only = pytest.mark.skipif(
     sys.platform != "linux", reason="an engine's commands are recorded on Linux alone"
@@ -389,6 +391,25 @@ async def test_the_last_of_several_deaths_still_tells_of_the_first_ones_command(
 
 @linux_only
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [worker_recovery.resume_body("start_failed", 1), transient_resume.resume_body(1)],
+    ids=["a-worker", "a-chat"],
+)
+async def test_a_later_failure_of_another_kind_hides_no_cut_command(chat, run_command, text):
+    """The engine died under the command, and the retry's own start failed."""
+    sessions = chat.state.sessions
+    claimed = sessions.get_or_create.return_value
+    sessions.get_or_create.side_effect = itertools.chain(
+        [claimed, RuntimeError("no engine started")], itertools.repeat(claimed)
+    )
+    assert len(await chat(_cut(run_command, "ended with it"))) == 1
+    [_first, resumed] = await chat(text=text, resumed=True)
+    assert resumed.endswith(text + cut_commands_fabric.CUT_TEXT)
+
+
+@linux_only
+@pytest.mark.asyncio
 async def test_a_neighbours_command_is_not_taken_for_the_chats(chat, run_command):
     """Chats of one engine share one record: each command names its own."""
     _first, retried = await chat(_cut(lambda engine: run_command(engine, "sid-b"), "ended with it"))
@@ -425,9 +446,10 @@ async def test_the_retry_itself_keeps_mains_words(chat, monkeypatch):
         (_MANUAL_RESUME_MSG, cut_commands_fabric.UNSURE_TEXT),
         (worker_recovery.resume_body("restart", 1), cut_commands_fabric.UNSURE_TEXT),
         (worker_recovery.resume_body("runtime_died", 1), cut_commands_fabric.UNSURE_TEXT),
-        (worker_recovery.resume_body("error", 1), ""),
+        (worker_recovery.resume_body("error", 1), cut_commands_fabric.UNSURE_TEXT),
+        (str(build_timed_out_continuation("make deploy", 720)), ""),
     ],
-    ids=["a-person", "a-worker", "a-worker-whose-engine-died", "a-failed-turn"],
+    ids=["a-person", "a-worker", "a-worker-whose-engine-died", "a-failed-turn", "a-stalled-call"],
 )
 async def test_a_turn_a_restart_cut_says_its_command_may_still_run(chat, text, told):
     """What the gateway knew of its engines' commands went with it; the rows did not."""
