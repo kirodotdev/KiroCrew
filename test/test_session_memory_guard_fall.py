@@ -161,6 +161,42 @@ class TestFall:
         assert [c.root_pid for c in stops] == [210]
         assert (215, "s215") in stops[0].targets  # the stop reaches the new child
 
+    def test_a_fall_that_levelled_off_by_the_remeasure_stops_nothing(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        # Chat A's build made memory fall, then levelled off; chat B's small build
+        # grows by one compiler in the re-measure second. B is not the cause.
+        _runtime(host, 100)
+        _shell_tree(host, 100, 110, 50_000.0)
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 700.0)
+        host.grow[211] = 400.0
+        manager = FakeManager({"chat-a": 100, "chat-b": 200})
+        asked_at: list[int] = []
+
+        def levelled() -> bool:
+            asked_at.append(host.scans)
+            return False
+
+        manager._memory_guard.fall_continues = levelled
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 3.4, "fall"))
+        assert stops == [] and manager.told == []
+        assert asked_at == [2]  # asked after the second scan, not before
+        # Unknown, not "found nothing": the idle pressure recycle must not read a
+        # pass whose trigger went away as leave to reset an idle session.
+        assert manager._memory_guard.last_found is None
+
+    def test_a_tree_still_growing_at_the_remeasure_is_stopped(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 1000.0)
+        host.grow[211] = 2048.0
+        manager = FakeManager({"chat-b": 200})
+        manager._memory_guard.fall_continues = lambda: True
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert [c.root_pid for c in stops] == [210]
+
     def test_a_tree_still_under_the_floor_is_never_picked(self) -> None:
         before = Candidate("k", 1, "tool", 2, "s2", "node", 100, 1, ((2, "s2"),))
         after = Candidate("k", 1, "tool", 2, "s2", "node", 400, 1, ((2, "s2"),))
