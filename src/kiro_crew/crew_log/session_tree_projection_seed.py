@@ -686,8 +686,7 @@ def _read_unit(
     Otherwise the walk resumes at the mark's point, which ``iter_from`` verifies
     against the cut count and the record there; a removed oldest segment, a cut, a
     replaced or shorter file, or spawns past *limit* read the whole log instead.
-    ``None`` when the unit has no log. *held_spawns* are the spawns the caller holds: a
-    resumed read names the ones a withdrawal takes back (runtime fabric only).
+    ``None`` when the unit has no log.
     """
     from collections import deque
     from types import SimpleNamespace
@@ -747,6 +746,7 @@ def _read_unit(
     if _fabric_on():  # a spawn that is a child's only edge is not cut by *limit*
         from kiro_crew.crew_log.store_retention import SpawnWindow
 
+        # A resumed read names the spawns the caller holds that a withdrawal takes back.
         earlier = held_spawns if resume is not None and held_spawns is not None else {}
         window = SpawnWindow(limit, parented, lambda child: (child, sid) in earlier)
     # A full walk starts one before the oldest segment's declared first seq, so a
