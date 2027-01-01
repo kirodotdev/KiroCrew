@@ -25,6 +25,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import needs_listener_handoff, rpc_answer, start_front
 from test_mcp_http_front_rejoin import (
+    _LAUNCH,
     ENGINE,
     OLD,
     TOKEN,
@@ -36,7 +37,13 @@ from test_mcp_http_front_rejoin import (
     daemon,
 )
 
-from kiro_crew.mcp_gateway import http_front, http_front_carry, http_listener, http_session
+from kiro_crew.mcp_gateway import (
+    http_front,
+    http_front_carry,
+    http_listener,
+    http_session,
+    per_chat_copy,
+)
 from kiro_crew.slack.gateway_runtime import start_stop
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
@@ -51,6 +58,8 @@ class Gateway:
 
     def __init__(self, served: _Daemon, path: Path) -> None:
         self.daemon, self.path, self.port = served, path, 0
+        #: The servers of which the chat runs a copy of its own.
+        self.own: tuple[str, ...] = ()
         #: While set, the disk the sessions' file is on takes nothing more.
         self.disk_full = False
         #: Called before each access to that file (:meth:`busy_disk`).
@@ -59,8 +68,10 @@ class Gateway:
     async def start(self, *, regrant: bool = False) -> None:
         await http_front_carry.open_sessions(self.path)
         self.port = await start_front(self.daemon.serve, backend_up=lambda register: True)
-        frame = _frame(regrant=regrant, servers=("time", "kirocrew-cron"))
-        http_front.apply_grant(frame, os.getpid(), os.getpid())
+        frame = _frame(regrant=regrant, servers=("time", "kirocrew-cron", *self.own))
+        frame["per_chat_names"] = list(self.own)
+        launch = {"launch": per_chat_copy.parse_launch(dict(_LAUNCH))} if self.own else None
+        http_front.apply_grant(frame, os.getpid(), os.getpid(), launch)
 
     @contextlib.asynccontextmanager
     async def busy_disk(self, request: Any) -> AsyncIterator["asyncio.Task[Any]"]:
@@ -103,8 +114,8 @@ class Gateway:
     async def call(self, sid: str, server: str = "time") -> int:
         return (await _post(self.port, _headers(sid=sid), server=server))[0]
 
-    async def send(self, sid: str, msg: dict[str, Any]) -> Any:
-        return (await self._request("POST", "time", _headers(sid=sid), msg))[1]
+    async def send(self, sid: str, msg: dict[str, Any], server: str = "time") -> Any:
+        return (await self._request("POST", server, _headers(sid=sid), msg))[1]
 
     async def delete(self, sid: str, server: str = "time") -> int:
         return (await self._request("DELETE", server, _headers(sid=sid), None))[0]

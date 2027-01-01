@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from mcp_http_front_helpers import needs_listener_handoff, start_front
 from test_mcp_http_front_rejoin import ENGINE, OLD, THIRD, TOKEN, daemon, opened_before
 from test_mcp_http_rejoin_carry import gateway
@@ -30,6 +31,7 @@ from kiro_crew.mcp_gateway import (
     http_front,
     http_front_carry,
     http_front_stop,
+    http_per_chat,
     per_chat_record,
 )
 from kiro_crew.testing.module_table import load_private_copy
@@ -216,6 +218,57 @@ async def test_a_chat_that_closed_is_not_taken_up_again(gateway, monkeypatch):
     assert await gateway.call(sid) == 401
     await http_front_carry.tidy()
     assert _lines(gateway.path) == [] and http_front_carry._FILE.rows == {}
+
+
+# -- state in a chat's own copy of a server --------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def own(gateway, monkeypatch):
+    """*gateway*, whose chat runs a copy of its own of the server ``browser``."""
+    monkeypatch.setattr(
+        http_front, "_kept_per_chat", lambda register: register["server_name"] == "browser"
+    )
+    monkeypatch.setattr(
+        http_front, "_per_chat_keys", lambda name, register, launch: (f"c-{name}", "r", launch)
+    )
+    monkeypatch.setattr(per_chat_record, "recorded_handshake", lambda *_a: {"capabilities": {}})
+    monkeypatch.setattr(per_chat_record, "note_handshake", lambda *_a, **_kw: None)
+    await http_front.stop()
+    gateway.own = ("browser",)
+    await gateway.start()
+    return gateway
+
+
+async def _acts(own: Any, sid: str) -> Any:
+    """What the chat is answered when it acts on its copy, which gives it state there."""
+    call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "click"}}
+    return await own.send(sid, call, "browser")
+
+
+@pytest.mark.asyncio
+async def test_a_chat_is_told_once_that_its_state_went_with_the_daemon(own):
+    sid = await own.open("browser")
+    assert "result" in await _acts(own, sid)
+    await own.crash()
+    assert http_per_chat.STATE_GONE in (await _acts(own, sid))["error"]["message"]
+    await own.crash()
+    assert "result" in await _acts(own, sid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["of the call that made state", "that the state is gone"])
+async def test_an_answer_that_changes_what_a_chat_is_owed_waits_for_its_row(own, answer):
+    """The next daemon would hide a loss, or tell of it twice, if this one ended between."""
+    sid, other = await own.open("browser"), await own.open()
+    if answer == "that the state is gone":
+        await _acts(own, sid)
+        await own.crash()
+    async with own.busy_disk(_acts(own, sid)) as acting:
+        assert await own.call(other) == 200  # the disk holds nobody else
+        assert not acting.done()
+    said = await finished(acting, "the answer")
+    assert ("result" in said) == (answer == "of the call that made state")
 
 
 # -- what goes wrong with it -----------------------------------------------------------
