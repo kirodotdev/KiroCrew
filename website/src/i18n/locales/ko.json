@@ -8194,7 +8194,7 @@
       "title": "{{name}} 도구 사용 확인",
       "claude_body": "{{name}}은(는) 묻지 않고 파일을 읽고, Claude 설정에서 이미 허용한 연결된 도구(MCP)를 사용할 수 있습니다. {{productName}}은(는) 이러한 호출을 미리 확인하지 않습니다.",
       "unverified_body": "{{productName}}은(는) {{name}}이(가) 도구를 실행하기 전에 묻는지 확인할 수 없습니다. 모든 도구가 묻지 않고 실행될 수 있습니다.",
-      "applies_to_default": "수락하면 {{name}}이(가) {{productName}}에서 승인 요청 없이 이러한 도구를 실행하도록 허용합니다. 기본 하네스를 사용하는 채팅과 Bot에 적용됩니다.",
+      "applies_to_default": "수락하면 {{name}}을(를) 기본 하네스로 설정하고 {{productName}}에서 승인 요청 없이 이러한 도구를 실행하도록 허용합니다. 기본 하네스를 사용하는 채팅과 Bot에 적용됩니다.",
       "applies_to_bot": "수락하면 {{name}}이(가) {{productName}}에서 승인 요청 없이 이러한 도구를 실행하도록 허용합니다. {{bot}}에 적용됩니다.",
       "accept": "수락"
     },

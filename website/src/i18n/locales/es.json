@@ -8512,7 +8512,7 @@
       "title": "Confirmar el uso de herramientas de {{name}}",
       "claude_body": "{{name}} puede leer archivos y usar herramientas conectadas (MCP) que tu configuración de Claude ya permite, sin preguntarte. {{productName}} no revisa antes esas llamadas.",
       "unverified_body": "{{productName}} no puede confirmar que {{name}} te pregunte antes de ejecutar una herramienta. Cualquiera de sus herramientas puede ejecutarse sin preguntar.",
-      "applies_to_default": "Al aceptar, permites que {{name}} ejecute esas herramientas sin una solicitud de aprobación en {{productName}}. Esto se aplica a los chats y Bots que usan el harness predeterminado.",
+      "applies_to_default": "Al aceptar, conviertes {{name}} en el harness predeterminado y permites que ejecute esas herramientas sin una solicitud de aprobación en {{productName}}. Esto se aplica a los chats y Bots que usan el harness predeterminado.",
       "applies_to_bot": "Al aceptar, permites que {{name}} ejecute esas herramientas sin una solicitud de aprobación en {{productName}}. Esto se aplica a {{bot}}.",
       "accept": "Aceptar"
     },

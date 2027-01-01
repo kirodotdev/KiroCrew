@@ -8512,7 +8512,7 @@
       "title": "Confirmer l’usage des outils par {{name}}",
       "claude_body": "{{name}} peut lire des fichiers et utiliser les outils connectés (MCP) que tes réglages Claude autorisent déjà, sans te demander. {{productName}} ne vérifie pas ces appels au préalable.",
       "unverified_body": "{{productName}} ne peut pas confirmer que {{name}} te demande avant d’exécuter un outil. N’importe lequel de ses outils peut s’exécuter sans demander.",
-      "applies_to_default": "En acceptant, tu autorises {{name}} à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique aux chats et aux Bots qui utilisent le harness par défaut.",
+      "applies_to_default": "En acceptant, tu fais de {{name}} le harness par défaut et tu l’autorises à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique aux chats et aux Bots qui utilisent le harness par défaut.",
       "applies_to_bot": "En acceptant, tu autorises {{name}} à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique à {{bot}}.",
       "accept": "Accepter"
     },

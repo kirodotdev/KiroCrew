@@ -8194,7 +8194,7 @@
       "title": "确认 {{name}} 的工具使用",
       "claude_body": "{{name}} 可以读取文件，并使用你的 Claude 设置已允许的已连接工具（MCP），而不会询问你。{{productName}} 不会事先检查这些调用。",
       "unverified_body": "{{productName}} 无法确认 {{name}} 在运行工具前会询问你。它的任何工具都可能不经询问就运行。",
-      "applies_to_default": "接受后，即表示你允许 {{name}} 在 {{productName}} 中不经批准提示就运行这些工具。这适用于使用默认运行框架的聊天和 Bot。",
+      "applies_to_default": "接受后，即表示你将 {{name}} 设为默认运行框架，并允许它在 {{productName}} 中不经批准提示就运行这些工具。这适用于使用默认运行框架的聊天和 Bot。",
       "applies_to_bot": "接受后，即表示你允许 {{name}} 在 {{productName}} 中不经批准提示就运行这些工具。这适用于 {{bot}}。",
       "accept": "接受"
     },
