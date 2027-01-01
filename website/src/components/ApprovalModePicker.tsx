@@ -45,7 +45,7 @@ export type ApprovalModeKey = (typeof APPROVAL_SEGMENTS)[number]['key']
 /** Localized label / tooltip / description for a segment, read at call time.
  *  Static literal keys (no runtime assembly) keep the dead-key and dynamic-key
  *  i18n guards happy. */
-function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
+export function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
   switch (key) {
     case 'trust_reads':
       return {
@@ -78,7 +78,7 @@ function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
 
 /** The one short line under a mode's name. The full text of each mode lives in
  *  Settings > Security > How approvals work, which the menu links to. */
-function segmentLine(key: ApprovalModeKey): string {
+export function segmentLine(key: ApprovalModeKey): string {
   switch (key) {
     case 'trust_reads': return i18nT('components.approvalModePicker.reads_line')
     case 'approve_for_me': return i18nT('components.approvalModePicker.approve_for_me_line')

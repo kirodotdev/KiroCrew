@@ -16,8 +16,8 @@ One engine process runs a chat's jobs, so losing the engine loses all of them.
   guard's critical pass stops none here (:func:`job_relief`), so a Mac with free disk
   holds no work back for a reading. A job is measured by ``phys_footprint``.
 
-:func:`job_sizes` says how much memory each job holds; the per-engine memory limit
-(``background_tasks._rss_relief``) picks by it on every platform.
+The per-engine memory limit (``background_tasks._rss_relief``) picks the job it stops by
+:func:`heaviest_job` on every platform.
 
 Design: ``docs/request-for-change/rfc-host-memory-guard.md`` §4.2.
 """
@@ -146,36 +146,52 @@ def darwin_job_groups(engine_pid: int) -> list[tuple[tuple[int, ...], float, int
     return found
 
 
-def job_groups(engine_pid: int) -> list[tuple[float, int]]:
-    """``(start time, memory MiB)`` of each command *engine_pid* started, with all below it.
+#: ``(start time, resident MiB, held MiB)`` of one command (:func:`job_groups`).
+JobGroup = tuple[float, int, int]
+
+
+def job_groups(engine_pid: int) -> list[JobGroup]:
+    """Each command *engine_pid* started, with all below it, as a :data:`JobGroup`.
 
     The start time is the command's own process's, in epoch seconds. A command is a
     process group with those it started on Linux and macOS (:func:`_job_trees`) and a
     direct child of the engine on Windows. Blocking; empty where nothing could be read.
+
+    On Linux the resident size counts a page the command's processes share once in each
+    of them, as the engine's total does. The held size is PSS, which splits a page among
+    all the processes that share it, in the command or not; a process whose PSS cannot be
+    read counts there by its resident size. macOS and Windows have one measure, which is
+    both sizes.
     """
     if engine_pid <= 1:
         return []
     if platform_compat.IS_WINDOWS:
         from kiro_crew.session_pid_rss import windows_child_trees
 
-        return windows_child_trees(engine_pid)
+        return [(started, mib, mib) for started, mib in windows_child_trees(engine_pid)]
     if platform_compat.IS_MACOS:
-        return [(started, mib) for _groups, started, mib in darwin_job_groups(engine_pid)]
+        return [(started, mib, mib) for _groups, started, mib in darwin_job_groups(engine_pid)]
     if not platform_compat.IS_LINUX:
         return []
     from kiro_crew.session_pid import _PAGE_SIZE, _read_rss_pages
 
     # Both clocks once, before the walk: what the walk takes must not date a start earlier.
     now, boot_now = time.time(), platform_compat.boottime_now()
-    found: list[tuple[float, int]] = []
+    found: list[JobGroup] = []
     for leader, groups in _linux_job_trees(engine_pid).items():
         info = platform_compat.read_proc_stat(leader)
         if info is None or info.start_ticks is None:
             continue
         age = platform_compat.process_age_secs(info.start_ticks, now=boot_now)
-        if age is not None:
-            pages = sum(_read_rss_pages(pid) for pids in groups.values() for pid in pids)
-            found.append((now - age, (pages * _PAGE_SIZE) // (1024 * 1024)))
+        if age is None:
+            continue
+        resident = held = 0
+        for pid in (pid for pids in groups.values() for pid in pids):
+            size = _read_rss_pages(pid) * _PAGE_SIZE
+            pss_kb = platform_compat._proc_pss_kb(pid)
+            resident += size
+            held += pss_kb * 1024 if pss_kb >= 0 else size
+        found.append((now - age, resident // (1024 * 1024), held // (1024 * 1024)))
     return found
 
 
@@ -348,32 +364,54 @@ def move_asked(task: bt.BackgroundTask) -> float | None:
     return None if move is None else move.asked
 
 
-def job_sizes(
-    running: list[bt.BackgroundTask], groups: list[tuple[float, int]]
-) -> list[int | None]:
-    """The MiB each of *running* holds, in its order; None for a job no group matched.
+def _group_of_each(
+    running: list[bt.BackgroundTask], groups: list[JobGroup]
+) -> list[JobGroup | None]:
+    """The group of each of *running*, in its order; None for a job no group matched.
 
     The groups are matched to the jobs by :func:`match_groups`, each job by its command's
     own start (:func:`job_start`). A command's group already holds every group it started
     (:func:`job_groups`).
     """
-    sizes: list[int | None] = [None] * len(running)
+    found: list[JobGroup | None] = [None] * len(running)
     owner = match_groups(
         [job_start(task) for task in running],
-        [started for started, _mb in groups],
+        [group[0] for group in groups],
         asked=[move_asked(task) for task in running],
     )
     for g, i in owner.items():
-        sizes[i] = groups[g][1]
-    return sizes
+        found[i] = groups[g]
+    return found
+
+
+def job_sizes(running: list[bt.BackgroundTask], groups: list[JobGroup]) -> list[int | None]:
+    """The resident MiB of each of *running*, in its order; None for one no group matched."""
+    return [None if group is None else group[1] for group in _group_of_each(running, groups)]
 
 
 def heaviest_job(
-    running: list[bt.BackgroundTask], groups: list[tuple[float, int]]
+    running: list[bt.BackgroundTask], groups: list[JobGroup], over_mb: int
 ) -> bt.BackgroundTask | None:
-    """The job that holds the most memory (:func:`job_sizes`); None when none matched."""
-    sized = [(mb, t) for t, mb in zip(running, job_sizes(running, groups)) if mb is not None]
-    return max(sized, key=lambda found: found[0])[1] if sized else None
+    """The job to stop for an engine *over_mb* above its limit; None when none matched.
+
+    Of the jobs whose resident size alone covers *over_mb*, the one that holds the most;
+    when none covers it, the one with the largest resident size.
+
+    The limit is compared with a resident total. A job that holds much and reads little
+    can leave that total over the limit, and the next tick then stops another job. While
+    the sizes hold steady and a stop ends the whole job, this stops no more jobs than
+    taking the largest resident size each time. The total is read before the jobs are, so
+    that is not promised for sizes that move in between.
+
+    On Linux the held size is the measured PSS. The highest is not always the job whose
+    stop frees the most: a page shared with a process outside the job stays in memory.
+    """
+    sized = [(t, g) for t, g in zip(running, _group_of_each(running, groups)) if g is not None]
+    enough = [(t, resident, held) for t, (_start, resident, held) in sized if resident >= over_mb]
+    if enough:
+        # Held sizes equal to the MiB rank by resident size: which holds more is not known.
+        return max(enough, key=lambda found: (found[2], found[1]))[0]
+    return max(sized, key=lambda found: found[1][1])[0] if sized else None
 
 
 def stoppable(task: bt.BackgroundTask) -> bool:

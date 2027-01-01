@@ -76,14 +76,10 @@ afterEach(() => {
 })
 
 describe('FollowDefaultModelAction', () => {
-  it('sits under its own label and explains what it changes in its info tip', async () => {
-    const user = userEvent.setup()
+  it('sits under its own label, with no info tip: the confirm says what changes', () => {
     renderAction()
     expect(screen.getByText(copy.follow_default_label)).toBeInTheDocument()
-    // The explanation lives only in the tip, so nothing reads it until it opens.
-    expect(screen.queryByText(copy.follow_default_description_tip)).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: i18nT('components.infoTip.more_information') }))
-    expect(await screen.findByText(copy.follow_default_description_tip)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('components.infoTip.more_information') })).not.toBeInTheDocument()
   })
 
   it('names the Default Model the chats land on, in monospace', async () => {
@@ -131,24 +127,11 @@ describe('FollowDefaultModelAction', () => {
     expect(within(dialog).queryByTestId('follow-default-more')).not.toBeInTheDocument()
   })
 
-  it('counts only the chats you started, in the words the rest of the row uses', () => {
-    expect(copy.follow_default_description_tip).toMatch(/\bchats\b/)
-    expect(copy.follow_default_description_tip).not.toMatch(/session/i)
-  })
-
-  it('leaves out the chats others started, in the same words as the description', async () => {
-    // The description's sentence about the chats that keep their model, up to
-    // what happens to them: "Chats that crewmates, … started".
-    const senders = copy.follow_default_description_tip
-      .split('. ')
-      .find(sentence => sentence.endsWith(' keep their model'))
-      ?.replace(/ keep their model$/, '')
-    expect(senders).toBeTruthy()
+  it('says in the confirm which chats keep their model', async () => {
     const dialog = await dialogFor(3, {})
-    const caveat = within(dialog).getByTestId('follow-default-caveat')
-    expect(caveat).toHaveTextContent(copy.follow_default_confirm_body)
-    expect(copy.follow_default_confirm_body).toContain(`${senders} are not included.`)
-    expect(copy.follow_default_confirm_body).not.toMatch(/\bkept\b/)
+    expect(within(dialog).getByTestId('follow-default-caveat')).toHaveTextContent(copy.follow_default_confirm_body)
+    expect(copy.follow_default_confirm_body).toContain('Chats that bots, apps, schedules or channels started are not included.')
+    expect(copy.follow_default_confirm_body).not.toMatch(/\bkept\b|session/i)
   })
 
   it('says it is counting while the count loads, and keeps its label while the dialog is open', async () => {

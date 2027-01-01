@@ -971,7 +971,7 @@ def _join_telemetry_consent_worker() -> "BaseException | None":
     Same place and same reason as :func:`_join_install_receipt_workers`: the
     ``tryfirst`` teardown hook runs before any fixture unwinds, so the pins still hold
     and the worker's read lands in the home of the test that scheduled it. The module
-    is found by thread name rather than imported, so a run that never builds a
+    is looked up rather than imported, so a run that never builds a
     recorder pays one ``threading.enumerate``. Bounded by ``_EXECUTOR_JOIN_SECS``; a
     worker still alive past it is RETURNED as the failure to raise after the
     hookwrapper's ``yield`` (see :func:`_retire_crew_log_eager_fold` for why it is not
@@ -979,13 +979,13 @@ def _join_telemetry_consent_worker() -> "BaseException | None":
     wedged config read, and the next test would otherwise start with a live thread
     able to create its home at any moment.
     """
-    workers = _live_telemetry_consent_workers()
-    if not workers:
+    if not _live_telemetry_consent_workers():
         return None
-    deadline = time.monotonic() + _EXECUTOR_JOIN_SECS
-    for worker in workers:
-        worker.join(max(0.0, deadline - time.monotonic()))
-    still_alive = [t.name for t in workers if t.is_alive()]
+    # The test's pins still hold here, and by a clock that it pinned the bound never comes.
+    monotonic, sleep = (_WAIT_CLOCKS or (time.monotonic, time.sleep))[:2]
+    deadline = monotonic() + _EXECUTOR_JOIN_SECS
+    while (still_alive := _live_telemetry_consent_workers()) and monotonic() < deadline:
+        sleep(0.001)
     if not still_alive:
         return None
     return AssertionError(
@@ -1233,8 +1233,8 @@ _probe_attempted = False
 
 
 #: The session's own ``time.monotonic``, ``time.sleep`` and ``asyncio.sleep``, taken in
-#: ``pytest_sessionstart`` (after every plugin's configure, before any test can patch
-#: them): what :func:`_publish_runner_timeout` hands back to ``kiro_crew.testing.wait``.
+#: ``pytest_sessionstart`` (after every plugin's configure, before any test can patch them):
+#: for ``kiro_crew.testing.wait`` (:func:`_publish_runner_timeout`) and the consent join.
 _WAIT_CLOCKS: tuple | None = None
 
 

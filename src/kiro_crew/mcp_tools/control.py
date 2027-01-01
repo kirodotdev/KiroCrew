@@ -149,7 +149,10 @@ def task_run(name: str, args: dict[str, Any]) -> str:
             "repository, on a new branch, also when the run was started for a subfolder. When that "
             "checkout cannot be made, or outside a git repository, they work straight in this "
             "folder. Tell the user this folder, and about the branch if it is a git "
-            "repository."
+            "repository.\n"
+            "No message comes to this conversation when the run ends, so do not promise to say "
+            "here that it is done, also when the user asked for that. Tell the user that the "
+            "Task Runner page shows when and how it ends."
         )
     return reply
 
@@ -327,6 +330,7 @@ class _WaitStep(DeferredTool):
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
                 end_reason=str(reply.get("end_wait_reason") or ""),
+                kept=reply.get("end_wait_kept") is True,
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -374,6 +378,7 @@ class _WaitStep(DeferredTool):
         ended_by: str,
         process_exited: bool = False,
         end_reason: str = "",
+        kept: bool = False,
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -391,6 +396,16 @@ class _WaitStep(DeferredTool):
             )
         if ended_early and end_reason == "queued":
             left = round(self.seconds - waited)
+            if kept:
+                return (
+                    f"Wait ended early after {elapsed}: a message is queued for this session. "
+                    "It reaches you only after this turn ends, so end the turn now. The rest of "
+                    f"the pause is kept for you: in {left}s a new turn starts here by itself and "
+                    "says what you waited for. So do not wait, sleep or schedule for it again: "
+                    "in the turn the message starts, answer it and end that turn too. Only a new "
+                    "step that needs a pause of its own gets its own `wait`. "
+                    f"Was waiting for: {self.reason_safe}"
+                )
             # ``WAIT_SCHEMA`` refuses less than 60 seconds.
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "

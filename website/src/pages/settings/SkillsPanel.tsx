@@ -2,7 +2,7 @@ import OwnerOnly from '../../components/OwnerOnly'
 import { useRef, useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput, SettingsLearnMore } from '../../components/settings'
 import { api } from '../../api/client'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { stringListLines } from '../../components/settingRef/envShellCommands'
@@ -146,7 +146,6 @@ export function SkillsPanel() {
       <SettingsCard>
         <SettingsToggle
           label={i18nT('pages.settings.skillsPanel.auto_generate_skills_from_sessions')}
-          hint={i18nT('pages.settings.skillsPanel.analyze_each_completed_session_and_draft_a_reusa')}
           checked={autoCreate}
           onChange={(v) => patchMut.mutate({ path: 'skills.auto_create_from_sessions', value: v })}
           disabled={disabled}
@@ -155,7 +154,7 @@ export function SkillsPanel() {
         <OwnerOnly action="config.security">
           <SettingsToggle
             label={i18nT('pages.settings.skillsPanel.require_approval_before_generated_skills_go_live')}
-            description={i18nT('pages.settings.skillsPanel.keep_every_auto_generated_candidate_in_the_pendi_summary')} hint={i18nT('pages.settings.skillsPanel.keep_every_auto_generated_candidate_in_the_pendi')}
+            description={i18nT('pages.settings.skillsPanel.keep_every_auto_generated_candidate_in_the_pendi_summary')}
             checked={approvalRequired}
             onChange={(v) => patchMut.mutate({ path: 'skills.approval_required', value: v })}
             disabled={disabled || !autoCreate}
@@ -166,7 +165,6 @@ export function SkillsPanel() {
             the round trip, so a slow success cannot land on text it never saw. */}
         <SettingsInput
           label={i18nT('pages.settings.skillsPanel.extra_skill_paths')}
-          hint={i18nT('pages.settings.skillsPanel.extra_skill_paths_description')}
           placeholder={i18nT('pages.settings.skillsPanel.extra_skill_paths_placeholder')}
           value={extraPathsDraft ?? storedExtraPaths.join('\n')}
           onChange={setExtraPathsDraft}
@@ -189,6 +187,7 @@ export function SkillsPanel() {
         </Link>
       </p>
       <ErrorNotice message={saveError} className="mt-2" askAgent />
+      <SettingsLearnMore doc="dashboard.md#skills" />
     </SettingsSection>
   )
 }

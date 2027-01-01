@@ -168,12 +168,12 @@ class TestScenarioReplanRecursiveStepLimit:
         assert "Task limit" in run.error
 
 
-class TestScenarioReviewRetryNoSecondReview:
-    """After review fails → revert → retry succeeds, the step should pass
-    without a second review call (current design)."""
+class TestScenarioReviewRetryIsReviewedAgain:
+    """After review fails → revert → retry succeeds, the step passes only
+    when a second review accepts the result of the retry."""
 
     @pytest.mark.asyncio
-    async def test_no_second_review_after_retry(self, tmp_path: Path) -> None:
+    async def test_a_retry_that_changed_files_is_reviewed_again(self, tmp_path: Path) -> None:
         sessions = _mock_sessions()
         runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
         run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
@@ -183,10 +183,10 @@ class TestScenarioReviewRetryNoSecondReview:
 
         review_calls = 0
 
-        async def _review_once(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_once(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_calls
             review_calls += 1
-            return review_calls > 1  # fail first, pass second would need 2 calls
+            return review_calls > 1
 
         async def _exec_step(
             r,
@@ -213,11 +213,10 @@ class TestScenarioReviewRetryNoSecondReview:
             mock_git.commit_step = AsyncMock(return_value="abc123")
             mock_git.revert_step = AsyncMock()
             mock_git.snapshot = AsyncMock(return_value="tip")
-            mock_git.re_run_needs_review = AsyncMock(return_value=False)
             result = await runner._execute_single_task(run, step, "hk")
 
-        # Review called once (failed), then retry succeeded — no second review
-        assert review_calls == 1
+        # The re-run changed files, and its result is still reviewed
+        assert review_calls == 2
         assert result is True
         assert step.status == StepStatus.PASSED
 
@@ -658,7 +657,6 @@ class TestScenarioGitCommitNoChanges:
             mock_git.commit_step = AsyncMock(return_value="")  # no changes
             mock_git.revert_step = AsyncMock()
             mock_git.snapshot = AsyncMock(return_value="tip")
-            mock_git.re_run_needs_review = AsyncMock(return_value=True)
 
             passed = await runner._execute_single_task(run, step, "hk")
 

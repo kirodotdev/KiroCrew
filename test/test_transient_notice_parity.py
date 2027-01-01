@@ -464,6 +464,25 @@ def test_a_refused_message_names_resume_only_where_the_button_is() -> None:
     assert SIGN_IN_RENEWED_RETRY_NOTICE == f"⟳ {copy['sign_in_renewed_retrying']}"
 
 
+@pytest.mark.parametrize("token", ["kiro_no_answer", "mcp_settings_unread"])
+def test_a_failed_start_names_resume_only_where_the_button_is(token: str) -> None:
+    from kiro_crew.acp.kas_hung_start import KasStartHung
+
+    for path in _EN_CATALOG.parent.glob("*.json"):
+        if path.name == "en.manual.json":
+            continue
+        chat = json.loads(path.read_text(encoding="utf-8"))["pages"]["chat"]
+        button = chat["errorCard"]["resume"].strip("[]· ")
+        assert button in chat["errorCard"][f"retry_{token}"], path.name
+        assert button not in chat["gatewayNotice"][token], path.name
+    chat = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["pages"]["chat"]
+    plain = chat["gatewayNotice"][token]
+    with_button = chat["errorCard"][f"retry_{token}"]
+    assert with_button.replace("press Resume", "send again") == plain
+    if token == "kiro_no_answer":
+        assert str(KasStartHung(after=40)) == plain.replace("{{seconds}}", "40")
+
+
 def _code_objects(module: types.ModuleType) -> list[types.CodeType]:
     # By code filename, not ``__module__``: the facade's compose re-creates each
     # owner function on its own globals, which renames the function's module but

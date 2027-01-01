@@ -1,5 +1,6 @@
 # The first `kirocrew uninstall` deletes no user data
 
+Summary: The first `kirocrew uninstall` stops Kiro Crew, removes the service and says how to remove the program, and has no `--purge`: it deletes nothing under the data home (`~/.kiro/crew`, or `KIROCREW_HOME` when set) or the folders beside it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

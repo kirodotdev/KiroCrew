@@ -1,5 +1,6 @@
 # A crew deep link names the crew by its id and follows the auto-connect setting
 
+Summary: `kirocrew://chat?crew=<crew id>&sid=<session>` names the crew by its id, never the display name; the app switches to it like a tab click and sends its pane an open-session message; an unknown or unavailable crew shows an error and opens nothing; the link follows auto-connect (off: never connects, refused as "crew not connected").
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 

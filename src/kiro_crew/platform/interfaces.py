@@ -1426,6 +1426,7 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     FRONT_ENTRY_TRUSTED_FRONT_PORT,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,

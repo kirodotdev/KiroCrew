@@ -141,7 +141,10 @@ file.
    shoot again.
 
 `examples/build-queue.html` beside this file passes this check; start from it.
-The preview has no Tailwind runtime, so Tailwind classes show unstyled there.
+The preview has no Tailwind runtime and no widget kit, so Tailwind and kit
+classes show unstyled there. For a widget with the kit's `kc` root, check it
+with the `widgets` skill's lint instead: it draws the kit and saves the
+pictures.
 With no browser backend, say that you checked the code, not the pixels. A
 Dashboard page still goes through the check `dashboard_save` runs.
 

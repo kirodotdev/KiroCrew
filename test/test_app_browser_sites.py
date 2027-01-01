@@ -258,6 +258,8 @@ def _browser_call(op: str = "snapshot", **args: Any) -> ToolCall:
 
 @pytest.fixture
 def granted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser_sites, "app_browser_mode", lambda _: "act")
+
     def holds(app: str) -> tuple[str, ...]:
         return tuple(SITES) if app == "tunes" else ()
 
@@ -539,6 +541,7 @@ async def test_the_media_route_refuses_the_agent_and_an_app_token(identity: str,
     assert (status, got) == (403, code)
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.asyncio
 async def test_the_media_route_drives_only_an_apps_own_browsing_session(
     monkeypatch: pytest.MonkeyPatch,
@@ -562,6 +565,7 @@ async def test_the_media_route_drives_only_an_apps_own_browsing_session(
     assert await _media("owner", pause) == (409, "no_tab")
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.asyncio
 async def test_the_media_route_leaves_a_taken_over_tab_alone(
     monkeypatch: pytest.MonkeyPatch,
@@ -670,6 +674,7 @@ async def test_a_tab_that_moved_to_another_site_is_unlocked_again() -> None:
     assert tab.clicked == 1 and result["paused"] is False
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.asyncio
 async def test_a_state_poll_writes_no_audit_row(monkeypatch: pytest.MonkeyPatch) -> None:
     rows: list[str] = []
@@ -724,6 +729,7 @@ def _media_supervisor(tab: _MediaTab, ledger: list[str]) -> SimpleNamespace:
     return SimpleNamespace(call=tab.helper, relay=SimpleNamespace(agent_targets=lambda: ledger))
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.asyncio
 async def test_the_media_route_runs_on_the_sessions_own_tab(
     monkeypatch: pytest.MonkeyPatch,
@@ -752,6 +758,7 @@ async def test_the_media_route_runs_on_the_sessions_own_tab(
     assert tab.expressions[-1] == '"seek", 42.0)'
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.asyncio
 async def test_the_media_route_refuses_a_tab_the_browser_no_longer_has(
     monkeypatch: pytest.MonkeyPatch,
@@ -769,6 +776,7 @@ async def test_the_media_route_refuses_a_tab_the_browser_no_longer_has(
     assert body["code"] == "no_tab" and tab.helpers == []
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("raised", "code"), [(RuntimeError("daemon"), "browser_error"), (TimeoutError(), "timeout")]
@@ -837,6 +845,7 @@ async def test_a_slot_whose_grant_vanished_after_approval_stays_held(
 ) -> None:
     """The gate approved on the grant; the app then dropped its sites before the op ran."""
     browser_sites.note_granted_session("app-tunes-1")
+    monkeypatch.setattr(browser_sites, "app_browser_mode", lambda _: "act")
     monkeypatch.setattr(ops_route, "app_browser_sites", lambda app: ())
 
     async def no_supervisor(*_a: Any) -> Any:
@@ -915,6 +924,7 @@ async def test_a_held_slot_says_its_sites_were_withdrawn_and_how_to_recover(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     browser_sites.note_granted_session("app-tunes-1")
+    monkeypatch.setattr(browser_sites, "app_browser_mode", lambda _: "act")
     monkeypatch.setattr(ops_route, "app_browser_sites", lambda app: ())
     resp = await ops_route.api_browser_op(
         _op_request(
@@ -944,6 +954,7 @@ async def test_a_held_slots_blanked_page_names_the_withdrawal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     browser_sites.note_granted_session("app-tunes-1")
+    monkeypatch.setattr(browser_sites, "app_browser_mode", lambda _: "act")
     monkeypatch.setattr(ops_route, "app_browser_sites", lambda app: ())
     monkeypatch.setattr(ops_route, "_supervisor", lambda *_a: _async_value(SimpleNamespace()))
 

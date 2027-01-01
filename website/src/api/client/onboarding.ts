@@ -121,7 +121,7 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
+   * 'apparmor_userns' | 'container_apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
    * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
    * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
@@ -472,6 +472,9 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+  /** On a failed or expired browser sign-in: the person picked an AWS account on the
+   *  Kiro page, so a code for the button they first pressed would not finish it. */
+  aws_choice?: boolean
 }
 
 /** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */

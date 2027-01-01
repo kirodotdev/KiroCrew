@@ -1,5 +1,6 @@
 ---
 title: Catch a pasted API key in the chat composer and keep it in the vault
+summary: "Nothing built; it changes no code. Proposes a paste-only, in-browser check for fixed credential shapes that holds the value, offers to store it through `POST /api/secrets` with a new never-overwrite `free_name` flag, and sends `secret://NAME` instead; Paste as text keeps today's behaviour."
 status: draft
 author: CTTY, with Kiro Crew
 created: 2026-12-22

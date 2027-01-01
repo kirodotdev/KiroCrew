@@ -74,6 +74,8 @@ _READ_STAGE_DEPARTURES = {
     ("stt", "provider"): "off",
     # An unreadable stored choice may have been a privacy choice: Temporary.
     ("dashboard", "default_memory_mode"): "temporary",
+    # Fail closed: a section nobody can read may have held Normal, so a new panel chat asks.
+    ("computer_use", "desktop_agent"): sections.ComputerUseDesktopAgentConfig(start_mode="normal"),
 }
 
 

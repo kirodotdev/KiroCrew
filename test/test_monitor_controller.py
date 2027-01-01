@@ -831,21 +831,20 @@ async def test_a_shared_cooldown_skip_does_not_retire_a_healthy_watch(tmp_path):
     assert loop.monitor.consecutive_provider_errors == 0
     assert loop.monitor.last_observation_reason_code == REASON_SHARED_COOLDOWN
 
-    # A refusal the HOST gave still spends the budget, so the skip did not make a
-    # real outage survivable.
+    # A refusal the HOST gave is counted, and still does not retire the watch.
     real = _result(MonitorObservationStatus.PROVIDER_ERROR)
     for _ in range(budget):
         verdict = await service.apply_monitor_probe(
             loop.id, real, now=200.0, config_generation=loop.monitor.config_generation
         )
-    assert verdict.decision is MonitorDecision.STOP_BLOCKED
+    assert verdict.decision is MonitorDecision.RETRY_PROVIDER
     assert loop.monitor.provider_error_count == budget
     service.stop()
 
 
 @pytest.mark.asyncio
 @pytest.mark.asyncio
-async def test_supplemental_provider_failures_advance_the_bounded_error_streak(tmp_path):
+async def test_supplemental_provider_failures_advance_the_error_streak(tmp_path):
     """Readable canonical facts do not make an incomplete provider read free to retry."""
     service = AutoNudgeService(base_dir=tmp_path, on_monitor_tick=AsyncMock())
     loop = await service.add_monitor(
@@ -883,10 +882,10 @@ async def test_supplemental_provider_failures_advance_the_bounded_error_streak(t
         config_generation=loop.monitor.config_generation,
     )
 
-    assert second.decision is MonitorDecision.STOP_BLOCKED
+    assert second.decision is MonitorDecision.RETRY_PROVIDER
     assert loop.monitor.provider_error_count == 2
     assert loop.monitor.consecutive_provider_errors == 2
-    assert loop.monitor.outcome is MonitorOutcome.BLOCKED
+    assert loop.monitor.outcome is None
     service.stop()
 
 

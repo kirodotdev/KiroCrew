@@ -28,6 +28,19 @@ browser answers ``no_image`` with the reason. A run that drew nothing worth show
 out, crashed, stopped at a CDN library the offline run does not fetch) answers
 ``no_image`` too, so no earlier picture is ever offered as the page as it is now.
 
+How it is framed
+----------------
+By default one 1280x800 view of the top of the page, in the dashboard's default light
+look. The query can ask for the default DARK look (``scheme=dark``: the dark tokens, the
+body marked ``data-mode="dark"`` and ``prefers-color-scheme: dark``), another viewport
+width (``width``, 320 to 1600 CSS pixels) and the whole page height (``full_page=true``,
+cut at ``dashboard_verify.FULL_PAGE_HEIGHT_MAX``), drawn past the viewport without
+resizing it, so the page is laid out at the height it asked for. The answer says how much
+of the page the picture shows, which is the first screen when the page could not be
+measured. A view larger than the reply cap was
+sized for is drawn at a smaller scale, so the PNG stays within its caps. Nothing else
+about the run changes: the same page, the same record, the same closed browser.
+
 Where the picture goes
 ----------------------
 The PNG carries the crewmate's real values, so it never leaves the data home and is
@@ -55,17 +68,21 @@ and nothing is remembered between calls.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from aiohttp import web
 
 from kiro_crew.artifact_store import dashboard_package as _dashboard
 from kiro_crew.dashboard.handlers.agent_panel_dashboard import _resolve_dashboard_caller
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard_verify import View
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.agent_panel")
 
@@ -91,6 +108,41 @@ BUSY: Final[str] = (
     "busy: another page check is running, so this one was not started; ask for the "
     "snapshot again in a moment"
 )
+
+
+#: The query arguments a snapshot takes, each optional; anything else is refused.
+VIEW_ARGUMENTS: Final[frozenset[str]] = frozenset({"scheme", "width", "full_page"})
+
+_TRUE_FALSE: Final[dict[str, bool]] = {"true": True, "false": False}
+
+
+def _view_from_query(query: Any) -> tuple[View | None, str]:
+    """``(View, "")`` for the snapshot's own arguments, or ``(None, sentence)`` naming the
+    first one refused. With none, the default view: today's light 1280x800 picture."""
+    from kiro_crew import dashboard_snapshot_look, dashboard_verify
+
+    unknown = sorted(set(query) - VIEW_ARGUMENTS)
+    if unknown:
+        return None, (
+            f"dashboard_snapshot takes only {', '.join(sorted(VIEW_ARGUMENTS))}; "
+            f"{unknown[0]!r} is not one of them"
+        )
+    if any(len(query.getall(name)) > 1 for name in query):
+        return None, "each dashboard_snapshot argument is given once"
+    default = dashboard_verify.View()
+    scheme = query.get("scheme", default.scheme)
+    if scheme not in dashboard_snapshot_look.SCHEMES:
+        return None, f"scheme is one of {', '.join(dashboard_snapshot_look.SCHEMES)}"
+    low, high = dashboard_verify.VIEW_WIDTH_MIN, dashboard_verify.VIEW_WIDTH_MAX
+    raw_width = query.get("width", str(default.width))
+    # The length first: `int()` refuses a string past 4300 digits with a ValueError.
+    shaped = len(raw_width) <= 4 and raw_width.isascii() and raw_width.isdigit()
+    if not shaped or not low <= int(raw_width) <= high:
+        return None, f"width is a whole number of CSS pixels from {low} to {high}"
+    full_page = _TRUE_FALSE.get(query.get("full_page", "false"))
+    if full_page is None:
+        return None, "full_page is true or false"
+    return dashboard_verify.View(width=int(raw_width), scheme=scheme, full_page=full_page), ""
 
 
 class _NoPage(Exception):
@@ -235,8 +287,12 @@ async def _await_run(work: Any) -> Any:
 async def api_dashboard_snapshot(request: web.Request) -> web.Response:
     """GET /api/agent-panel/dashboard/snapshot -- a PNG and the text of your own page in force.
 
-    See the module docstring. ``snapshot.status`` is ``image`` with ``path``, ``width``,
-    ``height``, ``bytes``, ``package_version`` and ``data: "record"``, or ``no_image``
+    See the module docstring. The optional query arguments ``scheme``, ``width`` and
+    ``full_page`` frame the picture (:func:`_view_from_query`); any other is refused.
+    ``snapshot.status`` is ``image`` with ``path``, ``width``,
+    ``height``, ``bytes``, ``package_version``, ``data: "record"``, the ``view`` it was
+    drawn in and the ``extent`` of the page it shows (``dashboard_page_image.EXTENT_*``:
+    the first screen, the whole page, or the top of a page cut at the cap), or ``no_image``
     with a ``reason``; either carries ``text`` and ``text_length`` when the run read the
     page's text. ``verification`` is the run's own block whenever a run started.
     """
@@ -245,11 +301,9 @@ async def api_dashboard_snapshot(request: web.Request) -> web.Response:
         return refusal
     assert resolved is not None
     slug, crew_name, slot = resolved
-    if request.query:
-        return web.json_response(
-            {"error": "dashboard_snapshot takes no arguments", "code": "validation_error"},
-            status=400,
-        )
+    view, refused = _view_from_query(request.query)
+    if view is None:
+        return web.json_response({"error": refused, "code": "validation_error"}, status=400)
     if not crew_name:
         return _no_image(
             "a root session's Dashboard is a template page, and only a Bot's own page " "is drawn"
@@ -278,6 +332,7 @@ async def api_dashboard_snapshot(request: web.Request) -> web.Response:
                 package_slug,
                 version,
                 request.app.get("state"),
+                view=view,
             )
         )
     except TimeoutError:
@@ -306,6 +361,8 @@ async def api_dashboard_snapshot(request: web.Request) -> web.Response:
                     "height": image.height,
                     "bytes": len(image.png),
                     "data": dashboard_verify.DATA_RECORD,
+                    "view": dataclasses.asdict(view),
+                    "extent": image.extent,
                 },
                 text,
             ),

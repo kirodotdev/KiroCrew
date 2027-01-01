@@ -1,5 +1,6 @@
 ---
 title: One observation layer, one controller
+summary: "Pieces landed elsewhere; the merge itself has not. Verified at `ea7e91c8e6`: `probes/__init__.py` maps two kinds (`gh-pr`, `work-ledger`); `MonitorObservation` carries per-condition `conditions` (`monitoring/models.py`); `decide_monitor` coalesces actionable ticks through `_coalesce_actionable` (`monitoring/decision.py`); a finite `monitor_start` loop still runs on the `irq.py` stack, so there is not yet one observation stack; and `api_autonudge_get` no longer nulls a structured monitor out -- both legacy read routes report an armed monitor's presence, cadence, liveness and state while withholding what it watches, so the goal popover receives the record and only the rendering is outstanding"
 status: draft
 author: chenmingwei23
 created: 2026-09-08

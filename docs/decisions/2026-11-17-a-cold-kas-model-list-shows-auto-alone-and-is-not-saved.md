@@ -1,5 +1,6 @@
 # A cold KAS model list shows Auto alone and is not saved over the held list
 
+Summary: While the model list of KAS's relay on Kiro Crew's own sign-in is cold, its cold answer shows "Auto" alone in the picker; the gateway marks that answer `"cold": true`, and the page does not save it over the list it held, reads again every 8 seconds with no failure notice, and keeps a pinned model's name; the bundle route's cold answer stays unmarked, and this change adds no picker text.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-17
 

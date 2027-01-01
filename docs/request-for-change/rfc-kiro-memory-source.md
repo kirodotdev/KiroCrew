@@ -1,5 +1,6 @@
 ---
 title: The Memory page shows and manages Kiro Memory as one more source
+summary: "Accepted 2026-12-18 by maintainer bolichen97, who approved [#55095](https://github.com/kirodotdev/KiroCrew/pull/55095). Phase 1 (read routes, no UI) is PR #50776, not merged. Verified at `17459a7d5e`: no Crew code sends a `_kiro/memory/*` request (`KAS_UNREAD_SESSION_START_NOTICES` only drops the `_kiro/memory/syncStatus` notice), and the Memory page lists Crew's own stores only (`api_memory_records`). Proposes Kiro Memory as one more source in the Memory page's store switcher: list, open one memory and sync status first, then delete, then edit and add, all by the person's hand through the engine's own `_kiro/memory/*` methods, behind the Kiro Memory preview and the owner-only, not-shared gates. A Crew chat stays `read_only`; the agent never writes Kiro memory. Engine claims are read from the pinned KAS build; §9.1 records the first signed-in run (items 1, 2, 4 and 9 in part)."
 status: accepted
 author: buluoray, with Kiro Crew
 created: 2026-12-09

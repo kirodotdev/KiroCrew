@@ -1,5 +1,6 @@
 # Every completed Kiro Crew sign-in counts as an account change, a same-account re-sign-in too
 
+Summary: Every completed Kiro Crew sign-in moves the vault's sign-in marker, so a same-account re-sign-in also retires idle kiro-backed sessions once; the sign-in response carries no per-account id that could tell it from another account with the same `profileArn`.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-27
 

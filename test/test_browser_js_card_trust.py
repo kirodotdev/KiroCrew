@@ -34,6 +34,8 @@ _JS = {"expression": "document.title"}
 
 @pytest.fixture(autouse=True)
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()
@@ -65,6 +67,11 @@ def test_every_browser_step_card_is_answered_by_a_choice_alone(
 ) -> None:
     (question,) = card.card_questions(op, args, shown="x", trust_host=_HOST)
     assert question[card.CHOICES_ONLY] is True
+    # What the panel's small window shows says nothing of how else it is answered.
+    allow, trust, deny = question["options"]
+    assert allow[card.SHORT] == f"This step {card.OPS[op]}."
+    assert len(allow[card.SHORT]) < 90 and trust[card.SHORT] == ""
+    assert card.SHORT not in deny
 
 
 def test_an_agent_s_own_question_cannot_hide_the_box() -> None:

@@ -1,5 +1,6 @@
 ---
 title: Host resource pressure goes on the work ledger and wakes the conductor, which pauses dispatch
+summary: "Narrowed 2026-11-14 by the repository owner: the `host_pressure` record, the conductor wake, the pause rule and the §12 person-wait release are **withdrawn**; the conductor checks `resource_status` before dispatch instead. Only the critical refusal stays: `_refuse_if_host_critical` in `src/kiro_crew/work_ledger_writes.py` refuses a `create` 409 while the live `admission_check()` refuses. All of it shipped in [#36481](https://github.com/kirodotdev/KiroCrew/pull/36481) (`cf638b8f1b`); the trim [#37164](https://github.com/kirodotdev/KiroCrew/pull/37164) (`05aab93d27`) removes the withdrawn parts and renames the code `host_pressure_critical` to `host_memory_critical` (`CODE_HOST_MEMORY_CRITICAL` in `src/kiro_crew/work_ledger_records.py`). Verified at `16e11a1870`; the trim's merge checked at `5abc52be3a`. Linked to `rfc-work-ledger-concurrency-cap.md` §7"
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13

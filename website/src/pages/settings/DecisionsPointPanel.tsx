@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import { SettingsToggle, SettingsSelect } from '../../components/settings'
 import { WATCHING_LOOP_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
 import {
@@ -167,7 +166,7 @@ export function DecisionsPointPanel({
   }
   return (
     <>
-      <div className="flex items-baseline justify-between gap-3 text-[13px]">
+      <div className="text-[13px]">
         {/* `title` as well as the text: the list track caps at 20rem and the longest
             point name is cut off there, so the full name has to be reachable on hover
             and to assistive tech from the heading too — a reader who cannot finish
@@ -175,12 +174,6 @@ export function DecisionsPointPanel({
         <span className="font-semibold text-text-strong" title={name}>
           {name}
         </span>
-        {/* The identifier stays untranslated: it is the string a reader greps the
-            decision log for, so the tip names it with the prefix that says so. In a
-            tip rather than the heading, where the token reads as a second name. */}
-        <InfoTip
-          text={`${i18nT('pages.developer.featurePreviewsTab.decisions_point_logged_as')} ${row.id}`}
-        />
       </div>
       <p className="text-[12px] text-text m-0">{what}</p>
       {/* The administrator's policy refuses this point's requests. Said before its switch,
@@ -320,9 +313,6 @@ export function DecisionsPointPanel({
           )}
           <SettingsSelect
             label={i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider')}
-            hint={i18nT(
-              'pages.developer.featurePreviewsTab.decisions_judge_provider_desc',
-            )}
             description={PROVIDER_DESC[judgeProvider]}
             // A literal: the settings registry reads only literal props.
             configKey="decisions.nudge_wake.provider"
@@ -334,7 +324,7 @@ export function DecisionsPointPanel({
           />
           <SettingsSelect
             label={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model')}
-            hint={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model_desc')}
             // A literal: the settings registry reads only literal props.
             configKey="decisions.nudge_wake.llm_model"
             value={judgeModel}

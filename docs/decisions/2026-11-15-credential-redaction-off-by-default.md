@@ -1,5 +1,6 @@
 # Credential redaction is one owner switch, off by default
 
+Summary: Credential redaction is one owner switch, off by default, governed by `capabilities.credential_redaction_off` with a widened meaning (an explicit deny is never dropped); OFF applies only to what the owner alone sees, and every non-owner audience stays redacted; the legacy engine is removed, and safety decisions and the security event log stay redacted. Supersedes the 2026-10-20 redaction entry in part: redaction runs only while the switch is on.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-15
 Supersedes: 2026-10-20-redaction-classifies-by-what-a-value-can-do.md (in part: redaction runs only while the owner's switch is on; the tiers still say what it masks)

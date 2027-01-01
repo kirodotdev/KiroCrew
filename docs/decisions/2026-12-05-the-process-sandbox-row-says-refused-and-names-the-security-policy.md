@@ -1,5 +1,6 @@
 # The Process Sandbox row says Refused when the host refuses the spawn, and names the security policy that raised the level
 
+Summary: Settings → Security's Process Sandbox row reads "Refused" when the host cannot build the sandbox and the spawn is refused, keeps "unavailable" for a state the page could not read, keeps only the sandbox guide link on Not enforced and Refused, and says a raised level was "Raised above your setting by your organization's security policy."
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-05
 

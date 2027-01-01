@@ -20,7 +20,6 @@ function modes() {
       details: [
         i18nT('pages.settings.securityPanel.approvalFlow.mode_approve_for_me_checks'),
         i18nT('pages.settings.securityPanel.approvalFlow.mode_approve_for_me_fails'),
-        i18nT('pages.settings.securityPanel.approvalFlow.mode_approve_for_me_blocks'),
         i18nT('pages.settings.securityPanel.approvalFlow.mode_approve_for_me_allows'),
         i18nT('pages.settings.securityPanel.approvalFlow.mode_approve_for_me_off'),
         i18nT('pages.settings.securityPanel.approvalFlow.mode_approve_for_me_logged'),

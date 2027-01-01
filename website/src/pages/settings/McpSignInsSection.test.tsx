@@ -16,9 +16,13 @@ type Mock = ReturnType<typeof vi.fn>
 const configMock = api.kirocrewConfig as unknown as Mock
 const patchMock = api.patchConfig as unknown as Mock
 
-const RESTART_ENTRY = { path: 'agent.kas_persist_mcp_sign_in', type: 'bool', requiresRestart: true }
+const RESTART_ENTRY = {
+  path: 'agent.kas_persist_mcp_sign_in',
+  type: 'bool',
+  restartsComponent: 'kas_engines',
+}
 
-/** The restart pill reads GET /api/config/schema with a bare fetch: the key is boot-only. */
+/** The part pill reads GET /api/config/schema with a bare fetch: a change restarts the engines. */
 function stubSchema(entries: object[]) {
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true,
@@ -43,7 +47,7 @@ describe('McpSignInsSection — remembering MCP sign-ins (#26891)', () => {
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     // A deep link waits for this anchor, since the section mounts after its reads.
     expect(document.querySelector('[data-setting-id="connections.remember-mcp-sign-ins-across-sessions"]')).toContainElement(toggle)
-    expect(await screen.findByTestId('restart-required-badge')).toBeInTheDocument()
+    expect(await screen.findByTestId('restarts-part-badge')).toBeInTheDocument()
 
     fireEvent.click(toggle)
     await waitFor(() => expect(patchMock).toHaveBeenCalledWith('agent.kas_persist_mcp_sign_in', true))
@@ -56,7 +60,7 @@ describe('McpSignInsSection — remembering MCP sign-ins (#26891)', () => {
 
     // The pill renders only once the schema has answered, so the switch below is
     // asserted after the harness list was read, not before it arrived.
-    expect(await screen.findByTestId('restart-required-badge')).toBeInTheDocument()
+    expect(await screen.findByTestId('restarts-part-badge')).toBeInTheDocument()
     const toggle = await screen.findByRole('switch', { name: 'Remember MCP sign-ins across sessions' })
     expect(document.querySelector('[data-setting-id="connections.remember-mcp-sign-ins-across-sessions"]')).toContainElement(toggle)
   })

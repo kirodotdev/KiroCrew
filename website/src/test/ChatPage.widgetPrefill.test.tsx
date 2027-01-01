@@ -13,6 +13,7 @@ import chatReducer from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import type { RootState } from '../store'
+import { editField } from './editField'
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (i: number, d: unknown) => React.ReactNode }) => <div data-testid="virtuoso">{data?.map((d: unknown, i: number) => <div key={i}>{itemContent(i, d)}</div>)}</div> }))
 vi.mock('../api/client', () => ({
@@ -169,6 +170,29 @@ describe('ChatPage widget action pre-fill', { timeout: 15_000 }, () => {
     await waitFor(() => expect(api.sendChat).toHaveBeenCalled())
     const metaArg = vi.mocked(api.sendChat).mock.calls[0][4]
     expect(metaArg).toMatchObject({ origin: 'widget' })
+    expect(metaArg).not.toHaveProperty('typedOnly')
+  })
+
+  // `typed` (the last argument) lets the agent's browser open a local address in it.
+  it.each([
+    ['the person wrote all of it', '', ['open localhost:5173'], 'open localhost:5173'],
+    ['a widget wrote it', 'open localhost:5173', ['open localhost:5173, now'], undefined],
+    ['a widget wrote some of it', 'look here', ['look here and open localhost:5173'], undefined],
+    ['the person emptied the field and wrote it', 'open localhost:1', ['', 'open localhost:5173'], 'open localhost:5173'],
+    ['there is no local address', '', ['hello'], undefined],
+    ['it is as long as a paste', '', [`open localhost:5173 ${'x'.repeat(10_000)}`], undefined],
+    ['an undo brought a widget\'s text back', 'open localhost:5173', ['', { undo: 'open localhost:5173' }], undefined],
+  ])('sends the text as the person\'s own only when it is: %s', async (_what, widget, edits, typed) => {
+    await renderAndWaitForInput(makeStore('slot-w', [{ key: 'slot-w' }]))
+    if (widget) act(() => { window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text: widget } })) })
+    const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    for (const edit of edits) {
+      if (typeof edit === 'string') editField(ta, edit)
+      else editField(ta, edit.undo, 'historyUndo')
+    }
+    await act(async () => { fireEvent.keyDown(ta, { key: 'Enter' }) })
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalled())
+    expect(vi.mocked(api.sendChat).mock.calls[0][10]).toBe(typed)
   })
 
   it('does NOT tag a from-scratch turn with widget origin', async () => {
