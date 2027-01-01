@@ -2,24 +2,10 @@ import { fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { lazyRetry } from '../components/lazyRetry'
 import { renderWithProviders } from '../test/helpers'
-import { failedModuleUrl, freshChunkImport } from './freshChunkImport'
+import { freshChunkImport } from './freshChunkImport'
 
 const origin = window.location.origin
 const fetchFailed = (url: string) => new TypeError(`Failed to fetch dynamically imported module: ${url}`)
-
-describe('failedModuleUrl', () => {
-  it('reads the module URL a failed import names, without its query', () => {
-    expect(failedModuleUrl(fetchFailed(`${origin}/assets/ErrorCard-AbC1.js`), window.location.href)).toBe(`${origin}/assets/ErrorCard-AbC1.js`)
-    expect(failedModuleUrl(fetchFailed(`${origin}/assets/ErrorCard-AbC1.js?retry=2`), window.location.href)).toBe(`${origin}/assets/ErrorCard-AbC1.js`)
-    expect(failedModuleUrl(fetchFailed(`${origin}/src/pages/chat/ErrorCard.tsx`), window.location.href)).toBe(`${origin}/src/pages/chat/ErrorCard.tsx`)
-  })
-
-  it('names nothing for another origin or a message with no URL (WebKit)', () => {
-    expect(failedModuleUrl(fetchFailed('https://elsewhere.example/assets/ErrorCard-AbC1.js'), window.location.href)).toBeNull()
-    expect(failedModuleUrl(new TypeError('Importing a module script failed.'), window.location.href)).toBeNull()
-    expect(failedModuleUrl('not an error', window.location.href)).toBeNull()
-  })
-})
 
 describe('freshChunkImport', () => {
   it('imports the failed URL again with a fresh query on the next call', async () => {
@@ -36,13 +22,29 @@ describe('freshChunkImport', () => {
     expect(importUrl.mock.calls.map(c => c[0])).toEqual([`${url}?retry=1`, `${url}?retry=2`])
   })
 
-  it('keeps the plain import when the failure names no URL', async () => {
+  it('drops the query a failed URL already carries', async () => {
+    const url = new URL('/assets/ErrorCard-AbC1.js', origin).href
+    const importChunk = vi.fn(() => Promise.reject(fetchFailed(`${url}?retry=7`)))
+    const importUrl = vi.fn((_u: string) => Promise.resolve({ ok: 1 }))
+    const load = freshChunkImport(importChunk, importUrl)
+    await expect(load()).rejects.toThrow()
+    await expect(load()).resolves.toEqual({ ok: 1 })
+    expect(importUrl).toHaveBeenCalledWith(`${url}?retry=1`)
+  })
+
+  it.each([
+    ['no URL (WebKit)', new TypeError('Importing a module script failed.')],
+    ['another origin', fetchFailed('https://elsewhere.example/assets/ErrorCard-AbC1.js')],
+    ['a stylesheet', fetchFailed(`${origin}/assets/ErrorCard-AbC1.css`)],
+    ['a dev-server module', fetchFailed(`${origin}/src/pages/chat/ErrorCard.tsx`)],
+    ['no error object', 'not an error'],
+  ])('keeps the plain import when the failure names %s', async (_name, failure) => {
     const importChunk = vi.fn<() => Promise<{ ok: number }>>()
-      .mockRejectedValueOnce(new TypeError('Importing a module script failed.'))
+      .mockRejectedValueOnce(failure)
       .mockResolvedValueOnce({ ok: 1 })
     const importUrl = vi.fn()
     const load = freshChunkImport(importChunk, importUrl)
-    await expect(load()).rejects.toThrow()
+    await expect(load()).rejects.toBe(failure)
     await expect(load()).resolves.toEqual({ ok: 1 })
     expect(importChunk).toHaveBeenCalledTimes(2)
     expect(importUrl).not.toHaveBeenCalled()

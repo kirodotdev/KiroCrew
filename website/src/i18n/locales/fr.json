@@ -24379,12 +24379,12 @@
       "own": "Utiliser {{productName}}",
       "connector": "Utiliser {{app}}",
       "tool": "Utiliser un outil",
-      "click_control": "Cliquer sur « {{control}} » dans {{app}}",
-      "type_text_control": "Saisir dans « {{control}} » dans {{app}}",
-      "press_key_control": "Appuyer sur {{key}} dans « {{control}} » dans {{app}}",
-      "set_value_control": "Remplir « {{control}} » dans {{app}}",
-      "scroll_control": "Défiler dans « {{control}} » dans {{app}}",
-      "perform_action_control": "Utiliser « {{control}} » dans {{app}}",
+      "click_control": "Cliquer sur «\u00a0{{control}}\u00a0» dans {{app}}",
+      "type_text_control": "Saisir dans «\u00a0{{control}}\u00a0» dans {{app}}",
+      "press_key_control": "Appuyer sur {{key}} dans «\u00a0{{control}}\u00a0» dans {{app}}",
+      "set_value_control": "Remplir «\u00a0{{control}}\u00a0» dans {{app}}",
+      "scroll_control": "Défiler dans «\u00a0{{control}}\u00a0» dans {{app}}",
+      "perform_action_control": "Utiliser «\u00a0{{control}}\u00a0» dans {{app}}",
       "control_unknown": "{{step}}, bouton ou champ non précisé"
     },
     "shortcut": {
