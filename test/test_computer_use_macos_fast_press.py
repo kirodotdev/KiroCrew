@@ -431,9 +431,10 @@ def test_text_for_an_app_behind_another_one_asks_before_each_character_of_each_p
         structured, "gate", lambda **kw: (gates.append(len(_posts(fakes)) // 2), gate(**kw))
     )
     leave = structured.Leave(lambda: ends != "stop" or len(_posts(fakes)) < 2 * last)
-    with structured._collecting(None, leave):
+    with structured._collecting(None, leave) as call:
         result = DRIVER.type_text(_APP, rec, "x" * 300)
     typed = last if ends else 300
+    assert call.typed == (typed, 300), "counted in the whole text, not in its last part"
     assert (result.ok, len(_posts(fakes))) == (not ends, 2 * typed)
     assert (f"after {typed} of 300" in result.text) is bool(ends)
     assert gates == [0, 0, 200], "before the focus and before each part"
@@ -456,10 +457,32 @@ def test_a_stop_while_the_app_answers_about_its_focus_sends_no_more(
     monkeypatch.setattr(snapshot_macos, "holds_focus", look)
     call = macos_driver.served_call.ServedCall(refusal=lambda: asked.append(len(_posts(fakes))))
     leave = structured.Leave(lambda: may[0])
-    with structured._collecting(None, leave), macos_driver.served_call.serving(call):
+    with structured._collecting(None, leave) as told, macos_driver.served_call.serving(call):
         assert not DRIVER.type_text(_APP, rec, "hello").ok
-    assert len(_posts(fakes)) == 4
+    assert len(_posts(fakes)) == 4 and told.typed == (2, 5)
     assert sorted(set(asked)) == [0, 2, 4]
+
+
+@pytest.mark.parametrize("key", ["return", "escape", "cmd+s"])
+@pytest.mark.parametrize("stops", [True, False])
+def test_a_stop_while_the_app_takes_the_focus_posts_no_key(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, key: str, stops: bool
+) -> None:
+    """Return sends in a chat, and nothing takes it back: the run is asked right before the post."""
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    may, focus = [True], _focuses(fakes, monkeypatch, handle)
+
+    def takes(*_args: object) -> int:
+        focus(handle)
+        may[0] = not stops
+        return 0
+
+    monkeypatch.setattr(macos_driver.macos_ffi, "ax_set_true", takes)
+    leave = structured.Leave(lambda: may[0])
+    with structured._collecting(None, leave) as call:
+        result = DRIVER.press_key(_APP, rec, key)
+    assert (result.ok, call.refusal) == (not stops, structured.OVER if stops else "")
+    assert (len(_posts(fakes)), leave.close()) == (0 if stops else 2, not stops)
 
 
 def test_a_character_that_could_not_be_built_was_not_typed(

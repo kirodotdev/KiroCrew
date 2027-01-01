@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from kiro_crew.computer_use import keymap
+from kiro_crew.computer_use import keymap, structured
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.linux_driver_apps import _toolkit_label
 from kiro_crew.computer_use.linux_driver_texts import (
@@ -196,19 +196,25 @@ def _type(
                     return _fail(
                         _ERR_UNITS_UNKNOWN.format(app=label, toolkit=_toolkit_label(refs.toolkit))
                     )
+                structured.settle(atspi_actions.reads_of(client, ref, refs.toolkit[0], deadline))
                 # One insert, never retyped and never sent again by XTest: a
                 # partial insert is reported, not repaired, and a removed
-                # selection is named in the refusal.
-                result = atspi_actions.insert_text(
-                    client,
-                    ref,
-                    node,
-                    text,
-                    toolkit=refs.toolkit,
-                    index=rec.index,
-                    app_label=label,
-                    deadline=deadline,
-                )
+                # selection is named in the refusal. That one can be gone also when this raises.
+                whole = False
+                try:
+                    result = atspi_actions.insert_text(
+                        client,
+                        ref,
+                        node,
+                        text,
+                        toolkit=refs.toolkit,
+                        index=rec.index,
+                        app_label=label,
+                        deadline=deadline,
+                    )
+                    whole = result.inserted == result.expected
+                finally:
+                    structured.typed(text, cut=not whole)
                 if result.inserted == result.expected:
                     # The character count read back through the field is the readback.
                     return DriverResult(
@@ -245,10 +251,12 @@ def _type(
                 allow_lock=False,
             ):
                 return _fail(_ERR_NO_KEY_FOCUS.format(index=rec.index, app=label))
+            structured.settle(atspi_actions.reads_of(client, ref, refs.toolkit[0], deadline))
             keys = x11_input.Keymap.load(sess.conn)
             count = x11_input.type_chars(
                 sess.conn, opcode, keys, text, clock=self._clock, sleep=self._sleep
             )
+            structured.typed(text)
     return DriverResult(ok=True, text=_RESULT_TYPED.format(n=count, index=rec.index) + left_out)
 
 
@@ -263,7 +271,7 @@ def press_key(
     moves = _Moves()
 
     def run() -> DriverResult:
-        from kiro_crew.computer_use import x11_input
+        from kiro_crew.computer_use import atspi_actions, x11_input
 
         if self._raw_input_off():
             return _fail(_ERR_NO_RAW_INPUT)
@@ -289,6 +297,7 @@ def press_key(
                     allow_lock=True,
                 ):
                     return _fail(_ERR_FOCUS_NOT_HELD.format(index=rec.index, app=label))
+                structured.settle(atspi_actions.reads_of(client, ref, refs.toolkit[0], deadline))
                 keys = x11_input.Keymap.load(sess.conn)
                 x11_input.send_chord(
                     sess.conn,
@@ -299,6 +308,7 @@ def press_key(
                     clock=self._clock,
                     sleep=self._sleep,
                 )
+                structured.typed(None)
         return DriverResult(ok=True, text=_RESULT_SENT.format(key=key))
 
     return moves.report(_guarded("press_key", _named("press_key", run)))

@@ -270,6 +270,8 @@ class FrontApp:
     context: "FrontContext | None" = None
     #: The app as the window list named it, for the target policy to judge again.
     ref: Any = field(default=None, repr=False, compare=False)
+    #: It stands behind a window of Kiro Crew, which is the one in front.
+    behind: bool = field(default=False, compare=False)
 
     def as_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"name": self.name, "bundle_id": self.bundle_id}
@@ -1706,12 +1708,10 @@ def read_front_app() -> "FrontApp | None":
             apps = svc.list_apps()
         if limit.over:
             return REFUSED_FRONT
-        listed = [
-            ref
-            for ref in apps
-            if not (ref.other_space or ref.off_screen or _is_kiro_crew(policy, ref, cfg.bot_name))
-        ]
+        seen = [ref for ref in apps if not (ref.other_space or ref.off_screen)]
+        listed = [ref for ref in seen if not _is_kiro_crew(policy, ref, cfg.bot_name)]
         chosen = next((ref for ref in listed if svc.frontmost(ref) is True), None)
+        behind = chosen is None and seen[:1] != listed[:1] and svc.frontmost(seen[0]) is True
         if chosen is None and listed:
             chosen = listed[0]
         if chosen is None:
@@ -1725,6 +1725,7 @@ def read_front_app() -> "FrontApp | None":
             pid=int(chosen.pid or 0),
             window_id=int(chosen.window_id or 0),
             ref=chosen,
+            behind=behind,
         )
     except Exception:
         logger.debug("desktop agent front app read failed", exc_info=True)

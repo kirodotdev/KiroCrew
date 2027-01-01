@@ -1,6 +1,6 @@
 """``computer.task``: the questions a fast desktop run asks the decision model.
 
-Five requests, each one call through ``decisions.gate.decide``, so consent, the
+Six requests, each one call through ``decisions.gate.decide``, so consent, the
 administrator's lists, the scrub and the log hold for all of them:
 
 * :func:`fit`: is the request a short task inside one app, and does it type something. It
@@ -9,7 +9,8 @@ administrator's lists, the scrub and the log hold for all of them:
 * :func:`step`: which move comes next, whether the goal is reached, and whether the app
   is still where the task can be done;
 * :func:`undoable`: can this one move, on this window, be taken back;
-* :func:`shown_result`: which new line of the window answers the request.
+* :func:`shown_result`: which new line of the window answers the request;
+* :func:`find_control`: which control or field the live voice means by its words.
 
 The decision model only judges. Each question offers keys this code made, and an answer
 is one of those keys or a probability. It never writes text and never names a point on the
@@ -19,8 +20,9 @@ The log keeps the keys, never the words behind them.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from kiro_crew.computer_use.desktop_agent import moves
 from kiro_crew.computer_use.structured import Row, Window
@@ -50,6 +52,10 @@ RISK_MAX = 0.15
 SCREEN_CHARS = 12_000
 #: The latest moves a request names.
 RECENT_MOVES = 12
+
+#: The least probability of the control the live voice means, and that it is there at all.
+FOUND_P_MIN = 0.7
+THERE_MIN = 0.3
 
 #: The languages the reply setting offers, as its codes.
 LANGUAGES = {
@@ -118,6 +124,7 @@ async def _ask(
     kind: str,
     session_key: str,
     wait_s: float,
+    still: "Callable[[], bool] | None" = None,
 ) -> Any:
     from kiro_crew.decisions import gate
 
@@ -130,6 +137,7 @@ async def _ask(
         # The credential check reads the request on its own too: some forms show only there.
         unclipped=state["request"],
         max_wait_s=wait_s,
+        still=still,
     )
 
 
@@ -444,6 +452,61 @@ async def shown_result(
     return offered.get(_pick(answers, "result", PICK_P_MIN))
 
 
+async def find_control(
+    request: str,
+    words: str,
+    where: "tuple[str, str]",
+    entries: "Mapping[str, str]",
+    *,
+    session_key: str,
+    wait_s: float,
+    still: "Callable[[], bool] | None" = None,
+) -> str:
+    """The key of the one of *entries* that *words* name, or ``""`` when that is not clear.
+    *where*: the app and its window's title. *still*: nothing is sent once it says no. More entries than one question may offer are asked
+    in parts at the same time, and then the picks of the parts once more."""
+
+    async def ask(part: "list[str]") -> "tuple[str, float, float]":
+        answers = await _ask(
+            {
+                "request": request,
+                "control": words,
+                "app": where[0],
+                "window_title": where[1],
+                "screen": {key: entries[key] for key in part},
+            },
+            [
+                Choice(
+                    "target",
+                    f"{_REQUEST_IS}. `control` says in words which control of the window is to be used "
+                    "next. Which entry of `screen` is that control?",
+                    options=part,
+                ),
+                Noul("there", f"{_REQUEST_IS}. Is the control that `control` names in `screen`?"),
+            ],
+            kind="find",
+            session_key=session_key,
+            wait_s=wait_s,
+            still=still,
+        )
+        if answers is None:
+            return "", 0.0, 0.0
+        key = _pick(answers, "target", 0.0)
+        return key, answers["target"].p if key else 0.0, _noul(answers, "there", 0.0)
+
+    keys = [*entries]
+    parts = [keys[at : at + moves.MAX_OPTIONS] for at in range(0, len(keys), moves.MAX_OPTIONS)]
+    if len(parts) > 1 and len(parts[-1]) == 1:  # a question needs two entries at least
+        parts[-1].insert(0, parts[-2].pop())
+    found = [one for one in await asyncio.gather(*map(ask, parts)) if one[0]]
+    if len(found) > 1:
+        found = [await ask([key for key, _p, _there in found])]
+    if not found:
+        return ""
+    [(key, p, there)] = found
+    return key if p >= FOUND_P_MIN and there >= THERE_MIN else ""
+
+
 def said(move: moves.Move) -> str:
     """*move* in words, for a request and for the summary the next turn reads."""
     return (
@@ -464,6 +527,7 @@ __all__ = [
     "POINT",
     "Step",
     "check_text",
+    "find_control",
     "fit",
     "judge",
     "said",

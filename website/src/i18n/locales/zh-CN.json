@@ -23219,11 +23219,15 @@
       "longest": "对话满一小时，已结束。",
       "mode": "{{provider}} 做什么",
       "reads": "口述给智能体",
+      "reads_line": "把你说的话记下来，发给智能体。",
+      "sends_to": "它听到和读到的内容会发给 {{provider}}。",
       "talks": "对话并分派工作",
-      "talks_anyone": "麦克风附近的任何人都可以允许普通操作。",
-      "talks_listens": "任务进行时会一直聆听，最长一小时。",
-      "talks_sends": "聊天名称和回复结尾会发送到你的 AWS 账户。",
-      "talks_sends_to": "聊天名称和回复结尾会发送到 {{provider}}。"
+      "talks_anyone": "麦克风附近的任何人都可以批准某一步，例如修改文件。",
+      "talks_line": "把工作交给智能体去做，再告诉你结果。",
+      "works": "对话并操作我的应用",
+      "works_line": "会在你的应用里点按和输入。发送、付款和删除由你自己按。",
+      "left": "请你自己按 {{app}} 里的 {{name}}。它还没有被按下。",
+      "paused": "已在 {{app}} 中暂停，还没做完。说“继续”就做完。"
     },
     "panel": {
       "routine": "例行任务：{{name}}",
@@ -23353,7 +23357,7 @@
       "live_voice_learn_more": "了解更多：{{provider}}",
       "live_voice_returns": "{{provider}} 恢复可用后会重新开启。",
       "live_voice_unread": "无法加载实时对话",
-      "live_voice_cost": "由 Amazon Web Services（AWS）向你的账户收费，每分钟约 1 到 2 美分。",
+      "live_voice_cost": "它听到和读到的内容会发到你的 Amazon Web Services（AWS）账户，每分钟约 1 到 2 美分。",
       "live_voice_ready": "就绪",
       "live_voice_service": "服务",
       "nova_sonic_consent": "你的声音和回复会发送到你 AWS 账户中的 Amazon Bedrock。",

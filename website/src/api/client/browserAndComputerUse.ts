@@ -175,6 +175,8 @@ export interface DuplexVoiceChoice {
   chosen: string
   /** The owner also lets the chosen one's model talk by itself. */
   converse?: boolean
+  /** And lets it use the apps itself. */
+  acts?: boolean
   /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
   missing?: string
   providers: unknown
@@ -352,8 +354,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
     /** *over*: the `presses` this choice was made over. The gateway writes nothing once there are more,
      *  and then answers with no `presses`. */
-    setDuplexVoiceChoice: (provider: string, converse = false, over?: number) =>
-      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
+    setDuplexVoiceChoice: (provider: string, converse = false, over?: number, acts = false) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse, ...(acts ? { acts } : {}) } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
   }
 
   return { hostAutomation }

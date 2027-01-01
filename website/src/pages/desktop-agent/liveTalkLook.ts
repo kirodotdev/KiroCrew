@@ -21,18 +21,26 @@ const CONNECTING: TalkLook = { ghost: 'listening', ring: 'working', status: 'pag
 
 export const waitsForOk = (task: LiveTask) => task.state === 'permission'
 
+/** What a step of the voice did not press, whoever speaks: the voice can say that it did. */
+export const LEFT = 'desktopAgent.talk.left'
+/** A wish that the person paused half-way, also when the voice said that it is done. */
+export const PAUSED = 'desktopAgent.talk.paused'
+
 /** The look of *talk*, or null for the panel's own: with nobody speaking and no task that waits or
  *  works. A voice, the person's or its own, goes before what goes on beside it. While it still
  *  connects, which can take a sign-in, the ring is that of work. */
 export function talkLook(talk: LiveTalk | null, hearing: boolean, live: boolean, connecting = false): TalkLook | null {
   const look = talk && (connecting ? CONNECTING : lookOf(talk, hearing))
-  return look && live ? { ...look, status: null } : look
+  return look && live && look.status !== LEFT ? { ...look, status: null } : look
 }
 
 function lookOf(talk: LiveTalk, hearing: boolean): TalkLook | null {
-  if (talk.speaking) return { ghost: 'speaking', ring: 'speaking', status: 'desktopAgent.talk.talking' }
-  if (hearing) return { ghost: 'listening', ring: 'hearing', status: 'desktopAgent.panel.status_listening' }
+  const left = talk.left ? LEFT : talk.paused && PAUSED
+  if (talk.speaking) return { ghost: 'speaking', ring: 'speaking', status: left || 'desktopAgent.talk.talking' }
+  if (hearing) return { ghost: 'listening', ring: 'hearing', status: left || 'desktopAgent.panel.status_listening' }
   if (talk.tasks.some(waitsForOk)) return { ghost: 'waiting', ring: 'attention', status: 'desktopAgent.panel.card_needs_ok' }
+  if (left === PAUSED) return { ghost: 'paused', ring: 'paused', status: left }
+  if (left) return { ghost: 'waiting', ring: 'attention', status: left }
   if (talk.tasks.some(task => task.state === 'running' || task.state === 'job')) return { ghost: 'working', ring: 'working', status: 'desktopAgent.panel.status_working' }
   return null
 }

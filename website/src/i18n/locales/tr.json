@@ -23809,11 +23809,15 @@
       "longest": "Konuşma bir saat sonra sona erdi.",
       "mode": "{{provider}} ne yapar",
       "reads": "Aracıya dikte etme",
+      "reads_line": "Söylediklerinizi yazar ve aracıya gönderir.",
+      "sends_to": "Duydukları ve okudukları {{provider}} hizmetine gider.",
       "talks": "Konuşma ve iş dağıtma",
-      "talks_anyone": "Mikrofonun yakınındaki herkes sıradan adımlara izin verebilir.",
-      "talks_listens": "Bir görev sürerken dinlemeye devam eder, en fazla bir saat.",
-      "talks_sends": "Sohbet adları ve yanıtların sonları AWS hesabınıza gider.",
-      "talks_sends_to": "Sohbet adlarını ve yanıtların sonlarını {{provider}} alır."
+      "talks_anyone": "Mikrofonun yakınındaki herkes dosya değiştirmek gibi adımlara izin verebilir.",
+      "talks_line": "Görevleriniz için aracılar başlatır ve sonucu söyler.",
+      "works": "Konuşma ve uygulamalarımı kullanma",
+      "works_line": "Uygulamalarınızda tıklar ve yazar. Gönderme, ödeme ve silmeye siz basarsınız.",
+      "left": "{{app}} içindeki {{name}} düğmesine siz basın. Bu düğmeye basılmadı.",
+      "paused": "Duraklatıldı, bitmedi: {{app}}. Bitirmek için \"devam et\" deyin."
     },
     "panel": {
       "routine": "Rutin: {{name}}",
@@ -23943,7 +23947,7 @@
       "live_voice_learn_more": "{{provider}} hakkında daha fazla bilgi",
       "live_voice_returns": "{{provider}} geri gelirse yeniden açılır.",
       "live_voice_unread": "Canlı konuşma yüklenemedi",
-      "live_voice_cost": "Amazon Web Services (AWS) hesabınıza faturalandırılır, dakikada yaklaşık 1-2 ABD senti.",
+      "live_voice_cost": "Duydukları ve okudukları Amazon Web Services (AWS) hesabınıza gider, dakikada yaklaşık 1-2 ABD senti.",
       "live_voice_ready": "Hazır",
       "live_voice_service": "Hizmet",
       "nova_sonic_consent": "Sesiniz ve yanıtlar, AWS hesabınızdaki Amazon Bedrock’a gider.",

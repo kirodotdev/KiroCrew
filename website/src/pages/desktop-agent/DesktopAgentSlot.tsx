@@ -12,7 +12,8 @@
  * - Stop listening and Stop reading: the listening color, a recorder's stop
  *   (a square in a circle) and the name beside it, so each reads as a stop
  *   and never as a state. Stop reading ends only the reply, so the listening
- *   goes on.
+ *   goes on. In a conversation that is Stop talking, with a speaker in place
+ *   of the recorder's stop: the two take turns in one place there.
  * - A glyph (`SlotGlyph`): a check, a warning triangle, a quiet square or a slashed
  *   microphone, a tinted circle with no edge. Decorative: the words beside it
  *   say the same. The slashed microphone is for a voice that failed or a
@@ -26,7 +27,7 @@
  * the panel's small window.
  */
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlertTriangle, Bell, Check, CircleStop, Loader2, MicOff, Pause, Play, Square, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Bell, Check, CircleStop, Loader2, MicOff, Pause, Play, Square, Volume2, type LucideIcon } from 'lucide-react'
 import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import type { OrbSlot } from './orbRuling'
@@ -85,7 +86,9 @@ export function StopButton({ panel, busy, queued = false }: { panel: DesktopAgen
  *  never does the other's as the reply ends. */
 export function VoiceStop({ panel }: { panel: DesktopAgentPanel }) {
   const { speaking } = panel
-  const label = i18nT(speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.stop_talking' : 'desktopAgent.panel.stop_voice') : 'desktopAgent.panel.stop_listening')
+  const talks = speaking && !!panel.handsFree.talk
+  const label = i18nT(talks ? 'desktopAgent.talk.stop_talking' : speaking ? 'desktopAgent.panel.stop_voice' : 'desktopAgent.panel.stop_listening')
+  const Icon = talks ? Volume2 : CircleStop
   return (
     <IconButton
       key={speaking ? 'stop-reading' : 'stop-listening'}
@@ -99,7 +102,7 @@ export function VoiceStop({ panel }: { panel: DesktopAgentPanel }) {
       data-desktop-agent-slot={speaking ? 'stop-reading' : 'stop-listening'}
       data-testid="desktop-agent-stop-listening"
     >
-      <CircleStop size={14} strokeWidth={2.25} aria-hidden="true" data-desktop-agent-glyph="circle-stop" />
+      <Icon size={14} strokeWidth={2.25} aria-hidden="true" data-desktop-agent-glyph={talks ? 'speaker' : 'circle-stop'} />
       <span aria-hidden="true" className="text-[13px] font-medium whitespace-nowrap" data-testid="desktop-agent-stop-name">{label}</span>
     </IconButton>
   )

@@ -10,12 +10,13 @@ delay, and a test overrides any answer, or drops it. It keeps every request it w
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import lookup_drift, structured
 from kiro_crew.computer_use.backend import run_guarded
 from kiro_crew.computer_use.render import fingerprint
+from kiro_crew.computer_use.spot import Reads
 from kiro_crew.computer_use.types import AppRef, ComputerUseError, DriverResult
 from kiro_crew.decisions.types import Answer, Choice
 from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend, FakeNode, _walk
@@ -95,6 +96,35 @@ def text_edit(body: str = "", bold: "bool | None" = False, status: str = "") -> 
     )
 
 
+_TEXTS = ("AXTextField", "AXTextArea")
+
+
+def _texts(node: FakeNode) -> "list[FakeNode]":
+    """The texts of a tree, in their order."""
+    here = [node] if node.role in _TEXTS else []
+    return here + [one for child in node.children for one in _texts(child)]
+
+
+def text_of(node: FakeNode) -> str:
+    """All that a text holds: an app can also tell it by its lines, and a picture is one sign."""
+    parts = [one.value if one.role == "AXStaticText" else "\ufffc" for one in node.children]
+    return node.value or "\n".join(parts)
+
+
+def _with(node: FakeNode, change: "Callable[[int, FakeNode], FakeNode]") -> FakeNode:
+    """*node* with each of its texts as *change* makes it, by its place among them."""
+    at = -1
+
+    def seen(one: FakeNode) -> FakeNode:
+        nonlocal at
+        if one.role in _TEXTS:
+            at += 1
+            return change(at, one)
+        return replace(one, children=tuple(map(seen, one.children)))
+
+    return seen(node)
+
+
 class FakeMac(FakeComputerUseBackend):
     """Calculator and Notes that react to what the driver sends them."""
 
@@ -115,6 +145,8 @@ class FakeMac(FakeComputerUseBackend):
         self.before_act: "Callable[[], None]" = lambda: None
         #: Runs after the driver's own lookup, right before its gate.
         self.at_gate: "Callable[[], None]" = lambda: None
+        #: Runs before each character, with its place in the text.
+        self.at_key: "Callable[[int], None]" = lambda _at: None
         #: Run once the gate said yes, and once the app has it.
         self.past_gate: "Callable[[], None]" = lambda: None
         self.acted: "Callable[[], None]" = lambda: None
@@ -136,7 +168,12 @@ class FakeMac(FakeComputerUseBackend):
     def acts(self) -> "list[tuple[str, dict[str, Any]]]":
         return [call for call in self.calls if call[0] in ("click", "type_text", "launch_app")]
 
-    def _gate(self, app: AppRef, rec: Any, types: bool = False) -> "DriverResult | None":
+    def _settle(self, app: AppRef, rec: Any, verb: str) -> None:
+        """Give *rec* the focus and put the cursor where the call wants it: no text here has one."""
+
+    def _gate(
+        self, app: AppRef, rec: Any, types: str = "", verb: str = "click"
+    ) -> "DriverResult | None":
         """What the macOS driver does between its own lookup and its native action."""
 
         def look() -> Any:
@@ -147,10 +184,17 @@ class FakeMac(FakeComputerUseBackend):
         if now is None or fingerprint(now) != fingerprint(rec):
             return lookup_drift.refused(rec.index, now)
         with structured.aimed(structured.Aimed(rec, look, lambda: self.focused)):
+            self._settle(app, rec, verb)
             self.at_gate()
             structured.gate(acts=not types)
-            if types and not structured.may_type():
-                raise ComputerUseError("typing was stopped after 0 of 1 character(s)")
+            for at in range(len(types)):
+                self.at_key(at)
+                if not structured.may_type(at, len(types)):
+                    if at:
+                        self._put(app, types[:at])
+                    structured.typed(types, cut=True)
+                    said = f"typing was stopped after {at} of {len(types)} character(s)"
+                    raise ComputerUseError(said)
         self.past_gate()
         return None
 
@@ -178,20 +222,187 @@ class FakeMac(FakeComputerUseBackend):
     def type_text(self, app: AppRef, rec: Any, text: str, *, budget: Any = None) -> DriverResult:
         def run() -> DriverResult:
             self.before_act()
-            return self._gate(app, rec, True) or self._type(app, rec, text, budget)
+            return self._gate(app, rec, text, "type_text") or self._type(app, rec, text, budget)
 
         return run_guarded("type_text", run)
 
     def _type(self, app: AppRef, rec: Any, text: str, budget: Any) -> DriverResult:
         result = super().type_text(app, rec, text, budget=budget)
+        if result.ok:
+            self._put(app, text)
+            structured.typed(text)
         self.acted()
-        if result.ok and app.key == TEXTEDIT.key:
-            self.text += text
-            self.show()
-        elif result.ok:
-            self.body = (self.body or "") + text
-            self.show()
         return result
+
+    def _put(self, app: AppRef, text: str) -> None:
+        if app.key == TEXTEDIT.key:
+            self.text += text
+        else:
+            self.body = (self.body or "") + text
+        self.show()
+
+
+class MacWithCursor(FakeMac):
+    """One whose texts have a cursor: what is typed goes there, in place of what is selected."""
+
+    def __init__(self) -> None:
+        #: By app: which of its texts has the cursor, where that is, and how much is selected.
+        self.cursors: "dict[str, tuple[int, int, int]]" = {}
+        #: By app: a window that a test shows in it.
+        self.own: "dict[str, FakeNode]" = {}
+        #: What an app tells of a text, and whether it lets the cursor be put somewhere.
+        self.tells = {"size", "span", "picked"}
+        self.takes_place = True
+        #: Whether all of a text is selected as it gets the cursor.
+        self.selects_all = False
+        self.clipboard = ""
+        super().__init__()
+
+    def show(self) -> None:
+        super().show()
+        self.trees.update(self.own)
+        for app, (nth, _start, _length) in self.cursors.items():
+            if app in self.trees:
+                self.trees[app] = _with(
+                    self.trees[app], lambda at, one, nth=nth: replace(one, focused=at == nth)
+                )
+
+    def cursor(self, app: str) -> "tuple[int, int, int] | None":
+        """Which text of *app* has the cursor, and what is selected there."""
+        if app not in self.cursors:
+            texts = _texts(self.trees[app])
+            nth = next((at for at, one in enumerate(texts) if one.focused), None)
+            return None if nth is None else (nth, len(text_of(texts[nth])), 0)
+        return self.cursors[app]
+
+    def holds(self, app: str) -> str:
+        """The text with the cursor, or the first one."""
+        texts, at = _texts(self.trees[app]), self.cursor(app)
+        return text_of(texts[at[0] if at else 0]) if texts else ""
+
+    @property
+    def selected(self) -> str:
+        """What is selected in Notes. To set it selects the first such text in the one with the
+        cursor, and ``""`` leaves the cursor at its end."""
+        at = self.cursor(NOTES.key)
+        return "" if at is None else self.holds(NOTES.key)[at[1] : at[1] + at[2]]
+
+    @selected.setter
+    def selected(self, text: str) -> None:
+        at, held = self.cursor(NOTES.key), self.holds(NOTES.key)
+        assert at is not None and text in held
+        start = held.index(text) if text else len(held)
+        self.cursors[NOTES.key] = (at[0], start, len(text))
+
+    def _focus(self, app: AppRef, rec: Any) -> None:
+        elements, _cut, _deep = _walk(self.trees[app.key], 5000, 100)
+        texts = [one.index for one in elements if one.role in _TEXTS]
+        if rec is None or rec.index not in texts:
+            return
+        nth, at = texts.index(rec.index), self.cursor(app.key)
+        if at is None or at[0] != nth:
+            size = len(text_of(_texts(self.trees[app.key])[nth]))
+            at = (nth, 0, size) if self.selects_all else (nth, size, 0)
+        self.cursors[app.key] = at
+        self.show()
+
+    def _settle(self, app: AppRef, rec: Any, verb: str) -> None:
+        if verb == "click" or not structured.wants_spot():
+            return self._focus(app, rec) if verb != "click" else None
+        if verb == "set_value":
+
+            def held() -> "str | None":
+                texts = _walk(self.trees[app.key], 5000, 100)[0]
+                value = next((one.value for one in texts if one.index == rec.index), "")
+                return (value or "") if "picked" in self.tells else None
+
+            structured.settle_value(held)
+            return None
+        self._focus(app, rec)
+        at = self.cursors[app.key]
+
+        def span() -> "tuple[int, int] | None":
+            return self.cursors[app.key][1:] if "span" in self.tells else None
+
+        def select(start: int, length: int) -> None:
+            if self.takes_place:
+                self.cursors[app.key] = (at[0], start, length)
+
+        def picked() -> "str | None":
+            _nth, start, length = self.cursors[app.key]
+            return self.holds(app.key)[start : start + length] if "picked" in self.tells else None
+
+        def whole() -> "str | None":
+            return self.holds(app.key) if "picked" in self.tells else None
+
+        size = len(self.holds(app.key)) if "size" in self.tells else None
+        structured.settle(Reads(lambda: size, span, select, picked, whole, len))
+        return None
+
+    def set_value(self, app: AppRef, rec: Any, value: str, *, budget: Any = None) -> DriverResult:
+        def run() -> DriverResult:
+            self.before_act()
+            refused = self._gate(app, rec, verb="set_value")
+            return refused or self._set(app, rec, value, budget)
+
+        return run_guarded("set_value", run)
+
+    def _set(self, app: AppRef, rec: Any, value: str, budget: Any) -> DriverResult:
+        result = super().set_value(app, rec, value, budget=budget)
+        if result.ok and app.key in self.own:
+            self.own[app.key] = self.trees[app.key]
+        structured.typed(value)
+        self.acted()
+        return result
+
+    def press_key(self, app: AppRef, rec: Any, key: str, *, budget: Any = None) -> DriverResult:
+        def run() -> DriverResult:
+            refused = None if rec is None else self._gate(app, rec, verb="press_key")
+            return refused or self._press(app, rec, key, budget)
+
+        return run_guarded("press_key", run)
+
+    def _press(self, app: AppRef, rec: Any, key: str, budget: Any) -> DriverResult:
+        result = super().press_key(app, rec, key, budget=budget)
+        at = self.cursors.get(app.key)
+        if not result.ok or rec is None or rec.role not in _TEXTS or at is None:
+            return result
+        nth, start, length = at
+        size = len(self.holds(app.key))
+        if key in ("cmd+a", "ctrl+a"):
+            self.cursors[app.key] = (nth, 0, size)
+        elif key in ("cmd+down", "ctrl+end"):
+            self.cursors[app.key] = (nth, size, 0)
+        elif key in ("backspace", "delete", "cmd+x"):
+            if key == "backspace" and not length:
+                self.cursors[app.key] = (nth, max(0, start - 1), min(start, 1))
+            self._put(app, "")
+        elif len(key) == 1 or key == "space":
+            self._put(app, " " if key == "space" else key)
+        elif key == "cmd+v":
+            self._put(app, self.clipboard)
+        structured.typed(None)
+        return result
+
+    def _put(self, app: AppRef, text: str) -> None:
+        nth, start, length = self.cursors.get(app.key) or (0, len(self.holds(app.key)), 0)
+        held = self.holds(app.key)
+        self.write(app, nth, held[:start] + text + held[start + length :])
+        self.cursors[app.key] = (nth, start + len(text), 0)
+        self.show()
+
+    def write(self, app: AppRef, nth: int, value: str) -> None:
+        """Have the text *nth* of *app* hold *value*, as the person can do it too."""
+        if app.key in self.own:
+            self.own[app.key] = _with(
+                self.own[app.key],
+                lambda at, one: replace(one, value=value, children=()) if at == nth else one,
+            )
+        elif app.key == TEXTEDIT.key:
+            self.text = value
+        else:
+            self.body = value
+        self.show()
 
 
 @dataclass

@@ -23219,11 +23219,15 @@
       "longest": "1 時間たったため会話が終了しました。",
       "mode": "{{provider}} の動作",
       "reads": "エージェントに口述する",
+      "reads_line": "話した内容を書き取り、エージェントに送ります。",
+      "sends_to": "聞き取った内容と読み取った内容は {{provider}} に送られます。",
       "talks": "話して作業を割り振る",
-      "talks_anyone": "マイクの近くにいる人なら誰でも、通常の操作を許可できます。",
-      "talks_listens": "タスクの作業中は聞き続けます。最長 1 時間です。",
-      "talks_sends": "チャットの名前と返信の最後の部分が、あなたの AWS アカウントに送られます。",
-      "talks_sends_to": "チャットの名前と返信の最後の部分が {{provider}} に送られます。"
+      "talks_anyone": "マイクの近くにいる人なら誰でも、ファイルの変更などを許可できます。",
+      "talks_line": "作業をエージェントに任せ、結果を伝えます。",
+      "works": "話して自分のアプリを操作する",
+      "works_line": "アプリの中でクリックや入力をします。送信、支払い、削除は自分で押します。",
+      "left": "{{app}} の {{name}} は自分で押してください。まだ押されていません。",
+      "paused": "{{app}} で一時停止中、未完了。「続けて」と言うと最後まで行います。"
     },
     "panel": {
       "routine": "ルーティン: {{name}}",
@@ -23353,7 +23357,7 @@
       "live_voice_learn_more": "{{provider}} の詳細",
       "live_voice_returns": "{{provider}} が再び利用できるようになると、オンに戻ります。",
       "live_voice_unread": "ライブ会話を読み込めませんでした",
-      "live_voice_cost": "あなたの Amazon Web Services (AWS) アカウントに請求されます。1 分あたり約 1～2 米セントです。",
+      "live_voice_cost": "聞き取った内容と読み取った内容は、あなたの Amazon Web Services (AWS) アカウントに送られます。1 分あたり約 1～2 米セントです。",
       "live_voice_ready": "準備完了",
       "live_voice_service": "サービス",
       "nova_sonic_consent": "あなたの声と返信は、あなたの AWS アカウントの Amazon Bedrock に送られます。",

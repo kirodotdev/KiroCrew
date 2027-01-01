@@ -12,7 +12,8 @@
 * ``GET`` and ``PUT .../voice-provider``: the providers this edition registers, the owner's
   choice, and a picked one this edition lacks. The PUT is the only writer that picks one
   (:mod:`kiro_crew.computer_use.desktop_agent.voice_choice`), and ends the open sessions of any other.
-  ``"converse": true`` in it lets the picked provider's model talk by itself.
+  ``"converse": true`` in it lets the picked provider's model talk by itself, and ``"acts": true``
+  beside that use the owner's apps and web pages.
 
 A session also ends when Computer Use, the preview or voice input goes off.
 """
@@ -90,6 +91,17 @@ class _Kept:
     grant: Any
     #: Lets it go a while after its last socket, or with a grant that goes meanwhile.
     watch: "asyncio.Task[None] | None" = None
+    #: Only the tasks of the conversation that just ends, for the next one.
+    for_next: bool = False
+    #: The voice worked in the apps in it, so what was said can hold words of the screen.
+    acts: bool = False
+
+    def tasks_alone(self) -> "_Kept":
+        """The same for a next one that is to know no word of what was said."""
+        from kiro_crew.dashboard import live_voice
+
+        tasks = live_voice.Memory(book=self.memory.book, news=dict(self.memory.news))
+        return _Kept(self.provider, tasks, self.grant, for_next=True)
 
 
 #: What the owner's conversation knows, while a socket of it is open and for a while after.
@@ -203,7 +215,7 @@ async def _converse(
         del _conversing[ended]
         over.set_result(None)
         if (kept := _memories.get(agent)) is not None:
-            if ended.done() and ended.result() != live_voice.CODE_MOVED:
+            if ended.done() and ended.result() != live_voice.CODE_MOVED and not kept.for_next:
                 _forget(agent, kept)  # a grant went, however it went
             elif not _conversing:
                 if kept.watch is not None:  # of the socket before, when this one never began
@@ -223,13 +235,17 @@ async def _talk(
     """The conversation itself, once this socket is the only one."""
     from kiro_crew.dashboard import live_voice, live_voice_tasks
 
+    # A yes to talking alone, also one from before there was this one, is no yes to acting.
+    acts = (await asyncio.to_thread(voice_choice.read)).acts
     kept = _memories.get(agent)
+    if kept is not None and kept.watch is not None:
+        kept.watch.cancel()
     # Another service, or another AWS account, gets nothing of it.
     if kept is None or (kept.provider, kept.grant) != (name, grant):
         kept = _memories[agent] = _Kept(name, live_voice.Memory(), grant)
-    if kept.watch is not None:
-        kept.watch.cancel()
-    memory = kept.memory
+    elif kept.acts and not acts:  # taken back through another gateway on the same data
+        kept = _memories[agent] = kept.tasks_alone()
+    memory, kept.for_next, kept.acts = kept.memory, False, acts
 
     def open_conversation(setup: Any) -> Any:
         session = provider.open_conversation(setup)
@@ -241,10 +257,19 @@ async def _talk(
         if ended.done() or not _signed_in(request):
             return False
         denied = await require_owner_for_dashboard_caller(request, OP_VOICE)
-        granted = denied is None and not await _grant(agent, name, [], conversation, converse=True)
+        granted = denied is None and not await _grant(
+            agent, name, [], conversation, converse=True, acts=acts
+        )
         return granted and not ended.done() and _signed_in(request)  # either can end in the waits
 
-    desk = live_voice_tasks.Desk(agent, request, memory.book, admitted)
+    desk = live_voice_tasks.Desk(
+        agent,
+        request,
+        memory.book,
+        admitted,
+        may_act=admitted if acts else None,
+        changes=memory.changes,
+    )
     conversation = live_voice.Conversation(
         memory, open_conversation, float(provider.conversation_secs), desk
     )
@@ -255,6 +280,7 @@ async def _talk(
             ended,
             conversation,
             converse=True,
+            acts=acts,
             signed_in=lambda: _signed_in(request),
         )
     )
@@ -281,6 +307,8 @@ async def _keep(agent: DesktopAgent, name: str, kept: _Kept) -> None:
         await asyncio.sleep(min(KEEP_CHECK_SECS, KEEP_SECS))
         if await _grant(agent, name, [], converse=True):
             break
+        if kept.acts and await _grant(agent, name, [], converse=True, acts=True):
+            return _end_conversations(keeps_tasks=True)  # and given again later it stays so
         if name == speech_providers.DUPLEX_BUILTIN and await _voice_consent() != kept.grant:
             break
     _forget(agent, kept)
@@ -320,6 +348,7 @@ def _withdrawn(
     admitted: "list[Any]",
     session: Any = None,
     converse: bool = False,
+    acts: "bool | None" = None,
 ) -> str:
     """BLOCKING. The code a session over the provider called *name* ends with now, or ``""``.
     Read from the files as they are, not from a snapshot that follows them. Without Computer
@@ -327,7 +356,8 @@ def _withdrawn(
     *admitted* gets the provider and the ``stt`` config, so nothing is read again after it.
     An open *session* of core's own provider runs in the account the owner had confirmed, and
     only while that very confirmation stands; its start asks for one itself. With *converse*
-    the owner must have chosen that beside the provider."""
+    the owner must have chosen that beside the provider. *acts*: what a conversation began with, and
+    the owner's choice still has to be: what one read of the screen goes on to no session after."""
     facts, cfg = agent.read_facts(), KiroCrewConfig.load()
     if not (facts.computer_use_on and panel.preview_on(cfg) and panel.voice_input(cfg)):
         return CODE_OFF
@@ -336,6 +366,8 @@ def _withdrawn(
     if provider is None or choice.name != name:
         return CODE_REVOKED
     if converse and not (choice.converse and speech_providers.converses(provider)):
+        return CODE_REVOKED
+    if acts is not None and choice.acts is not acts:
         return CODE_REVOKED
     if name == speech_providers.DUPLEX_BUILTIN and session is not None:
         if not session.still_confirmed():
@@ -351,11 +383,12 @@ async def _grant(
     session: Any = None,
     *,
     converse: bool = False,
+    acts: "bool | None" = None,
 ) -> str:
     """:func:`_withdrawn`, off the loop. A check that raises or does not answer is a no."""
     try:
         return await bounded(
-            lambda: asyncio.to_thread(_withdrawn, agent, name, admitted, session, converse),
+            lambda: asyncio.to_thread(_withdrawn, agent, name, admitted, session, converse, acts),
             ANSWER_SECS,
         )
     except Exception as exc:
@@ -370,13 +403,16 @@ async def _end_with_grants(
     session: Any,
     *,
     converse: bool = False,
+    acts: "bool | None" = None,
     signed_in: "Callable[[], bool]" = lambda: True,
 ) -> None:
     """End the session once :func:`_withdrawn` has a code, or this watch itself ends."""
     code = CODE_OFF
     try:
         while signed_in():
-            if reason := await _grant(agent, name, [], session, converse=converse):
+            if reason := await _grant(agent, name, [], session, converse=converse, acts=acts):
+                if acts is not None and not await _grant(agent, name, [], session, converse=True):
+                    _end_conversations(keeps_tasks=True)  # another gateway wrote the choice
                 code = reason
                 break
             await asyncio.sleep(CHECK_SECS)
@@ -400,10 +436,15 @@ def end_open_sessions(code: str, *, keep: str = "") -> None:
             _end(ended, code)
 
 
-def _end_conversations() -> None:
-    """On the loop. The owner's newest choice lets no model talk by itself."""
+def _end_conversations(*, keeps_tasks: bool) -> None:
+    """On the loop. The owner's newest choice lets no model talk by itself, or is another one
+    about its acting than the open one began with: then the next one knows no word of what was said
+    and still has the tasks (*keeps_tasks*), so that "stop everything" stops them."""
     for agent, kept in list(_memories.items()):
         _forget(agent, kept)
+        if keeps_tasks:
+            left = _memories[agent] = kept.tasks_alone()
+            left.watch = asyncio.ensure_future(_keep(agent, kept.provider, left))
     for ended in _conversing:
         _end(ended, CODE_REVOKED)
 
@@ -449,6 +490,9 @@ async def api_voice_provider_put(request: web.Request) -> web.Response:
     converse = body.get("converse", False)
     if not isinstance(converse, bool) or (converse and not speech_providers.converses(provider)):
         return _error("invalid_converse", 400)
+    acts = body.get("acts", False)
+    if not isinstance(acts, bool) or (acts and not converse):
+        return _error("invalid_acts", 400)
     over = body.get("over")
     if over is not None and (isinstance(over, bool) or not isinstance(over, int)):
         return _error("invalid_over", 400)
@@ -468,15 +512,23 @@ async def api_voice_provider_put(request: web.Request) -> web.Response:
                 _audit(request, OP_VOICE_PROVIDER, "denied", "feature preview off")
                 return _error(ERR_OFF, 409)
             try:
+                acted: "bool | None" = (await asyncio.to_thread(voice_choice.read)).acts
+            except OSError:
+                acted = None
+            try:
                 # With no time limit: what is answered, ended and audited is what the write did.
-                await asyncio.to_thread(voice_choice.choose, name, label, converse=converse)
+                await asyncio.to_thread(
+                    voice_choice.choose, name, label, converse=converse, acts=acts
+                )
             except OSError:
                 logger.warning("could not record the duplex voice provider", exc_info=True)
                 # Nothing changed, so nothing ends.
                 return _error("config_write_failed", 500)
             end_open_sessions(CODE_REVOKED, keep=name)
-            if not converse:
-                _end_conversations()
+            # An open one keeps the tools it began with, and its memory can hold words of the
+            # screen, also once it was closed.
+            if not converse or acts is not acted:
+                _end_conversations(keeps_tasks=converse)
     if late:  # answered outside: it asks each provider, and a Turn off may wait for the lock
         _audit(request, OP_VOICE_PROVIDER, "denied", "a later press")
         return await _standing()
@@ -516,6 +568,7 @@ async def _choice(record: voice_choice.Choice) -> "dict[str, object]":
     return {
         "chosen": record.name if here else "",
         "converse": here and record.converse,
+        "acts": here and record.acts,
         "missing": "" if here else record.label or record.name,
         "providers": rows,
     }

@@ -680,6 +680,17 @@ def test_a_failure_in_an_app_that_never_rests_keeps_its_count(app: FakeApp, monk
         _type("abcdef")
 
 
+@pytest.mark.parametrize("sent", [0, 3])
+def test_a_failure_part_way_in_a_page_says_to_read_the_field(app: FakeApp, monkeypatch, sent):
+    def cut_short(pid: int, text: str, **_how: object) -> None:
+        raise macos_ffi.TextCutShort(f"typing ended after {sent} of 6 character(s).", sent)
+
+    monkeypatch.setattr(macos_ffi, "post_text", cut_short)
+    with pytest.raises(ComputerUseError) as raised:
+        _send("abcdef", None, borrow=False)
+    assert (_typing().READ_FIRST in str(raised.value)) is bool(sent)
+
+
 def test_what_was_sent_before_a_failure_still_arrives(app: FakeApp, monkeypatch):
     def cut_short(pid: int, text: str, **_how: object) -> None:
         app.post_text(pid, text[:3])

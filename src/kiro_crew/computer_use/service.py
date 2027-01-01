@@ -467,6 +467,16 @@ class ComputerUseService:
             return ActionDetail(text, focus_take=True, cause=focus_guard.CAUSE_LAUNCH), launched
         return result.text, launched
 
+    def bring_forward(self, app: AppRef) -> str:
+        """Put *app*, which runs, in front of the person who asked to see it. What was done, or
+        ``""`` where the driver can not."""
+        result = self.backend.bring_forward(app)
+        if result is None:
+            return ""
+        self._require_ok(result)
+        took, cause = result.took_focus, focus_guard.CAUSE_LAUNCH
+        return ActionDetail(result.text, focus_take=took, cause=cause)
+
     def snapshot(
         self,
         app: AppRef,

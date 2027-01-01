@@ -5,6 +5,8 @@ A session is a desktop session when it is:
 * the session the hold's current run was started for;
 * a dashboard chat whose slot has origin ``desktop_agent``
   (:data:`DESKTOP_AGENT_ORIGIN`);
+* the live voice's own key (:data:`VOICE_PREFIX`), which has no chat: the voice acts for the
+  person who speaks, under the same hold;
 * a sub-agent whose parent lineage reaches either of those;
 * while a desktop turn is live, any caller this module cannot place: an empty key,
   an ``unresolved:`` placeholder the Computer Use shim sends when it could not name
@@ -49,6 +51,9 @@ logger = logging.getLogger(__name__)
 #: The slot origin the desktop agent's ask route creates its chat with. Equal to
 #: ``SlotOrigin.DESKTOP_AGENT`` (pinned by a test, since this package cannot import it).
 DESKTOP_AGENT_ORIGIN = "desktop_agent"
+#: How the key of what a live voice does by itself begins (``dashboard.live_voice_hands``). It names
+#: no chat. Under it every mutating verb is held to a run, as a desktop chat's is.
+VOICE_PREFIX = "dashboard:live-voice-"
 #: What the Computer Use shim sends in place of a session key it could not resolve.
 #: Equal to ``mcp_computer.UNRESOLVED_SESSION_PREFIX`` (pinned by a test).
 UNRESOLVED_PREFIX = "unresolved:"
@@ -169,7 +174,7 @@ def _root(session_key: str) -> "str | None":
     when it cannot tell. May raise; the public readers catch it."""
     key = session_key if isinstance(session_key, str) else ""
     run_key = hold.get_hold().snapshot().session_key
-    if run_key and key == run_key:
+    if run_key and key == run_key or key.startswith(VOICE_PREFIX):
         return key
     if not key or key.startswith(UNRESOLVED_PREFIX):
         return None
@@ -202,6 +207,7 @@ __all__ = [
     "DESKTOP_AGENT_ORIGIN",
     "MAX_LINEAGE_DEPTH",
     "UNRESOLVED_PREFIX",
+    "VOICE_PREFIX",
     "DesktopCaller",
     "Lookups",
     "clear_lookups",

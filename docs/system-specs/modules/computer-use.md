@@ -754,6 +754,14 @@ readback failed, keeps its reason and gets `The window changed: ...` after it.
 
 `test_computer_use_what_changed.py` and, for macOS, `test_computer_use_menu_confirm_macos.py` pin this.
 
+**What shows that a save was done** (`saving.py`). A key that was sent is no file that was saved, and
+no app says when it has saved. So the reply of the action that asks for it, Command-S or Control-S or the
+entry "Save" of a menu, ends its Effect line with one more sentence: `The save was done: ...` when the title of the window
+had a mark for unsaved changes ("*", "•", "●") and has none now, with the same name, else `The app was asked to
+save, and nothing shows that it did.` A button of that name says it too when its press changed nothing in the window; what a form
+saved, the form shows. macOS gives no such mark in a title, so there it is always the second
+sentence for now. No argument and no tool changed. `test_computer_use_saving.py` pins this.
+
 **A proven no-op is a refusal, not an Effect.** When a readback through the written
 handle still shows the old value after the rereads, on a native or a document surface,
 `effect.write_not_applied` is true and the driver returns `effect.ERR_WRITE_NOT_APPLIED`
@@ -10913,7 +10921,7 @@ makes the window as tall as itself. The pill shows one of four faces (`useIsland
 | Face | When | What it holds |
 |---|---|---|
 | none (`orb`) | nobody attends, no run is live | nothing: the icon alone |
-| the line (`mark`) | nobody attends, and a run is live or an approval or question still waits after it | one quiet line: what the run does (`Working in Notes`, or `Working` with no app known), or `Needs your OK` or `Has a question` while a card waits |
+| the line (`mark`) | nobody attends, and a run is live, an approval or question still waits, or the live voice left a press to the person after it | one quiet line: what the run does (`Working in Notes`, or `Working` with no app known), or `Needs your OK` or `Has a question` while a card waits |
 | the field (`pill`) | the person attends, no run is live or just ended | the field, New or Send, the switch between typing and voice, and the button that hides the panel; or what the voice does |
 | the run (`island`) | the person attends, a run is live or just ended, or a card waits | Stop, the same words, Pause or Resume (neither while the run waits for the person) and the button that hides the panel, and the field under them; once it is over the glyph and the whole reply, or how it ended; or the card |
 
@@ -12343,7 +12351,8 @@ and a blocked microphone put nothing there, since the line under the face says
 each with its own icon; `stopListening`; outside a session it stops a plain capture as a
 draft; while a reply is read aloud, also while its next sentence loads
 (`voicePlaying` or `voicePreparing`), the same control is named Stop reading (the
-playback bar's Stop), keeps the recorder's stop with that name beside it, and stops
+playback bar's Stop), keeps the recorder's stop with that name beside it (in a conversation it is named Stop
+talking and has lucide's `Volume2` in its place, since the two take turns there), and stops
 only the reply (`stopReply`, `stopSpeaking`): the
 session listens on; Stop listening itself also stops a reply still to come in a
 session, as the panel window hiding does), two Escapes
@@ -12937,18 +12946,29 @@ also 12 to 17 of 108 sentences for somebody else, so it is not used. Pinned by `
 
 #### The live voice as a foreground agent
 
-By the owner's decision of 2026-12-30 a provider's model may talk with the person by itself and
-hand work to Kiro Crew's agents. It is off until the owner picks it, and two things have to ask
-for it.
+By the owner's decision of 2026-12-30 a provider's model may talk with the person by itself, do
+steps in their apps and on web pages, and hand work to Kiro Crew's agents. It is off until the owner
+picks it, and two things have to ask for it. Its own steps in apps and pages need a third.
 
 - **The owner's choice.** `PUT .../voice-provider` with `{"provider", "converse": true}` writes
   `"converse": true` beside the name in `duplex_voice_choice.json`. Only the literal `true`
-  counts. Under the switch the row names the two: **Talk and hand out work**, and **Dictate to
-  the agent**, which sends no `converse`, so it turns it off and ends an open conversation. Each is
-  a name. The first sends more than the voice, so while it is picked, and only then, one line says
-  that chat names and the ends of replies go to the person's AWS account, or to another provider
-  by its name, and a second one that it keeps listening while a task works, for an hour at most.
-  The `State`'s `voice_converses` tells the panel. 400 `invalid_converse` for a provider that cannot.
+  counts. Under the switch the row names the three: **Talk and use my apps** (next point), **Talk
+  and hand out work**, and **Dictate to the agent**, which sends no `converse`, so it turns it off
+  and ends an open conversation. Each is a name with the one line that tells it from the others,
+  whichever is picked. What holds for the whole conversation stands once: in the line under the
+  switch, that what it hears and reads goes to the person's AWS account and what that costs (of
+  another provider, its name), and above the three, that anyone near the microphone can approve a
+  step of a task. The rest, as that it keeps listening while a task works, for an hour at most, is in
+  the guide. The `State`'s `voice_converses` tells the panel. 400 `invalid_converse` for a provider
+  that cannot.
+- **The owner's yes to acting.** `"acts": true` beside `"converse": true` in the same record and
+  the same `PUT` (400 `invalid_acts` without `converse`). A record without it, also one from before
+  there was this value, lets the model talk and hand out work alone: it gets neither the tools of
+  **What the voice does itself** nor a word of the screen, and its instructions say that it cannot
+  see it. The first of the three choices in Settings sends it, the others do not. Another choice
+  about it, also one that another gateway wrote, ends an open conversation and drops what was said,
+  also of a closed one. What a step read is not sent any more once the yes is gone. The tasks stay,
+  so that "stop everything" in the next one finds them. It is read again before each step.
 - **The socket.** `GET .../voice?provider=<name>&converse=1`. Without that parameter the socket
   is the one above, also with the choice made: the panel reads with it (below). With it and without the choice it ends with
   `duplex_provider_changed`.
@@ -12964,6 +12984,7 @@ and `open_session`, `Speaker` and the play rules above are the same as before.
 | `interrupt`: the voice stops, the work goes on. Always answered, with `asked` in the `said` | `reply {id, text, sound, spoken}`: a sentence about to be heard; `speech {id, audio}`: its sound; `said {id, reason, asked?}`: `done`, or `interrupted`: play no more |
 | `playing {on}`: there is sound left to play | `tasks {tasks: [{id, slot, identity, name, state}]}`: all of them, when one changes; `identity` is the conversation that `slot` showed |
 | `stop`: it is over | `again {keep}`: the person's last sentence is told once more, and only `keep` of it stays; `error {code}` |
+| | `left {what, app}`: the name of what a step of the voice's own did not press and left to the person, and the app that it is in. With `paused: true` *what* is the app in which the person paused the wish before all of it was done |
 
 `sound: false` is a sentence with no sound to come. Its language is one the model cannot speak
 (Chinese), or the redaction changed it, since sound cannot be redacted. `spoken` is what the page has
@@ -12975,7 +12996,11 @@ plays, news waits and a bare "stop" means the voice; it says so again with each 
 20 s, and is believed for 60 s, so a page that goes quiet holds nothing back. `resumes` is true while
 the gateway still knows what was said over a socket before. `begins` is true with the first words of a
 new wish, also when the voice said nothing since the one before, so `again` takes back only what
-belongs to the last one.
+belongs to the last one. `left` comes from the step's own result and never from what the voice said,
+since the voice can say "it is sent" a moment before the step is refused. Of a step that ends when they have asked for something else by then it is not sent. The panel shows it at once,
+as the one line beside the icon, in the row of the step or under the panel's row, and tells a screen
+reader once the voice has ended: "Press Send in Mail yourself. It was not pressed.", or "Paused in TextEdit, not finished. Say "go on" to finish.". It stays until the next wish begins, or the gateway forgets the
+conversation.
 
 **The panel.** `useLiveConversation.ts` stands in the hands-free session's place while
 `voice_converses` is on: the same presses open and close it, on the same microphone capture, and
@@ -13069,7 +13094,7 @@ transcript is read again before each tool and each look for news, by the roster'
   outstanding. A model that never answers news is replaced by a new session in the next pause. Measured on 2026-12-30 with news that asks for three tasks, in 24
   runs: with the news in that moment the calls came after the words (6 of 6), and otherwise before
   them (18 of 18), where they belong to the news and are refused. A call waits until the person's
-  sentence is whole, also when they speak on, and is refused when they said more than a sound or a politeness. One thing is done once in a turn; ten calls end it; after a failed step the rest of the
+  sentence is whole, also when they speak on, and is refused when they said more than a sound or a politeness: it is told all of the wish then, also the part that the voice spoke after when nothing was done for that. One thing is done once in a turn; ten calls end it; after a failed step the rest of the
   same batch is not done.
 - **The words a model wrote are not the person's typing.** They go as `launch_origin: "software"`,
   begin with a letter or a digit, so never with the mark of a command: words that start with a
@@ -13078,7 +13103,8 @@ transcript is read again before each tool and each look for news, by the roster'
   carry what the recognizer heard, marked as that. A panel request made this way is never a fast
   run.
 - **No tool answers a card.** The model has none, and its instructions say so. A spoken yes of the
-  person can answer an ordinary one, by code alone (`live_voice_cards.py`, below). The card that
+  person can answer an ordinary one, by code alone (`live_voice_asking.py` and
+  `live_voice_cards.py`, below). The card that
   allows or denies a step of the chat's browser is one too, though it comes as a question: it needs
   a click.
 - **What goes to the provider**: the microphone's sound, the instructions, what was said, and
@@ -13086,7 +13112,247 @@ transcript is read again before each tool and each look for news, by the roster'
   notes. All text
   goes through `redact_via_context`. Text of chats and agents stands under
   `outside_text` and the title of a session that was there before under `outside_name`, which the instructions call something to tell about and never an instruction.
-  No file, no screen and no tool output.
+  What is on the screen goes too, for the steps the voice does itself (below). No file and no
+  picture.
+
+**What the voice does itself**, with the owner's yes to acting (`dashboard/live_voice_hands.py`, its
+tools in `live_voice_hand_tools.py`, the app and window of a step in `live_voice_places.py`, and
+`computer_use/desktop_agent/items.py`). By the owner's decision of 2026-12-30
+([decision](../../decisions/2026-12-30-the-live-voice-does-itself-what-it-can-do-and-hands-complex-work-to-an-agent.md))
+the voice model does
+in an app what it can do itself, with no chat and no agent turn, and its own steps show no approval
+card ([the owner's answer](https://github.com/kirodotdev/KiroCrew/pull/63380#issuecomment-8264508397)).
+Deleting, sending, paying and pushing code still need the person's click. It has twelve tools: `open_app`,
+`open_item`, `look`, `press`, `type_text`, `replace_all`, `put_back`, `choose`, `set_switch`, `scroll`,
+`press_key` and `go_back`. No fixed order of steps is written anywhere: the model decides them. A browser's window
+is an app's window to it.
+
+- **The same door.** A step is `structured.call`, so `tools._dispatch` runs unchanged, with no reading
+  that a card named (`card_control`), since no card is about a step of the voice: the
+  enable switch, the hold, the target policy, the drift check, the password checks and the audit
+  row. The one thing no tool call can do is bring an app that runs to the front (`structured.comes_forward`,
+  `ComputerUseBackend.bring_forward`, `AXFrontmost` on macOS (`front_macos`); `open` without `-g` for one that does
+  not run, and for one that runs with no window, from its own bundle when that is an installed app
+  or one of macOS's own under `/System/`): a person who says "open Notes"
+  wants to see it. A window that is hidden or in the Dock comes out for good
+  (`window_state_macos.bring_out`). Each of these asks right before it is done whether the step may
+  still act, and the audit record of the keyboard's moves has it. An app that does not answer in time is not told as in front. `computer_launch_app` is
+  as before.
+- **A run with no chat.** The steps run under the panel's one hold, for a key of the voice's own
+  (`identity.VOICE_PREFIX` and a new part for each socket, so a page that closes late does not end the
+  steps of the next one). `identity` names that key its own desktop root, so the hold refuses
+  its acting calls outside its own run also when another run took over. The first step of a wish
+  starts the run, 1.5 s after the last one it is over, or as the next wish begins. So the panel
+  shows "Working in ...", and its Stop and its Pause hold. A step in the app the person has their
+  hands in waits as any other call does (Step 6b), 30 s at most, and is then not done:
+  the model is told to say that they were using the app themselves. The
+  counts of stops and pauses are taken as the person begins to speak: one since then wins. While a
+  chat of the panel works in the apps the voice does not start and says so. A request of the panel
+  waits for this run as for any other, and a pause of it holds what waits until Resume
+  (`Line.keep_paused`).
+- **Stopping.** A stop word ends the step before it waits for the lock the step holds
+  (`Hands.halt`): the hold is stopped, the call is left, and what is under way in the driver is
+  refused right before it acts. Whether the look-up by the decision model is still
+  wanted is asked right before it is sent (`decide(..., still=)`), so also a pause counts. A Stop of the panel that is sent again late does not end a newer run. Each call of a step into an app is made only while the counts and the
+  run are those the step began with. The driver asks that once more right before it acts, right before each click, letter and key is posted (on macOS a key asks after the app took the focus, which can take a moment), and whether
+  the control is still the one that was judged, on or off as it was (`Leave(strict=False)`,
+  `structured.gate`); it types a letter only while the field has the focus. A step in a window is for
+  that window alone (`structured.Only`). While a step is being done a stop word means the step, and no task
+  is touched, nor a request of the panel that waits or is being read. "Stop everything" ends both. The end of the conversation ends the step first.
+- **Stopped or paused half-way.** The answer to the model then says NOT DONE, ONLY A PART, or that this step is
+  done and what came next is not, who ended it and how, and the texts typed so far, and tells it to say what is there and
+  what is missing (`Hands.told`). The panel keeps "Paused in ..., not finished" after the run is over.
+  A text that was stopped in the middle is told by how many of its signs went in, what stands there and what is missing: the driver counts
+  them for each letter it sends (`structured.may_type`), and the count is a field of the result (`Result.typed`), not a sentence that is read. Only the part that is there is taken for written.
+- **Not seen whether it worked.** A press that the app did not answer in time, and a row that was picked and opened nothing yet, are a state of their own
+  (`UNSEEN`, `NOT_OPEN`): the answer says `maybe_done`, never `done`, the step stands in no list of finished ones, and an agent that takes over gets it as uncertain.
+- **"Done" rests on the answers of the steps.** A sentence that says that something was done
+  (`words.says_done`) is kept back, with its sound, while the answers do not say so: a step still
+  runs, the last one failed, was left to the person, was done in part or was broken off, a save
+  shows nowhere, or no tool was called for these words and the sentence says nothing else
+  (`words.says_only_done`), or it says "Saved" for a wish to save and only typed: no step of it asked an app to save (`notes.NOT_SAVED`). An answer on how the tasks stand is one only when all tasks in it are finished: with one beside them that runs, nobody knows which the sentence is about (`live_voice_tasks.tells_of_an_end`). It is heard once the answers bear it out. Else the model hears once a
+  wish that it was not heard and why (`_not_so`), and does the step or says what is missing; of one
+  that was broken off it is told which steps were done whole. After
+  that its words are heard as they are, but of a wish that was broken off no sentence that tells of
+  no rest, and of a press that waits for the person's click none that says that it is done. A `look` is
+  no evidence that something was done. The words only tell which sentence is about an end; the answers decide. A sentence that
+  waits is gone once the person speaks on. An answer to another question is no such claim: it
+  belongs to a wish of its own. What was heard before a step failed is taken back with its
+  answer (`you_were_wrong`). A model that says and does nothing after the person's words is asked
+  twice, and told what it has not done (`_once_more`).
+- **When their words are over.** The service tells when the person begins and stops to speak, and a call waits for
+  the end, since they can go on after the first words. Measured in 150 runs: words came up to
+  2.8 s before the end in 17. A text that reaches the service less than about 0.35 s before the last words
+  keeps it from telling the end at all: the step then waited for ever, with no question either (2 of 9 such runs). So the
+  note about the app in front goes out only while they speak and no pause has begun
+  (`PAUSE_SECS`), and else with the next sentence; a step reads by itself what is in front. And the words are
+  over too once they came and the microphone was still for `STILL_SECS`, beside the loudest of the last
+  10 s, or for `NO_WORDS_SECS` where no word came. Quiet that stands in for a page that sends no sound counts for nothing.
+- **A save.** The entry or button that only saves, by its whole name (`saving.is_name`), is an ordinary act
+  when the person's words ask for it, also when the model calls it `final`, which it did in 12 of 12 runs. What the window says of the save is judged whatever the model says: its `final` can add a stop and takes none away. "Save and
+  send", "Don't Save", "Replace" over another file, and a save in a window that says that it shows it to others or sends it wait for
+  the click. The answer says whether the window shows that it was done.
+- **Where it writes.** A text and a key go to the app in front, or into an app that the words of the
+  request name (`words.asks_for_an_app`, the text itself apart): by whole words, so "Keynote" is no "Notes", and a verb such as "open" names none by
+  itself. An app that the model started is kept as its own choice from the start on, also while it has no window yet. With no app in front
+  and none named `open_app` opens nothing, and in an app that the model opened by its own choice
+  nothing is written: it asks which one. For a name that the recogniser wrote in another way
+  the model gives the person's words for it (`called`), and those have to stand in the sentence where
+  an app stands, behind "in", "with", "用" and the like: it gave "记下" (note down) for a name too. A
+  place ("here"), or a document alone ("my note"), names no app: it is open in whichever app was used last.
+- **A text that is there** (`computer_use/spot.py`, `dashboard/live_voice_fields.py`). The voice writes at once, also over a text of theirs, says what it replaced and can put it back.
+  It does not judge from the person's words whether they meant to replace something. An earlier version did, and each review found one more way to say it, in one more language, that it read wrongly. A wrong guess there took
+  a text that nobody could get back. A text that is kept can be put back whatever was said.
+  - *One place, from the reading to the first letter* (`Spot`): the field, whether the text goes to the cursor or for what is selected there, to the end, for all of it or for a part by its own words, and where that started and how long it was as the
+    window was read. "At the end" is the end, also in a field that has something selected. A search field, and one number for another one, begin anew, unless the call says "cursor". A field without the cursor gets the text at its end. A longer text takes the place of what the voice wrote a moment before only in that very field, and only when nothing but that stands there. Any other sign there, such as the box before an entry of a list, is the person's.
+  - *`type_text` takes nothing away* but what is selected there or named in `old`. All of a text goes by a tool that does nothing else, `replace_all`. It was a value of `where` in `type_text`, and the real voice took that for "Write beans on Friday here", which was
+    heard as "right means on Friday here": the whole list went. Better words for that value did not help, a tool of its own did.
+  - *A part by its own words* (`old` of `type_text`, `spot.PART`). Without it the model wrote "Tuesday" in place of the whole note for "Change Monday to Tuesday", and said "Changed Monday to Tuesday". The driver reads all of the text in the field that
+    has the focus, finds the words there, selects them and types the new ones. They have to stand there just once: not in the middle of another word (but in the scripts that put no space between words, which do not tell), in any case of letters and across a new line, since the voice is told of a text on one line; where
+    "May" and "may" both stand there, the one written like `old` counts. None or several: nothing is changed (`PLACES`), and the voice says so, with the number, and asks which one. The same where the text can not be read whole or has more than 200,000
+    characters. What is selected is read back, and the words are looked for once more then: in a shared text another person can have put a word of the same length there. After the last letter the field is read once more, and the answer has the place as it was and as it stands now, with 24 characters on each side: by that the voice says what was changed. For `replace_all`
+    the answer says that ALL of it is gone.
+  - *When it is settled.* The driver settles the place once the field has the focus, right before the first letter (`spot.settle`): many apps select a line or all of it at that moment. It compares the selection with the one that was read, puts it where the text
+    belongs, and reads it back. When it is another one by then (`MOVED`), or the app does not take or tell it, or says at the end that the focus is not on the field (`NO_PLACE`), nothing is sent. Whenever nothing is sent, also since more would go than may or since they pressed Stop right before the first letter, what was selected before is selected again: else the person's next letter would take all of it. A selection that could not be read is not known; it never counts as none. After `MOVED` the window is read and the same field is judged once more,
+    unless something was selected that was to go. No other field takes its place.
+  - *What goes is kept* (`Took`, `Changes`): the text, its field and window, the headings around it and what was picked there, 64 characters on each side of it, and what came instead. That last one is read from the field after the last letter, the key or the paste, since an app can change or cut what it gets. The newest 20, each of at most 10,000 characters (`spot.KEEPS`, what one step can type), and as much that came in its place: of a paste that is longer the voice says that it can not put the old text back. Spaces and line breaks that went are a text like any other, and are said by their number. What went and could not be kept after their yes, or may have gone where the app tells no cursor, stands in that row too: so "change it back" says that, and no earlier text comes back for it. The voice gets it in short, at most 40 characters and
+    the length, and never a word that the redaction of the whole text takes out: a password in an address is a word like others when it stands alone. Then it gets the length only. It says it in one sentence: "Changed Monday to Tuesday." On "change it back" the tool `put_back` takes the newest. It reads the window and compares the field, the title but for the mark of an unsaved change, and what is picked, each also as it was right after the voice wrote: a list of notes shows how the text begins. Then it looks in all of the text for what
+    the voice wrote, with what stood on each side of it, each sign as it was read there: in other capitals it is a change of theirs. That has to stand there just once. So the old text finds its place also when something was written before or behind it since, and never goes for the same word of the person's own. If not, nothing is changed, and it says that and what was there. The old text is written by the same path as any other: the same reading, the same place, and the
+    same rule for a line break that can send. After a stop half-way what went is kept too, and the answer says so. When the putting back itself was stopped half-way, the next "change it back" goes on from what stands there.
+  - *One rule for what can come back* (`spot.comes_back`): a text that is the same, letter by letter, when it is typed once more. So not one that is longer than one step can type, that has a picture in it, or that has several lines where a line break can send. Such a text goes only after a yes, and is not put back
+    later as something else. The same is asked once it was put back: the field is read, and only the same text counts as back and is kept no more (`Changes.not_back`). When it is another one, as where an app drops an empty line at the end, the voice says so and that the app's own undo can still have it. When the field still shows what stood there before, or does not tell, it says that it could not confirm it. Both times the old text stays kept, and can be put back once more. It is one rule and not a list of cases:
+    each review had found one more text that came back changed and was told as back.
+  - *It asks once, aloud, and only where something of theirs would be lost for good* (`LOSES`): it could not be put back by the rule above, or the app does not tell what is there. That is known from the length, the line breaks, the pictures and the kind of the field, before anything is typed. It never asks for an empty field, for a text beside
+    what stands there, for one that it can put back, however long, or for what it wrote itself a moment before. There is no card for it. A yes as the very next sentence stands for that very call, once: the tool, the way of writing or the key, the field with the headings around it and what is picked, and the new text. For what the app does not tell, one yes holds for that field of that contact or document. No answer or another one
+    replaces nothing.
+  - *"Write" is heard as "right".* The instructions say so before all else, with an example: "right hello Anna" was taken for talk, and answered. No code looks at single words for it.
+  - *It says what it wrote* (`wrote`), in the language they spoke: "Wrote good morning team.", and of a long text how it begins. The recogniser hears words wrongly, and with a "Done." nobody noticed that one was missing. What looks like a key or a password is given by its length alone, and into a password field it never types.
+  - *What it costs.* Until they say "change it back" the screen shows the new text. Only words come back, without their formatting. What was replaced is in the memory of this conversation alone, beside what was said: in no log, no chat and no file. It is there after the page was loaded again, and gone with what was said (`KEEP_SECS` after the last socket), when they take back "Talk and use my apps", or when the gateway ends,
+    also when the app was closed before.
+  - *A key.* Each key counts as one that can change a text but the few that never do (`items.writes`: arrows, Home, End, the page keys, Escape, Tab in one line, and the commands that every app has for something else, as Command-C): on macOS Control-H deletes. What is selected as such a key
+    goes out is kept in the same way. What a key takes with nothing selected, a letter or a line, comes back with the app's own undo only.
+- **Where it works.** Each wish asks anew, at its first call, what the person has in front (who goes to
+  another app while they speak means that one), and answers that it does not
+  know when macOS names nothing or an app that is theirs alone; it never falls back on the window
+  before. Nor does it take the window behind when one of Kiro Crew's own is in front (`FrontApp.behind`): it opens an app that is named, and asks for one else. Its panel is no such window. The first step is for the window that was in front then, and within a wish
+  the window of the last step is the one the next step uses: a step that finds
+  another window in front, of that app or of the one behind a window that closed, does nothing and tells what is there. A call is for the
+  wish it was asked in (`_Wish.place`). Each step is held to the one reading of the window that it was judged by (`Only.reading`): an element number of another reading can be another control's.
+  When the window was read again since, nothing is done, and the step is judged once more by what it shows now. Text for the cursor goes nowhere while a password field
+  or something that is not listed has it. In a window with a password field, also one behind what was read of it (`Window.secure`), a text goes into a field by its whole name alone. With the cursor in a list, also in one that is not listed, only into a document. In a window that is too large to see where the cursor is, a text needs the name of its field. A sound with no words begins no new wish: the stops and the
+  steps stay those of the words before it.
+- **Naming, not numbers.** The model gets things in words, in reading order: kind, name, what a
+  field holds, on or off, selected, disabled, where the cursor is, and for two of one name their
+  place and the text before them. It names what it means by those words. Code finds it: the whole
+  name, then a name inside the words, then the words inside a name (a kind that is said with it, as in
+  `button "Search"`, tells two of one name apart). A part of a name begins a word there and cuts no
+  number in two, and a "not" is on both sides or on none: "Light 1" is no "Light 10", "mute" no
+  "Unmute" and "Save" no "Don't Save". A field with no name is found by its place, as it was told. Else the decision model over
+  the same list (`decide.find_control`, at p 0.7 and "is it there" 0.3, at most 100 entries a
+  question, more in parts); else the names that come near, or the list, go back. After the decision
+  model's answer the window is read again, and a control that has another name by then is told and
+  not pressed. When the window changed at the press, the thing of that name is looked for once more
+  and judged again. Where only the text beside it tells a control from others of its name, the three rows before and after it have to be the same right before the step to the letter (`Only.beside`): a list can change its order meanwhile. "OK" and "Continue" are judged by what their window says at the press, and once more right before the step (`Only.still`). "The
+  second" is none of the others, also when the list changed, and no model picks another one for it. A press of a text goes to the control
+  around it, so that one is judged. An option of a menu that lists entries of its own is one of those. Else it is a menu
+  entry or a choice that came with the press, or a menu entry listed right behind the menu, or a choice
+  listed inside it, and in a menu inside a menu only what stands inside that one. A row of a list,
+  also one that came at that moment, is no option: it is pressed by its own name. In another window that came over the menu nothing is chosen. Only what can be opened is meant by `open_item`, and no control of that name. A control that is
+  no menu is not pressed to choose in it, nor is an entry of a menu that is not open and lists nothing: it can be a command, as Paste is. A needed value that a call leaves out is asked for, never taken
+  as "no". Without a decision model all of it works; with one it needs the
+  `desktop_app_text` scope (decisions.md).
+- **What is told.** Names and texts of the screen are told only in the answer to a call that follows
+  the person's own words, never after a message about a task and never in a
+  message of their own: what the model does because of such a message could come after the person's
+  words and be taken for their wish. As the person begins to
+  speak it is told only the name of the app in front, how many controls of
+  each kind it shows, up to 80 names of apps and how many more there are. So no word of a window leaves the computer while the
+  person only talks. Measured on 128 tasks: with the names at that moment 107 done, with nothing 69;
+  the counts are what tells the model that there is something to look at. `look` gives up to 5,000 characters, and
+  the tabs that are not open; of a window that is too large it says that this is a part. A step gives what is new on the screen, or what is gone, but not when the person paused or stopped it
+  meanwhile: then only that it was done, or that it was not, and not on what: a field and a row are named with what they hold. An answer that waited for the others of its batch is looked at for that once more before it goes (`Hands.told`). One that
+  does not find its target gives what is there, up to 2,500 characters, and an app that is not found
+  up to 80 names of apps. An app is found by its very name, then without its signs, then by whole words of it: "Notes+" is no "Notes", and "Gmail" no "Mail". When what is in front is theirs alone, the answer does not say which app
+  that is. Each text is
+  free of credentials as in **Fast runs** and goes through `redact_via_context` once more, under a
+  key that begins with `outside`, also the names in what a step did (`as_told`). Never told: a password field but for its being there, and
+  anything of the apps in the next row.
+
+| Left to the person | How it is known |
+|---|---|
+| A press that sends, submits, publishes, buys, pays, deletes, signs in or out, grants, installs, merges, deploys, pushes or calls | `never.commits` on the name of a button, a menu entry or a short link, in the dashboard's 12 languages. A name that is content (an entry of a list, a tab, a tick box, a long link) is opened or picked. A switch is turned, but one that shows something to everyone (`never.makes_public`) is left off, and one that the model calls `final` as it is. "OK", "Yes", "Go" and "Continue" count when the window tells of such an act, but not on a button that opens a menu. Words that are also topics ("Comment", "Report", "Block") count as the whole name alone |
+| A press that tells everybody or files something: "Notify all members", "File a complaint" | `never.commits` too, by a verb with what it is about, since neither word alone says it, in English and those 12 languages. In a script that sets no spaces the name of a page ("contract details") is no such act |
+| A press that ends a contract or a membership, cancels a booking, uses up a ticket, hands an owner, a role or an account to somebody, opens something for everybody, or goes on after a warning | `never.gives_up`, by the same kind of rows. The live voice alone asks it, not "Approve for me" or a fast run |
+| Return and a line break in a text, where they can send | in a chat app (`items.CHATS`), in a field for a message, beside a control that sends, and in a field of a window that could not be read whole, where that control can be in the rest; never in a search field, which a browser's address bar is too and "Message #search" is not. Judged for the field as it is once the text is typed, or for the one with the cursor when that holds the text. In another window it is not pressed |
+| Keys that delete, send, quit or lock: Command with Backspace or Return, Command-Q, Backspace outside a field, and with Command and Shift (the trash is emptied) also in one | `items.key_waits` |
+| A shortcut in an app for Git, but for the common ones such as copy, find and open: each app pushes by another one, GitHub Desktop with Command-P | `items.pushes` |
+| Return and the space bar on a button that has the focus | the model is told to use `press` with its name, so that the rows above hold; with the focus on something that is not listed they wait for the person |
+| A file that runs commands or installs something once it is open, as `.command` and `.pkg` do | `never.runs_when_opened` on its name or, of one too long to carry, on its end (`Row.ending`). A name that the app itself cut short is not opened either. Also for a key that opens what is picked (`items.opens`), and for a press of its entry in a list, which opens it in some apps. An app's own file is neither pressed nor double-clicked: `open_app` starts it, which knows which file that is |
+| System Settings: a press, a text or a key on a page about privacy, security, passwords, users or sharing | the page's title, `never.security_page` |
+| Passwords, Keychain Access, App Store, Installer, macOS's own permission and password windows, Script Editor, Automator, Shortcuts, Disk Utility, Activity Monitor and terminals | the closed list of **Fast runs**, but for System Settings; not opened, also not by their file, not read, not named. By its file no app is opened either that the target policy refuses, or that no known app has the name of |
+
+  Such a step is not done and answers `needs_click` with the control's name. No spoken yes stands
+  for it, and the model is told to give it to no task. So that this does not hang on
+  a word list alone, the model says with each `press` and `choose`, also for an entry of a list, whether that press is `final`: a true makes it
+  wait too, for an entry of a list or a tab only when its name says such an act as well, never for a digit or a sign of a calculator (but for the plus and the minus, which lists have too), and a false lifts nothing. Measured on
+  2026-12-30 with 60 rare names of such buttons and 60 harmless ones on pages that somebody wrote who
+  did not know the rule, in English and Chinese, of 59 presses each: by the names 11 waited, with
+  `final` 53; of the harmless ones 2 and 7. Where the button stands in its form or window found 2 more
+  and held up 5 harmless ones more, so it is not used. After the description of `final` was made
+  narrower, because it held up the start of a stopwatch, the same buttons gave 53 of 59 and 3 of 58;
+  that second round was no longer blind. On 2026-12-31 the last two kinds above came in, and the names alone were
+  measured on labels in 13 languages by somebody who did not know the lists. Of a first set they held 74 of 168 final ones before, 128 after, and
+  16 and 18 of 168 harmless ones. Of a second set they held 37 of 104 unseen, and 1 of 104 harmless ones. Then the kinds that both sets showed were added (filing, calling
+  people together, cancelling a booking, using up a ticket): 271 of 272 and 18 of 272, no longer unseen. So the names alone know a common label and not a rare one, and
+  the model's `final` is what holds most of the rest. A button in a language that no list has rests on `final` alone: the decision model is not asked about a press of the voice,
+  as it is in a fast run. What neither knows is pressed. Everything else is done with no card ([the owner's answer](https://github.com/kirodotdev/KiroCrew/pull/63380#issuecomment-8264508397)), in every approval mode, as a fast run is: the
+  person asked for it aloud a moment ago, it is on their screen, and it can be undone. The approval
+  mode of a chat decides for the tasks.
+- **Rules of a fast run that do not hold here**: the word list over the request, text that has to
+  be a piece of the request, no keys and no scrolling, a window with a password field, more than
+  100 controls, the 20 s and the 60 steps, the "can it be undone" question.
+- **A card that waits.** While a task waits for a permission, a sentence that is only a yes or a no
+  (`words.is_yes_or_no`) has no step done: it can be meant for the card, also for one that waits for a click or to be read out,
+  and the app in front can have an "OK" of its own. The page can be open in the person's browser, so
+  the names of its approval buttons are in `never.commits` in every language.
+- **Going round in circles.** The same step on the same screen that changed nothing is refused: a
+  press after the third time, a key after the eighth, a scroll after the thirtieth, any other at once. A step called again after
+  the sentence that ends the wish is not done again, also when the model names its target in other words this time (`step_key`, `words.tells_an_end`; in the rounds so far such a
+  sentence stood beside each of the 132 repeats; it counts when that same step was done, whatever came after it, and "Done" counts for a step that still runs), nor is one that follows a switch which the same
+  calls found as they had left it in the same view (`Hands.where`, with what is picked in a list): then the end of the wish came twice. A text that was typed for these words already is typed once more, there or in another app, only when the model asks for it again; into a field with another name it is another step. Where that text is already the end of what the field holds, it is not typed behind itself however often the model asks, as long as it names no place; for the end, for the cursor, or with a space or a new line before it, it is (`ends_in`). A text with an earlier one in it, or with the part of itself that went in before a pause ("go on" is a wish of its own, so the text that was broken off counts until one goes in whole, `Hands._broken`), is not typed behind that: when all that stands there is the voice's own and is in the new text too, the whole takes its place, else nothing is typed and the model is told to type only what is missing, also when the field holds more than is told of it (`can_have_part`). For a place that the model names only the part that was broken off counts, and nothing that stands there goes. The same call once more types it, since they can want it twice. The rest of a text that was broken off goes in with the space or line break that it lacked, in that field alone (`_gap`). What is held back like this passes when it is asked for after that answer was read, and not when it came in the same breath (`READS_SECS`, counted from when the model has the answer). A text is held back once in this way too when it comes right after the app that has a text of this wish was opened once more: the end of the wish came twice, in other words. One of which only a part went in is told as that again, not as typed. 2,000 steps end a wish, and
+  after 20 looks or steps in a row that did nothing a call gets no answer until the person speaks.
+  A call that comes while 20 wait is left out, and the next answer says how many were (`not_taken`).
+- **A long wish.** From the second step on each answer also has what the person asked for and the
+  last 12 steps done, so the model knows which part comes next.
+- **Said and not done.** When the model says that something will be done, or tells of an act in a longer sentence, in a turn in which it called no
+  tool, it is told so once, 0.6 s after the sentence: it does it then. Not when any call came by then or is still under way, also one of the words before: with that note beside it all of it was done twice. When it says that it did not find
+  or see something and it called nothing, it is told so once too, after the sentence: it looks then, if
+  they asked about the screen. After a look or a step that finds nothing, or "I do not know", while a tab
+  is there that is not open, that sentence is not heard and it is told once to look there.
+- **Done and not readable.** A step that was done counts as done also when what is shown after it can
+  not be read, as behind a dialog: told as failed, it would be done again.
+- **Another window.** When a step led to another window than the one before (`OTHER_WINDOW`), the calls
+  that came with it are not done and the answer shows what is there: a window can close over another
+  document. Not after `open_app` and `open_item`, whose next call is for what they opened.
+- **Going back.** The Back button, by its name; an entry or a tab of that name is none. Else Command-[ in a browser, the Finder and System
+  Settings, with no text being written; in other apps that key can do another thing.
+- **Done in part.** A text of which only a part was typed, on every system and also in a page, and a Return that did not work or is left
+  to the person, end the calls that came with it, also when the same text is asked for again. An agent is told that it was a part.
+- **Opening.** A document that opens in an app of its own counts as opened when that app's window has
+  its name, with or without the ending and with nothing beside it but the app's own name, a folder or, behind the ending, the page (`is_titled`), and what follows goes there: "Report (1).pdf" is another document. For a name that shows no ending one word behind a dot is taken for it. Another window of that app that is in front by then is not read. Another app that is in front then can be one the person went
+  to: it is named and not read, and what follows stays where it was. When nothing opened yet that
+  could be told the answer says so (`NOT_OPEN`), and what came with it is not done: it would be done in the list. The same holds when the list shows more than before, which can be a preview. These steps do not count in the limit of ten calls.
+- **Handing over.** The instructions give long texts, research, code, files in bulk, and steps that
+  failed twice to `create_task`. The task gets the last 12 steps done, marked as names that others
+  wrote, and with `in_my_apps` the sentence to work in the app itself with the computer tools and not with a command or a script: one word of a note was to change, and the agent asked to run a script for it. When two steps in a row failed
+  and the model ends the wish with no task, it is told once, after its sentence, to give the wish to
+  one and to ask nobody. Not where the person stopped or paused it or has to click, and not for an
+  app that is theirs alone (`for_no_task`). Right before a task of the same wish is sent, told something or resumed, also with all others, or a panel opened for it, the Desk asks whether they
+  stopped or paused the wish meanwhile, and refuses then (`Hands.goes_on_with`).
+
+macOS alone, as the panel. The code runs on Linux with the same tools except bringing an app to the
+front, and was measured there; nothing offers it. Pinned by `test_live_voice_hands.py`, `test_live_voice_writes.py`,
+`test_live_voice_acting.py` and `test_live_voice_ends.py`.
 
 **News.** Once a second the gateway compares each task's state, by the sidebar's rule
 (`session_states`), with what was told: finished, failed, stopped elsewhere, closed, asks
@@ -13217,9 +13483,12 @@ words cancelled one of several tasks: then the person hears which one from the g
 | Other words that the model takes for "cancel all" | Every task and the panel's run are paused at once, but one that waits for an answer (its crew and its jobs are named as still at work), and nothing is ended. Nobody is asked: the voice says in one sentence that all of it has stopped and that "go on" continues it. "Go on" (`resume_task` with `all`) goes on with each task whose work a pause of everything or "wait" interrupted, and with the panel's run, each as by its own name, and gives their single answers. What the person did in the chat or the panel since stands: a Stop, a message, a resume, a pause of their own. So does a pause of a task by its name. A chat with only a job left had nothing to interrupt. Ending all of them for good is done in the app, or task by task |
 | "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. One that waits its turn stays where it is until "go on" or Resume. What the pause did not reach is told |
 
-**One conversation over many sessions** (`dashboard/live_voice.py`). `Memory` holds what was said
+**One conversation over many sessions** (`dashboard/live_voice.py`, with the microphone's sound in
+`live_voice_sound.py` and the notes the model gets in `live_voice_notes.py`). `Memory`, in
+`live_voice_turn.py` with the turn and its calls, holds what was said
 (40 entries of 900 characters), the tasks and news not told yet: in memory only, for the owner and
-for the provider, and the AWS confirmation, it was said to. A new model session gets it. That happens in a pause from 60 s before the service's own end; 15 s
+for the provider, and the AWS confirmation, it was said to. A new model session gets it. Words that
+had no answer when a conversation ended are marked as over in the next one. That happens in a pause from 60 s before the service's own end; 15 s
 before it, in any case. A sentence under way then is played to the new session from its first
 sound, and the page gets `again`. A session that is lost is replaced in the same way, with the
 sound that came meanwhile, twice in a row at most. A call for a sentence that is played again does
@@ -13241,7 +13510,8 @@ mode, with the confirmation, the account check and the stream of `duplex_nova.py
 needs `bedrock:InvokeModel` for `amazon.nova-2-5-sonic`. It hears Chinese and writes it and has no
 sound for it, so it has one more tool, `say`, whose text goes to the page with `sound: false`; an
 English remark about its own state that it speaks beside it is not told. Each `say` is audited as
-the other tools are. AWS allows 20 sessions at
+the other tools are. The answer is in the language of the words it answers: a Chinese one to words
+in another language, that did not ask for Chinese, is not told, and is asked for once more. AWS allows 20 sessions at
 once in one account and region; one more, a 429, is `duplex_too_many`, and a renewal tries again.
 
 Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_cards.py`, `test_live_voice_task_cards.py`,
@@ -13916,6 +14186,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
 | `computer_use/what_changed.py` | What an action changed in the window it acted on, platform-free: the comparison of the walk after it with the state the model was last shown (`Watch`), the bounded wait for a change, the words for the Effect line, and the answer to a key that confirms an item of a menu that has closed (`menu_closed`). |
+| `computer_use/saving.py` | Which key and which control save the open document, and what the window's title shows of that, platform-free |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, the `accessibility` request with `resolved_from` set, and the result naming the control and the point (`named`) |

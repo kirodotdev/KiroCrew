@@ -584,7 +584,8 @@ async def test_a_stop_that_lands_while_the_ask_is_answered_wins(panel: _Panel) -
 
 
 def test_only_an_ask_starts_a_run() -> None:
-    """Its words' own turn does (``desktop_run``), or an older panel's ask. A turn the chat page, a channel or an injected
+    """Its words' own turn does (``desktop_run``), an older panel's ask, or a step the live voice
+    does itself. A turn the chat page, a channel or an injected
     event (a sub-agent's completion, a cron notification, an auto-nudge) runs on the
     desktop chat finds the hold idle, which refuses every mutating verb. The second place puts
     back a run that was set aside at its card (``goes_on``), and starts none of its own."""
@@ -595,7 +596,10 @@ def test_only_an_ask_starts_a_run() -> None:
         for path in root.rglob("*.py")
         if "hold.start_run(" in path.read_text(encoding="utf-8").replace("get_hold()", "hold")
     )
-    assert starters == ["dashboard/handlers/computer_use_desktop_agent.py"]
+    assert starters == [
+        "dashboard/handlers/computer_use_desktop_agent.py",
+        "dashboard/live_voice_hands.py",
+    ]
     source = Path(mod.__file__).read_text(encoding="utf-8")
     assert source.count("hold.start_run(") == 2
 
@@ -1513,6 +1517,24 @@ def test_the_front_app_skips_kiro_crew(desk) -> None:
     desk.svc = _Svc([CREW, NOTES, MAIL], {11: True, 12: False, 13: False})
     front = mod.read_front_app()
     assert front == mod.FrontApp("Notes", "com.apple.Notes", "Groceries", 12)
+
+
+@pytest.mark.parametrize(
+    "apps, fronts, behind",
+    [
+        ([CREW, NOTES], {11: True}, True),
+        ([CREW, NOTES], {11: True, 12: True}, False),
+        ([CREW, NOTES], {11: False}, False),
+        ([NOTES, CREW], {11: True}, False),  # its panel is, which is in no list of windows
+        ([NOTES], {}, False),
+    ],
+)
+def test_the_front_app_says_when_a_window_of_kiro_crew_is_over_it(
+    desk, apps, fronts, behind: bool
+) -> None:
+    desk.svc = _Svc(apps, fronts)
+    front = mod.read_front_app()
+    assert front is not None and front.name == "Notes" and front.behind is behind
 
 
 # The Ask app's id is its containing app's plus ".ask", so one per prefix the

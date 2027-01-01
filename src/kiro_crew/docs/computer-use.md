@@ -898,7 +898,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   as soon as it does. The icon stays where it is.
   To make it larger or smaller, point at it and drag the small grip at its lower right edge; double-click the grip for the usual size.
   With the keyboard, press Tab after the icon and use the arrow keys, Home or End. While a request runs, one line
-  beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it. Clicks beside the icon and the line go to the app behind.
+  beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it.
+  It also says what the live voice left for you to press. Clicks beside the icon and the line go to the app behind.
   The icon tells you what goes on:
 
   | You see | It means |
@@ -1304,7 +1305,7 @@ than one service, the **Service** menu under the switch picks one.
   **Forget the confirmed AWS account** while it is off; the last four digits beside it say which account. If it could not start, the panel says why,
   with **Open settings** when a step is missing, and your next conversation tries it again. A profile that gets its keys
   from a program of its own may ask you to sign in there: finish that first.
-- **Two ways.** Once Amazon Nova Sonic is on, two names stand under the switch. **Dictate to the
+- **Three ways.** Once Amazon Nova Sonic is on, three names stand under the switch. **Dictate to the
   agent** is the one it starts with: Kiro Crew's agent answers you, and the voice takes down what
   you say and reads the replies. **Talk and hand out work** answers you itself and hands work to
   Kiro Crew's agents: it starts tasks in chats of their own, tells you how they go and stops them.
@@ -1315,13 +1316,67 @@ than one service, the **Service** menu under the switch picks one.
   installs, deletes, sends, pays or pushes, what changes a file that Kiro Crew itself follows (its
   memory, steering, prompts, skills or scheduled jobs), or what the safety check flagged, waits for
   your click.
-  - **What it is sent.** With **Dictate to the agent**, your speech and, with **Speak replies**
-    on, the text of the replies it reads. With **Talk and hand out work**, your speech, what was
-    said, the names and states of your sessions and the ends of their replies; the profile also
-    needs `bedrock:InvokeModel` for `amazon.nova-2-5-sonic`. Both go to Amazon Bedrock in your AWS
-    account, at the same price as above.
+  **Talk and use my apps** does that too, and also does short things in your apps itself.
+  - **In your apps.** With **Talk and use my apps**, right after you said it, the voice opens an app,
+    presses a button, types, picks from a list, turns a switch, scrolls, goes back, or
+    tells you what is there. It asks for no permission for those, whatever approval mode your chats
+    have. The panel shows "Working in" and the app, with Pause and Stop, and "stop" said aloud ends
+    it at once. What sends, deletes, pays, signs in or grants something is left to you, and so is what
+    tells everybody, ends a contract or a booking, or hands over an account: it gets that
+    ready and tells you which button to press: "Press Send in Mail yourself. It was not pressed." stays in the panel
+    until you ask for the next thing. It saves when you ask for that, and tells you when nothing in
+    the window shows that the file was saved.
+    While you type or click in that app yourself it waits, and goes on when your hands are still for
+    two seconds. After 30 seconds it leaves the step and tells you why. When you press **Pause**,
+    **Paused in TextEdit, not finished. Say "go on" to finish.** stays in the panel.
+    It works in the app you have in front when you speak, your browser too, or in one that you name.
+    With neither it asks which one. What you dictate goes beside what stands there. A word, a line or
+    all of it is replaced when you ask for that, at once, and it tells you what it replaced:
+    "Changed Monday to Tuesday." Say
+    "change it back" and the old words return, and once more for the change before that. It asks first,
+    aloud, only when it could not put back what you wrote there: more than 10,000 characters, a picture,
+    several lines in a chat field, or a place that the app does not tell. When what came back is not
+    the same letter by letter, or the app does not show it, it says so and keeps the old words, and
+    **Command-Z** in the app can still have them. After
+    it typed something it says what it wrote, so you hear it when it misheard a word. Until you say
+    so, the new text stands there. Kiro Crew keeps the old words in memory while the conversation
+    lasts, never on disk, and without their formatting. When that place was changed since, it leaves
+    it alone and tells you what was there.
+    "Change Monday to Tuesday" changes that one word, also in a long text, and "replace the last line
+    with buy bread" that line. When the words stand there more than once it changes nothing and asks
+    which one; you can also select the place and say "change this to Tuesday". In a window that is too
+    large to read whole it leaves Return to you and writes several lines as one.
+    It knows a button that sends or pays by its name and by what the
+    voice model makes of it, so one with an unusual name can slip through: in our tests 6 of 59 did,
+    such as "Boot from workspace". It does not open or read apps for passwords, purchases, installs
+    or commands. What it can not do itself, such as a long text, it hands to an agent.
+  - **What it is sent.** All of it goes to Amazon Bedrock in your AWS account, at the same price as
+    above. For the second and third way the profile also needs `bedrock:InvokeModel` for
+    `amazon.nova-2-5-sonic`.
+
+    | When | What goes |
+    |---|---|
+    | **Dictate to the agent** | your speech and, with **Speak replies** on, the text of the replies it reads |
+    | The other two ways | your speech, what was said, the names and states of your sessions and the ends of their replies |
+    | **Talk and use my apps**, as you begin to speak | the app in front, how many buttons and fields it shows, and the names of up to 80 apps. No word of a window |
+    | The same, when it looks or does something | the app and window by name, buttons, lists, texts and what the fields hold, at most 5,000 characters at a time, and its last 12 steps |
+    | Every few minutes, when the connection is renewed | the last 40 things that were said and done, once more |
+    | You speak Chinese | what it answers, also over a second connection to the same account, which reads it aloud |
+
+    - **It decides by what it heard whether to look**, and it can mishear: in our tests it looked at
+      the window in 4 of 123 sentences that were only talk.
+    - **Never sent:** pictures, password fields, and apps for passwords, purchases, installs or
+      commands. System Settings is read like any app.
+    - **Taken out first:** what looks like a key or a password. Names, addresses, amounts and
+      messages stay, and so does a password in an ordinary field that does not look like one.
+    - **Two others can get some of it.** A decision model, if you turned one on for app windows
+      (**Settings > Developer**, the Decisions card), gets your sentence and the names and texts of
+      the window. An agent that the voice hands work to gets your words and its last 12 steps.
+    - After **Stop** or **Pause** an answer that was on its way still arrives. After that it is told only what it
+      had typed itself.
   - **Talking.** Start and end it as before: your shortcut, or the microphone. Typing in the field
-    ends it too, and keeps what you type; so does the X, which also hides the panel. Speak over the voice to stop it, or press **Stop
+    ends it too, and keeps what you type; so does the X, which also hides the panel. It keeps listening while a task works, and it ends
+    by itself after an hour. Speak over the voice to stop it, or press **Stop
     talking**; the work goes on. "Stop everything" or "cancel all"
     pauses all of it and ends nothing: say "go on" to continue.
   - **Reading.** Point at the icon: the tasks are there, a click opens one, and **Transcript**

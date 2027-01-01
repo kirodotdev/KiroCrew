@@ -24299,11 +24299,15 @@
       "longest": "La conversation s’est terminée au bout d’une heure.",
       "mode": "Ce que fait {{provider}}",
       "reads": "Dicter à l’agent",
+      "reads_line": "Écrit ce que tu dis et l’envoie à l’agent.",
+      "sends_to": "Ce qui est entendu et lu va à {{provider}}.",
       "talks": "Parler et confier du travail",
-      "talks_anyone": "Toute personne près du micro peut autoriser les étapes ordinaires.",
-      "talks_listens": "Tant qu’une tâche est en cours, l’écoute continue, une heure au maximum.",
-      "talks_sends": "Les noms des chats et la fin des réponses sont envoyés à ton compte AWS.",
-      "talks_sends_to": "Les noms des chats et la fin des réponses sont envoyés à {{provider}}."
+      "talks_anyone": "Toute personne près du micro peut autoriser des étapes, comme modifier un fichier.",
+      "talks_line": "Lance des agents sur tes tâches et te dit le résultat.",
+      "works": "Parler et utiliser mes apps",
+      "works_line": "Clique et écrit dans tes apps. Envoyer, payer et supprimer, c’est toi qui appuies.",
+      "left": "Appuie toi-même sur {{name}} dans {{app}}. Ce n’est pas fait.",
+      "paused": "En pause dans {{app}}, pas terminé. Dis « continue » pour finir."
     },
     "panel": {
       "routine": "Routine : {{name}}",
@@ -24433,7 +24437,7 @@
       "live_voice_learn_more": "En savoir plus sur {{provider}}",
       "live_voice_returns": "Se réactive si {{provider}} revient.",
       "live_voice_unread": "Impossible de charger la conversation en direct",
-      "live_voice_cost": "Facturé sur ton compte Amazon Web Services (AWS), environ 1 à 2 centimes de dollar par minute.",
+      "live_voice_cost": "Ce qui est entendu et lu va à ton compte Amazon Web Services (AWS), pour 1 à 2 centimes de dollar par minute.",
       "live_voice_ready": "Prêt",
       "live_voice_service": "Service",
       "nova_sonic_consent": "Ta voix et les réponses sont envoyées à Amazon Bedrock dans ton compte AWS.",

@@ -29,7 +29,7 @@ import { faceRow, faceState } from './faceRuling'
 import DesktopAgentSurface from './DesktopAgentSurface'
 import PermissionsCard, { useGrantsNeedPerson } from './PermissionsCard'
 import { LiveTalkCard } from './LiveTalkCard'
-import { talkLook, useCardSlot, useSaidAfterVoice, waitsForOk } from './liveTalkLook'
+import { LEFT, PAUSED, talkLook, useCardSlot, useSaidAfterVoice, waitsForOk } from './liveTalkLook'
 import { ApprovalCard, ApprovalNotices, approvalSaid } from './DesktopAgentApproval'
 import { RunHead, RunLabel } from './DesktopAgentRun'
 import { besideIcon, useClearCorners, useIslandDocument, useIslandFit, useRoomBeside, type IslandSize } from './useIslandWindow'
@@ -214,9 +214,11 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(reason, feed.steps, failure) : null
   const endedAs = listening || waits ? null : ran
   const mood = markMood(ghostMood(statusKey, live), endedAs)
+  // What the voice's last wish left to the person, or left undone as they paused it.
+  const unfinished = Boolean(talk?.left || talk?.paused)
   const status = endedAs
     ? i18nT(endingWordKey(endedAs))
-    : statusKey ? i18nT(statusKey, { app: state?.run.waits_in ?? state?.run.target_app ?? '' }) : ''
+    : statusKey ? i18nT(statusKey, { app: (statusKey === PAUSED ? talk?.paused : statusKey === LEFT ? talk?.leftIn : state?.run.waits_in ?? state?.run.target_app) ?? '', name: talk?.left ?? '' }) : ''
   // The voice failed with nothing typed: the face says so in two words, and
   // the reason is the error line under them, as on every face. A summons
   // that asked for the field shows the field, with the reason under it.
@@ -274,6 +276,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     failure,
     cardUp,
     cardFace: Boolean(cardFace),
+    left: unfinished,
     summons: panel.summons,
     attended,
   })
@@ -430,7 +433,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const notesWidth = opened ? 'w-full' : `w-max max-w-full ${grantsShow ? 'min-w-[min(312px,var(--da-room-w,312px))]' : 'min-w-[min(272px,var(--da-room-w,272px))]'}`
   const extras = (
     <>
-      <LiveTalkCard said={talked} told={panel.handsFree.told} card={Boolean(cardFace)} presses={taskPresses} />
+      <LiveTalkCard said={talked} row={opened && !ran && (statusKey === LEFT || statusKey === PAUSED)} told={panel.handsFree.told} card={Boolean(cardFace)} presses={taskPresses} />
       {cards && !cardFace && questionNotice && <div className={below}>{questionCard}</div>}
       {cards && !cardFace && <div className={`${below} empty:hidden`}><ApprovalNotices approval={approval} quiet={voiceSpeaks} /></div>}
 
@@ -522,7 +525,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     // The pill has drawn back into the icon.
     content = <div className="h-(--da-row) w-px" />
   } else if (face === 'mark') {
-    content = <RunLabel words={cardFace ? i18nT(cardWord) : live ? status : queued} onOpen={openIcon} />
+    content = <RunLabel words={cardFace ? i18nT(cardWord) : live || unfinished ? status : queued} onOpen={openIcon} />
   } else if (opened) {
     // Words from before a step that failed are no answer.
     const answer = !live && Boolean(feed.reply) && (feed.replyLast || !feed.steps.at(-1)?.failed) && ran !== 'stopped' && !panel.helpersLost

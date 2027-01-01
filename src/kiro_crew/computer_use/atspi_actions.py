@@ -34,6 +34,7 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TypeVar
 
 from kiro_crew.computer_use.atspi_tree import (
     CALL_TIMEOUT_SECS,
@@ -56,6 +57,7 @@ from kiro_crew.computer_use.atspi_tree import (
     Ref,
     WalkRefs,
 )
+from kiro_crew.computer_use.spot import Reads
 from kiro_crew.computer_use.types import (
     READBACK_INCONCLUSIVE,
     READBACK_MATCHED,
@@ -68,6 +70,8 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.dbus_client import DBusConnectionLost, DBusError, DBusRemoteError, DBusTimeout
 from kiro_crew.dbus_wire import Variant
+
+_T = TypeVar("_T")
 
 # ---------------------------------------------------------------------------
 # Vocabulary
@@ -549,6 +553,55 @@ def _first_selection(
     if len(span) != 2 or type(span[0]) is not int or type(span[1]) is not int:
         raise DBusRemoteError(_UNEXPECTED_REPLY)
     return count[0], (min(span[0], span[1]), max(span[0], span[1]))
+
+
+def reads_of(client: AtspiClient, ref: Ref, toolkit_name: str, deadline: float) -> Reads:
+    """How :func:`spot.settle` reads and sets the selection of the text *ref*. ``None`` for what
+    does not answer, and for the place where several parts are selected."""
+
+    def told(read: Callable[[], _T]) -> _T | None:
+        try:
+            return read()
+        except (DBusTimeout, DBusRemoteError):
+            return None
+
+    def marks() -> tuple[int, int] | None:
+        now = _read_marks(client, ref, deadline)
+        if now.selected is not None:
+            return None if now.more else (now.selected[0], now.selected[1] - now.selected[0])
+        return (now.caret, 0) if now.caret >= 0 else None
+
+    def select(start: int, length: int) -> None:
+        if not length:  # GTK and Qt drop a selection when the caret is set
+            client.call(ref, IFACE_TEXT, "SetCaretOffset", "i", (start,), deadline=deadline)
+        elif _first_selection(client, ref, deadline)[0] > 0:
+            part = (0, start, start + length)
+            client.call(ref, IFACE_TEXT, "SetSelection", "iii", part, deadline=deadline)
+        else:
+            ends = (start, start + length)
+            client.call(ref, IFACE_TEXT, "AddSelection", "ii", ends, deadline=deadline)
+
+    def picked() -> str | None:
+        at = marks()
+        return None if at is None else text_of(client, ref, at[0], sum(at), deadline)
+
+    return Reads(
+        size=lambda: told(lambda: _int_prop(client, ref, IFACE_TEXT, "CharacterCount", deadline)),
+        span=lambda: told(marks),
+        select=lambda start, length: told(lambda: select(start, length)),
+        picked=lambda: told(picked),
+        whole=lambda: text_of(client, ref, 0, -1, deadline),
+        units=lambda text: _expected_count(text, toolkit_name),
+    )
+
+
+def text_of(client: AtspiClient, ref: Ref, start: int, end: int, deadline: float) -> str | None:
+    """The text of *ref* from *start* to *end*, -1 for all of it, or ``None``."""
+    try:
+        reply = client.call(ref, IFACE_TEXT, "GetText", "ii", (start, end), deadline=deadline)
+    except (DBusTimeout, DBusRemoteError):
+        return None
+    return reply[0] if len(reply) == 1 and isinstance(reply[0], str) else None
 
 
 def _selected_span(

@@ -23,17 +23,19 @@ import asyncio
 import base64
 import json
 import logging
-from collections import deque
-from dataclasses import dataclass, field
-from statistics import median
-from typing import Any, Awaitable, Callable, Final, Mapping
+from dataclasses import replace
+from typing import Any, Awaitable, Callable, Coroutine, Final, Mapping
 
 from aiohttp import WSMsgType, web
 
 from kiro_crew.dashboard import duplex_voice as duplex
-from kiro_crew.dashboard import live_voice_cards as cards
+from kiro_crew.dashboard import live_voice_hands as hands
+from kiro_crew.dashboard import live_voice_notes as notes
+from kiro_crew.dashboard import live_voice_sound as sound
 from kiro_crew.dashboard import live_voice_tasks as work
 from kiro_crew.dashboard import live_voice_words as words
+from kiro_crew.dashboard.live_voice_asking import CardTalk
+from kiro_crew.dashboard.live_voice_turn import MAX_TELLS, Asked, Counts, Memory, Turn
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces import Ended, Transcript
 from kiro_crew.platform.interfaces_conversation import (
@@ -59,13 +61,10 @@ CODE_MOVED: Final = "duplex_moved"
 RENEW_SECS, RENEW_NOW_SECS = 60.0, 15.0
 #: Sessions lost in a row, none of which lasted :data:`STEADY_SECS`, before the voice gives up.
 MAX_LOST, STEADY_SECS = 2, 30.0
-#: What is played again before a sentence's first sound: the start is told late.
-PRE_ROLL_SECS = 1.5
-#: The longest sentence that is kept for that, far above what is said with no pause that ends it.
-MAX_KEPT_SECS = 300.0
-#: What stays of the sound when a sentence is whole: the next one can have begun.
-AFTER_SENTENCE_SECS = 0.5
-_BYTES_A_SEC = 32000
+#: Words came and it was still this long: they are done, also when the service does not say so.
+STILL_SECS = 1.0
+#: A pause this long can be the end of what they say.
+PAUSE_SECS = 0.2
 
 TICK_SECS = 0.1
 LOOK_SECS = 1.0
@@ -77,203 +76,53 @@ BEGIN_SECS = 2.0
 NUDGE_SECS = 2.5
 #: How long after words that met news their sound is kept.
 MET_SECS = 6.0
-#: How often news is given to a model that says nothing to it.
-MAX_TELLS = 2
 #: Speech with no words at all, as a cough: after this nothing is waited for.
 NO_WORDS_SECS = 3.0
 #: How long after the end of the sound the last words of a sentence can come.
 LAST_WORDS_SECS = 0.3
-#: How long the person may be silent after a yes before it counts: "yes" can go on with "but". It
-#: starts when the end of speech is told, 0.6 s late or more, and a new start is told 0.5 s late at
-#: most. So a pause of a second in the sentence is still a pause.
-YES_SECS = 0.8
-#: How long the page may take to say that it played the card's sentence to its end.
-HEARD_SECS = 25.0
-#: No word this long after the question: the person is told once how to answer.
-HINT_SECS = 5.0
-#: How long after the question, or the hint, a yes still means it. Later it can mean anything. 15 s,
-#: and 1 s for the service to tell that the person began.
-ANSWER_SECS = 16.0
-#: How much louder a yes has to be than all that the microphone took while the question was read.
-#: Else it can have begun over the question: the start of speech is told late, nobody knows by how
-#: much. Of 142 short answers of people 139 were so much louder than their own room, and none
-#: that began 0.2 s or more before the question's end was.
-LOUDER = 5
-#: ...and than what was there as the question ended, in its last pieces: that can be a soft start of
-#: the answer. Not when it was no louder than twice the usual moment of the question's time, or than
-#: :data:`HUSH`. It asks 12 to 16 of 568 tries with those 142 again, and 11 are without it.
-LOUDER_THAN_END, END_PIECES, HUSH = 20, 2, 30.0
-#: How long nothing else is told after a card was read, so that a yes can mean only that.
-CARD_SECS = 8.0
 #: About how long a text with no sound takes to be read, a character: Chinese, and any other.
 READING_SECS, READING_LETTER_SECS = 0.2, 0.07
 
 #: With no sound from the page this long, quiet goes to the model in its place. It takes a gap for
 #: the middle of a sentence and answers only once it hears that the sentence is over.
 SOUND_GAP_SECS = 0.5
-_QUIET = bytes(int(TICK_SECS * _BYTES_A_SEC))
 
 #: How long a page that says it plays is believed. It says so again with each sentence.
 PAGE_PLAYS_SECS = 60.0
 
-#: The calls of one turn. Past it the model goes round in circles.
+#: The calls of one turn, its own steps in an app apart (``hands.MAX_STEPS``). Past
+#: it the model goes round in circles.
 MAX_CALLS = 10
+#: The same for looks and steps in a row that did nothing.
+MAX_IDLE = 20
+#: How many of its last steps the model gets back with each answer, and how much of each.
+MAX_DONE, MAX_STEP_CHARS = 12, 120
+#: How long after a step that is called once more the words of its end can come.
+BESIDE_SECS = 0.6
+#: A call that comes this soon after an answer was asked for before the model had read that.
+READS_SECS = 0.15
 #: Calls that come within this belong together and are answered together.
 BATCH_SECS = 0.03
-#: What the memory keeps: that many entries, each at most this long.
-MAX_ENTRIES, MAX_ENTRY_CHARS = 40, 900
-
-_NOT_ASKED: Final = {
-    "error": "nobody asked for this: only the person's own words start or change work. Tell them "
-    "what happened, and ask."
-}
-_TOO_LATE: Final = {"error": "the person stopped the work since. Do nothing"}
-_AT_ONCE: Final = {
-    "error": "news came at the same moment, so it is not clear who asked for this. Ask the person "
-    "to say once more what they want done."
-}
-_SAID_MORE: Final = (
-    "they said more after you called this. If they still want it, call it with all of it"
-)
-_HEARD_AGAIN: Final = {"error": "the sentence is played to another session, which does it"}
-_ONLY_QUIET: Final = {"error": "the person only asked you to be quiet. The work goes on"}
-_FOR_A_CARD: Final = {
-    "error": "these words answered the permission that was read to them. Do nothing more"
-}
-_LEFT: Final = "The stop did not reach all: {} still works, or a part of it only the app can stop."
-_WHICH: Final = {"error": "one task was cancelled by these words already. Do nothing more"}
+#: In ``Turn.held_until``: the answer that says so is not with the model yet.
+_UNTOLD: Final = float("inf")
+#: There too: any text for the app that has one and was opened once more since.
+_ANEW: Final = 0
+#: How many steps in a row have to fail before an agent gets the wish.
+STUCK_AT = 2
+#: While a step runs nobody is told anything: its answer comes first.
+_NOT_YET: Final = "-"
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
 Open = Callable[[ConversationSetup], ConversationSession]
 
 
-@dataclass
-class Memory:
-    """What a conversation keeps from one session, and one socket, to the next."""
-
-    said: "list[tuple[str, str]]" = field(default_factory=list)
-    book: work.Book = field(default_factory=work.Book)
-    #: Not told yet: the newest of each task.
-    news: "dict[str, work.News]" = field(default_factory=dict)
-
-    def keep(self, who: str, text: str) -> None:
-        """Add what the ``user`` or the ``assistant`` said, already redacted."""
-        if self.said and self.said[-1][0] == who:
-            # Again as one: a secret can come in two parts that say nothing alone.
-            text = redact_via_context(f"{self.said.pop()[1]} {text}")
-        self.said.append((who, text[-MAX_ENTRY_CHARS:]))
-        del self.said[:-MAX_ENTRIES]
-
-    def history(self) -> "tuple[tuple[str, str], ...]":
-        """What was said, from the person's first words on."""
-        start = next((n for n, (who, _) in enumerate(self.said) if who == "user"), len(self.said))
-        return tuple(self.said[start:])
-
-
-@dataclass
-class Counts:
-    """Numbers for the log line at the end, with no word of anybody."""
-
-    sentences: int = 0
-    #: Sentences that seem to say something is finished with nothing that says so.
-    unfounded: int = 0
-    calls: int = 0
-    renewals: int = 0
-
-
-@dataclass(eq=False)
-class _Turn:
-    """What one wish of the person, or one piece of news, leads to. A call belongs to the turn it
-    came in, also when another began before it ran."""
-
-    #: The person's words opened it, not news.
-    persons: bool = False
-    #: What they said in it.
-    heard: str = ""
-    #: The news that opened it, when they did not.
-    news: "work.News | None" = None
-    #: Nothing more of it is heard or shown: a stop, or "not for me".
-    mute: bool = False
-    #: Why it may do nothing: a stop word met more than one task or only asked for silence, or
-    #: news was told in the moment the person began.
-    refuses: "dict[str, Any] | None" = None
-    #: What it did, how many calls it made, and whether anything was said in it.
-    did: "set[str]" = field(default_factory=set)
-    calls: int = 0
-    answered: bool = False
-    #: Something of it says that something is over.
-    founded: bool = False
-    #: What a stop word of it did. The model hears the same words and may ask for the same.
-    halt: "dict[str, Any] | None" = None
-    #: News, or a result for it, was given to the model and nothing came of that yet.
-    owes: bool = False
-
-
-@dataclass(frozen=True, eq=False)
-class _Asked:
-    """A call of the model, with where it came in: its turn, its session, the number of the
-    sentence, and what had been heard of the turn by then."""
-
-    call: ToolCall
-    turn: _Turn
-    session: "ConversationSession | None"
-    sentence: int
-    heard: str
-
-
-def _loudness(pcm: bytes) -> float:
-    """How far *pcm* is from silence, on the average."""
-    samples = memoryview(pcm).cast("h")
-    return sum(map(abs, samples)) / len(samples)
-
-
-class _Microphone:
-    """The sound of the sentence under way, and a little before it."""
-
-    def __init__(self) -> None:
-        self._parts: "deque[bytes]" = deque()
-        self._size = 0
-        #: A sentence is under way: nothing of it is let go.
-        self.holds = False
-        #: It is longer than what is kept: its start is known by its words alone.
-        self.cut = False
-
-    def add(self, pcm: bytes) -> None:
-        if pcm:
-            self._parts.append(pcm)
-            self._size += len(pcm)
-        limit = int((MAX_KEPT_SECS if self.holds else PRE_ROLL_SECS) * _BYTES_A_SEC)
-        self.cut = self.holds and (self.cut or self._size > limit)
-        while (over := self._size - limit) > 0:
-            first = self._parts.popleft()
-            self._size -= len(first)
-            if len(first) > over:  # its newest part still has its place
-                self._parts.appendleft(first[over:])
-                self._size += len(first) - over
-
-    def sentence_is_whole(self, keep: float = AFTER_SENTENCE_SECS) -> None:
-        """Let go of it, but for its last moment."""
-        self.holds = False
-        while self._parts and self._size - len(self._parts[0]) >= keep * _BYTES_A_SEC:
-            self._size -= len(self._parts.popleft())
-
-    def parts(self, *, whole: bool) -> "list[bytes]":
-        """All that is kept, or only its last moment."""
-        last: "deque[bytes]" = deque()
-        size = 0
-        for pcm in reversed(self._parts):
-            size += len(pcm)
-            if not whole and size > PRE_ROLL_SECS * _BYTES_A_SEC:
-                break
-            last.appendleft(pcm)
-        return list(last)
-
-
-class Conversation:
+class Conversation(CardTalk):
     """The conversation of one socket. :meth:`run` until it ends; its answer says how."""
 
     def __init__(self, memory: Memory, open_session: Open, secs: float, desk: work.Desk) -> None:
+        super().__init__()
         self._memory = memory
+        memory.begins()
         self._open_session = open_session
         self._secs = secs
         self._desk = desk
@@ -290,26 +139,30 @@ class Conversation:
         #: The one session that may act for that sentence.
         self._heir: "ConversationSession | None" = None
         self._closing: "set[asyncio.Task[None]]" = set()
+        #: What it does beside the conversation, which ends with it.
+        self._beside: "set[asyncio.Task[None]]" = set()
         self._renewing: "asyncio.Task[None] | None" = None
         self._relay: "asyncio.Task[None] | None" = None
-        self._mic = _Microphone()
+        self._mic = sound.Microphone()
         #: When the page's last sound came.
         self._sound_at = 0.0
         #: One writer of sound at a time, so a replay never mixes with the live sound.
         self._mic_turn = asyncio.Lock()
-        self._calls: "asyncio.Queue[_Asked]"
+        self._calls: "asyncio.Queue[Asked]"
         self._calls = asyncio.Queue()
         #: The last sentence that stopped work. What an earlier one still waits to do was asked for
         #: before that.
         self._sentence_of_stop = 0
         #: Calls not answered yet.
         self._open_calls = 0
+        #: What was done before, while the calls being answered are the end of a wish that the model
+        #: does a second time: the switches stand as it left them. Else empty.
         self.counts = Counts()
         #: Resolved with a code when the conversation can not go on.
         self.over: "asyncio.Future[str]" = asyncio.get_running_loop().create_future()
 
         # ── the turn ──
-        self._now_in = _Turn()
+        self._now_in = Turn()
         #: Its words stand in the memory, so the next ones open another.
         self._kept = True
         #: Of that, what was said before they last began to speak, and since.
@@ -318,12 +171,18 @@ class Conversation:
         self._shown_after: "str | None" = None
         self._sentences_begun = 0
         #: The turn of a call that comes after they began to speak and before a word of it.
-        self._wordless: "_Turn | None" = None
+        self._wordless: "Turn | None" = None
+        #: The number of the last sentence that had words.
+        self._worded = 0
         #: Whether what they said since was looked at for a stop word, one look at a time.
         self._heeded = True
         self._heeding = asyncio.Lock()
         #: What the model said meanwhile to words that look like a stop.
         self._held: "list[OwnSpeech | OwnSpeechEnd]" = []
+        #: A sentence that says that something is done, with its sound, while the answers of the
+        #: steps do not say so; since when, and when the model had the last answers.
+        self._claim: "list[OwnSpeech | OwnSpeechEnd]" = []
+        self._claimed_at = self._told_at = self._acted_at = 0.0
         #: They began while the voice was heard.
         self._over_voice = False
         #: The person speaks now; when they last stopped; whether words of that are still to come.
@@ -335,28 +194,13 @@ class Conversation:
         # ── its voice ──
         self._sentence = 0
         self._plays = False
-        #: The card that was read out last, while a yes can still only mean that one.
-        self._card: "work.News | None" = None
-        self._card_until = 0.0
-        #: Its sentence, by id, until the page says that all of it was played, and when that was.
-        self._unplayed, self._played_at = "", 0.0
-        #: How many sentences they had begun by then. A yes counts only when they began to speak
-        #: once since: the words of a part can be lost.
-        self._begun_before = 0
-        #: How loud each piece of the microphone's sound was up to then, and the loudest since.
-        self._loud_before: "list[float]" = []
-        self._loud_since = 0.0
-        #: The next piece was taken while the question was read, or as it ended.
-        self._over_question = False
-        #: All they said since, in however many turns, until they were silent for a moment.
-        self._to_card = ""
-        #: The card that they were told how to answer: once.
-        self._hinted: "cards.Card | None" = None
         #: When all that was sent has been heard: a guess until the page tells, which alone knows
         #: how long a reading takes. And when told news should have begun.
         self._voice_until = self._begins_by = 0.0
         #: The states the model was told last, and the tasks the page was.
-        self._noted = ""
+        self._noted = self._noted_place = ""
+        #: What they have in front is being read.
+        self._noting = False
         self._shown: "list[dict[str, str]]" = []
 
     # ── start and end ──
@@ -400,6 +244,7 @@ class Conversation:
                     task.result()
             return ""
         finally:
+            self._desk.hands.close()  # at once: the wait for the workers lets a step to its end
             try:
                 if not self._speaking:  # said, and the voice ended before it was acted on
                     await self._heed()
@@ -407,10 +252,12 @@ class Conversation:
                 await duplex._settle(tasks)
 
     async def aclose(self) -> None:
-        """End the sessions. The tasks go on. Safe to call twice."""
+        """End the sessions. The tasks go on, and a step of the voice itself does not. Safe to call
+        twice."""
+        self._desk.hands.close()
         self._card_again()  # nobody answered it: the next socket asks
         self._keep_turn()
-        mine = [t for t in (self._relay, self._renewing) if t is not None]
+        mine = [t for t in (self._relay, self._renewing, *self._beside) if t is not None]
         self._relay = self._renewing = None
         await duplex._settle(mine)
         if self._closing:  # each has a time limit of its own, and is let to its end
@@ -467,26 +314,6 @@ class Conversation:
             await self._cut(asked=True)
             self._now_in.mute = True
 
-    def _weigh(self, pcm: bytes) -> None:
-        """How loud it was while the question was read, and since. The page's own sound alone, in the
-        order it was taken: on the same line the page says that the question was heard."""
-        if self._card is None:
-            return
-        loud = _loudness(pcm)
-        if self._over_question:
-            self._loud_before.append(loud)
-            self._over_question = bool(self._unplayed)
-        # Up to the end of their answer: a knock after it says nothing about it.
-        elif self._speaking or self._sentences_begun == self._begun_before:
-            self._loud_since = max(self._loud_since, loud)
-
-    def _began_after(self) -> bool:
-        """Their answer has its start after the question's end, as far as its sound can tell."""
-        before = self._loud_before or [0.0]
-        end = max(before[-END_PIECES:])
-        soft = end > max(HUSH, 2 * median(before)) and self._loud_since <= LOUDER_THAN_END * end
-        return self._loud_since > LOUDER * max(before) and not soft
-
     async def hear(self, pcm: bytes) -> None:
         """A piece of the microphone's sound."""
         async with self._mic_turn:
@@ -501,7 +328,8 @@ class Conversation:
         """One that knows :meth:`_all_said`. The tasks come with the person's next words
         (:meth:`_note`): a name can be the title of a chat, and the instructions hold nothing
         that anybody else wrote."""
-        setup = ConversationSetup(words.INSTRUCTIONS, work.TOOLS, self._all_said().history())
+        told = words.INSTRUCTIONS_ACTING if self._desk.hands.on else words.INSTRUCTIONS
+        setup = ConversationSetup(told, self._desk.tools, self._all_said().history())
         return self._open_session(setup)
 
     def _all_said(self) -> Memory:
@@ -516,6 +344,8 @@ class Conversation:
     def _listen(self, session: ConversationSession) -> None:
         self._session, self._opened_at = session, self._now()
         self._admitted_with, self._noted, self._now_in.owes = session, "[]", False
+        self._claim = []
+        self._noted_place = ""
         self._relay = asyncio.ensure_future(self._events(session))
 
     async def _events(self, session: ConversationSession) -> None:
@@ -575,9 +405,7 @@ class Conversation:
         return turn.persons and turn.news is not None and not turn.mute and young
 
     def _let_go(self, session: ConversationSession) -> None:
-        closing = asyncio.ensure_future(_close(session))
-        self._closing.add(closing)
-        closing.add_done_callback(self._closing.discard)
+        self._in_background(_close(session), self._closing)
 
     def _end(self, code: str) -> None:
         if not self.over.done():
@@ -595,6 +423,7 @@ class Conversation:
             self._unheard()
             or self._due_at is not None
             or self._open_calls
+            or self._claim
             or now < max(self._voice_until, self._begins_by) + SETTLE_SECS
             or now < max(self._words_at, self._stopped_at) + AFTER_WORDS_SECS
             or (self._card is not None and now < self._card_until)
@@ -704,13 +533,21 @@ class Conversation:
                 # states told at that moment, or from a turn that they have just cut off.
                 turn = self._wordless
             self._due_at, turn.owes = None, False
-            turn.calls += 1
-            if turn.calls > MAX_CALLS:  # no answer: the model goes round in circles
+            turn.calls += event.name not in hands.NAMES
+            turn.tried = True
+            turn.acted |= event.name in work.ACTS and event.name != "look"
+            turn.looked |= event.name in hands.NAMES
+            # The model goes round in circles, or calls more in one breath than any wish needs.
+            waits = self._calls.qsize() >= MAX_IDLE
+            turn.left_out += waits
+            if waits or turn.calls > MAX_CALLS or turn.idle >= MAX_IDLE:  # no answer
                 self.counts.calls += 1
                 self._desk.audit(event.name, "denied")
                 return
             self._open_calls += 1
-            asked = _Asked(event, turn, self._session, self._sentences_begun, turn.heard)
+            at = self._now()
+            wish = self._desk.hands.wish(at if turn is self._now_in else 0.0)
+            asked = Asked(event, turn, self._session, self._sentences_begun, turn.heard, at, wish)
             self._calls.put_nowait(asked)
         elif isinstance(event, (OwnSpeech, OwnSpeechEnd)):
             if isinstance(event, OwnSpeech) and event.tool:
@@ -726,12 +563,21 @@ class Conversation:
             return True
         return self._answers_card()
 
-    def _answers_card(self) -> bool:
-        """What they said since the card was played is an answer to it, as far as it goes."""
-        said = self._to_card
-        return self._card is not None and bool(cards.verdict(said) or cards.is_unclear(said))
-
     async def _on_its_voice(self, event: "OwnSpeech | OwnSpeechEnd") -> None:
+        if isinstance(event, OwnSpeech) and event.text:
+            self._claim = []  # what it says next takes its place
+            if self._is_acting() and self._not_so(event.text):
+                self._mark_an_end(event.text)
+                self._claim, self._claimed_at = [event], self._now()
+                return
+        elif self._claim:
+            if isinstance(event, OwnSpeech) or event.reason != duplex.SAID_INTERRUPTED:
+                kept = sum(len(one.pcm16) for one in self._claim if isinstance(one, OwnSpeech))
+                more = len(event.pcm16) if isinstance(event, OwnSpeech) else 0
+                if kept + more <= duplex.MAX_PIECE_BYTES:  # no such sentence is longer
+                    self._claim.append(event)
+                return
+            self._claim = []
         if isinstance(event, OwnSpeech):
             await self._on_own_speech(event)
         else:
@@ -740,6 +586,64 @@ class Conversation:
             elif self._plays:
                 self._plays = False
                 await self._said(duplex.SAID_DONE)
+
+    def _is_acting(self) -> bool:
+        """It answers words of the person and may do itself what they ask for."""
+        turn = self._now_in
+        mine = turn.persons and turn.news is None and turn.halt is None
+        return mine and self._desk.hands.on and not turn.mute
+
+    def _not_so(self, text: str) -> str:
+        """What the model is told of its *text* when that says a thing is done and the answers of
+        its steps do not, or ``""``. A step that runs or did not work says it, never a word: those
+        only tell which sentence is about an end. It hears that once for a wish, and what it says
+        after that is heard: a sentence can be about an earlier step or in answer to a question, and
+        no word of two languages tells which step it means, so a second correction would silence
+        true ones. But of a wish that was broken off, and of a press that waits for their own
+        click, it is never heard that it is done."""
+        turn, ends = self._now_in, words.says_done(text)
+        if turn.broken_off and not words.tells_of_a_rest(text):
+            return notes.NOT_SO if ends or not turn.corrected else ""
+        if not ends:
+            return ""
+        if self._open_calls:
+            return _NOT_YET
+        if turn.corrected:
+            return notes.FOR_THEIR_CLICK if turn.undone is notes.FOR_THEIR_CLICK else ""
+        if turn.undone:
+            return notes.STUCK if turn.failed >= STUCK_AT and not turn.handed else turn.undone
+        to_save = words.asks_to_save(turn.heard)
+        if to_save and turn.acted and not turn.saved and words.asks_to_save(text):
+            return notes.NOT_SAVED
+        of_a_task = turn.task_done and not to_save
+        nothing = not (turn.acted or of_a_task) and self._acted_at < self._words_at
+        return notes.NOTHING_CALLED if nothing and words.says_only_done(text) else ""
+
+    def _did_nothing(self, turn: Turn) -> bool:
+        """It called no tool since they spoke. The answer of a step for the words before can come
+        after these ones, and what it says then can be about that."""
+        return not (turn.tried or turn.corrected) and self._told_at < self._words_at
+
+    async def _settle_claim(self) -> None:
+        """Let what was kept back be heard once it is so, or tell the model once that it is not."""
+        turn = self._now_in
+        text = "".join(one.text for one in self._claim if isinstance(one, OwnSpeech))
+        since = self._now() - max(self._claimed_at, self._told_at)
+        if self._open_calls or self._speaking or since < BESIDE_SECS:
+            return  # it can say it by itself, now that it knows
+        check = self._not_so(text)
+        if not check:
+            self._held[:0], self._claim = self._claim, []
+        elif turn.corrected:
+            self._claim = []
+        elif check is not turn.undone or since >= NUDGE_SECS:  # else it tries another way by now
+            self._claim, self._due_at = [], self._now()
+            turn.corrected = turn.tried = True
+            turn.asked += 1
+            turn.handed |= check is notes.STUCK
+            quoted, asked = (json.dumps(one, ensure_ascii=False) for one in (text, turn.heard))
+            app, done = self._desk.hands.app(), turn.done()
+            await self._tell(check.format(quoted, asked=asked, app=app, done=done))
 
     async def _on_speaking(self, on: bool) -> None:
         self._end_card()  # before this can hold it open
@@ -750,20 +654,25 @@ class Conversation:
             self._sound_is_done()
             return
         self._held.clear()  # they speak on before it was heard
+        self._claim = []
         over_voice = self._is_heard()
         self._card_unheard()
         await self._cut()
         if self._utterance:
             await self._heed()  # the sentence before this one is whole, and may be a stop
         self._mic.holds = True
-        self._over_voice, self._wordless = over_voice, _Turn(persons=True, refuses=_AT_ONCE)
+        again, self._over_voice = self._wordless is not None, over_voice
+        half = "" if self._now_in.did else self._now_in.heard
+        self._wordless = Turn(persons=True, refuses={}, half=half)
         if self._now_in.mute:  # nothing of that turn comes any more, this one is another
             self._keep_turn()
         # A pause inside a sentence: the turn goes on until the model answers.
         self._before = "" if self._kept else self._now_in.heard
         self._utterance, self._heeded, self._shown_after = "", False, None
         self._sentences_begun += 1
+        self._desk.hands.person_speaks(again=again)
         await self._note()
+        self._in_background(self._note_place())
 
     async def _on_words(self, text: str) -> None:
         text = redact_via_context(text).strip()
@@ -772,13 +681,14 @@ class Conversation:
             self._sound_is_done()
             return
         self._utterance, self._wordless = f"{self._utterance} {text}".strip(), None
+        self._worded = self._sentences_begun
         self._shown_after = self._before
         shown, begins = self._now_in.heard, self._kept
         if begins:
             shown = ""
-            beside, turn = self._news_beside(), _Turn(persons=True)
+            beside, turn = self._news_beside(), Turn(persons=True)
             if beside is not None:
-                turn.news, turn.refuses, turn.founded = beside, _AT_ONCE, True
+                turn.news, turn.refuses, turn.founded = beside, notes.AT_ONCE, True
             self._now_in, self._kept = turn, False
         redacted = redact_via_context(f"{shown} {text}").strip()
         self._now_in.heard = redacted
@@ -817,8 +727,40 @@ class Conversation:
         self._noted = states
         await self._tell(f"[note] Tasks now: {states}")
 
+    async def _note_place(self) -> None:
+        """The app in front and the apps there are, when that changed: names of apps and counts,
+        never what a window says. Only while they speak: a text that comes as a sentence ends keeps
+        the service from telling that end, and the model takes it for the last thing that was said,
+        to which it says nothing. A step sees by itself what is in front."""
+        if self._noting:
+            return  # one is under way, and is for the newest sentence too
+        self._noting = True
+        try:
+            session, front = self._session, await self._desk.hands.in_front()
+            text = json.dumps(front, ensure_ascii=False)
+            new = front and text != self._noted_place and await self._desk.admitted()
+            while self._in_words() and self._mic.still_for() >= PAUSE_SECS:
+                await asyncio.sleep(TICK_SECS)
+        finally:
+            self._noting = False
+        if new and session is self._session and self._in_words():
+            self._noted_place = text
+            await self._tell(f"[note] In front of the person now: {text}")
+
+    def _in_words(self) -> bool:
+        """The person speaks, and no word of it came yet."""
+        return self._speaking and self._worded != self._sentences_begun
+
+    def _in_background(
+        self, step: "Coroutine[Any, Any, None]", among: "set[asyncio.Task[None]] | None" = None
+    ) -> None:
+        among = self._beside if among is None else among
+        doing = asyncio.ensure_future(step)
+        among.add(doing)
+        doing.add_done_callback(among.discard)
+
     async def _tell(self, text: str) -> None:
-        session = self._session
+        session, text = self._session, redact_via_context(text)  # it can quote the model's words
         if session is not None and not await _takes(session, text):
             self._drop(session)
 
@@ -847,9 +789,11 @@ class Conversation:
         await self._send({"type": "speech", "id": self._id(), "audio": audio})
 
     async def _on_sentence(self, piece: OwnSpeech) -> None:
-        """A sentence is about to be heard. What it says of a finish is counted, not judged."""
+        """A sentence is about to be heard. What it says of a finish is counted here; where the voice
+        acts by itself, :meth:`_not_so` held it to the answers of its steps before."""
         turn = self._now_in
         self._plays, self._due_at, turn.answered, turn.owes = False, None, True, False
+        self._mark_an_end(piece.text)
         self._keep_turn()
         if self._utterance:
             async with self._heeding:  # a stop that is under way
@@ -860,6 +804,22 @@ class Conversation:
         if turn.mute:
             return
         text = redact_via_context(piece.text)
+        hands_on = self._desk.hands.on and turn.persons and turn.news is None
+        if hands_on and self._did_nothing(turn) and words.claims_an_act(text):
+            # It says that it will do something and has called nothing. It hears that once.
+            turn.tried = turn.corrected = True
+            self._in_background(self._once_said(turn, notes.NOTHING_DONE, text))
+        if hands_on and turn.failed >= STUCK_AT and not turn.handed:
+            turn.handed = True  # it ends with the wish not done, and nobody is asked
+            self._in_background(self._once_said(turn, notes.STUCK, text))
+        if hands_on and not turn.tried and words.finds_nothing(text):
+            turn.tried = True
+            self._in_background(self._once_said(turn, notes.NO_LOOK, text))
+        if hands_on and turn.looked and not turn.urged and words.gives_up(text):
+            if self._desk.hands.not_open():
+                turn.urged, turn.answered, self._due_at = True, False, self._now()
+                await self._tell(notes.NOT_LOOKED)
+                return
         self._card_again()  # from here on a yes could mean this
         if self._memory.said and self._memory.said[-1][0] == "assistant":
             both = f"{self._memory.said[-1][1]} {text}"
@@ -890,28 +850,31 @@ class Conversation:
         if turn.news is not None and not (turn.persons and turn.news.waits):
             self._told(turn.news)  # one that waits for them is told by itself, not beside a reply
 
-    async def _read_card(self, news: work.News, card: cards.Card) -> None:
-        """Ask the person for the yes in the gateway's own sentence. It has no sound of the model,
-        so the page's reader speaks it: they hear exactly what they answer."""
-        question = card.text(news.task, self._in_chinese())
-        # A plain sentence loses nothing on its way to the reader but the lines in its names.
-        if duplex.as_read(question) != question.replace("_", " "):
-            self._desk.only_click(news)  # its reader would leave words out
-            return
-        await self._ask_for(news, question)
-        self._told(news)
-        await self._tell(
-            f"[note] The system just asked the person for a permission of {news.task}. A plain yes or "
-            "no goes to the system and not to you. With a wish beside it, as in 'yes, but not that "
-            f"part', it is for you and allows nothing: call send_message to {news.task} with the wish."
-        )
+    def _mark_an_end(self, text: str) -> None:
+        turn = self._now_in
+        turn.told_of = list(turn.steps) if words.tells_an_end(text) else []
+        turn.ended_at = self._now() if words.says_finished(text) else -1.0
 
-    async def _ask_for(self, news: work.News, text: str) -> None:
-        """Have *text* read out. An answer to the card of *news* counts from its end on."""
-        await self._say(text, confirm=True)
-        self._card, self._unplayed, self._to_card = news, self._id(), ""
-        self._card_until = self._voice_until = self._now() + HEARD_SECS
-        self._loud_before, self._loud_since, self._over_question = [], 0.0, True
+    async def _once_said(self, turn: Turn, check: str, text: str) -> None:
+        """Give the model *check* about its *text*, once it has said that, if it is still so: it
+        does then what it said it did, or gives the wish to an agent."""
+        stuck, asked, calls, until = check is notes.STUCK, turn.calls, self.counts.calls, 0.0
+        wish = turn.wish or self._desk.hands.wish(0.0)
+        while turn is self._now_in:
+            # Any call, also one of before that is not answered yet, goes on with the wish by
+            # itself: with this note beside it all of it is done twice.
+            under_way = self._open_calls > 0 or self.counts.calls != calls
+            if turn.calls != asked or (under_way and not stuck):
+                return
+            if self._plays or self._open_calls or not until:
+                until = self._now() + BESIDE_SECS
+            if self._now() >= until:
+                break
+            await asyncio.sleep(TICK_SECS)
+        still = turn.failed >= STUCK_AT if stuck else not turn.steps
+        still = still and self._desk.hands.stands(wish)
+        if turn is self._now_in and still and not self._speaking:
+            await self._tell(check.format(json.dumps(text, ensure_ascii=False)))
 
     def _in_chinese(self) -> bool:
         last = next((text for who, text in reversed(self._memory.said) if who == "user"), "")
@@ -922,7 +885,7 @@ class Conversation:
         it, until the person speaks or there is other news. *confirm*: the page tells when all of
         it was heard."""
         self._keep_turn()
-        self._now_in, self._due_at = _Turn(founded=True, answered=True, mute=True), None
+        self._now_in, self._due_at = Turn(founded=True, answered=True, mute=True), None
         self._sentence += 1
         self._memory.keep("assistant", text)
         self._voice_until = max(self._now(), self._voice_until) + _reading(text)
@@ -935,101 +898,6 @@ class Conversation:
             "spoken": duplex.as_read(text).strip(),
         }
         await self._send({**frame, "confirm": True} if confirm else frame)
-
-    def _was_heard(self, sentence: object) -> None:
-        """The page played a sentence of the gateway's own to its end. Only then can a yes mean
-        the card: how long its reader takes is nothing to guess at."""
-        if self._unplayed and sentence == self._unplayed and self._now() <= self._card_until:
-            self._unplayed, self._voice_until, self._played_at = "", self._now(), self._now()
-            self._card_until = self._now() + CARD_SECS
-            self._begun_before = self._sentences_begun
-
-    def _card_unheard(self) -> None:
-        if self._unplayed:
-            self._card_again()  # they did not hear all of it
-
-    def _card_again(self) -> None:
-        """The card was not heard whole, or something else was said since: it is read again in
-        the next pause, and after :data:`MAX_TELLS` times it waits for a click."""
-        news, self._card, self._unplayed = self._card, None, ""
-        self._to_card = ""
-        if news is not None and news.tries >= MAX_TELLS:
-            self._desk.only_click(news)
-        elif news is not None:
-            self._memory.news.setdefault(news.task, news)
-
-    def _end_card(self) -> None:
-        """No reader, or no answer that began in time: the card waits for a click."""
-        until = self._card_until if self._unplayed else self._played_at + ANSWER_SECS
-        answers = self._to_card or self._unheard()
-        if self._card is not None and self._now() > until and not answers:
-            self._card.tries = MAX_TELLS
-            self._card_again()
-
-    async def _answer_card(self) -> None:
-        """A plain yes or no, whole and with nothing beside it, answers the card read last. Any
-        other words are the model's, also a yes with a condition, and the card is read again
-        before a yes counts: "under no circumstances", a pause, "approve it" is one sentence."""
-        turn, news, heard = self._now_in, self._card, self._to_card
-        if news is None or self._unplayed or not self._is_over(YES_SECS):
-            return
-        if not heard:  # nothing came: the service often misses one short word
-            if self._now() > self._played_at + HINT_SECS:
-                await self._hint(news)
-            return
-        answers, said, self._to_card = self._answers_card(), cards.verdict(heard), ""
-        parts = self._sentences_begun - self._begun_before
-        if not answers:
-            self._card_again()
-            return
-        turn.mute, turn.refuses, self._heeded = True, _FOR_A_CARD, True
-        self._due_at = None
-        self._keep_turn()
-        # Not every part of what they say is written down, and one can be a "not".
-        if cards.is_unclear(heard) or (said == cards.YES and parts > 1):
-            if self._hinted == news.card:
-                self._card_again()  # else the rest of this, after a pause, would be an answer
-            else:
-                await self._hint(news)
-            return
-        if said == cards.YES and not self._began_after():
-            self._card_again()  # it can have begun before they had heard what it allows
-            return
-        number, chinese = news.task.rpartition(" ")[2], self._in_chinese()
-        self._card = None
-        done = await self._desk.answer_card(news, said == cards.YES)
-        if not done:
-            text = self._not_taken(news, chinese)
-        elif said == cards.YES:
-            text = f"好，任务{number}继续。" if chinese else f"Okay, task {number} goes on."
-        else:
-            text = (
-                f"好，没有允许任务{number}。" if chinese else f"Okay, task {number} may not do it."
-            )
-        await self._receipt(turn, text)
-
-    async def _hint(self, news: work.News) -> None:
-        """Say once how to answer. The card stays open, and no yes counts before this was heard."""
-        if self._hinted == news.card:
-            return
-        self._hinted = news.card
-        if not self._desk.still_asks(news):
-            self._card = None  # answered in the app meanwhile
-            return
-        await self._ask_for(news, cards.hint(self._in_chinese()))
-
-    async def _receipt(self, turn: _Turn, text: str) -> None:
-        """What became of their answer, unless they went on to something else meanwhile."""
-        if turn is self._now_in and not self._unheard():
-            await self._say(text)
-
-    def _not_taken(self, news: work.News, chinese: bool) -> str:
-        if self._desk.still_asks(news):
-            self._desk.only_click(news)  # it would be refused again
-            return (
-                "这个要你在应用里点一下。" if chinese else "That one needs your click in the app."
-            )
-        return "这个许可已经不在了。" if chinese else "That permission is not open any more."
 
     def _knows_a_finish(self) -> bool:
         """This turn, or the states the model was given, tell of something that is over."""
@@ -1081,16 +949,19 @@ class Conversation:
         if not level:
             return
         if level == words.VOICE:
-            turn.mute, turn.refuses, self._due_at = True, _ONLY_QUIET, None
+            turn.mute, turn.refuses, self._due_at = True, notes.ONLY_QUIET, None
             return
         self._sentence_of_stop = self._sentences_begun
         if level in (words.ALL, words.HOLD):
             turn.halt = await self._desk.stop_all()  # a pause: "go on" brings it all back
             turn.founded = True
             left = turn.halt.get("still_running", [])
-            self._ask(_LEFT.format(", ".join(left)) if left else "", turn.halt)
+            self._ask(notes.LEFT.format(", ".join(left)) if left else "", turn.halt)
             return
         turn.halt = await self._desk.halt_word(work.STOPPED if level == words.THIS else work.PAUSED)
+        if "stopped" in turn.halt:  # its own step, and no task
+            turn.founded = True
+            return
         paused = turn.halt["tasks"]
         left = turn.halt.get("still_running", [])
         turn.founded = bool(paused)
@@ -1101,7 +972,7 @@ class Conversation:
                 turn.mute, self._due_at = True, None
         if paused and (one := turn.halt.get("one_of_many")):
             # Told once, by news: what the model says to the words themselves may be a guess.
-            turn.mute, turn.refuses = True, _WHICH
+            turn.mute, turn.refuses = True, notes.WHICH
             self._due_at = None
             self._ask(
                 f"The words cancelled this task: {json.dumps(one, ensure_ascii=False)}. The others "
@@ -1110,7 +981,7 @@ class Conversation:
                 turn.halt,
             )
         elif turn.halt:
-            self._ask(_LEFT.format(", ".join(left)) if left else "", turn.halt)
+            self._ask(notes.LEFT.format(", ".join(left)) if left else "", turn.halt)
 
     def _ask(self, text: str, halt: "Mapping[str, Any]") -> None:
         """Have the person asked *text*, and told what the stop left unread. The model may not
@@ -1129,7 +1000,7 @@ class Conversation:
         quiet = self._now() - max(self._stopped_at, self._words_at)
         return not self._unheard() and quiet >= secs
 
-    async def _whole_words(self, turn: _Turn) -> str:
+    async def _whole_words(self, turn: Turn) -> str:
         """Wait for the last words of the *turn* a call came in, also when they begin to speak
         again, then act on them if they are a stop: that goes before what the model makes of it.
         The words of another turn that began meanwhile, which can take the wish back."""
@@ -1142,27 +1013,51 @@ class Conversation:
 
     async def _work(self) -> None:
         """Calls run in the order they came; the ones of one turn that came together are answered
-        together. After one that failed the rest of them is not done."""
-        ahead: "_Asked | None" = None
+        together. After one that failed, or that is left to the person, the rest is not done."""
+        ahead: "Asked | None" = None
         while True:
             batch, ahead = [ahead or await self._calls.get()], None
             turn, session = batch[0].turn, batch[0].session
-            answers: "list[tuple[str, Mapping[str, Any]]]" = []
-            failed, asked = "", False
+            answers: "list[tuple[str, dict[str, Any], Any]]" = []
+            failed, asked, undone = "", False, None
+            whole: "list[str]" = []
+            part: "str | None" = None
+            acted = False
             while batch:
                 asks = batch.pop(0)
                 call = asks.call
                 if failed:
-                    answer: "dict[str, Any] | None" = {
-                        "not_done": f"the step before failed: {failed}"
-                    }
+                    answer: "dict[str, Any] | None" = {"not_done": f"the step before {failed}"}
                     self._desk.audit(call.name, "denied")
                 else:
                     answer = await self._answer(asks)
-                    failed = str((answer or {}).get("error") or "")
+                    got = answer or {}
+                    failed = f"failed: {got['error']}" if got.get("error") else ""
+                    if not failed and notes.IN_PART & got.keys():
+                        failed = "was done in part"
+                    elif not failed and hands.OTHER_WINDOW in got:
+                        failed = "led to another window. Call again what is meant for that one"
+                    elif not failed and hands.NOT_OPEN in got:
+                        failed = "opened nothing yet that could be told. Look, then go on"
                 if answer is not None:
-                    answers.append((call.call_id, answer))
-                    asked |= bool(failed) or call.name not in work.ACTS
+                    if call.name in work.ACTS and call.name != "look":
+                        if "not_done" in answer:  # why it was not begun is the step before it
+                            undone = undone or notes.FAILED
+                        else:
+                            undone = notes.why_undone(answer)
+                        acted = True
+                        if "not_all_typed" in answer:
+                            part = answer.get("there") or "a part of it"
+                        elif call.name in hands.TYPES_TEXT and not undone:
+                            part = ""
+                        if not undone:
+                            said = [one for one in call.arguments.values() if isinstance(one, str)]
+                            whole.append(" ".join([call.name, *said])[:MAX_STEP_CHARS])
+                    # Also what was not done because of a step names what that one found.
+                    names = call.name in hands.NAMES or "not_done" in answer
+                    wish = (asks.turn.wish or asks.wish) if names else None
+                    answers.append((call.call_id, answer, wish))
+                    asked |= bool(failed) or call.name not in work.ACTS or call.name in hands.NAMES
                 if self._calls.empty():
                     await asyncio.sleep(BATCH_SECS)
                 if self._calls.empty():
@@ -1173,6 +1068,12 @@ class Conversation:
                 else:
                     ahead = following
             self._open_calls = self._calls.qsize() + (ahead is not None)
+            turn = turn.means or turn
+            turn.whole = [*turn.whole, *whole][-MAX_DONE:]
+            turn.task_done |= any(work.tells_of_an_end(got) for _one, got, _wish in answers)
+            turn.part = turn.part if part is None else part
+            untold = [key for key, at in turn.held_until.items() if at == _UNTOLD]
+            turn.held_until.update(dict.fromkeys(untold, self._now() + READS_SECS))
             if turn is self._now_in and not (self._speaking or self._answers_card()):
                 self._keep_turn()
             # It can say "it has started" beside the call: then only what it asked for is owed.
@@ -1181,54 +1082,108 @@ class Conversation:
                 self._due_at = self._now()
             if turn is not self._now_in and not turn.persons:
                 # What follows from this result can come after the person's words by now.
-                self._now_in.refuses = self._now_in.refuses or _AT_ONCE
+                self._now_in.refuses = self._now_in.refuses or notes.AT_ONCE
+            of_screen = any(wish is not None for _one, _got, wish in answers)
+            if of_screen and not await self._desk.admitted():
+                continue  # taken back since: what a step read goes nowhere
             if session is None or session is not self._session or not answers:
                 continue  # the next session is told the tasks with the person's next words
             if turn.news is not None:
                 turn.owes = True
+            # One waits for the others of its batch, and they can have stopped or paused it since.
+            told = [(one, self._desk.hands.told(got, wish)) for one, got, wish in answers]
+            turn.undone = turn.undone if undone is None else undone
+            turn.broken_off |= any(  # before the model can speak of it
+                wish is not None and not self._desk.hands.stands(wish)
+                for _one, got, wish in answers
+                if {"error", "not_all_typed"} & got.keys()
+            )
             try:
-                await bounded(lambda: session.tool_results(answers), duplex.CALL_SECS)
+                await bounded(lambda: session.tool_results(told), duplex.CALL_SECS)
             except Exception as exc:
                 logger.debug("live voice answers were not taken (%s)", type(exc).__name__)
                 self._drop(session)
+            self._told_at = self._now()
+            self._acted_at = self._told_at if acted else self._acted_at
+            turn.held_until.update(dict.fromkeys(untold, self._told_at + READS_SECS))
 
-    async def _answer(self, asks: _Asked) -> "dict[str, Any] | None":
+    async def _whose(self, asks: Asked) -> Asked:
+        """*asks* with the turn it belongs to. One that came while a new sound had no words yet
+        waits for them. When none come, as after a cough, that was no sentence, and the call is for
+        the words before it, unless those were answered already."""
+        turn = asks.turn
+        if turn.refuses == {} and turn.means is None:
+            await self._whole_words(turn)
+            over = self._kept and self._now_in.answered
+            if self._wordless is turn and not over:
+                self._wordless, turn.means = None, self._now_in
+                self._desk.hands.no_words_came()
+                turn.wish = self._desk.hands.wish(asks.at)
+        if (means := turn.means) is None:
+            return asks
+        means.tried = True
+        heard = means.heard
+        return replace(asks, turn=means, wish=turn.wish, sentence=self._worded, heard=heard)
+
+    async def _answer(self, asks: Asked) -> "dict[str, Any] | None":
         """What a call gets, by the rights of the turn it came in. ``None`` is no answer: a
         model that repeats itself without end stops at that, and hears the next sentence as
         ever. Each leaves one line in the security log, here or in :meth:`Desk.call`."""
+        if asks.call.name in work.ACTS:
+            asks = await self._whose(asks)
         call, turn = asks.call, asks.turn
         self.counts.calls += 1
         if call.name == "ignore":
             self._desk.audit(call.name, "ok")
             # After it answered or did something it means "nothing more", and takes back nothing.
-            if turn.calls == 1 and not turn.answered:
+            my = self._desk.hands
+            acted = turn.failed or my.done(asks.wish) or my.unsure(asks.wish)
+            if turn.calls == 1 and not (turn.answered or acted):
                 turn.mute = True
                 self._due_at = None if turn is self._now_in else self._due_at
                 if turn.news is not None and turn.news.tries >= MAX_TELLS:
                     self._told(turn.news)
             return None  # an answer gives it another turn, in which it calls this again
         since = ""
+        key = hands.step_key(call.name, call.arguments)
+        types = call.name in hands.TYPES_TEXT
+        text = str(call.arguments.get("text") or "") if types else ""
+        repeats = call.name in hands.NAMES - hands.SAME_AGAIN and not text
+        # That waits a moment, so it comes before what they said meanwhile is asked for.
+        once_more = repeats and await self._begins_again(asks, key)
         may = turn.persons and (turn.refuses is None or turn is self._now_in)
         if call.name in work.ACTS and may:
             since = await self._whole_words(turn)
-        refusal = turn.refuses if turn.persons else _NOT_ASKED
+        refusal = turn.refuses if turn.persons else notes.NOT_ASKED
         if turn is self._now_in and self._answers_card():
-            refusal = _FOR_A_CARD
+            refusal = notes.FOR_A_CARD
         # The model hears the words that stopped the work too, and may ask for the same.
         same = turn.halt is not None and asks.sentence == self._sentence_of_stop
         stops = call.name in ("cancel_task", "pause_task")
         if asks.sentence < self._sentence_of_stop or (same and not stops and refusal is None):
-            refusal = _TOO_LATE
+            refusal = notes.TOO_LATE
         elif asks.sentence == self._replayed and asks.session is not self._heir:
-            refusal = _HEARD_AGAIN
+            refusal = notes.HEARD_AGAIN
         elif (
             refusal is None
             and not same
             and not words.adds_nothing(f"{turn.heard[len(asks.heard):]} {since}")
         ):
-            refusal = {"error": _SAID_MORE, "they_said": f"{turn.heard} {since}".strip()}
+            refusal = {"error": notes.SAID_MORE, "they_said": f"{turn.heard} {since}".strip()}
+        elif refusal is None and call.name in hands.NAMES and words.is_yes_or_no(turn.heard):
+            if self._desk.a_card_waits():
+                refusal = notes.CAN_BE_FOR_A_CARD
         if call.name in work.ACTS and refusal is not None:
             self._desk.audit(call.name, "denied")
+            turn.idle += call.name in hands.NAMES
+            if not refusal:  # it answers the half they had said: let it have the whole
+                if self._wordless is not None and self._now_in.answered:
+                    # No word came, and what they said before is answered.
+                    return dict(notes.AT_ONCE)
+                heard, half = self._now_in.heard, turn.half
+                if not heard.startswith(half):  # it said something meanwhile, which ended that turn
+                    heard = f"{half} {heard}"
+                return {"error": notes.SPOKE_ON, "they_said": heard}
             session, renewing = (
                 asks.session,
                 self._renewing is not None and not self._renewing.done(),
@@ -1237,8 +1192,26 @@ class Conversation:
                 if session is not None and session is self._session and not self._mic.cut:
                     self._start_over(session)
             return dict(refusal)
-        key = json.dumps([call.name, dict(call.arguments)], sort_keys=True, ensure_ascii=False)
-        if call.name in work.ACTS and key in turn.did:
+        if call.name in hands.NAMES:
+            replayed = key in turn.again and hash(self._desk.hands.where()) == turn.again_at
+            # A text is held back whenever it comes again: in the next app it can be in no place.
+            typed = bool(text) and turn.done_at.pop(key, None) is not None
+            in_one_breath = asks.at < turn.held_until.get(key, 0.0)
+            anew = bool(text) and asks.at < turn.held_until.get(_ANEW, 0.0)
+            if in_one_breath or once_more or typed or anew or (repeats and replayed):
+                for gone in (turn.told_of, turn.again):
+                    if key in gone:
+                        gone.remove(key)
+                turn.held_until[key] = _UNTOLD
+                self._desk.audit(call.name, "ok")
+                turn.idle += 1
+                left = turn.partly.get(key, {})
+                if "not_all_typed" in left:
+                    return {"not_all_typed": notes.PART_THERE}
+                there = notes.THERE if typed or in_one_breath else notes.OTHER_THERE
+                note = there if text else "done already. Not done again."
+                return hands.as_told({"ok": True, "note": note, **left})
+        elif call.name in work.ACTS and key in turn.did:
             self._desk.audit(call.name, "ok")
             return {"ok": True, "note": "already done in this turn. Say nothing more."}
         if stops and same and turn.halt:
@@ -1247,16 +1220,73 @@ class Conversation:
             return turn.halt
         if turn is self._now_in and self._is_over():
             self._keep_turn()
-        answer = await self._desk.call(call.name, call.arguments, turn.heard)
+        answer = await self._desk.call(call.name, call.arguments, turn.heard, asks.wish)
+        # The panel shows it until they ask for something else, which they can have done by now.
+        shows = call.name in hands.NAMES and (turn is self._now_in or not self._now_in.persons)
+        if shows and (theirs := hands.left_to_them(answer)):
+            await self._send({"type": "left", "what": theirs, "app": self._desk.hands.app()})
+        undone = call.name in hands.NAMES and {"error", "not_all_typed"} & answer.keys()
+        if undone and shows and (app := self._desk.hands.paused(asks.wish)):
+            # The run is over in a moment, and its state with it: this stays until they speak.
+            await self._send({"type": "left", "what": app, "paused": True})
+        if undone and turn.ended_at >= 0 and not self._claim:
+            answer = {**answer, "you_were_wrong": notes.SAID_DONE}
+        if call.name in hands.NAMES and (done := self._desk.hands.done(asks.wish))[1:]:
+            # In a long wish it loses which part comes next: what they asked for, and how far it is.
+            answer = {**answer, "they_asked": turn.heard, "outside_done_so_far": done[-MAX_DONE:]}
+        if call.name in hands.NAMES:
+            failed = "error" in answer and not {"needs_click", "for_no_task"} & answer.keys()
+            turn.failed = turn.failed + 1 if failed else 0
+            turn.idle = 0 if "did" in answer else turn.idle + 1
+        turn.handed |= call.name == "create_task" and "error" not in answer
         if "error" not in answer:
+            # The end of a wish that comes a second time finds its switches as it left them.
+            # In another view, as of the next room, the same switch is another one.
+            here = hash(self._desk.hands.where())
+            found = str(answer.get("did")).startswith("found ")
+            if found and key in turn.steps and turn.views.get(key) == here:
+                turn.again, turn.again_at = [
+                    one for one in turn.steps if one != key and turn.views.get(one) == here
+                ], here
             turn.did.add(key)
+            if call.name in hands.NAMES:
+                turn.saved |= "saved" in answer or hands.saves(call.arguments)
+                turn.steps.append(key)
+                if asks.at <= turn.ended_at:
+                    turn.told_of.append(key)
+                turn.views[key] = here
+                turn.done_at[key] = self._now()
+                turn.founded = True
+                parts = ("not_all_typed", "not_pressed", "needs_click")
+                turn.partly[key] = {part: answer[part] for part in parts if part in answer}
+                # An end that comes twice opens the app once more, and has the text in other words.
+                app = self._desk.hands.app()
+                over = call.name == "open_app" and app == turn.wrote_in
+                turn.held_until.pop(_ANEW, None)
+                turn.held_until |= {_ANEW: _UNTOLD} if over else {}
+                turn.wrote_in = app if text or over else ""
             ends = call.name in ("cancel_task", "pause_task", "resume_task")
             turn.founded |= ends or answer.get("state") == work.FINISHED
             did = {"create_task": "started", "send_message": "passed on to"}.get(call.name)
             if did:
                 # For the next session: what "it" is, and that it is not to be sent once more.
                 self._memory.keep("assistant", f"({did} {answer.get('task_id')})")
-        return answer
+        if turn.left_out:
+            why = f"{turn.left_out} calls after this: too many at once. Call again what is left"
+            answer, turn.left_out = {**answer, "not_taken": why}, 0
+        return hands.as_told(answer)
+
+    async def _begins_again(self, asks: Asked, key: int) -> bool:
+        """Whether the model does a step once more after it was through with the wish: it speaks
+        of the end, and calls the first or the last step again beside that, a moment before or
+        after. One it asked for before that step was done is a part of the wish."""
+        turn = asks.turn
+        after = asks.at > turn.done_at.get(key, asks.at)
+        if after:
+            until = asks.at + BESIDE_SECS
+            while key not in turn.told_of and self._now() < until:
+                await asyncio.sleep(TICK_SECS)
+        return after and key in turn.told_of
 
     # ── time ──
 
@@ -1266,7 +1296,7 @@ class Conversation:
         while True:
             await asyncio.sleep(TICK_SECS)
             if self._now() - self._sound_at > SOUND_GAP_SECS:
-                await self.hear(_QUIET)
+                await self.hear(sound.QUIET)
 
     async def _clock(self) -> None:
         """What nobody's event brings: news, an answer that does not come, a session's age."""
@@ -1285,8 +1315,15 @@ class Conversation:
                     await self._send({"type": "tasks", "tasks": tasks})
                 kept = self._session is None or self._unheard() or now < self._replay_kept
                 self._mic.holds = self._mic.holds and (kept or self._met_news())
+            worded = self._worded == self._sentences_begun
+            if self._speaking and self._mic.still_for() >= (
+                STILL_SECS if worded else NO_WORDS_SECS
+            ):
+                await self._on_speaking(False)  # its end was not told
             if not self._heeded and self._is_over():
                 await self._heed()  # also when the session is lost: it needs no model
+            if self._claim:
+                await self._settle_claim()
             while self._held and not self._undecided():
                 event = self._held[0]
                 try:
@@ -1304,7 +1341,7 @@ class Conversation:
             if (
                 due is not None
                 and now > due + NUDGE_SECS
-                and not (self._open_calls or self._speaking)
+                and not (self._open_calls or self._speaking or self._claim)
             ):
                 self._due_at, self._begins_by = None, now + BEGIN_SECS
                 if again := self._once_more():
@@ -1329,7 +1366,20 @@ class Conversation:
             news.tries += 1
             self._due_at = self._now()
             return f"[event] {news.text}"
-        said = json.dumps(self._now_in.heard, ensure_ascii=False)
+        turn = self._now_in
+        said = json.dumps(turn.heard, ensure_ascii=False)
+        turn.asked += 1
+        if self._is_acting() and not turn.answered and turn.asked < MAX_TELLS:
+            self._due_at = self._now()  # it can stay silent to that too
+        if turn.broken_off:
+            return f"{notes.LEFT_OFF.format(done=turn.done())} They said: {said}"
+        if turn.steps:
+            return (
+                "[check] The person hears nothing. If a step of what they asked for is left, do it "
+                f"now. If none is, say so in one short sentence. They said: {said}"
+            )
+        if self._is_acting() and not turn.calls:
+            return f"{notes.DO_IT} They said: {said}"
         return (
             "[event] The person heard no answer yet. Do nothing twice. Answer them in one short "
             f"sentence. They said: {said}"
@@ -1354,7 +1404,7 @@ class Conversation:
             await self._read_card(news, news.card)
             return
         self._due_at = self._now()
-        self._now_in = _Turn(news=news, founded=True, owes=True)
+        self._now_in = Turn(news=news, founded=True, owes=True)
         self._begins_by = self._due_at + BEGIN_SECS
         await self._tell(f"[event] {news.text}")
 

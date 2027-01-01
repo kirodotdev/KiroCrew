@@ -430,3 +430,13 @@ async def test_a_yes_to_one_of_two_open_cards_leaves_the_other(crew: _Desk) -> N
     assert answers[0].result() == "rejected_once"
     one._approval_futures.clear()
     two._approval_futures.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_task_in_their_apps_asks_for_no_command(crew: _Desk) -> None:  # noqa: F811
+    """One word of a note was to change, and the agent asked to run a script for that."""
+    await crew.created("Change Monday to Tuesday in the note.", in_my_apps=True)
+    assert "with the computer tools, and not with a command" in str(crew.engine.prompts[-1])
+    crew.engine.go.set()
+    await crew.created("Fix the link.")
+    assert "computer tools" not in str(crew.engine.prompts[-1])

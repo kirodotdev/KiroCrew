@@ -8,7 +8,7 @@ gesture at a point that is sent while it is not is lost and still answered as a 
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 
@@ -21,7 +21,9 @@ from kiro_crew.computer_use import (
     backend,
     capture_macos,
     chromium_page_macos,
+    effect,
     enable_state,
+    launch_macos,
     lookup_drift,
     macos_driver,
     macos_ffi,
@@ -33,11 +35,13 @@ from kiro_crew.computer_use import (
     served_call,
     set_value_macos,
     snapshot_macos,
+    structured,
     tools,
     tools_shape,
     type_text_macos,
     window_state_macos,
 )
+from kiro_crew.computer_use.backend import NoSuchLaunchTarget
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -473,6 +477,46 @@ class TestAnAppWithoutAWindow:
         assert apps_macos.resolve_app("Slides").off_screen == OFF_NO_WINDOW
         assert apps_macos.resolve_app("slides p").window_id == 12
 
+    @pytest.mark.parametrize("asked", [True, False])
+    def test_its_own_bundle_is_opened_once_more_for_a_person(self, mac, monkeypatch, asked):
+        """By its id: the Finder is in no folder of apps, and its name is in their language."""
+        finder = "/System/Library/CoreServices/Finder.app"
+        runs = AppRef("Findeur", _PID, "com.apple.finder", off_screen=OFF_NO_WINDOW)
+        monkeypatch.setattr(apps_macos, "resolve_app", lambda _query: runs)
+        monkeypatch.setattr(apps_macos, "bundle_of", lambda pid: finder if pid == _PID else "")
+        monkeypatch.setattr(launch_macos, "installed_apps", lambda: ())
+        monkeypatch.setattr(launch_macos, "_writable_component", lambda _app: None)
+        monkeypatch.setattr(structured, "comes_forward", lambda: asked)
+        if asked:
+            assert launch_macos.target_to_show("com.apple.finder") == (finder, "Finder")
+        for query in ("Findeur", *([] if asked else ["com.apple.finder"])):
+            with pytest.raises(NoSuchLaunchTarget):
+                launch_macos.target_to_show(query)
+        with pytest.raises(NoSuchLaunchTarget):  # who can replace a folder above it is not known
+            launch_macos.own_target("/Volumes/Apps/Findeur.app")
+        slides = launch_macos.InstalledApp("Slides", "/Applications/Slides.app", "/Applications")
+        monkeypatch.setattr(launch_macos, "installed_apps", lambda: (slides,))
+        assert launch_macos.own_target(slides.path) == (slides.path, "Slides")
+
+    @pytest.mark.parametrize(
+        "err, late, reads, ok, said",
+        [
+            (0, False, None, True, "is in front now"),
+            (-1, True, True, True, "is in front now"),
+            (-1, True, None, True, effect.line(effect.TIMED_OUT)),
+            (-1, False, None, False, "did not come to the front"),
+        ],
+    )
+    def test_an_app_that_answers_late_is_not_said_to_have_stayed_behind(
+        self, mac, monkeypatch, err, late, reads, ok, said
+    ):
+        monkeypatch.setattr(macos_ffi, "ax_application", lambda _pid: nullcontext(object()))
+        monkeypatch.setattr(macos_ffi, "ax_set_true_bounded", lambda *_a: (err, late))
+        monkeypatch.setattr(apps_macos, "reads_as_frontmost", lambda _pid: reads)
+        result = macos_driver.MacOSBackend().bring_forward(AppRef("Slides", _PID, "org.slides"))
+        assert result.ok is ok and said in result.text
+        assert result.took_focus is (True if "is in front" in said else None if ok else False)
+
     def test_a_launch_goes_ahead_for_it(self, mac):
         who = LaunchIdentity(key="", display="Slides")
         assert macos_driver._running_app(who) is None
@@ -499,6 +543,45 @@ def test_only_an_application_of_its_own_has_a_dock_icon(monkeypatch, bundle, inf
 
 
 class TestInTheStateItIs:
+    def test_a_window_whose_state_is_read_as_they_stop_it_stays_in_the_dock(self, mac, monkeypatch):
+        mac.minimized = True
+        app, on, read = mac.app(), [True], macos_ffi.ax_bool_opt
+
+        def reads(element, name):
+            state = read(element, name)
+            on[0] = on[0] and len(asked) < 2
+            asked.append(name)
+            return state
+
+        asked: list[str] = []
+        monkeypatch.setattr(macos_ffi, "ax_bool_opt", reads)
+        with structured._collecting(None, structured.Leave(lambda: on[0], strict=False)):
+            assert macos_driver.MacOSBackend().bring_forward(app).ok is False
+        assert mac.minimized is True and mac.log == []
+
+    @pytest.mark.parametrize("reads", [0, 1])
+    def test_an_app_that_waits_as_they_stop_it_stays_where_it_is(self, mac, monkeypatch, reads):
+        mac.minimized = True
+        app, fronted, allowed = mac.app(), [], iter([True] * reads + [False] * 9)
+        monkeypatch.setattr(
+            macos_ffi, "ax_set_true_bounded", lambda *_a: fronted.append(1) or (0, False)
+        )
+        with structured._collecting(None, structured.Leave(lambda: next(allowed), strict=False)):
+            result = macos_driver.MacOSBackend().bring_forward(app)
+        assert result.ok is False and fronted == [] and mac.minimized is (reads == 0)
+
+    @pytest.mark.parametrize("takes", [True, False])
+    @pytest.mark.parametrize("state", ["hidden", "minimized"])
+    def test_an_app_that_comes_to_the_front_shows_its_window(self, mac, monkeypatch, state, takes):
+        setattr(mac, state, True)
+        app = mac.app()
+        mac.takes = takes
+        monkeypatch.setattr(macos_ffi, "ax_set_true_bounded", lambda *_a: (0, False))
+        text = macos_driver.MacOSBackend().bring_forward(app).text
+        assert mac.visible is takes
+        assert ("is in front now" in text) is takes
+        assert (effect.line(effect.TIMED_OUT) in text) is not takes
+
     @pytest.mark.parametrize("state", ["hidden", "minimized"])
     def test_a_press_and_a_value_do_not_show_the_window(self, mac, element, state):
         setattr(mac, state, True)

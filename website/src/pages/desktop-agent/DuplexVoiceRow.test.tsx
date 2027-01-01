@@ -78,7 +78,7 @@ it('says what Amazon Nova Sonic uses and costs, with no link of its own', async 
   has({ chosen: '', providers: [{ ...NOVA, learn_more_url: 'https://aws.example/data' }] })
   vi.spyOn(api, 'awsConsent').mockResolvedValue({ granted: false, profile: 'p', region: 'us-east-1', account: '1' } as never)
   renderWithProviders(<DuplexVoiceRow />)
-  expect(await screen.findByText('Billed to your Amazon Web Services (AWS) account, about 1 to 2 cents a minute.')).toBeVisible()
+  expect(await screen.findByText('What it hears and reads goes to your Amazon Web Services (AWS) account, about 1 to 2 cents a minute.')).toBeVisible()
   expect(screen.queryByText(NOVA.description)).toBeNull()
   // The guide's link stands once, at the foot of the page.
   expect(screen.queryByRole('link')).toBeNull()

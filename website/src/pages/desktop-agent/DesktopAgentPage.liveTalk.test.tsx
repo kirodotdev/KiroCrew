@@ -121,8 +121,10 @@ it('the icon says who speaks, then what goes on', async () => {
   expect([ring(), mood()]).toEqual(['working', 'working'])
   await get(reply('1', 'It works on that.'), speech('1', 'a'), said('1'))
   expect([ring(), mood()]).toEqual(['speaking', 'speaking'])
-  expect(screen.getByTestId('desktop-agent-stop-name')).toHaveTextContent('Stop talking')
+  const stop = () => [screen.getByTestId('desktop-agent-stop-name').textContent, screen.getByTestId('desktop-agent-stop-listening').querySelector('svg')?.dataset.desktopAgentGlyph]
+  expect(stop()).toEqual(['Stop talking', 'speaker'])
   await act(async () => { speaker.all() })
+  expect(stop()).toEqual(['Stop listening', 'circle-stop'])
   await get({ type: 'tasks', tasks: [task('permission')] })
   expect([ring(), mood()]).toEqual(['attention', 'waiting'])
 })
@@ -394,6 +396,61 @@ it('shows what was said on a press, and a task opens its chat in the main window
   expect(screen.getByTestId('live-talk-lines')).toHaveTextContent('YouFix the linkKiro CrewI started that.')
   fireEvent.click(screen.getByRole('button', { name: 'Open Fix the link.: Done' }))
   await waitFor(() => expect(fx.forwardToMain).toHaveBeenCalledWith({ path: '/chat', slotKey: 'chat-7', slotIdentity: 'its-chat', leaveSplit: true }))
+})
+
+it('says what was not pressed and is left to the person while the voice speaks, and after it', async () => {
+  const run = await talking()
+  const line = 'Press Send in Mail yourself. It was not pressed.'
+  await get({ type: 'final', text: 'Send it', begins: true }, { type: 'left', what: 'Send', app: 'Mail' }, reply('1', 'Send is yours to press.'), speech('1', 'a'), said('1'))
+  expect(screen.getByTestId('live-talk-left')).toHaveTextContent(line)
+  await act(async () => { speaker.all() })
+  expect(screen.getAllByText(line, { ignore: '.sr-only' })).toHaveLength(1)
+  expect([ring(), mood()]).toEqual(['attention', 'waiting'])
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(line))
+  // Also in the row of the voice's own step, and only once.
+  await run('running')
+  expect(screen.getAllByText(line, { ignore: '.sr-only' })).toHaveLength(1)
+  await run('idle')
+  await get({ type: 'final', text: 'Open the calendar', begins: true })
+  expect(screen.queryByText(line)).toBeNull()
+})
+
+it('says it beside the icon too, with nobody pointing at it, also under a sound of the room', async () => {
+  fx.attends = false
+  await talking()
+  expect(screen.queryByTestId('desktop-agent-run-label')).toBeNull()
+  await get({ type: 'final', text: 'Send it', begins: true }, { type: 'left', what: 'Send', app: 'Mail' }, reply('1', 'Send is yours to press.'), speech('1', 'a'), said('1'))
+  const line = () => screen.getByTestId('desktop-agent-run-label')
+  expect(line()).toHaveTextContent('Press Send in Mail yourself. It was not pressed.')
+  await act(async () => { speaker.all() })
+  expect(line()).toHaveTextContent('Press Send in Mail yourself. It was not pressed.')
+  expect(talkLook({ lines: [], tasks: [], speaking: false, left: 'Send' }, true, false)).toMatchObject({ ring: 'hearing', status: 'desktopAgent.talk.left' })
+  await get({ type: 'final', text: 'Open the calendar', begins: true })
+  expect(screen.queryByTestId('desktop-agent-run-label')).toBeNull()
+})
+
+it('says that the wish is paused and not finished while the voice says "Done.", and long after its run is over', async () => {
+  const run = await talking()
+  const line = 'Paused in TextEdit, not finished. Say "go on" to finish.'
+  await get({ type: 'final', text: 'Write the list', begins: true }, { type: 'left', what: 'TextEdit', paused: true }, reply('1', 'Done.'), speech('1', 'a'), said('1'))
+  expect(screen.getByTestId('live-talk-paused')).toHaveTextContent(line)
+  await act(async () => { speaker.all() })
+  await run('idle')
+  expect(screen.getAllByText(line, { ignore: '.sr-only' })).toHaveLength(1)
+  expect([ring(), mood()]).toEqual(['paused', 'paused'])
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(line))
+  await get({ type: 'final', text: 'Go on', begins: true })
+  expect(screen.queryByText(line)).toBeNull()
+})
+
+it('says beside the icon too that it is paused, with nobody pointing at it', async () => {
+  fx.attends = false
+  await talking()
+  await get({ type: 'final', text: 'Write the list', begins: true }, { type: 'left', what: 'TextEdit', paused: true }, reply('1', 'Done.'), speech('1', 'a'), said('1'))
+  await act(async () => { speaker.all() })
+  expect(screen.getByTestId('desktop-agent-run-label')).toHaveTextContent('Paused in TextEdit, not finished. Say "go on" to finish.')
+  await get({ type: 'final', text: 'Go on', begins: true })
+  expect(screen.queryByTestId('desktop-agent-run-label')).toBeNull()
 })
 
 it('of two tasks pressed one after the other the last one opens, also when the first is found later', async () => {

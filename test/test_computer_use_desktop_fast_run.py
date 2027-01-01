@@ -37,7 +37,7 @@ from kiro_crew.computer_use.desktop_agent import decide
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity, loop, moves
 from kiro_crew.computer_use.desktop_agent.moves import AppName
-from kiro_crew.computer_use.types import AppRef
+from kiro_crew.computer_use.types import AppRef, PolicyConfig
 from kiro_crew.decisions import gate
 from kiro_crew.decisions.types import Answer
 from kiro_crew.testing.fake_computer_use import FakeNode
@@ -1840,7 +1840,7 @@ def test_the_apps_a_request_may_name(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(apps.enable_state, "load_state", lambda: {})
     monkeypatch.setattr(apps.enable_state, "is_enabled", lambda _state: state.on)
-    monkeypatch.setattr(apps.enable_state, "load_policy_config", lambda _state: None)
+    monkeypatch.setattr(apps.enable_state, "load_policy_config", lambda _state: PolicyConfig())
     monkeypatch.setattr(apps.service, "get_shared_service", lambda: svc)
     monkeypatch.setattr(
         apps.policy, "check_app", lambda ref, _cfg, **_kw: "no" if ref == refused else None

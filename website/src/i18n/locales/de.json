@@ -23759,11 +23759,15 @@
       "longest": "Das Gespräch endete nach einer Stunde.",
       "mode": "Was {{provider}} macht",
       "reads": "Dem Agenten diktieren",
+      "reads_line": "Schreibt auf, was du sagst, und schickt es dem Agenten.",
+      "sends_to": "Was es hört und liest, geht an {{provider}}.",
       "talks": "Sprechen und Arbeit verteilen",
-      "talks_anyone": "Wer nahe am Mikrofon ist, kann gewöhnliche Schritte erlauben.",
-      "talks_listens": "Solange eine Aufgabe läuft, hört es weiter zu, höchstens eine Stunde.",
-      "talks_sends": "Chatnamen und das Ende der Antworten gehen an dein AWS-Konto.",
-      "talks_sends_to": "Chatnamen und das Ende der Antworten gehen an {{provider}}."
+      "talks_anyone": "Jeder nahe am Mikrofon kann Schritte erlauben, etwa eine Datei zu ändern.",
+      "talks_line": "Startet Agenten für deine Aufgaben und sagt dir das Ergebnis.",
+      "works": "Sprechen und meine Apps benutzen",
+      "works_line": "Klickt und tippt in deinen Apps. Senden, Zahlen und Löschen drückst du selbst.",
+      "left": "Drück {{name}} in {{app}} selbst. Es wurde nicht gedrückt.",
+      "paused": "Pausiert in {{app}}, nicht fertig. Sag „Mach weiter“, um es fertigzustellen."
     },
     "panel": {
       "routine": "Routine: {{name}}",
@@ -23893,7 +23897,7 @@
       "live_voice_learn_more": "Mehr über {{provider}} erfahren",
       "live_voice_returns": "Geht wieder an, wenn {{provider}} zurückkommt.",
       "live_voice_unread": "Live-Gespräch konnte nicht geladen werden",
-      "live_voice_cost": "Wird deinem Konto bei Amazon Web Services (AWS) berechnet, etwa 1 bis 2 US-Cent pro Minute.",
+      "live_voice_cost": "Was es hört und liest, geht an dein Konto bei Amazon Web Services (AWS), für etwa 1 bis 2 US-Cent pro Minute.",
       "live_voice_ready": "Bereit",
       "live_voice_service": "Dienst",
       "nova_sonic_consent": "Deine Stimme und die Antworten gehen an Amazon Bedrock in deinem AWS-Konto.",

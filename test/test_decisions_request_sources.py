@@ -159,6 +159,7 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
         "next_move.entry": OURS,
         "next_move.words": APP_WINDOW,
         "new_lines.*": APP_WINDOW,
+        "control": ASKED,
     },
     "browser pick": {
         "goal": DESCRIBED,
@@ -393,6 +394,9 @@ def test_the_desktop_run_requests(sent):
         for one in (move, space.press["e6"]):
             await decide.judge(f"write {MARK}", window, space, one, **asked)
         await decide.shown_result(f"write {MARK}", [line], **asked)
+        entries = {"e1": f"button {MARK}", "e2": "button two"}
+        where = (f"{MARK} Notes", MARK)
+        await decide.find_control(f"write {MARK}", MARK, where, entries, **asked)
 
     sent.record("computer.task")
     asyncio.run(every_request())
@@ -556,8 +560,8 @@ def test_every_call_that_sends_a_request_is_captured_here():
         # The browser's and the desktop run's, one ``_ask`` each.
         "decide.py": 2,
     }
-    # Five requests of the browser and five of the desktop run go through those two.
-    assert asked == 10
+    # Five requests of the browser and six of the desktop go through those two.
+    assert asked == 11
 
 
 def test_the_recalled_text_length_is_the_one_the_code_sends():

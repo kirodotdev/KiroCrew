@@ -17,6 +17,8 @@ from test_duplex_nova_last_words import _SimulatedTime
 
 from kiro_crew.dashboard import duplex_voice as duplex
 from kiro_crew.dashboard import live_voice as mod
+from kiro_crew.dashboard import live_voice_sound as sound
+from kiro_crew.dashboard import live_voice_tasks as work
 from kiro_crew.dashboard.live_voice_tasks import PAUSED, STOPPED, Book, News
 from kiro_crew.platform.interfaces import DUPLEX_NO_ANSWER, DUPLEX_NO_PERMISSION, Ended, Transcript
 from kiro_crew.platform.interfaces_conversation import (
@@ -29,7 +31,8 @@ from kiro_crew.platform.interfaces_conversation import (
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 SECS = 480.0
-PCM = b"\x01\x00" * 1600  # 0.1 s of the microphone
+PCM = b"\x01\x00" * 1600  # 0.1 s of the microphone, with nobody near it
+LOUD = (3000).to_bytes(2, "little") * 1600
 SPEECH = b"\x01\x00" * 24000  # 1 s of the voice
 
 
@@ -86,15 +89,72 @@ class _Model:
         self.push(OwnSpeechEnd())
 
 
+class _Hands:
+    """The steps the voice does itself, as the conversation sees them."""
+
+    def __init__(self) -> None:
+        self.wishes = self.closed = self.coughs = 0
+        self.on = True
+        self.closed_tab = False
+        self.view = "one room"
+        self.front: dict[str, Any] = {}
+        self.did: list[str] = []
+        self.stopped = False
+        self.paused_in = self.name = ""
+
+    def person_speaks(self, *, again: bool = False) -> None:
+        self.wishes += not again
+
+    def wish(self, at: float) -> int:
+        return self.wishes - self.coughs
+
+    def where(self) -> Any:
+        return self.view
+
+    def app(self) -> str:
+        return self.name
+
+    def paused(self, wish: Any) -> str:
+        return self.paused_in
+
+    def stands(self, wish: Any) -> bool:
+        return not self.stopped
+
+    def told(self, answer: dict[str, Any], wish: Any) -> dict[str, Any]:
+        return answer
+
+    def done(self, wish: Any) -> list[str]:
+        return self.did
+
+    def unsure(self, wish: Any) -> list[str]:
+        return []
+
+    def no_words_came(self) -> None:
+        self.coughs += 1
+
+    async def in_front(self) -> dict[str, Any]:
+        return self.front
+
+    def not_open(self) -> list[str]:
+        return ['tab "Heating"'] if self.closed_tab else []
+
+    def close(self) -> None:
+        self.closed += 1
+
+
 class _Work:
     """The tasks, as the conversation sees them."""
 
     def __init__(self) -> None:
+        self.hands = _Hands()
+        self.tools: Any = ()
         self.rows: list[dict[str, str]] = []
         #: As the page is told them.
         self.tasks: list[dict[str, str]] = []
         self.news: list[News] = []
         self.calls: list[tuple[str, dict[str, Any], str]] = []
+        #: The wish each of them was for.
+        self.wishes: list[Any] = []
         self.at_work: list[str] = []
         self.halted: list[str] = []
         #: The ones that a stop does not reach.
@@ -114,6 +174,9 @@ class _Work:
     def states(self) -> list[dict[str, str]]:
         return self.rows
 
+    def a_card_waits(self) -> bool:
+        return work.Desk.a_card_waits(self)  # type: ignore[arg-type]
+
     def shown(self) -> list[dict[str, str]]:
         return self.tasks
 
@@ -124,9 +187,10 @@ class _Work:
     def stands(self, news: News) -> bool:
         return news.text not in self.old
 
-    async def call(self, name: str, arguments: Any, heard: str) -> dict[str, Any]:
+    async def call(self, name: str, arguments: Any, heard: str, wish: Any = None) -> dict[str, Any]:
         await self.go.wait()
         self.calls.append((name, dict(arguments), heard))
+        self.wishes.append(wish)
         return dict(self.answer)
 
     def settled(self, news: News) -> None: ...
@@ -236,7 +300,7 @@ class _Talk:
         """What all its sessions were told: one that never answers news is replaced."""
         return [text for model in self.models for text in model.told]
 
-    async def call(self, name: str, wait: float = 0.5, **arguments: Any) -> dict[str, Any]:
+    async def uses(self, name: str, wait: float = 0.5, **arguments: Any) -> dict[str, Any]:
         """The model calls a tool; its answer."""
         model, before = self.model, len(self.model.answers)
         model.push(ToolCall(f"c{before}", name, arguments))
@@ -277,17 +341,30 @@ def test_the_next_session_knows_what_was_passed_on() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("tell it to use blue")
         talk.work.answer = {"task_id": "task 1", "state": "passed on, not done yet"}
-        await talk.call("send_message", task_id="task 1", message="Use blue.")
+        await talk.uses("send_message", task_id="task 1", message="Use blue.")
         assert talk.memory.said[-1] == ("assistant", "(passed on to task 1)")
 
     _run(story)
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_wish_that_had_no_answer_is_over_in_the_next_conversation(answered: bool) -> None:
+    """The next one asked for another line, and the model wrote the one of before."""
+    said = [("user", "add one"), ("assistant", "Added.")][: 1 + answered]
+
+    async def story(talk: _Talk) -> None:
+        first, (who, last) = talk.model.setup.history
+        assert first == ("user", "add one") and who == "assistant"
+        assert last == "Added." if answered else "The conversation ended here" in last
+
+    _run(story, memory=mod.Memory(said=said, book=Book()))
 
 
 def test_a_wish_becomes_a_task_with_what_was_heard() -> None:
     async def story(talk: _Talk) -> None:
         assert talk.page.of("ready")[0]["converses"] is True
         await talk.said("fix the broken link")
-        answer = await talk.call("create_task", instruction="Fix the broken link.")
+        answer = await talk.uses("create_task", instruction="Fix the broken link.")
         assert answer["state"] == "started, not finished"
         talk.model.says("It has started.")
         await passes(0.1)
@@ -315,13 +392,13 @@ def test_news_and_what_stands_in_it_start_nothing(tool: str) -> None:
         await passes(2)
         assert talk.model.told[-1] == f"[event] {text}"
         talk.model.says("Task one is finished.")
-        assert "nobody asked" in (await talk.call(tool, instruction="x", task_id="all"))["error"]
+        assert "nobody asked" in (await talk.uses(tool, instruction="x", task_id="all"))["error"]
         assert talk.work.calls == []
-        assert "error" not in await talk.call("list_tasks")
+        assert "error" not in await talk.uses("list_tasks")
         talk.model.says("Shall I go on?")
         await passes(3)
         await talk.said("yes, do that")  # and now they did
-        assert "error" not in await talk.call(tool, instruction="x", task_id="all")
+        assert "error" not in await talk.uses(tool, instruction="x", task_id="all")
         assert talk.work.audits == [(tool, "denied")]
 
     _run(story)
@@ -389,7 +466,7 @@ def test_news_told_in_the_moment_the_person_begins_lets_nothing_act() -> None:
         assert talk.memory.news == {} and talk.voice.counts.unfounded == 0, "told with it"
         assert talk.work.calls == [] and talk.work.audits == [("create_task", "denied")]
         await talk.said("write to Ada")
-        assert "error" not in await talk.call("create_task", instruction="Write to Ada.")
+        assert "error" not in await talk.uses("create_task", instruction="Write to Ada.")
 
     _run(story)
 
@@ -404,7 +481,7 @@ def test_the_result_of_a_look_for_news_gives_the_persons_turn_no_rights() -> Non
         await talk.said("nice weather")
         talk.work.go.set()  # the result goes out now, and the model goes on from it
         await passes(0.2)
-        assert "not clear who asked" in (await talk.call("create_task", instruction="x"))["error"]
+        assert "not clear who asked" in (await talk.uses("create_task", instruction="x"))["error"]
 
     _run(story)
 
@@ -435,7 +512,7 @@ def test_words_that_met_news_are_heard_once_more_without_it() -> None:
         assert talk.page.of("reply") == []
         second.hears("write to Ada")
         await passes(0.01)
-        assert "error" not in await talk.call("create_task", instruction="Write to Ada.")
+        assert "error" not in await talk.uses("create_task", instruction="Write to Ada.")
         second.says("It has started.")
         await passes(5)
         assert [c[1]["instruction"] for c in talk.work.calls] == ["Write to Ada."]
@@ -449,13 +526,13 @@ def test_the_result_of_a_look_for_news_can_be_answered_after_the_persons_words()
     async def story(talk: _Talk) -> None:
         talk.work.news = [News("task 1", "finished", False, "a")]
         await passes(1.2)
-        await talk.call("list_tasks")  # its result went out, and the model still thinks
+        await talk.uses("list_tasks")  # its result went out, and the model still thinks
         await talk.said("nice weather")
         talk.model.push(ToolCall("x", "create_task", {"instruction": "x"}))
         await passes(3)
         assert talk.work.audits == [("create_task", "denied")]
         await talk.said("write to Ada")
-        assert "error" not in await talk.call("create_task", instruction="Write to Ada.")
+        assert "error" not in await talk.uses("create_task", instruction="Write to Ada.")
 
     _run(story)
 
@@ -497,14 +574,14 @@ def test_news_does_not_take_the_turn_of_a_person_who_waits_for_an_answer() -> No
         talk.work.news = [News("task 1", "finished", False, "a")]
         await passes(2.3)  # the model is slow
         assert talk.model.told == []
-        assert "error" not in await talk.call("create_task", instruction="Fix the link.")
+        assert "error" not in await talk.uses("create_task", instruction="Fix the link.")
 
     _run(story)
 
 
 def test_nothing_acts_before_the_person_said_anything() -> None:
     async def story(talk: _Talk) -> None:
-        assert "error" in await talk.call("create_task", instruction="x")
+        assert "error" in await talk.uses("create_task", instruction="x")
         assert talk.work.calls == []
 
     _run(story)
@@ -514,7 +591,7 @@ def test_an_unknown_number_of_calls_ends() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("how is it going")
         for n in range(mod.MAX_CALLS):
-            await talk.call("get_task_status", task_id=f"task {n}")
+            await talk.uses("get_task_status", task_id=f"task {n}")
         for n in range(1000):
             talk.model.push(ToolCall(f"more {n}", "get_task_status", {"task_id": "task 1"}))
         await passes(1)
@@ -527,8 +604,8 @@ def test_an_unknown_number_of_calls_ends() -> None:
 def test_one_thing_is_done_once_in_a_turn_and_nothing_after_a_failure() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("two things please")
-        await talk.call("create_task", instruction="a")
-        assert "already done" in (await talk.call("create_task", instruction="a"))["note"]
+        await talk.uses("create_task", instruction="a")
+        assert "already done" in (await talk.uses("create_task", instruction="a"))["note"]
         talk.work.answer = {"error": "the app refused it"}
         talk.model.push(
             ToolCall("x", "create_task", {"instruction": "b"}),
@@ -574,7 +651,7 @@ def test_stop_everything_works_without_the_model() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("Stop everything")
         # The model asks for the same: a second press of the same Stop would be a hard one.
-        answer = await talk.call("cancel_task", wait=0.6, task_id="all")
+        answer = await talk.uses("cancel_task", wait=0.6, task_id="all")
         assert answer == {"done": "all", "state": PAUSED} and talk.work.calls == []
         assert talk.work.halted == ["all"]
 
@@ -605,7 +682,7 @@ def test_cancel_that_with_two_at_work_cancels_the_last_and_says_which() -> None:
         talk.work.at_work = ["task 1", "task 2"]
         await talk.said("cancel that")
         # A guess of the model: the words were acted on already.
-        answer = await talk.call("cancel_task", task_id="task 1")
+        answer = await talk.uses("cancel_task", task_id="task 1")
         assert answer["error"] and talk.work.calls == [] and talk.work.halted == [STOPPED]
         talk.model.says("I cancelled task one.")
         await passes(3)
@@ -616,7 +693,7 @@ def test_cancel_that_with_two_at_work_cancels_the_last_and_says_which() -> None:
         await passes(3)
         assert len(talk.page.of("reply")) == 1
         await talk.said("no, the first one")
-        assert "error" not in await talk.call("resume_task", task_id="task 2")
+        assert "error" not in await talk.uses("resume_task", task_id="task 2")
 
     _run(story)
 
@@ -624,7 +701,7 @@ def test_cancel_that_with_two_at_work_cancels_the_last_and_says_which() -> None:
 def test_stop_talking_stops_no_work_whatever_the_model_makes_of_it() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("stop talking")
-        assert "be quiet" in (await talk.call("cancel_task", task_id="task 1"))["error"]
+        assert "be quiet" in (await talk.uses("cancel_task", task_id="task 1"))["error"]
         assert talk.work.calls == [] and talk.work.halted == []
 
     _run(story)
@@ -641,7 +718,7 @@ def test_a_call_in_the_middle_of_a_sentence_waits_for_its_end() -> None:
         assert talk.work.calls == [], "it was asked for before the correction"
         answer = dict(talk.model.answers)["a"]
         assert "said more" in answer["error"] and answer["they_said"] == "write to Ada no, to Bob"
-        assert "error" not in await talk.call("create_task", instruction="Write to Bob.")
+        assert "error" not in await talk.uses("create_task", instruction="Write to Bob.")
 
     _run(story)
 
@@ -716,12 +793,12 @@ def test_news_a_model_never_answers_gives_nobody_rights_and_ends_the_session() -
         first = talk.model
         assert talk.memory.news == {} and len(talk.models) == 1
         await talk.said("nice weather")
-        assert "not clear who asked" in (await talk.call("create_task", instruction="x"))["error"]
+        assert "not clear who asked" in (await talk.uses("create_task", instruction="x"))["error"]
         first.says("It is.")
         await passes(6)
         assert len(talk.models) == 2 and first.closed
         await talk.said("write to Ada")
-        assert "error" not in await talk.call("create_task", instruction="Write to Ada.")
+        assert "error" not in await talk.uses("create_task", instruction="Write to Ada.")
 
     _run(story)
 
@@ -811,14 +888,14 @@ def test_a_card_clicked_before_the_first_word_is_not_spoken_of() -> None:
 
 
 def test_what_is_kept_of_the_microphone_is_its_newest_part() -> None:
-    mic = mod._Microphone()
+    mic = sound.Microphone()
     for n in range(40):  # 4 s in small pieces, then 2 s in one, then nothing
         mic.add(bytes([n]) * 3200)
     mic.add(b"\x07" * 64000)
     for _ in range(100):
         mic.add(b"")
     kept = b"".join(mic.parts(whole=True))
-    assert len(kept) == int(mod.PRE_ROLL_SECS * 32000) and set(kept) == {7}
+    assert len(kept) == int(sound.PRE_ROLL_SECS * 32000) and set(kept) == {7}
     assert len(mic.parts(whole=True)) == 1
 
 
@@ -887,7 +964,7 @@ def test_the_words_that_pause_are_no_leave_to_go_on() -> None:
     async def story(talk: _Talk) -> None:
         talk.work.at_work = ["task 1"]
         await talk.said("wait")
-        assert "error" in await talk.call("resume_task", wait=0.7, task_id="task 1")
+        assert "error" in await talk.uses("resume_task", wait=0.7, task_id="task 1")
         assert talk.work.calls == []
 
     _run(story)
@@ -896,11 +973,11 @@ def test_the_words_that_pause_are_no_leave_to_go_on() -> None:
 def test_a_second_wait_is_no_leave_to_go_on_either() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("wait")  # and nothing is at work
-        assert "error" in await talk.call("resume_task", wait=0.7, task_id="task 1")
-        assert (await talk.call("cancel_task", task_id="task 1"))["tasks"] == []
+        assert "error" in await talk.uses("resume_task", wait=0.7, task_id="task 1")
+        assert (await talk.uses("cancel_task", task_id="task 1"))["tasks"] == []
         assert talk.work.calls == [], "nor to end what is paused"
         await talk.said("cancel that")
-        assert "error" not in await talk.call("cancel_task", wait=0.7, task_id="task 1")
+        assert "error" not in await talk.uses("cancel_task", wait=0.7, task_id="task 1")
         assert [name for name, _, _ in talk.work.calls] == ["cancel_task"]
 
     _run(story)
@@ -923,7 +1000,7 @@ def test_a_cancel_after_a_wait_is_a_cancel() -> None:
         await talk.said("wait")
         await passes(0.6)
         await talk.said("cancel the report task")
-        await talk.call("cancel_task", wait=0.7, task_id="task 1")
+        await talk.uses("cancel_task", wait=0.7, task_id="task 1")
         assert [name for name, _, _ in talk.work.calls] == ["cancel_task"]
 
     _run(story)
@@ -1044,7 +1121,9 @@ def test_a_call_before_a_word_of_the_new_sentence_has_nobodys_rights() -> None:
         await passes(3)
         talk.model.push(Speaking(True), ToolCall("a", "create_task", {"instruction": "x"}))
         await passes(0.5)
-        assert talk.work.calls == [] and "error" in dict(talk.model.answers)["a"]
+        talk.model.push(Speaking(False))
+        await passes(10)
+        assert talk.work.calls == [] and "it is not clear" in dict(talk.model.answers)["a"]["error"]
 
     _run(story)
 
@@ -1258,8 +1337,8 @@ def test_a_person_who_gets_no_answer_is_answered_once_more() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("are you there")
         await passes(10)
-        (asked,) = talk.model.told
-        assert "no answer yet" in asked and "are you there" in asked
+        assert len(talk.model.told) == mod.MAX_TELLS
+        assert all("hears nothing" in one and "are you there" in one for one in talk.model.told)
 
     _run(story)
 
@@ -1329,12 +1408,12 @@ def test_a_finish_nothing_told_is_counted_and_still_said(caplog: Any) -> None:
 
     async def story(talk: _Talk) -> None:
         await talk.said("fix the link")
-        await talk.call("create_task", instruction="Fix the link.")
+        await talk.uses("create_task", instruction="Fix the link.")
         talk.model.says("The link is fixed.")
         await passes(3)
         await talk.said("is it done")
         talk.work.answer = {"state": "finished"}
-        await talk.call("get_task_status", task_id="task 1")
+        await talk.uses("get_task_status", task_id="task 1")
         talk.model.says("It is finished.")
         await passes(1)
         assert len(talk.page.of("reply")) == 2
@@ -1504,7 +1583,7 @@ def test_what_is_told_again_is_the_sentence_under_way_and_no_older_one(words: st
         await talk.said("fix the link")
         first.push(Speaking(True), *([Transcript(words, True)] if words else []))
         for n in range(620):
-            asyncio.get_running_loop().call_later(n * 0.1, talk.page.speaks)
+            asyncio.get_running_loop().call_later(n * 0.1, talk.page.speaks, LOUD)
         await passes(62)
         assert len(talk.models) == 2
         assert talk.page.of("again") == ([{"type": "again", "keep": "fix the link"}] * bool(words))
@@ -1517,7 +1596,7 @@ def test_a_sentence_that_goes_on_over_the_end_is_played_again_whole() -> None:
         first = talk.model
         await passes(SECS - 70)  # just before a new one is made in a pause
         first.push(Speaking(True))
-        pieces = [n.to_bytes(2, "little") * 1600 for n in range(1, 601)]  # 60 s
+        pieces = [n.to_bytes(2, "little") + LOUD[2:] for n in range(1, 601)]  # 60 s
         talk.later(0.1, *[partial(talk.page.speaks, pcm) for pcm in pieces])
         await passes(5)
         first.push(Transcript("I am thinking about the garden", True))
@@ -1597,7 +1676,7 @@ def test_a_stop_is_heeded_while_the_connection_is_lost() -> None:
 def test_the_start_of_a_very_long_sentence_is_kept_as_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(mod, "MAX_KEPT_SECS", 2.0)  # flake-ok: simulated time, no clock runs
+    monkeypatch.setattr(sound, "MAX_KEPT_SECS", 2.0)  # flake-ok: simulated time, no clock runs
 
     async def story(talk: _Talk) -> None:
         talk.model.push(Speaking(True), Transcript("leave the old file alone", True))
@@ -1647,7 +1726,7 @@ def test_the_old_session_does_nothing_while_its_sentence_is_played_to_the_new_on
         assert first.closed and talk.work.calls == []
         talk.model.hears("write to Ada")
         await passes(0.1)
-        await talk.call("create_task", instruction="Write to Ada.")
+        await talk.uses("create_task", instruction="Write to Ada.")
         assert len(talk.work.calls) == 1
 
     _run(story)
@@ -1793,7 +1872,7 @@ def test_a_call_of_a_lost_session_does_nothing_when_its_sentence_is_played_again
         await passes(6)
         assert talk.work.calls == [] and talk.work.audits == [("create_task", "denied")]
         await talk.said("write to Ada about the garden")
-        await talk.call("create_task", instruction="Write to Ada about the garden.")
+        await talk.uses("create_task", instruction="Write to Ada about the garden.")
         assert len(talk.work.calls) == 1
 
     _run(story)
@@ -1880,3 +1959,6 @@ def test_the_page_can_cut_the_voice_and_ends_it_with_stop() -> None:
         assert await talk.task == "ok"
 
     _run(story)
+
+
+# ── its own steps ──

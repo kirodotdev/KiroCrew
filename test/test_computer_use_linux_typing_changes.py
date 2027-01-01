@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 from test_computer_use_linux_driver import ENTRY, Desk
 
-from kiro_crew.computer_use import launch_linux
+from kiro_crew.computer_use import launch_linux, structured
+from kiro_crew.computer_use.spot import CURSOR, Spot
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +72,18 @@ def test_a_refused_insert_after_the_selection_went_says_it_went(desk: Desk) -> N
     assert desk.node(ENTRY).text == ""
     assert "removed the 4 selected character(s)" in result.text
     assert "refused the text" in result.text
+
+
+def test_what_went_for_a_refused_insert_can_find_its_place_again(desk: Desk) -> None:
+    """The place was looked for by the text that never went in, so the old one could not come back."""
+    select_all(desk)
+    desk.node(ENTRY).overrides["InsertText"] = ("b", (False,))
+    rec = desk.rec("Display")
+    only = structured.Only("", 5, 2, spot=Spot(CURSOR))
+    leave = structured.Leave(lambda: True, strict=False)
+    with structured._collecting(only, leave) as call:
+        desk.backend.type_text(desk.app, rec, "ab")
+    assert call.took is not None and (call.took.text, call.took.new) == ("1234", "")
 
 
 def test_a_field_that_grew_past_the_text_is_not_called_short(desk: Desk) -> None:

@@ -510,7 +510,7 @@ def post_text(
                 ended = served_call.current().refusal()
                 if ended:
                     raise ComputerUseError(_ERR_TEXT_REFUSED.format(refusal=ended, **where))
-                if not structured.may_type():
+                if not structured.may_type(typed, total):
                     raise ComputerUseError(_ERR_TEXT_STOPPED.format(**where))
                 _post_built(
                     built,

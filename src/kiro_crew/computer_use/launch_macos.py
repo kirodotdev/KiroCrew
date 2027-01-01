@@ -510,7 +510,48 @@ def resolve_target(query: str) -> "tuple[str, str]":
     if not matched:
         near = sorted({app.name for app in catalog if wanted in app.name.casefold()})
         raise NoSuchLaunchTarget(", ".join(near[:MAX_LAUNCH_SUGGESTIONS]))
-    app = matched[0]
+    return _checked(matched[0])
+
+
+def own_target(bundle_path: str) -> "tuple[str, str]":
+    """:func:`resolve_target` for the bundle an app runs from, which has the name of the person's
+    language: an installed one, or one where the system keeps its own, as the Finder is."""
+    app = next((app for app in installed_apps() if app.path == bundle_path), None)
+    if app is None:
+        if not bundle_path.startswith("/System/"):
+            raise NoSuchLaunchTarget()  # who may replace a folder above it is not known
+        folder, entry = os.path.split(bundle_path)
+        app = InstalledApp(entry.removesuffix(_BUNDLE_SUFFIX), bundle_path, folder)
+    return _checked(app)
+
+
+def target_to_show(query: str) -> "tuple[str, str]":
+    """What *query* starts. For a person who asked to see an app it can be the bundle id of one that
+    runs with no window: its own bundle, opened once more, is what brings one."""
+    from kiro_crew.computer_use import structured
+
+    try:
+        return resolve_target(query)
+    except NoSuchLaunchTarget:
+        bundle = _own_bundle(query) if structured.comes_forward() else ""
+        if not bundle:
+            raise
+        return own_target(bundle)
+
+
+def _own_bundle(bundle_id: str) -> str:
+    """The bundle that the app *bundle_id* runs from, or ``""`` when none of that id runs."""
+    from kiro_crew.computer_use import apps_macos
+
+    try:
+        app = apps_macos.resolve_app(bundle_id)
+    except ComputerUseError:
+        return ""
+    return apps_macos.bundle_of(app.pid) if app.bundle_id == bundle_id else ""
+
+
+def _checked(app: InstalledApp) -> "tuple[str, str]":
+    """The path and the name of *app*, or raise when it is not one to start."""
     if is_terminal(app.name):
         raise ComputerUseError(_ERR_SHELL_TARGET.format(name=app.name))
     # Nothing on the path to the code that will RUN may be writable by this user, which
@@ -585,7 +626,8 @@ def spawn_detached(bundle_path: str) -> None:
     The flag covers the launch request only. An app may still activate itself when it
     finishes starting, and that is the app's own call. ``-j`` (launch hidden) is never
     used: the window list reads on-screen windows only, so a hidden app's window is
-    never found, and unhiding it later would bring it forward anyway.
+    never found, and unhiding it later would bring it forward anyway. ``-g`` is left out for a
+    person who asked to see the app (``structured.comes_forward``).
 
     Detached from the gateway's pipes for the same reasons as
     :func:`launch_windows.spawn_detached`: an application that writes to stdout must
@@ -603,15 +645,18 @@ def spawn_detached(bundle_path: str) -> None:
 
     Raises ``OSError`` — the caller turns it into a refusal naming the app.
     """
+    from kiro_crew.computer_use import structured
+
     if not os.path.isfile(_OPEN_BIN):
         raise OSError(f"{_OPEN_BIN} is not available on this host")
+    behind = [] if structured.comes_forward() else ["-g"]
     # shortcut: the launch goes by PATH, so between resolve_target's checks and
     # LaunchServices reading the bundle an admin user can rename the verified bundle out
     # of a stock /Applications and put another at the same path; nothing re-checks it
     # here. Upgrade when that window must close: launch by a file reference
     # (LSOpenURLsWithRole on a file-reference URL) held from the check to the spawn.
     subprocess.Popen(  # noqa: S603 - fixed argv; bundle_name came from resolve_target
-        [_OPEN_BIN, "-g", "-a", bundle_path],
+        [_OPEN_BIN, *behind, "-a", bundle_path],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -624,7 +669,9 @@ def spawn_detached(bundle_path: str) -> None:
 __all__ = [
     "InstalledApp",
     "installed_apps",
+    "own_target",
     "resolve_target",
     "spawn_detached",
     "target_identity",
+    "target_to_show",
 ]

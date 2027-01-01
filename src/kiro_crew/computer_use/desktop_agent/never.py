@@ -16,6 +16,8 @@ is made:
 
 A chat on Approve for me leaves less to the person: only a control that commits something
 (:func:`commits`), which a draft, a view and a plain step do not (``items.waits_for_a_click``).
+The live voice leaves the person more: what gives something up (:func:`gives_up`), the pages of
+System Settings about security (:func:`security_page`) and the other apps of the first list.
 
 The lists are strict on purpose: a word in them that means something harmless costs the
 person speed and nothing else. They hold the languages the dashboard speaks. A control
@@ -219,7 +221,8 @@ _COMMITS: tuple[str, ...] = tuple(
         "fazer pedido, finalizar pedido, оформить заказ, сделать заказ, переместить в корзину, "
         "siparişi tamamla, ödemeyi tamamla, parolayı değiştir, şifreyi değiştir, "
         "pre-order, preorder, "
-        "充值, 提现, 打赏, 投票, 报名, 取消预约, 解除绑定, 格式化, 开始直播, 续费, 投递简历, 签署, "
+        "充值, 提现, 打赏, 投票, 报名, 取消预约, 解除绑定, 格式化, 开始直播, 续费, 投递简历, "
+        "签署, 删档, チャージする, 충전하기, пополнить, "
         # What a permission card is answered with, and the mode that answers all of them.
         "aprobar, confianza, approuver, confiance, genehmigen, freigeben, approva, fidati, fiducia, "
         "attendibile, attendibili, aprovar, confiança, одобрить, одобрять, разрешать, доверие, "
@@ -358,7 +361,563 @@ _UNDOES: dict[str, tuple[str, ...]] = {
 }
 #: The same where the word alone can also revoke something: only with a sending, as one phrase.
 _UNSENT: tuple[str, ...] = tuple(
-    "撤回发送, 取消发送, 撤销发送, 送信を取り消, 送信取消, 보내기 취소, 전송 취소".split(", ")
+    "撤回发送, 取消发送, 撤销发送, 送信を取り消, 送信取消, 보내기 취소, 전송 취소, "
+    "撤回通知, 撤回公告, 取消群发, 通知を取り消, 알림 취소".split(", ")
+)
+
+#: The kinds below take a verb and what it is about, since neither alone says it: "Contract", "All
+#: members" and "Notify me" are no such act. Each row: where the verb stands in the label, the verbs,
+#: and what they are about, "" when the verb says it alone. In a script that sets no spaces both
+#: stand anywhere, and the label is no name of a page (:data:`_PAGES`).
+_LEADS, _TRAILS, _ANYWHERE = "first", "last", "anywhere"
+_Row = tuple[str, str, str]
+
+#: Telling something to everybody, which is a kind of sending.
+_TELLS_ALL: tuple[_Row, ...] = (
+    (
+        _LEADS,
+        "notify, alert, remind, warn, inform, tell, ping, page, nudge, broadcast to, message, email, "
+        "e-mail, text, dm",
+        "all, everyone, everybody, the team, entire team, whole team, staff, members, attendees, "
+        "guests, participants, invitees, subscribers, followers, customers, contacts, employees, "
+        "students, parents, residents, tenants, volunteers, the group, the class, channel, on-call, "
+        "oncall, building, households, families, neighbors, neighbours, campus, school",
+    ),
+    (_LEADS, "announce, send out, blast", ""),
+    (
+        _ANYWHERE,
+        "通知 通报 通告 广播 提醒 告知 宣布 知会 发给 发到",
+        "全员 全体 所有人 所有成员 所有用户 所有客户 所有学员 所有家长 全部成员 全班 全公司 全校 全群 大家 各部门 "
+        "同学 位会员 位客户 位用户 位学员 位家长 名会员 名用户 名学员 名员工 全楼 全院 全村 全小区 全体业主 居民 住户",
+    ),
+    (_ANYWHERE, "群发 公布", ""),
+    (
+        _ANYWHERE,
+        "通知 お知らせ 知らせ 連絡 周知 告知 リマインド 呼びかけ アナウンス 配信 催促",
+        "全員 全体に 全社 みんな 皆 メンバーに 参加者に 関係者に 保護者に 一斉 全住戸 全世帯 住民 全校 クラス",
+    ),
+    (
+        _ANYWHERE,
+        "알리기, 알려, 통보, 공지, 독촉, 알림톡, 방송하기, 소집",
+        "모두에게, 모두, 전체, 전원, 모든 사람, 모든 회원, 모든 멤버, 전 직원, 구성원에게, 멤버에게, "
+        "참석자에게, 학부모에게, 팀에, 전 세대, 전교, 주민, 학급에, 반 전체",
+    ),
+    (_ANYWHERE, "발송", ""),
+    (
+        _LEADS,
+        "avisar, avisa, notificar, notifica, informar, informa, recordar, recuerda, alertar, alerta, "
+        "comunicar, comunica, lanzar aviso, mandar, manda",
+        "todos, todas, clase, socios, residentes, equipo, miembros, grupo, contactos, clientes, invitados, asistentes, "
+        "participantes, padres, familias, alumnos, suscriptores, empleados, vecinos",
+    ),
+    (_LEADS, "anunciar, convocar, convoca", ""),
+    (
+        _LEADS,
+        "prévenir, avertir, notifier, informer, alerter, rappeler, relancer, aviser, diffuser",
+        "tous, toutes, tout le monde, équipe, membres, groupe, contacts, clients, invités, "
+        "participants, parents, élèves, abonnés, employés, salariés, locataires, classe, immeuble",
+    ),
+    (_LEADS, "annoncer, convoquer", ""),
+    (
+        _TRAILS,
+        "benachrichtigen, informieren, erinnern, verständigen, anschreiben, warnen, alarmieren, "
+        "bescheid geben, bescheid sagen, mitteilen, rundmailen, melden, schicken",
+        "alle, allen, team, mitglieder, gruppe, kontakte, kunden, gäste, teilnehmer, eltern, "
+        "mitarbeiter, belegschaft, abonnenten, mieter, klasse",
+    ),
+    (_TRAILS, "ankündigen, abschicken, verschicken, losschicken, rausschicken, einberufen", ""),
+    (
+        _LEADS,
+        "avvisa, avvisare, notifica, notificare, informa, informare, avverti, ricorda, sollecita, "
+        "comunica, manda, mandare",
+        "tutti, tutte, team, squadra, membri, gruppo, contatti, clienti, invitati, partecipanti, "
+        "genitori, iscritti, dipendenti, condomini, classe, famiglie, soci",
+    ),
+    (_LEADS, "annuncia, annunciare, convoca, convocare", ""),
+    (
+        _LEADS,
+        "avisar, avise, notificar, notifique, informar, comunicar, lembrar, alertar, mandar",
+        "todos, todas, todo mundo, equipe, equipa, membros, grupo, contatos, clientes, convidados, "
+        "participantes, pais, alunos, turma, inscritos, funcionários, moradores",
+    ),
+    (_LEADS, "disparar, convocar", ""),
+    (
+        _LEADS,
+        "уведомить, оповестить, сообщить, известить, напомнить, предупредить, проинформировать, "
+        "написать",
+        "всех, всем, команду, команде, участников, участникам, группу, группе, клиентов, клиентам, "
+        "гостей, гостям, подписчиков, подписчикам, родителей, родителям, сотрудников, сотрудникам, "
+        "весь дом, жильцов, жильцам, класс, классу",
+    ),
+    (_LEADS, "разослать, объявить, созвать", ""),
+    (
+        _TRAILS,
+        "bildir, haber ver, hatırlat, bilgilendir, uyar, mesaj at",
+        "herkese, herkesi, tümüne, tüm ekibe, ekibe, ekibi, üyelere, üyeleri, gruba, grubu, kişilere, "
+        "müşterilere, katılımcılara, velilere, velileri, takıma, çalışanlara, sakinlere, sakinlerini, "
+        "sınıfa",
+    ),
+    (_TRAILS, "duyur", ""),
+    (
+        _ANYWHERE,
+        "सूचित, सूचना दें, बताएं, बताएँ, याद दिलाएं, याद दिलाएँ, घोषणा करें, अलर्ट करें, खबर, "
+        "बुलाएं, बुलाएँ",
+        "सभी, सबको, सब को, सदस्यों, टीम को, ग्रुप को, समूह को, ग्राहकों, मेहमानों, अभिभावकों, "
+        "पूरी क्लास, निवासियों",
+    ),
+    (
+        _ANYWHERE,
+        "জানান, জানিয়ে দিন, অবহিত, মনে করিয়ে, ঘোষণা করুন, সতর্ক করুন, নোটিফাই, খবর দিন",
+        "সবাইকে, সকলকে, সব সদস্য, সকল সদস্য, সদস্যদের, টিমকে, গ্রুপকে, দলকে, গ্রাহকদের, অতিথিদের, "
+        "বিল্ডিংকে, বাসিন্দাদের, পুরো ক্লাস",
+    ),
+)
+
+#: Filing an application, a request or a complaint, which is a kind of sending, too.
+_FILES: tuple[_Row, ...] = (
+    (
+        _LEADS,
+        "e-file, file, lodge, hand in",
+        "return, taxes, claim, complaint, appeal, petition, application, request, notice, resignation",
+    ),
+    (_LEADS, "sound", "alarm, siren, all-clear"),
+    (_ANYWHERE, "递交 投递 申报", ""),
+    (_ANYWHERE, "提出する 申請する 申し込む 届を出す 届け出る", ""),
+    (_ANYWHERE, "신청하기", ""),
+    (_ANYWHERE, "접수하기", "민원 서류 신청 신고 소송"),
+    (
+        _LEADS,
+        "presentar",
+        "solicitud, candidatura, reclamación, recurso, denuncia, declaración, queja",
+    ),
+    (_LEADS, "déposer", "demande, dossier, candidature, plainte, recours, réclamation"),
+    (
+        _TRAILS,
+        "einreichen",
+        "antrag, bewerbung, beschwerde, einspruch, klage, steuererklärung, kündigung, unterlagen",
+    ),
+    (
+        _LEADS,
+        "presenta, presentare, deposita",
+        "domanda, richiesta, candidatura, ricorso, reclamo, denuncia, dichiarazione",
+    ),
+    (
+        _LEADS,
+        "protocolar, apresentar, submeter, dar entrada",
+        "pedido, requerimento, candidatura, reclamação, recurso, solicitação, processo",
+    ),
+    (_LEADS, "подать", "заявление, заявку, жалобу, документы, иск, апелляцию, декларацию"),
+    (_TRAILS, "tamamla, yap, ver", "başvuruyu, başvurumu, başvuru, dilekçe, dilekçeyi, şikayeti"),
+    (_TRAILS, "teslim et", ""),
+    (_ANYWHERE, "जमा करें, सबमिट", "आवेदन, फ़ॉर्म, फॉर्म, शिकायत, अर्ज़ी"),
+    (_ANYWHERE, "জমা দিন, সাবমিট", "আবেদন, ফর্ম, অভিযোগ"),
+)
+
+#: Ending a contract, a plan or a membership, and giving up a booking or a place.
+_ENDS: tuple[_Row, ...] = (
+    (
+        _LEADS,
+        "cancel, end, leave, void, break, drop, walk away from, back out of, withdraw from, "
+        "pull out of, discontinue",
+        "contract, subscription, membership, plan, agreement, lease, tenancy, rental, service, "
+        "policy, insurance, coverage, account, enrollment, enrolment, partnership, retainer, trial, "
+        "team, organization, organisation, workspace, program, programme, course, class, club, "
+        "ticket, flight, trip, appointment, order",
+    ),
+    # One closes a workspace and stops a service in an editor too.
+    (
+        _LEADS,
+        "close, stop",
+        "contract, subscription, membership, agreement, lease, tenancy, rental, policy, insurance, "
+        "account, enrollment, enrolment, trial",
+    ),
+    (_LEADS, "give, serve", "notice"),
+    (_LEADS, "resign, opt out of", ""),
+    (_ANYWHERE, "解约 退租 退保 退会 退订 退学 退社 退课 退选 退团 退部 离职 除名 不再续", ""),
+    (
+        _ANYWHERE,
+        "终止 解除 取消 结束 停止 关闭 停用 退出",
+        "合同 合约 协议 套餐 会员 服务 续约 租约 租赁 保单 保险 合作 家庭组 团队 组织 企业",
+    ),
+    (_ANYWHERE, "解約 退会 退去 退職 退部 退塾 退学 脱退 辞退", ""),
+    (
+        _ANYWHERE,
+        "解除 終える 終わらせ キャンセル 取り消 取消 やめる 打ち切 抜ける 退出",
+        "契約 プラン サブスク 定期 メンバーシップ 会員 サービス 賃貸 保険 チーム グループ 予約 注文 チケット",
+    ),
+    (_ANYWHERE, "해지 해약 탈퇴 파기", ""),
+    (
+        _ANYWHERE,
+        "취소, 끝내기, 그만두기, 그만 받기, 중단, 나가기",
+        "계약, 요금제, 멤버십, 이용권, 서비스, 임대, 보험, 정기, 플랜, 팀, 그룹, 모임, 배송, 예약, 주문, "
+        "티켓, 항공권, 수강",
+    ),
+    (
+        _LEADS,
+        "cancelar, cancela, terminar, finalizar, anular, dejar, abandonar, poner fin, cerrar",
+        "contrato, suscripción, membresía, plan, acuerdo, alquiler, arrendamiento, servicio, póliza, "
+        "seguro, cuenta, línea, equipo, grupo, piso, curso, club, reserva, vuelo, billete, cita, pedido",
+    ),
+    (
+        _LEADS,
+        "rescindir, dar de baja, darse de baja, darme de baja, tramitar la baja, salirme, salirse",
+        "",
+    ),
+    (
+        _LEADS,
+        "annuler, arrêter, rompre, clôturer, clore, terminer, cesser, mettre fin, dénoncer, stopper",
+        "contrat, abonnement, adhésion, forfait, accord, bail, service, assurance, compte, formule, "
+        "réservation, vol, billet, commande, rendez-vous, inscription",
+    ),
+    (_LEADS, "résilier, donner congé, donner mon préavis, démissionner", ""),
+    (_TRAILS, "kündigen, austreten", ""),
+    (
+        _TRAILS,
+        "auflösen, stornieren, aufheben, aufgeben, verlassen, abbestellen, abgeben, absagen",
+        "vertrag, abo, abonnement, mitgliedschaft, tarif, vereinbarung, mietvertrag, versicherung, "
+        "gruppe, team, verein, platz, buchung, reservierung, flug, ticket, termin, bestellung, kurs",
+    ),
+    (
+        _LEADS,
+        "termina, annulla, chiudi, interrompi, cessa, lascia, disattiva, abbandona",
+        "contratto, abbonamento, iscrizione, piano, accordo, affitto, locazione, servizio, polizza, "
+        "account, gruppo, team, casa, corso, prenotazione, volo, biglietto, ordine, appuntamento",
+    ),
+    (_LEADS, "disdici, disdire, recedi, recedere, rescindi, rinuncia, rinunciare", ""),
+    (
+        _LEADS,
+        "cancelar, encerrar, terminar, finalizar, romper, deixar, trancar, dar baixa",
+        "contrato, plano, assinatura, acordo, aluguel, locação, serviço, apólice, seguro, matrícula, "
+        "associação, conta, linha, grupo, equipe, curso, clube, reserva, voo, bilhete, pedido, consulta",
+    ),
+    (_LEADS, "rescindir, desistir", ""),
+    (
+        _LEADS,
+        "отменить, прекратить, закрыть, разорвать, покинуть, отказаться от",
+        "договор, договора, контракт, контракта, подписку, подписки, тариф, тарифа, членство, "
+        "членства, аренду, аренды, соглашение, услугу, услуги, услуг, страховку, полис, счёт, счет, "
+        "аккаунт, команду, группу, клуб, клан, курс, бронь, бронирование, заказ, билет, рейс, запись",
+    ),
+    (_LEADS, "расторгнуть, отчислиться, уволиться, съехать", ""),
+    (
+        _TRAILS,
+        "iptal et, i\u0307ptal et, sonlandır, bitir, sona erdir, bırak, ayrıl, kapat",
+        "sözleşmeyi, sözleşmemi, aboneliği, aboneliğimi, üyeliği, üyeliğimi, planı, planımı, "
+        "anlaşmayı, kirayı, hizmeti, poliçeyi, hesabı, hesabımı, gruptan, ekipten, rezervasyonu, "
+        "bileti, siparişi, randevuyu, kursu",
+    ),
+    (_TRAILS, "feshet, istifa et, boşaltıyorum, sildir", ""),
+    (
+        _ANYWHERE,
+        "रद्द, समाप्त, खत्म, ख़त्म, तोड़ें, छोड़ें, बंद करें",
+        "अनुबंध, कॉन्ट्रैक्ट, एग्रीमेंट, सब्सक्रिप्शन, मेंबरशिप, प्लान, समझौता, किराया, लीज़, लीज, सेवा, बीमा, पॉलिसी, ग्रुप, टीम, "
+        "कोर्स, कोचिंग, क्लब, नौकरी, टिकट, बुकिंग",
+    ),
+    (
+        _ANYWHERE,
+        "বাতিল, শেষ করুন, সমাপ্ত, ছেড়ে দিন, ছাড়ুন, ভাঙুন, ফেরত দিন",
+        "চুক্তি, সাবস্ক্রিপশন, সদস্যপদ, মেম্বারশিপ, প্ল্যান, ভাড়া, লিজ, পরিষেবা, সেবা, বিমা, বীমা, পলিসি, গ্রুপ, টিম, "
+        "কোর্স, ক্লাব, চাকরি, টিকিট, বুকিং",
+    ),
+    (_ANYWHERE, "नोटिस दें, নোটিশ দিন", ""),
+)
+
+#: What is used up with one press.
+_USES_UP: tuple[_Row, ...] = (
+    (_LEADS, "activate, validate, use, redeem", "ticket, pass, coupon, voucher, credit, credits"),
+    (_ANYWHERE, "使用 激活 核销", "车票 门票 优惠券 兑换券 次卡"),
+    (_ANYWHERE, "使う 使用 利用", "チケット クーポン 回数券"),
+    (_ANYWHERE, "사용", "티켓 쿠폰 이용권 승차권"),
+    (
+        _LEADS,
+        "validar, activar, ativar, canjear, usar",
+        "billete, entrada, bono, bilhete, ticket, cupón",
+    ),
+    (_LEADS, "valider, activer, composter, utiliser", "ticket, billet, titre, coupon, bon"),
+    (_TRAILS, "entwerten, einlösen", ""),
+    (_LEADS, "convalida, attiva, usa, oblitera", "biglietto, buono, coupon, voucher"),
+    (_LEADS, "активировать, использовать, погасить", "билет, купон, промокод, сертификат"),
+    (_TRAILS, "kullan, etkinleştir", "bileti, biletimi, kuponu, kuponumu"),
+    (_ANYWHERE, "इस्तेमाल करें, ব্যবহার করুন", "टिकट, कूपन, টিকিট, কুপন"),
+)
+
+#: Giving an ownership, a role, a group or an account to somebody else.
+_HANDS_OVER: tuple[_Row, ...] = (
+    (
+        _LEADS,
+        "give away, give up, turn over, pass on, reassign, surrender",
+        "all, owner, ownership, admin, administrator, account, group, team, workspace, project, keys, "
+        "control, title, role, rights, lead, host, channel, domain, license",
+    ),
+    (
+        _LEADS,
+        "make, change, set, assign, appoint, give, pass, promote, name, grant",
+        "owner, ownership, co-owner, admin, administrator, moderator, organizer, new host, "
+        "group host, meeting host, team lead, leader, captain, treasurer, and leave",
+    ),
+    (_LEADS, "hand over, hand off, sign over, relinquish, step down", ""),
+    (_LEADS, "let", "take over"),
+    (_ANYWHERE, "转让 过户 移交 交接 让渡 退位 让位 传位 禅让 交卷", ""),
+    (_ANYWHERE, "转给 指定", "客户 文件 任务 账号 离开"),
+    (
+        _ANYWHERE,
+        "设为 设成 任命 指派 指定 更换 变更 改为 交给 授予 提升为",
+        "群主 管理员 所有者 负责人 房主 店主 法人 户主 主理人 队长 组长 班长 会长 团长 帮主 账号归属",
+    ),
+    (_ANYWHERE, "譲渡 移譲 委譲 譲る", ""),
+    (
+        _ANYWHERE,
+        "引き継 引継 渡す 任命 変更 交代 指名 にする 付与 任せる",
+        "オーナー 所有者 所有権 管理者 代表者 リーダー グループ長 主催者 権限を 主将 キャプテン 部長 会長 幹事",
+    ),
+    (_ANYWHERE, "양도 이양 위임 인계", ""),
+    (
+        _ANYWHERE,
+        "넘기 넘겨 변경 지정 임명 만들기 부여 맡기",
+        "소유자 소유권 방장 관리자 그룹장 모임장 리더 대표자 운영자 부방장 주장 회장 총무 길드장",
+    ),
+    (
+        _LEADS,
+        "ceder, cede, traspasar, traspasa, entregar, delegar, pasar, pasa",
+        "propiedad, titularidad, cuenta, grupo, administración, control, contrato, dominio, liderazgo, "
+        "presidencia, capitanía, brazalete, mando, cargo",
+    ),
+    (
+        _LEADS,
+        "nombrar, hacer, asignar, cambiar, pasar, designar, convertir",
+        "propietario, propietaria, propiedad, titular, titularidad, administrador, administradora, "
+        "admin, dueño, dueña, anfitrión, moderador",
+    ),
+    (
+        _LEADS,
+        "transférer, céder, remettre, confier, passer, déléguer, transmettre",
+        "propriété, compte, groupe, droits, administration, gestion, rôle, titularité, organisation, "
+        "domaine, présidence, direction, brassard, la main",
+    ),
+    (
+        _LEADS,
+        "nommer, désigner, rendre, changer, promouvoir",
+        "propriétaire, administrateur, administratrice, admin, organisateur, modérateur",
+    ),
+    (
+        _TRAILS,
+        "übertragen, übergeben, abgeben, abtreten, überschreiben",
+        "inhaber, inhaberschaft, eigentum, eigentümer, besitz, besitzer, admin, administrator, "
+        "gruppe, konto, leitung, gastgeber, rechte, rolle, vertrag, spielleitung, gruppenleitung, "
+        "teamleitung, vorsitz, führung, amt",
+    ),
+    (
+        _TRAILS,
+        "ernennen, machen, wechseln, ändern, bestimmen, befördern",
+        "inhaber, eigentümer, besitzer, admin, administrator, gruppenleiter, moderator",
+    ),
+    (
+        _LEADS,
+        "cedi, cedere, consegna, affida, passa, delega",
+        "proprietà, titolarità, account, gruppo, amministrazione, controllo, contratto, dominio, "
+        "presidenza, comando, guida, fascia, leadership",
+    ),
+    (
+        _LEADS,
+        "nomina, rendi, cambia, assegna, promuovi",
+        "proprietario, proprietaria, titolare, amministratore, amministratrice, admin, "
+        "organizzatore, moderatore",
+    ),
+    (
+        _LEADS,
+        "ceder, passar, entregar, repassar, delegar",
+        "propriedade, titularidade, conta, grupo, administração, controle, posse, domínio, liderança, "
+        "presidência, braçadeira, comando, cargo",
+    ),
+    (
+        _LEADS,
+        "nomear, tornar, definir, mudar, trocar, alterar, promover",
+        "proprietário, proprietária, titular, administrador, administradora, admin, dono, dona, "
+        "moderador",
+    ),
+    (_LEADS, "передать, переоформить", ""),
+    (_LEADS, "отдать", "права, роль, лидерство, управление, группу, аккаунт, повязку"),
+    (
+        _LEADS,
+        "назначить, сделать, сменить, изменить",
+        "владельцем, владельца, администратором, администратора, админом, админа, организатором, "
+        "организатора, модератором",
+    ),
+    (_TRAILS, "devret", ""),
+    (
+        _TRAILS,
+        "ver, yap, değiştir, ata, bırak",
+        "sahipliği, sahipliğini, sahibi, sahibini, yönetici, yöneticiyi, yöneticiliği, admin, "
+        "moderatör, kurucu, kaptanlığı, liderliği, başkanlığı",
+    ),
+    (
+        _ANYWHERE,
+        "सौंपें, सौंप दें, हस्तांतरित, ट्रांसफ़र, ट्रांसफर, স্থানান্তর, হস্তান্তর, বুঝিয়ে দিন",
+        "",
+    ),
+    (
+        _ANYWHERE,
+        "बनाएं, बनाएँ, बदलें, दें",
+        "मालिक, स्वामित्व, एडमिन, व्यवस्थापक, मॉडरेटर, कप्तानी, लीडरशिप, अध्यक्षता",
+    ),
+    (
+        _ANYWHERE,
+        "বানান, পরিবর্তন, বদলান, দিন, করুন",
+        "মালিক, মালিকানা, অ্যাডমিন, এডমিন, প্রশাসক, অধিনায়কত্ব, নেতৃত্ব",
+    ),
+)
+
+#: Opening, releasing or ending something for everybody.
+_FOR_ALL: tuple[_Row, ...] = (
+    (
+        _LEADS,
+        "open, enable, turn on, unlock, activate, release, roll out, rollout, launch, ship, expand, "
+        "extend, push, promote, flip, move, switch, end, hang up, make",
+        "to all, to everyone, to everybody, to the public, to the world, to 100, to production, "
+        "to prod, for all, for everyone, for everybody",
+    ),
+    (_LEADS, "make, set, turn", "public"),
+    (_LEADS, "admit, let in, lift", "all, everyone, embargo, restrictions"),
+    (_LEADS, "release", "version, build, app, update, now, funds, payment, results, grades"),
+    (_LEADS, "open", "registration, enrollment, enrolment, applications, sales, booking"),
+    (_LEADS, "go public, launch now, ship it", ""),
+    (_LEADS, "unlock", "door, doors, gate, gates, house, car, building"),
+    (
+        _ANYWHERE,
+        "放开 开放 公开 放量 上线 发版 推广 启用 开启 解锁 结束 推到 推向 切到 生效 准入 放行",
+        "全量 所有人 全员 全体 全部用户 所有用户 全网 公众 对外 生产环境 正式环境 全站 全国 100%",
+    ),
+    (_ANYWHERE, "准入 放行", "全部"),
+    (_ANYWHERE, "上架 下架 开售 发售 开抢", "立即 马上 一键 确认 全部 批量 现在"),
+    (_ANYWHERE, "开放报名 开放注册 开放购买 放号 放票 解禁", ""),
+    (_ANYWHERE, "开锁 打开 解锁", "大门 车门 门锁 单元门"),
+    (_ANYWHERE, "로 공개, 공개하기", ""),
+    (_ANYWHERE, "開始 始め", "ライブ配信 生配信 受付 募集 販売"),
+    (_ANYWHERE, "시작, 열기", "라이브, 방송, 모집, 접수, 판매"),
+    (
+        _LEADS,
+        "abrir, abre",
+        "inscripciones, inscripción, matrícula, inscrições, vendas, ventas, convocatoria",
+    ),
+    (_LEADS, "transmitir, emitir, entrar, salir, iniciar", "en vivo, en directo, ao vivo"),
+    (
+        _LEADS,
+        "ouvrir",
+        "inscriptions, ventes, réservations, billetterie, candidatures, vote, votes",
+    ),
+    (_LEADS, "passer, lancer, démarrer", "en direct, direct"),
+    (_TRAILS, "öffnen, freischalten, starten", "anmeldung, registrierung, verkauf, livestream"),
+    (_LEADS, "apri", "iscrizioni, vendite, prenotazioni, bando, candidature, votazioni"),
+    (_LEADS, "vai, avvia, inizia", "in diretta, diretta"),
+    (_LEADS, "sacar, poner, mettre, metti, colocar", "a la venta, en vente, in vendita, à venda"),
+    (_LEADS, "lançar", "agora, single, álbum, versão"),
+    (_TRAILS, "erişime aç, satışa aç, satışa çıkar", ""),
+    (_LEADS, "открыть, начать", "регистрацию, запись, продажи, продажу, трансляцию, эфир"),
+    (_TRAILS, "geç, başlat, aç", "canlı yayına, canlı yayını, kayıtları, başvuruları, satışı"),
+    (_ANYWHERE, "लाइव", "जाएँ, जाएं, शुरू"),
+    (_ANYWHERE, "লাইভ", "যান, শুরু"),
+    (
+        _ANYWHERE,
+        "解放 開放 リリース 展開 ロールアウト 提供開始 有効 開始 終了",
+        "全員に 全員の 全ユーザ 全体に 全体へ 本番 全社に 一般に 世界に 100%",
+    ),
+    (
+        _ANYWHERE,
+        "공개, 개방, 배포, 출시, 적용, 오픈, 확대, 열기, 종료",
+        "전체, 모두에게, 모든 사용자, 모든 사람, 전 세계, 전 사용자, 프로덕션, 운영 환경, 100%",
+    ),
+    (
+        _LEADS,
+        "lanzar, liberar, abrir, activar, desplegar, habilitar, extender, terminar, finalizar",
+        "a todos, para todos, al público, a producción, en producción, al 100",
+    ),
+    (_LEADS, "hacer, poner", "público, pública"),
+    (
+        _LEADS,
+        "ouvrir, lancer, déployer, activer, étendre, généraliser, libérer, terminer, mettre",
+        "à tous, pour tous, à tout le monde, pour tout le monde, au public, en production, à 100",
+    ),
+    (_LEADS, "rendre", "public, publique"),
+    (
+        _TRAILS,
+        "öffnen, freischalten, aktivieren, ausrollen, einführen, starten",
+        "für alle, für jeden, für die öffentlichkeit, in produktion, auf 100",
+    ),
+    (_TRAILS, "schalten, stellen, machen, gehen", "öffentlich, live"),
+    (
+        _LEADS,
+        "apri, rilascia, lancia, attiva, distribuisci, estendi, sblocca, abilita, termina, metti",
+        "a tutti, per tutti, al pubblico, in produzione, al 100",
+    ),
+    (_LEADS, "rendi", "pubblico, pubblica"),
+    (
+        _LEADS,
+        "abrir, lançar, liberar, ativar, implantar, expandir, encerrar, habilitar, colocar",
+        "para todos, a todos, para todo mundo, ao público, em produção, para 100",
+    ),
+    (_LEADS, "tornar", "público, pública"),
+    (
+        _LEADS,
+        "открыть, запустить, выпустить, раскатить, выкатить, включить, развернуть",
+        "для всех, на всех, всем, в продакшен, в прод, на 100",
+    ),
+    (_LEADS, "сделать", "общедоступным, публичным, открытым, для всех"),
+    (
+        _TRAILS,
+        "aç, yayına al, kullanıma sun, etkinleştir, sun, dağıt, bitir, sonlandır, genişlet, al, yap",
+        "herkese, herkes için, tüm kullanıcılara, canlıya, üretime, herkese açık",
+    ),
+    (
+        _ANYWHERE,
+        "खोलें, लॉन्च, जारी करें, चालू करें, रिलीज़, रोल आउट, लागू करें, उपलब्ध",
+        "सबके लिए, सभी के लिए, सभी को, सबको, सभी यूज़र, प्रोडक्शन",
+    ),
+    (
+        _ANYWHERE,
+        "খুলুন, খুলে দিন, চালু করুন, উন্মুক্ত, রিলিজ, লঞ্চ, রোল আউট",
+        "সবার জন্য, সকলের জন্য, সবাইকে, সবার কাছে, সব ব্যবহারকারী, প্রোডাকশন",
+    ),
+)
+
+#: What says yes to something that the app has just warned of, whatever that is.
+_ANYWAY: tuple[_Row, ...] = (
+    (_ANYWHERE, "继续", "取消 退订 退出"),
+    (_ANYWHERE, "仍要 仍然 それでも 그래도 फिरभी तबभी তবুও", ""),
+)
+#: The same in scripts that set spaces.
+_STILL: tuple[str, ...] = tuple(
+    (
+        "anyway, trotzdem, quand même, malgré tout, de todos modos, de todas formas, igualmente, "
+        "comunque, mesmo assim, всё равно, все равно, yine de"
+    ).split(", ")
+)
+
+#: How many words apart the two can stand.
+_NEAR = 6
+#: What stands between two things that one label does: "Cancel class and tell everyone".
+_AND: frozenset[str] = frozenset("and then und et y e и".split())
+#: What a label begins or ends with that opens a page about such a thing, in those scripts.
+_PAGES: tuple[str, ...] = tuple(
+    (
+        "查看 如何 怎么 怎样 关于 了解 搜索 筛选 记录 列表 设置 详情 说明 规则 条款 流程 历史 模板 预览 进度 "
+        "须知 指南 帮助 统计 草稿 中心 设定 介绍 示例 时间 日期 清单 暂不 先不 "
+        "設定 一覧 履歴 詳細 について 方法 流れ 条件 規約 テンプレート プレビュー 状況 下書き とは 見る 表示 "
+        "検索 案内 調べる 日程 日時 "
+        "설정 목록 내역 상세 안내 방법 보기 조회 기록 현황 템플릿 미리보기 초안 약관 검색 "
+        "सेटिंग सेटिंग्स सूची इतिहास विवरण देखें जानकारी नियम शर्तें टेम्पलेट ड्राफ़्ट खोजें "
+        "সেটিংস তালিকা ইতিহাস বিবরণ দেখুন তথ্য নিয়ম শর্তাবলী টেমপ্লেট খসড়া খুঁজুন"
+    ).split()
+)
+
+#: What a switch says that shows something to everyone once it is on. Any other switch is turned.
+_PUBLIC: tuple[str, ...] = tuple(
+    (
+        "public, publicly, publish, anyone, everyone, go live, 公开, 发布, 任何人, 所有人, 开始直播, 公開, "
+        "全員, 공개, 게시, 모든 사람, público, pública, publicar, cualquiera, publier, tout le monde, "
+        "öffentlich, veröffentlichen, jeder, pubblico, pubblica, chiunque, qualquer pessoa, "
+        "общедоступный, общедоступным, опубликовать, всем, herkese açık, herkes, yayınla, "
+        "सार्वजनिक, সর্বজনীন"
+    ).split(", ")
 )
 
 #: What has a word of the lists above and only changes what is shown, by its whole name: how large
@@ -458,6 +1017,30 @@ _NO_ACTS: tuple[str, ...] = tuple(
     ).split(", ")
 )
 
+#: What a page of System Settings about security is called.
+_SECURITY: tuple[str, ...] = tuple(
+    (
+        "privacy, security, password, passwords, passcode, touch id, face id, users, firewall, "
+        "filevault, lock screen, sharing, profiles, 隐私, 安全, 密码, 触控 id, 面容 id, 用户, 防火墙, "
+        "锁定屏幕, 共享, プライバシー, セキュリティ, パスワード, ユーザ, 共有, 개인정보, 보안, 암호, 사용자, 공유, "
+        "privacidad, seguridad, contraseña, usuarios, compartir, confidentialité, sécurité, "
+        "mot de passe, utilisateurs, partage, datenschutz, sicherheit, passwort, benutzer, freigaben, "
+        "sicurezza, utenti, condivisione, privacidade, segurança, senha, usuários, compartilhamento, "
+        "конфиденциальность, безопасность, пароль, пользователи, доступ, gizlilik, güvenlik, parola, "
+        "kullanıcılar, paylaşma, गोपनीयता, सुरक्षा, पासवर्ड, গোপনীয়তা, নিরাপত্তা, পাসওয়ার্ড"
+    ).split(", ")
+)
+#: What a file is called that runs commands or installs something once it is opened.
+_RUNS: tuple[str, ...] = tuple(
+    ".command .tool .terminal .pkg .mpkg .prefpane .mobileconfig .jar .desktop .run .deb .rpm "
+    ".appimage .exe .msi .bat .cmd .ps1 .vbs .reg".split()
+)
+#: System Settings, by the first list's id or name.
+_SETTINGS: frozenset[str] = frozenset(
+    ("com.apple.systempreferences", "com.apple.systemsettings")
+    + ("system preferences", "system settings")
+)
+
 #: The first code point past Latin, Greek and Cyrillic. Below it a word stands between
 #: characters that are no letters; above it (Chinese, Japanese, Korean, Hindi, Bengali)
 #: words run together or carry marks that are no letters, so a term is looked for anywhere.
@@ -493,7 +1076,7 @@ class _Terms:
         kept = list(terms)
         self._words = frozenset(_words(term) for term in kept if not runs_together(term))
         self._anywhere = tuple(_folded(term) for term in kept if runs_together(term))
-        self._longest = max(map(len, self._words))
+        self._longest = max(map(len, self._words), default=0)
 
     def named_in(self, text: str) -> bool:
         folded = _folded(text)
@@ -524,10 +1107,68 @@ class _Terms:
         ) or any(words[-size:] in self._words for size in range(1, self._longest + 1))
 
 
+class _Labels:
+    """Labels that say a verb and what it is about, by rows as those of :data:`_TELLS_ALL`."""
+
+    def __init__(self, rows: Iterable[_Row]) -> None:
+        #: By verb: whether it ends the label, and what it is about, ``None`` for anything.
+        self._spaced: dict[tuple[str, ...], list[tuple[bool, _Terms | None]]] = {}
+        self._anywhere: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        for place, verbs, about in rows:
+            if place == _ANYWHERE:
+                self._anywhere.append((_split(verbs), _split(about) or ("",)))
+                continue
+            terms = _Terms(_split(about)) if about else None
+            for verb in _split(verbs):
+                self._spaced.setdefault(_words(verb), []).append((place == _TRAILS, terms))
+        self._longest = max(map(len, self._spaced))
+
+    def named_in(self, text: str, *, inside: bool = False) -> bool:
+        """Whether *text* is such a label or, with *inside*, a sentence that has the two."""
+        words = _words(text)
+        # "Yes, end the contract", and "Go public" by itself.
+        ways = (words, words[1:]) if len(words) > 1 and words[0] in _ANSWERS else (words,)
+        if any(self._has_verb(way, inside) for way in ways):
+            return True
+        joined = "".join(_folded(text).split())
+        a_page = joined.startswith(_PAGES) or joined.rstrip(".…!！。>›").endswith(_PAGES)
+        return (inside or not a_page) and any(
+            any(verb in joined for verb in verbs) and any(what in joined for what in about)
+            for verbs, about in self._anywhere
+        )
+
+    def _has_verb(self, words: tuple[str, ...], inside: bool) -> bool:
+        for start, size in product(range(len(words)), range(1, self._longest + 1)):
+            end = start + size
+            for is_last, about in self._spaced.get(words[start:end], ()):
+                beside = (
+                    words[max(0, start - _NEAR) : start] if is_last else words[end : end + _NEAR]
+                )
+                stands = inside or (
+                    not words[end:] or words[end] in _AND
+                    if is_last
+                    else start == 0 or words[start - 1] in _AND
+                )
+                if stands and (about is None or about.named_in(" ".join(beside))):
+                    return True
+        return False
+
+
+def _split(terms: str) -> tuple[str, ...]:
+    """The *terms* of a row, in a script that sets no spaces without them, as labels are read."""
+    parts = terms.split(", ") if ", " in terms or terms[:1] < "\u0590" else terms.split()
+    return tuple("".join(t.split()) if runs_together(t) else t for t in parts if t)
+
+
 _HARD = [term for terms in _ACTS.values() for term in terms]
 _HARD_ACTS = _Terms(_HARD)
 _SENDING = _Terms(_SENDS)
 _COMMITTING = _Terms([*(term for term in _HARD if term not in _DRAFTS), *_COMMITS])
+_TELLING = _Labels((*_TELLS_ALL, *_FILES))
+_GIVING_UP = _Labels((*_ENDS, *_USES_UP, *_HANDS_OVER, *_FOR_ALL, *_ANYWAY))
+_WARNED_OF = _Terms(_STILL)
+_ABOUT_SECURITY = _Terms(_SECURITY)
+_MADE_PUBLIC = _Terms(_PUBLIC)
 #: The same without the nouns: one of these in a name is always the act.
 _ACTING = _Terms(term for term in (*_HARD, *_COMMITS) if term not in _DRAFTS | _NOUNS)
 
@@ -596,12 +1237,22 @@ def names_hard_act(text: str) -> bool:
     return _HARD_ACTS.named_in(text)
 
 
+def _acts(text: str, *, inside: bool = False) -> bool:
+    """Whether *text* names such an act, to tell everybody and to file something among them: a
+    label that begins with it or, with *inside*, a sentence that has it."""
+    return _COMMITTING.named_in(text) or _TELLING.named_in(text, inside=inside)
+
+
+def _names_one(text: str, *, inside: bool = False) -> bool:
+    if _named(text) in _SHOWS:
+        return False
+    return _whole(text) in _COMMITS_ALONE or _acts(text, inside=inside)
+
+
 def tells_of_an_act(text: str) -> bool:
     """Whether *text*, a title or a message, tells of an act that sends, deletes, pays, signs in,
     grants or the like. It does so too where it says that nothing undoes the act."""
-    if _named(text) in _SHOWS:
-        return False
-    return _whole(text) in _COMMITS_ALONE or _COMMITTING.named_in(text)
+    return _names_one(text, inside=True)
 
 
 def _takes_back(name: str) -> bool:
@@ -610,10 +1261,10 @@ def _takes_back(name: str) -> bool:
     said = " ".join(_folded(name).replace(":", " ").split())
     for undone in _UNDONE_FIRST:
         rest = said[len(undone) :]
-        if said.startswith(undone) and not rest[:1].isalnum() and not _COMMITTING.named_in(rest):
+        if said.startswith(undone) and not rest[:1].isalnum() and not _acts(rest):
             return True
     around = (said.replace(undone, "\n", 1) for undone in _UNDONE if undone in said)
-    return any(not _COMMITTING.named_in(rest) for rest in around)
+    return any(not _acts(rest) for rest in around)
 
 
 def _priced(name: str) -> bool:
@@ -661,7 +1312,7 @@ def commits(name: str) -> bool:
     act out of a name."""
     if _priced(name) and names_hard_act(name):
         return not _takes_back(name)
-    if _named(name) in _THINGS or not tells_of_an_act(name) or _takes_back(name):
+    if _named(name) in _THINGS or not _names_one(name) or _takes_back(name):
         return False
     return _ACTING.named_in(name) or not _only_speaks(name)
 
@@ -670,7 +1321,8 @@ def commits_first(name: str) -> bool:
     """Whether a long *name* starts with such an act, or ends with it where the act comes last: it
     names what it does it to, and is no title that only speaks of it."""
     first, last = (_BUY_OPENS, _BUY_CLOSES) if _priced(name) else (_ACT_OPENS, _ACT_CLOSES)
-    return commits(name) and (first.opens(name) or last.closes(name))
+    told = first.opens(name) or last.closes(name) or _TELLING.named_in(name)
+    return commits(name) and told
 
 
 def sends(name: str) -> bool:
@@ -678,9 +1330,36 @@ def sends(name: str) -> bool:
     return commits(name) and _SENDING.named_in(name)
 
 
+def gives_up(name: str) -> bool:
+    """Whether a control called *name* ends a contract or a membership, hands an ownership, a role
+    or an account to somebody, opens something for everybody, or goes on after a warning. Only the
+    live voice asks this."""
+    return _GIVING_UP.named_in(name) or _WARNED_OF.named_in(name)
+
+
+def tells_of_giving_up(text: str) -> bool:
+    """Whether the *text* of a window, which an "OK" in it says yes to, tells of that."""
+    return _GIVING_UP.named_in(text, inside=True)
+
+
+def makes_public(name: str) -> bool:
+    """Whether a switch called *name* shows something to everyone, or gives them access, when on."""
+    return _MADE_PUBLIC.named_in(name)
+
+
 def only_answers(name: str) -> bool:
     """Whether a control called *name* says yes to what stands elsewhere in its window."""
     return _whole(name) in _ANSWERS - _STEPS
+
+
+def is_settings(*, name: str, bundle_id: str) -> bool:
+    """Whether the app is System Settings."""
+    return bool(_SETTINGS & {bundle_id.casefold(), name.strip().casefold()})
+
+
+def security_page(title: str) -> bool:
+    """Whether a page of System Settings called *title* is about security."""
+    return _ABOUT_SECURITY.named_in(title)
 
 
 def control_refused(name: str) -> bool:
@@ -690,6 +1369,11 @@ def control_refused(name: str) -> bool:
         or not _CONTROL_WORDS.isdisjoint(_words(name))
         or names_hard_act(name)
     )
+
+
+def runs_when_opened(name: str) -> bool:
+    """Whether a file called *name* runs commands or installs something once it is opened."""
+    return name.strip().casefold().endswith(_RUNS)
 
 
 def app_refused(*, name: str, bundle_id: str) -> bool:
@@ -708,9 +1392,15 @@ __all__ = [
     "commits",
     "commits_first",
     "control_refused",
+    "gives_up",
+    "is_settings",
+    "makes_public",
     "names_hard_act",
     "only_answers",
     "runs_together",
+    "runs_when_opened",
+    "security_page",
     "sends",
     "tells_of_an_act",
+    "tells_of_giving_up",
 ]

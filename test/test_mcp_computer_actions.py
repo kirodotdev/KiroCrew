@@ -21,6 +21,7 @@ from kiro_crew import mcp_computer, platform_compat
 from kiro_crew.computer_use import effect
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import policy as cu_policy
+from kiro_crew.computer_use import saving
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.types import (
@@ -598,7 +599,10 @@ class TestEveryMutationCarriesOneEffectLine:
         _get_state()
         tool, args = _MUTATIONS[name]
         out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
-        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
+        seen = effect.seen(effect.line(None), False, "", whole=True)
+        # Only the press of "Save" asks the app to save, and not the menu that it opens.
+        asked = f" {saving.NOT_SHOWN}" if name == "click-element" else ""
+        assert _effect_rows(out) == [f"{seen}{asked}"]
 
     def test_the_fake_set_value_reads_its_own_element_back(
         self, keystone: Path, fake_backend: FakeComputerUseBackend

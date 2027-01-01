@@ -179,7 +179,11 @@ _MEMBERS: dict[str, str] = {
     **dict.fromkeys(("GetExtents", "GrabFocus"), COMP),
     **dict.fromkeys(("GetName", "DoAction"), ACTION),
     **dict.fromkeys(
-        ("GetText", "GetNSelections", "GetSelection", "SetSelection", "SetCaretOffset"), TEXT
+        (
+            *("GetText", "GetNSelections", "GetSelection"),
+            *("AddSelection", "SetSelection", "SetCaretOffset"),
+        ),
+        TEXT,
     ),
     **dict.fromkeys(("SetTextContents", "InsertText", "DeleteText"), EDIT),
 }
@@ -540,6 +544,13 @@ class FakeAtspiBus:
 
     def _m_GetSelection(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         return ("ii", obj.selection or (0, 0))
+
+    def _m_AddSelection(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
+        """A text of GTK or Qt has one selection: it takes one only while it has none."""
+        if obj.selection is not None or args[0] == args[1]:
+            return "b", (False,)
+        obj.selection, obj.caret = (min(args), max(args)), args[1]
+        return "b", (True,)
 
     def _m_SetSelection(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         # GTK's bridge: only an existing selection is set, and the caret goes to the

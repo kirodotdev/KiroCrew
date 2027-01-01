@@ -24299,11 +24299,15 @@
       "longest": "A conversa terminou depois de uma hora.",
       "mode": "O que {{provider}} faz",
       "reads": "Ditar para o agente",
+      "reads_line": "Escreve o que você diz e envia ao agente.",
+      "sends_to": "O que ouve e lê vai para {{provider}}.",
       "talks": "Falar e distribuir o trabalho",
-      "talks_anyone": "Qualquer pessoa perto do microfone pode permitir etapas comuns.",
-      "talks_listens": "Enquanto uma tarefa está em andamento, continua ouvindo, por no máximo uma hora.",
-      "talks_sends": "Os nomes dos chats e o final das respostas vão para sua conta da AWS.",
-      "talks_sends_to": "Os nomes dos chats e o final das respostas vão para {{provider}}."
+      "talks_anyone": "Qualquer pessoa perto do microfone pode permitir etapas, como alterar um arquivo.",
+      "talks_line": "Põe agentes para fazer suas tarefas e conta o resultado.",
+      "works": "Falar e usar meus apps",
+      "works_line": "Clica e digita nos seus apps. Enviar, pagar e excluir é você quem pressiona.",
+      "left": "Pressione você {{name}} em {{app}}. Não foi pressionado.",
+      "paused": "Em pausa em {{app}}, não terminado. Diga \"continue\" para terminar."
     },
     "panel": {
       "routine": "Rotina: {{name}}",
@@ -24433,7 +24437,7 @@
       "live_voice_learn_more": "Saiba mais sobre {{provider}}",
       "live_voice_returns": "Volta a ficar ativado se {{provider}} retornar.",
       "live_voice_unread": "Não foi possível carregar a conversa ao vivo",
-      "live_voice_cost": "Cobrado na sua conta da Amazon Web Services (AWS), cerca de 1 a 2 centavos de dólar por minuto.",
+      "live_voice_cost": "O que ouve e lê vai para sua conta da Amazon Web Services (AWS), por cerca de 1 a 2 centavos de dólar por minuto.",
       "live_voice_ready": "Pronto",
       "live_voice_service": "Serviço",
       "nova_sonic_consent": "Sua voz e as respostas vão para o Amazon Bedrock na sua conta da AWS.",

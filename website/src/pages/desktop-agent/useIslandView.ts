@@ -5,8 +5,9 @@
  * - `orb`: none, the icon alone. While the person does not attend to the panel
  *   (`useAttention`) and no run is live, whatever waits or went wrong; the icon's
  *   ring, pose and mark say it (`orbRuling.ts`).
- * - `mark`: the one line beside the icon of a live run nobody attends to, or of a
- *   request that waits for its turn.
+ * - `mark`: the one line beside the icon of a live run nobody attends to, of a
+ *   request that waits for its turn, or of what the live voice did not press and
+ *   left to the person.
  * - `pill`: attended, and nothing runs. The field and the ways to type and speak,
  *   the listening faces of a hands-free session, and any notice.
  * - `island`: attended, with a run live or just ended, or a card the chat waits on.
@@ -103,13 +104,15 @@ export interface IslandViewInputs {
    *  card alone, not the run's steps and reply. A question's notice alone
    *  shows on the run. */
   cardFace: boolean
+  /** The live voice left a press to the person (`LiveTalk.left`). */
+  left: boolean
   /** `useDesktopAgentPanel().summons`. */
   summons: number
   /** The person attends to the panel (`useAttention`). */
   attended: boolean
 }
 
-export function useIslandView({ live, waiting, goesOn, chat, steps, reply, replyLast, request, reason, failure, inView, cardUp, cardFace, summons, attended }: IslandViewInputs) {
+export function useIslandView({ live, waiting, goesOn, chat, steps, reply, replyLast, request, reason, failure, inView, cardUp, cardFace, left, summons, attended }: IslandViewInputs) {
   const [ending, setEnding] = useState<IslandEnding | null>(null)
   /** The ending the person has not seen yet: any but their own stop. */
   const [unread, setUnread] = useState<IslandEnding | null>(null)
@@ -173,7 +176,7 @@ export function useIslandView({ live, waiting, goesOn, chat, steps, reply, reply
     }
   }
 
-  const view: IslandView = attended ? (cardUp || live || ending ? 'island' : 'pill') : live || waiting || cardFace ? 'mark' : 'orb'
+  const view: IslandView = attended ? (cardUp || live || ending ? 'island' : 'pill') : live || waiting || cardFace || left ? 'mark' : 'orb'
 
   // What the person can see, the one rule for all that reads an ending: the
   // panel is in view, and its surface shows this very face (`show`), not a face

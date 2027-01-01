@@ -419,6 +419,11 @@ class ComputerUseBackend(abc.ABC):
         Must never raise. The default is no: not known."""
         return False
 
+    def bring_forward(self, app: AppRef) -> "DriverResult | None":
+        """Put *app*, which runs, in front, for a person who asked to see it. ``None`` where the
+        driver has no way to: the app is then used where it is. No tool asks for this."""
+        return None
+
     #: True when the driver itself refuses a point another window owns, with an
     #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by
     #: refusing every point (the native Linux driver on a Wayland session with no

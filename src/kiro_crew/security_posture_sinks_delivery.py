@@ -308,9 +308,29 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "What the person and the voice model say is redacted before it is shown or kept.",
     ),
     (
+        "Live voice memory",
+        "dashboard/live_voice_turn.py",
+        "What was said in parts is redacted again as one before the next session gets it.",
+    ),
+    (
         "Live voice tasks",
         "dashboard/live_voice_tasks.py",
         "Names, results and messages a voice model gets or sends are redacted.",
+    ),
+    (
+        "Live voice steps on the screen",
+        "dashboard/live_voice_places.py",
+        "What a window shows is redacted before a voice model gets it.",
+    ),
+    (
+        "Live voice replaced texts",
+        "dashboard/live_voice_fields.py",
+        "A text that the voice replaced is redacted whole before its first words are told.",
+    ),
+    (
+        "Live voice words for the decision model",
+        "dashboard/live_voice_hands.py",
+        "What the person said is redacted before a decision model picks the control they mean.",
     ),
     (
         "Live voice answer asked for again",

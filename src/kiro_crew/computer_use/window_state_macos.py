@@ -37,6 +37,7 @@ from kiro_crew.computer_use import (
     other_space_macos,
     policy,
     served_call,
+    structured,
 )
 from kiro_crew.computer_use.types import (
     OFF_HIDDEN,
@@ -328,6 +329,15 @@ def show_now(app: AppRef) -> None:
         _show(app, was)
 
 
+def bring_out(app: AppRef) -> bool:
+    """Have *app*'s window on the screen for good, for a person who asked to see it: shown when it
+    is hidden, and out of the Dock. Whether the app says that it is there. BLOCKING."""
+    with served_call.turn(_lock):
+        for state in _states(app) or ():
+            _write(app, state, False, asks=True)
+        return _states(app) == ()
+
+
 @contextmanager
 def _target(app: AppRef) -> "Iterator[tuple[Any, Any]]":
     """The app's element and the one of its window, or ``None`` for one not handed out."""
@@ -382,12 +392,15 @@ def all_listed(app: AppRef) -> "set[int] | None":
         return None if scope.timed_out else ids
 
 
-def _write(app: AppRef, state: str, value: bool) -> bool:
-    """Write one state, unless the app has it already: see the module's third fact. Was it sent?"""
+def _write(app: AppRef, state: str, value: bool, *, asks: bool = False) -> bool:
+    """Write one state, unless the app has it already: see the module's third fact. Was it sent?
+    *asks*: only while the step it is for may still act."""
     with _target(app) as (app_elem, window):
         element, name = (app_elem, _AX_HIDDEN) if state == OFF_HIDDEN else (window, _AX_MINIMIZED)
         if element is None or macos_ffi.ax_bool_opt(element, name) is not (not value):
             return False
+        if asks:
+            structured.gate()  # they can have stopped it while this waited
         err = macos_ffi.ax_set_bool(element, name, value)
         logger.debug("%s of pid %s set to %s answered %s", name, app.pid, value, err)
         return True
@@ -451,6 +464,7 @@ __all__ = [
     "all_listed",
     "as_it_was",
     "await_put_back",
+    "bring_out",
     "by_accessibility",
     "frame",
     "is_hidden",

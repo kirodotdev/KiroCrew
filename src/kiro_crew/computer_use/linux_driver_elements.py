@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.computer_use import structured
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.linux_driver_texts import (
     _ACTION_WORDS,
@@ -79,9 +80,11 @@ def set_value(
             if IFACE_EDITABLE_TEXT in node.interfaces and STATE_EDITABLE in node.states:
                 if STATE_READ_ONLY in node.states:
                     return _fail(_ERR_READ_ONLY.format(index=rec.index, app=label))
+                structured.settle_value(lambda: atspi_actions.text_of(client, ref, 0, -1, deadline))
                 if atspi_actions.set_text(
                     client, ref, value, index=rec.index, app_label=label, deadline=deadline
                 ):
+                    structured.typed(value)
                     return DriverResult(
                         ok=True,
                         text=_RESULT_SET.format(index=rec.index),

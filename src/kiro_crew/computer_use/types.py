@@ -372,6 +372,7 @@ AX_ROLE = "AXRole"
 AX_SUBROLE = "AXSubrole"
 AX_TITLE = "AXTitle"
 AX_VALUE = "AXValue"
+AX_NUMBER_OF_CHARACTERS = "AXNumberOfCharacters"
 AX_DESCRIPTION = "AXDescription"
 #: What a person writes a text in on a Mac. One with no value is empty.
 AX_TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")

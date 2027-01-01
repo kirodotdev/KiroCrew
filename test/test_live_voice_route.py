@@ -23,9 +23,10 @@ from test_duplex_voice import (  # noqa: F401
 from kiro_crew import aws_consent, duplex_nova, speech_providers
 from kiro_crew.computer_use.desktop_agent import voice_choice
 from kiro_crew.config import loader_locations
-from kiro_crew.dashboard import duplex_voice, live_voice
+from kiro_crew.dashboard import duplex_voice, live_voice, live_voice_hands
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
 from kiro_crew.dashboard.handlers import desktop_agent_voice as mod
+from kiro_crew.dashboard.live_voice_fields import Change, Field
 from kiro_crew.platform.interfaces import Transcript
 from kiro_crew.platform.interfaces_conversation import ConversationSetup, Speaking
 from kiro_crew.testing.wait import async_wait_until
@@ -218,12 +219,13 @@ async def test_a_second_socket_goes_on_with_the_conversation_and_ends_the_first(
     await first.close()
     await async_wait_until(lambda: not mod._conversing)
     second = await _talk(gateway, resumes=True)
-    assert talker.setups[-1].history == (("user", "my name is Ada"),)  # type: ignore[attr-defined]
+    assert talker.setups[-1].history[0] == ("user", "my name is Ada")  # type: ignore[attr-defined]
     talker.sessions[-1].push(Transcript("and I live here", True))
     await _frame(second)
     third = await _talk(gateway, resumes=True)
     said = talker.setups[-1].history  # type: ignore[attr-defined]
-    assert said == (("user", "my name is Ada and I live here"),), "also what had no answer yet"
+    theirs = [text for who, text in said if who == "user"]
+    assert theirs == ["my name is Ada", "and I live here"], "also what had no answer yet"
     assert (await _frame(second))["code"] == live_voice.CODE_MOVED
     await third.close()
     await async_wait_until(lambda: not mod._conversing)
@@ -467,3 +469,167 @@ async def test_a_reconnect_that_is_broken_off_leaves_one_timer(
     second: Any = kept.watch
     assert second is not first and not second.done() and mod._memories[agent] is kept
     mod._forget(agent, kept)
+
+
+# ── acting is a yes of its own ──
+
+
+@pytest.mark.asyncio
+async def test_a_yes_to_talking_is_no_yes_to_acting(
+    gateway: _Gw, talker: _Acme  # noqa: F811
+) -> None:
+    for record, acts in (
+        ({"converse": True}, False),
+        ({"converse": True, "acts": True}, True),
+        ({"converse": True}, False),
+    ):
+        put = await gateway.client.put(CHOICE, json={"provider": talker.name, **record})
+        assert put.status == 200 and voice_choice.read().acts is acts
+        assert (await (await gateway.client.get(CHOICE)).json())["acts"] is acts
+        ws = await _talk(gateway)
+        setup = getattr(talker, "setups")[-1]
+        names = {tool.name for tool in setup.tools}
+        assert ("press" in names) is acts and "create_task" in names
+        assert ("You can not see or touch" in setup.instructions) is not acts
+        await ws.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"acts": True}, {"converse": True, "acts": 1}])
+async def test_acting_without_talking_or_by_another_word_is_refused(
+    gateway: _Gw, talker: _Acme, body: Any  # noqa: F811
+) -> None:
+    put = await gateway.client.put(CHOICE, json={"provider": talker.name, **body})
+    assert (put.status, (await put.json())["code"]) == (400, "invalid_acts")
+
+
+@pytest.mark.asyncio
+async def test_what_a_closed_conversation_read_goes_with_the_yes(
+    gateway: _Gw, talker: _Acme  # noqa: F811
+) -> None:
+    voice_choice.choose(talker.name, converse=True, acts=True)
+    ws = await _talk(gateway)
+    await ws.close()
+    await async_wait_until(lambda: not mod._conversing)
+    (before,) = list(mod._memories.values())
+    assert not before.watch.done(), "it can be gone on with for a while"
+    before.memory.keep("user", "read me that letter")
+    await gateway.client.put(CHOICE, json={"provider": talker.name, "converse": True})
+    (after,) = list(mod._memories.values())
+    assert after.memory.said == [], "it can hold words of the screen"
+    assert after.memory.book is before.memory.book, "a stop for everything still finds its tasks"
+    assert before.watch.cancelling() and not after.watch.done()
+    await gateway.client.put(CHOICE, json={"provider": talker.name})
+    assert not list(mod._memories.values())
+
+
+@pytest.mark.asyncio
+async def test_what_was_read_is_not_told_again_once_another_gateway_took_the_yes_back(
+    gateway: _Gw, talker: _Acme  # noqa: F811
+) -> None:
+    voice_choice.choose(talker.name, converse=True, acts=True)
+    ws = await _talk(gateway)
+    await ws.close()
+    await async_wait_until(lambda: not mod._conversing)
+    (before,) = list(mod._memories.values())
+    before.memory.keep("user", "read me that letter")
+    voice_choice.choose(talker.name, converse=True)  # this gateway hears nothing of it
+    ws = await _talk(gateway)
+    (after,) = list(mod._memories.values())
+    assert after.memory.said == [] and after.memory.book is before.memory.book
+    await ws.close()
+
+
+@pytest.mark.asyncio
+async def test_what_it_replaced_can_come_back_on_another_socket_and_goes_with_the_yes(
+    gateway: _Gw, talker: _Acme, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    made: "list[Any]" = []
+    real = live_voice_hands.Hands
+    monkeypatch.setattr(
+        live_voice_hands, "Hands", lambda *args: made.append(real(*args)) or made[-1]
+    )
+    voice_choice.choose(talker.name, converse=True, acts=True)
+    field = Field(None, "Plan", "text area", "Note", (1, 1), "", ())
+    change = Change("Notes", field, ("", ""), "Monday", "Tuesday", "Monday")
+    for acts in (True, True, False):
+        voice_choice.choose(talker.name, converse=True, acts=acts)
+        ws = await _talk(gateway)
+        kept = made[-1]._changes
+        if len(made) == 1:
+            kept.keep(change)
+        assert kept.last() == (change if acts else None)
+        await ws.close()
+        await async_wait_until(lambda: not mod._conversing)
+
+
+@pytest.mark.asyncio
+async def test_what_was_read_goes_also_when_the_yes_was_away_for_a_while(
+    gateway: _Gw, talker: _Acme, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(mod, "KEEP_CHECK_SECS", 0.0)
+    voice_choice.choose(talker.name, converse=True, acts=True)
+    ws = await _talk(gateway)
+    (before,) = list(mod._memories.values())
+    before.memory.keep("user", "read me that letter")
+    await ws.close()
+    await async_wait_until(lambda: not mod._conversing)
+    voice_choice.choose(talker.name, converse=True)  # through another gateway
+    await async_wait_until(lambda: before not in mod._memories.values())
+    voice_choice.choose(talker.name, converse=True, acts=True)
+    ws = await _talk(gateway)
+    (after,) = list(mod._memories.values())
+    assert after.memory.said == [] and after.memory.book is before.memory.book
+    await ws.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acts", [True, False])
+async def test_an_open_conversation_ends_when_another_gateway_changed_the_yes_to_acting(
+    gateway: _Gw, talker: _Acme, acts: bool  # noqa: F811
+) -> None:
+    voice_choice.choose(talker.name, converse=True, acts=acts)
+    ws = await _talk(gateway)
+    (before,) = list(mod._memories.values())
+    before.memory.keep("user", "read me that letter")
+    voice_choice.choose(talker.name, converse=True, acts=not acts)  # it hears nothing of this
+    assert (await _frame(ws))["code"] == "duplex_provider_changed"
+    await ws.close()
+    await async_wait_until(lambda: not mod._conversing)
+    (after,) = list(mod._memories.values())
+    assert after.memory.said == [], "nothing that was read goes to another session"
+    assert after.memory.book is before.memory.book, 'and "stop everything" still finds the work'
+
+
+@pytest.mark.asyncio
+async def test_the_next_conversation_has_the_tasks_of_the_one_a_new_choice_ended(
+    gateway: _Gw, talker: _Acme  # noqa: F811
+) -> None:
+    voice_choice.choose(talker.name, converse=True)
+    ws = await _talk(gateway)
+    (before,) = list(mod._memories.values())
+    acts = {"provider": talker.name, "converse": True, "acts": True}
+    await gateway.client.put(CHOICE, json=acts)
+    await ws.close()
+    await async_wait_until(lambda: not mod._conversing)
+    ws = await _talk(gateway)
+    (after,) = list(mod._memories.values())
+    assert after is not before and after.memory.book is before.memory.book
+    await gateway.client.put(CHOICE, json={"provider": ""})
+    await ws.close()
+    await async_wait_until(lambda: not mod._conversing)
+    assert not list(mod._memories.values()), "a yes that went takes it all"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acts", [True, False])
+async def test_another_choice_about_acting_ends_the_conversation(
+    gateway: _Gw, talker: _Acme, acts: bool  # noqa: F811
+) -> None:
+    """Taken back it may act no more, and newly chosen it has no tools for that yet."""
+    voice_choice.choose(talker.name, converse=True, acts=acts)
+    ws = await _talk(gateway)
+    record = {"provider": talker.name, "converse": True, "acts": not acts}
+    await gateway.client.put(CHOICE, json=record)
+    assert (await _frame(ws))["code"] == "duplex_provider_changed"
+    await ws.close()

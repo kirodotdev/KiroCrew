@@ -7,6 +7,7 @@ The gateway, its chats and the voice's tools are those of ``test_live_voice_task
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -127,3 +128,54 @@ async def test_new_beside_a_conversation_makes_the_chat_of_its_next_request(
     slot.memory_mode = "incognito"  # the voice may not go on there, so it needs a new chat
     _, slot = await crew.created("Open Mail.", in_my_apps=True)
     assert slot is ahead and len(starts) == 2 and crew.agent.next_chat is None
+
+
+# ── a step of the voice's own ──
+
+
+def _at_work(crew: voice._Desk) -> Any:
+    """The voice's hands, with a run for what the person just asked."""
+    hands = crew.desk.hands
+    hands.person_speaks()
+    hands._begin(hands.wish(time.monotonic()))
+    return hands
+
+
+async def test_a_stop_from_before_the_wish_that_comes_late_leaves_its_step(
+    crew: voice._Desk,
+) -> None:
+    before = int(time.time() * 1000) - 2000
+    _at_work(crew)
+    for pressed, state in ((before, "running"), (before + 9000, "stopped")):
+        path = f"{panel.PATH}/stop?pressed={pressed}"
+        stop = crew.desk._request.clone(method="POST", rel_url=path)
+        assert (await panel.api_desktop_agent_stop(stop)).status == 200
+        assert crew.agent.hold.snapshot().state == state
+
+
+async def test_the_voices_stop_of_its_own_step_leaves_an_ask_that_is_being_read(
+    crew: voice._Desk,
+) -> None:
+    hands, made = _at_work(crew), time.time()
+    hands.halt()
+    run = crew.agent.hold.snapshot()
+    assert run.state == "stopped" and run.pressed < made, "the ask compares the two"
+
+
+@pytest.mark.parametrize("waits", [True, False])
+async def test_a_pause_of_the_voices_step_holds_what_waits_behind_it(
+    crew: voice._Desk, waits: bool
+) -> None:
+    hands = _at_work(crew)
+    if waits:
+        body = {"new": True, "send_id": "desktop-next", "waits": True}
+        asked = await crew.desk._route("POST", f"{panel.PATH}/ask", body)
+        slot = crew.state.get_slot(asked["slot"])
+        await crew.desk._send(slot, "Open Mail.", steer=False, send_id="desktop-next")
+    crew.agent.hold.pause()  # right after the step
+    hands._over(crew.agent.hold.snapshot().run_id)
+    assert crew.agent.hold.snapshot().state == ("paused" if waits else "idle")
+    assert crew.agent.line._may_start() is not waits and crew.engine.prompts == []
+    if waits:
+        await crew.desk._route("POST", f"{panel.PATH}/resume", {})
+        await async_wait_until(lambda: len(crew.engine.prompts) == 1)

@@ -157,6 +157,7 @@ from kiro_crew.computer_use import (
     policy,
     refresh_diff,
     render,
+    saving,
     served_call,
     service,
     structured,
@@ -206,6 +207,7 @@ from kiro_crew.computer_use.types import (
     OBS_A11Y_TREE,
     OBS_SCREENSHOT,
     OBS_WINDOW_TITLES,
+    OFF_NO_WINDOW,
     POST_ACTION_SETTLE_SECS,
     REFUSAL_DISABLED,
     TOOL_CLICK,
@@ -219,6 +221,7 @@ from kiro_crew.computer_use.types import (
     TOOL_SCROLL,
     TOOL_SET_VALUE,
     TOOL_TYPE_TEXT,
+    WINDOWS_ACTION_PRESS,
     AppRef,
     ClickRequest,
     ComputerUseError,
@@ -1104,12 +1107,14 @@ def _run(
         # obvious case without touching the catalog at all.
         requested = str(clean.get(ARG_APP) or "")
         refusal = policy.check_app(_launch_probe(requested), cfg, verify_anchor=verify_anchor)
-        if refusal:
-            return _refusal(
-                refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
-            )
         try:
-            text, launched = svc.launch_app(
+            # One that runs is judged by what it is, and not by the word it was asked for with.
+            forward = _brought_forward(svc, requested, cfg, verify_anchor)
+            if forward is None and refusal:
+                return _refusal(
+                    refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
+                )
+            text, launched = forward or svc.launch_app(
                 requested,
                 permit=lambda who: (
                     _launch_refusal(who, cfg, verify_anchor=verify_anchor)
@@ -1118,16 +1123,20 @@ def _run(
                 refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
             )
         except AlreadyRunning as exc:
-            return _already_running(
-                exc,
-                svc,
-                cfg,
-                verify_anchor=verify_anchor,
-                session_key=session_key,
-                agent=agent,
-                app=app,
-                tool_name=tool_name,
-            )
+            # It runs under the name that the person's language has for it.
+            forward = _put_in_front(svc, exc.running, cfg, verify_anchor)
+            if forward is None:
+                return _already_running(
+                    exc,
+                    svc,
+                    cfg,
+                    verify_anchor=verify_anchor,
+                    session_key=session_key,
+                    agent=agent,
+                    app=app,
+                    tool_name=tool_name,
+                )
+            text, launched = forward
         if launched is None:
             # The process started but has no window yet, so there is nothing to
             # snapshot. Reported as prose rather than as a failure — see the seam
@@ -1329,7 +1338,20 @@ def _run(
     _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
     after = window_change.read(svc, target) if before is not None else None
     change = window_change.compare(target, before, after)
+    presses = {
+        TOOL_CLICK: isinstance(request, ClickRequest) and request.button == MOUSE_BUTTON_LEFT,
+        TOOL_PERFORM_ACTION: clean.get(ARG_ACTION) == AX_PRESS_ACTION,
+        TOOL_PRESS_KEY: what_changed.confirms(str(clean.get(ARG_KEY))),
+    }.get(tool_name, False)
+    # To open the menu of a Save asks for no save.
+    by_name = tool_name == TOOL_PERFORM_ACTION and clean.get(ARG_ACTION) == WINDOWS_ACTION_PRESS
+    button = (presses or by_name) and rec is not None and saving.is_name(rec.title or rec.value)
+    saves = (button and what_changed.is_menu_item(rec)) or (
+        tool_name == TOOL_PRESS_KEY and saving.is_key(str(clean.get(ARG_KEY)))
+    )
     if change.closed:
+        if saves:
+            detail = _with_save(detail, saving.NOT_SHOWN)
         return _window_closed(svc, target, detail, session_key=session_key)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
@@ -1343,11 +1365,6 @@ def _run(
         waits = waits and getattr(svc.backend, "ends_walk_in_time", False) is True
         unread = getattr(detail, "effect_line", "") == effect.line(None)
         waits = waits and unread and not change.opened
-        presses = {
-            TOOL_CLICK: isinstance(request, ClickRequest) and request.button == MOUSE_BUTTON_LEFT,
-            TOOL_PERFORM_ACTION: clean.get(ARG_ACTION) == AX_PRESS_ACTION,
-            TOOL_PRESS_KEY: what_changed.confirms(str(clean.get(ARG_KEY))),
-        }.get(tool_name, False)
         watch = what_changed.Watch(last, rec, waits=waits, presses=presses)
     body, walked = _refreshed_from(
         svc, target, req, session_key=session_key, agent=agent, app=app, diff=True, watch=watch
@@ -1358,12 +1375,20 @@ def _run(
         now = window_change.read(svc, target, max_secs=watch.left())
         since = window_change.compare(target, before, now)
         if since.closed:
+            if saves:
+                detail = _with_save(detail, saving.NOT_SHOWN)
             return _window_closed(svc, target, detail, session_key=session_key)
         change = since if since.opened else change
     if watch is not None and walked is not None and isinstance(detail, service.ActionDetail):
         kept = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
         numbers = None if kept is None else frozenset(rec.index for rec in kept.elements)
         detail = _with_seen(detail, watch, walked, numbers, change)
+    if saves or button:
+        titles = [one.window_title if one is not None else "" for one in (last, walked)]
+        told = saving.told(*titles)
+        # What a button of a form saved, the form shows: only one that did nothing is told here.
+        if saves or told is saving.SAVED or effect.WINDOW_CHANGED not in detail:
+            detail = _with_save(detail, told)
     detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
     # ``detail`` is redacted SEPARATELY, and it has to be. The body was already
     # redacted inside ``render_tree``, but the header was concatenated after that
@@ -1382,6 +1407,45 @@ def _run(
     # redacted on its own and the already-redacted body is left untouched.
     head = render.fit_ahead(policy.redact_result(detail))
     return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{body}"
+
+
+def _brought_forward(
+    svc: service.ComputerUseService,
+    requested: str,
+    cfg: PolicyConfig,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> "tuple[str, AppRef] | None":
+    """The app that runs already, put in front of the person who asked to see it
+    (``structured.comes_forward``); ``None`` for every other launch and for an app that does not
+    run. A window the target policy refuses is left where it is."""
+    if not structured.comes_forward():
+        return None
+    try:
+        running = svc.resolve_app(requested)
+    except ComputerUseError:
+        return None
+    if requested.casefold() not in (running.name.casefold(), running.bundle_id.casefold()):
+        return None  # a part of its name: the app of the whole name may only not run
+    return _put_in_front(svc, running, cfg, verify_anchor)
+
+
+def _put_in_front(
+    svc: service.ComputerUseService,
+    running: AppRef,
+    cfg: PolicyConfig,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> "tuple[str, AppRef] | None":
+    """:func:`_brought_forward` for *running*."""
+    if not structured.comes_forward():
+        return None
+    refusal = policy.check_app(running, cfg, verify_anchor=verify_anchor)
+    if refusal:
+        raise ComputerUseError(refusal)
+    if running.off_screen == OFF_NO_WINDOW:
+        return None  # opening it once more is what brings a window
+    structured.gate()  # they can have stopped it while the app was looked for
+    text = svc.bring_forward(running)
+    return (text, replace(running, off_screen="")) if text else None
 
 
 def _audit_focus_take(
@@ -1406,6 +1470,14 @@ def _window_closed(
     svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     head = render.fit_ahead(policy.redact_result(detail))
     return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{window_change.WINDOW_CLOSED}"
+
+
+def _with_save(detail: str, told: str) -> str:
+    """*detail* of an action that asked the app to save, with what the window *told* of that."""
+    structured.note_said(f"{detail}\n{told}")
+    if isinstance(detail, service.ActionDetail) and detail.effect_line:
+        return detail.with_effect(f"{detail.effect_line} {told}")
+    return f"{detail} {told}"
 
 
 def _with_seen(

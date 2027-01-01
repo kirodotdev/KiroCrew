@@ -79,6 +79,8 @@ DRIVER_TOP_LEVEL = frozenset(
         "kiro_crew.computer_use.cursor_motion",
         # Platform-free, and ``floors`` imports it already.
         "kiro_crew.computer_use.enable_state",
+        # Platform-free: what a caller in the process asks of a driver.
+        "kiro_crew.computer_use.structured",
         *(_module_name(path) for path in DRIVER_MODULES[1:]),
     }
 )

@@ -6,8 +6,10 @@ owner's ``PUT .../voice-provider``. It stands until the owner changes it, also w
 edition lacks that provider.
 
 ``converse`` beside the name says that the owner also lets that provider's model talk by itself
-and start work (``dashboard.live_voice``). Only the literal ``true`` does, and picking the
-provider again without it takes it back.
+and start work (``dashboard.live_voice``). ``acts`` beside that says that it may also use the
+owner's apps and web pages itself, and gets the text of what is in front of them for it
+(``dashboard.live_voice_hands``). Only the literal ``true`` does, and picking the provider again
+without it takes it back. A record from before ``acts`` is no yes to it.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ class Choice:
     name: str = ""
     label: str = ""
     converse: bool = False
+    acts: bool = False
 
 
 def read() -> Choice:
@@ -46,13 +49,18 @@ def read() -> Choice:
     name, label = (raw.get("provider"), raw.get("label")) if isinstance(raw, dict) else (None, None)
     if not isinstance(name, str) or not name or not isinstance(label, str):
         return Choice()
-    return Choice(name, label, raw.get("converse") is True)
+    converse = raw.get("converse") is True
+    return Choice(name, label, converse, converse and raw.get("acts") is True)
 
 
-def choose(name: str, label: str = "", *, converse: bool = False) -> None:
+def choose(name: str, label: str = "", *, converse: bool = False, acts: bool = False) -> None:
     """BLOCKING. Record that the owner picked *name*, or no provider for ``""``, and with
-    *converse* that its model may talk by itself. Raises ``OSError``."""
-    record = {"provider": name, "label": label, **({"converse": True} if converse else {})}
+    *converse* that its model may talk by itself, and with *acts* use their apps too. Raises
+    ``OSError``."""
+    more = {
+        key: True for key, chosen in (("converse", converse), ("acts", converse and acts)) if chosen
+    }
+    record = {"provider": name, "label": label, **more}
     with _write_lock:
         _write(record if name else {})
 

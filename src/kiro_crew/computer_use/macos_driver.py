@@ -55,6 +55,7 @@ from kiro_crew.computer_use import (
     disabled_target,
     effect,
     floors,
+    front_macos,
     keymap,
     launch_macos,
     line_breaks,
@@ -75,6 +76,7 @@ from kiro_crew.computer_use import (
     session_macos,
     set_value_macos,
     snapshot_macos,
+    spot_macos,
     structured,
     stuck_windows,
     type_text_macos,
@@ -460,7 +462,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         def run() -> DriverResult:
             return run_launch(
                 query,
-                resolve=launch_macos.resolve_target,
+                resolve=launch_macos.target_to_show,
                 find=lambda name: _running_app(LaunchIdentity(display=name)),
                 find_launched=_running_app,
                 spawn=launch_macos.spawn_detached,
@@ -472,6 +474,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             )
 
         return _guarded("launch_app", run)
+
+    def bring_forward(self, app: AppRef) -> DriverResult:
+        return _guarded("bring_forward", lambda: front_macos.bring_forward(app))
 
     def snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
         def run() -> DriverResult:
@@ -996,7 +1001,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     if aim.err != macos_ffi.AX_ERR_SUCCESS:
                         return _focus_failed(app, rec, aim.err)
                     focused = aim.wrote
+                    spot_macos.settle(app, element)
                     # Inside both blocks: the element stays live for the reading.
+                    done = False
                     try:
                         if keys.page:
                             note = web_text_macos.put(app, rec, element, words, aim.borrowed)
@@ -1005,10 +1012,13 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                             sent, note = type_text_macos.type_into(
                                 app, words, seen, aim.borrowed, soft_breaks=keys.soft
                             )
+                        done = sent == len(words)
                     except ComputerUseError as cut:
                         if counted:
                             raise ComputerUseError(f"{cut} {counted}.") from cut
                         raise
+                    finally:
+                        structured.typed(words, cut=not done)
             if counted and sent < len(words):
                 note += f". {counted}"
             return DriverResult(
@@ -1119,7 +1129,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                         if aim.err != macos_ffi.AX_ERR_SUCCESS:
                             return _focus_failed(app, rec, aim.err)
                         focused = aim.wrote
+                        spot_macos.settle(app, element)
                         type_text_macos.press(app, keycode, flags, key, aim.borrowed)
+                        structured.typed(None)
             else:
                 type_text_macos.press(app, keycode, flags, key, borrowed=False)
             command = bool(flags & keymap.FLAG_COMMAND)
@@ -1161,8 +1173,12 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # Written and read back through the same live element, inside this
                 # scope; see ``set_value_macos`` for what is read and when.
                 written = set_value_macos.write(
-                    element, value, unchanged=lambda: _holds_what_was_read(element, rec)
+                    element,
+                    value,
+                    unchanged=lambda: _holds_what_was_read(element, rec)
+                    and structured.settle_value(lambda: web_text_macos.whole_text(element)),
                 )
+                structured.typed(value)
             if written is None:
                 return lookup_drift.refused(rec.index, rec)
             err, fact = written
