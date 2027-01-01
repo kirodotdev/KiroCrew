@@ -631,6 +631,21 @@ class TestArtifactGet:
         assert "version: 1" in result
         assert "v1" in result
 
+    @pytest.mark.parametrize("args", [{"slug": "x"}, {"slug": "x", "version": 1}])
+    def test_one_read_waits_for_a_large_body_to_mask(self, args) -> None:
+        """The gateway masks a large body once, one body at a time, which can take longer
+        than the client's usual 10 s; one read must wait for it rather than fail and retry."""
+        from kiro_crew.mcp_tools.artifacts import ARTIFACT_BODY_READ_TIMEOUT_SECS
+
+        with patch(
+            "kiro_crew.mcp_core._get",
+            return_value={"slug": "x", "name": "X", "version": 1, "content": "v1"},
+        ) as get:
+            _call_tool_inner("artifact_get", args)
+        assert get.call_count == 1
+        assert get.call_args.kwargs["timeout"] == ARTIFACT_BODY_READ_TIMEOUT_SECS
+        assert ARTIFACT_BODY_READ_TIMEOUT_SECS > 10
+
     def test_redacts_credentials_in_content(self) -> None:
         with patch(
             "kiro_crew.mcp_core._get",
@@ -846,8 +861,12 @@ class TestArtifactRevert:
                 b'{"slug": "doc", "version": 4}'
             )
             result = _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
-        # Step 1: GET the target version
-        get_mock.assert_called_once_with("/api/artifacts/doc/versions/2")
+        # Step 1: GET the target version, with the time a large body takes to mask
+        from kiro_crew.mcp_tools.artifacts import ARTIFACT_BODY_READ_TIMEOUT_SECS
+
+        get_mock.assert_called_once()
+        assert get_mock.call_args.args == ("/api/artifacts/doc/versions/2",)
+        assert get_mock.call_args.kwargs == {"timeout": ARTIFACT_BODY_READ_TIMEOUT_SECS}
         # Step 2: PATCH with reverted event metadata
         req = urlopen_mock.call_args.args[0]
         assert req.method == "PATCH"
