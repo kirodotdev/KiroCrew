@@ -1,5 +1,6 @@
 ---
 title: Owner CLI for crewmate abilities and approval mode
+summary: "Proposes owner CLI verbs to apply and remove crewmate abilities and set `--approval-mode` on `kirocrew agent create|update`, through the editor's own owner-gated routes. Nothing built; verified at `18a5366c61`: the editor's Add abilities is `PUT /api/agents/{name}/worker-kit` and its Remove goes through `/capabilities/preview` then `PUT /api/agents/{name}/capabilities`, and `kirocrew agent update` has no abilities or `--approval-mode` flag. Tracks [#26999](https://github.com/kirodotdev/KiroCrew/issues/26999)."
 status: draft
 author: cschnidr
 created: 2026-11-03
