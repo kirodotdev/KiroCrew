@@ -850,7 +850,7 @@ class TestPatchReach:
     def test_structural_scrub(self, monkeypatch) -> None:
         calls: list[str] = []
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, *, typed: bool = False) -> str:
             calls.append(text)
             return "<scrubbed>"
 

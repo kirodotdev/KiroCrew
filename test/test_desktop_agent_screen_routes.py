@@ -340,7 +340,7 @@ async def test_what_the_person_ends_takes_a_drawing_down(gateway, monkeypatch, h
         assert hold_mod.get_hold().snapshot().state == "stopped"
         # A Stop sent again says when it was pressed. What was asked for since goes on, and what
         # was drawn since stays; so does all of a run when only the drawing part is left.
-        gateway.agent.asked_at = asyncio.get_running_loop().time()
+        gateway.agent.asked_at = time.time()
         run = hold_mod.get_hold().start_run(DESK)
         assert run.state == "running"
         gateway.world.now += 60
@@ -373,18 +373,34 @@ async def test_what_the_person_ends_takes_a_drawing_down(gateway, monkeypatch, h
             await chat_handlers.api_chat_slot_stop(request)  # type: ignore[arg-type]
             await gateway.world.settle()
             assert gateway.world.over is over
+            # As after the panel's Stop, a routine that waits does not start right behind it.
+            assert (gateway.agent.stopped_at > 0) is over
     await gateway.world.settle()
     assert gateway.world.over
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "asked, pressed, stops",
-    [(300, None, True), (300, 200, True), (100, 200, False), (100, None, True)],
-    ids=["the first try", "sent again", "sent again, asked for since", "the first try, just asked"],
+    "asked, pressed, stops, went_on",
+    [
+        (300, None, True, False),
+        (300, 200, True, False),
+        (100, 200, False, False),
+        (100, None, True, False),
+        (300, 200, False, True),
+        (300, None, True, True),
+    ],
+    ids=[
+        "the first try",
+        "sent again",
+        "sent again, asked for since",
+        "the first try, just asked",
+        "sent again, for a run that is over: one that was set aside goes on since",
+        "the first try, for one that was set aside and goes on",
+    ],
 )
 async def test_a_stop_goes_by_when_the_request_was_made_not_by_when_its_run_began(
-    gateway, monkeypatch, asked, pressed, stops
+    gateway, monkeypatch, asked, pressed, stops, went_on
 ) -> None:
     """The run begins some time after its request, here after the press."""
 
@@ -394,19 +410,26 @@ async def test_a_stop_goes_by_when_the_request_was_made_not_by_when_its_run_bega
     async def payload() -> dict:
         return {}
 
-    def ends(agent: Any, _run: Any) -> None:
+    def ends(agent: Any, _run: Any, **_more: Any) -> None:
         agent.stop = SimpleNamespace(work=asyncio.get_running_loop().create_future())
         agent.stop.work.set_result(None)
 
     monkeypatch.setattr(cuda, "_gate", passes)
     monkeypatch.setattr(cuda, "begin_stop", ends)
     monkeypatch.setattr(gateway.agent, "payload", payload)
-    gateway.agent.asked_at = asyncio.get_running_loop().time() - asked
-    assert hold_mod.get_hold().start_run(DESK).state == "running"
+    gateway.agent.asked_at = time.time() - asked
+    hold = hold_mod.get_hold()
+    assert hold.start_run(DESK).state == "running"
+    if went_on:
+        waits = hold.turn_left_helpers(hold.snapshot().run_id)
+        hold.start_run("dashboard:desk-2", past=waits.run_id)
+        hold.turn_ended("dashboard:desk-2")
+        await gateway.agent.goes_on(gateway.state._slots["desk"])
+        assert hold.snapshot().session_key == DESK
     query = {} if pressed is None else {"pressed": str(int((time.time() - pressed) * 1000))}
     request = SimpleNamespace(app=gateway.client.server.app, get=lambda *_a: None, query=query)
     await cuda.api_desktop_agent_stop(request)  # type: ignore[arg-type]
-    assert (hold_mod.get_hold().snapshot().state == "stopped") is stops
+    assert (hold.snapshot().state == "stopped") is stops
 
 
 @pytest.mark.asyncio

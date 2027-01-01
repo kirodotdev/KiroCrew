@@ -1,30 +1,21 @@
 /**
- * The `bridge_approvals` feature preview's hint says how a chat app answers the
- * note it sends (#34821): Slack by the note's buttons, Telegram, Discord and Webex by a
- * reply. Every shipped catalog names all four, and English never says the note
- * has no buttons.
+ * The guide says how each chat app answers the note that the `bridge_approvals` feature
+ * preview sends (#34821): Slack by the note's buttons, Telegram, Discord and Webex by a
+ * reply. The row itself carries one short line, so the guide is where the apps are named.
  */
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
-import { CATALOGS } from './catalogs'
-import { SUPPORTED_LANGUAGES } from './languages'
+import { i18nT } from './t'
 
-const GENERATED = new Set(SUPPORTED_LANGUAGES.filter(l => l.devOnly).map(l => l.code))
-
-function hint(lang: string): unknown {
-  const tab = (CATALOGS[lang].translation.pages as Record<string, Record<string, Record<string, unknown>>>)
-    .developer.featurePreviewsTab
-  return tab.bridge_approvals_desc
-}
-
-describe('bridge_approvals preview hint', () => {
-  it('en never says the note has no buttons', () => {
-    expect(hint('en')).not.toMatch(/no buttons/)
+describe('bridge_approvals preview', () => {
+  it('the guide names Slack, Telegram, Discord and Webex, and never says the note has no buttons', () => {
+    const guide = readFileSync(resolve(__dirname, '../../../src/kiro_crew/docs/dashboard.md'), 'utf8')
+    const start = guide.indexOf(`- **${i18nT('pages.developer.featurePreviewsTab.bridge_approvals')}**:`)
+    expect(start).toBeGreaterThan(0)
+    const bullet = guide.slice(start, guide.indexOf('\n- **', start))
+    for (const app of ['Slack', 'Telegram', 'Discord', 'Webex']) expect(bullet).toContain(app)
+    expect(bullet).not.toMatch(/no buttons/)
   })
-
-  for (const lang of Object.keys(CATALOGS).filter(code => !GENERATED.has(code))) {
-    it(`${lang} names Slack, Telegram, Discord and Webex`, () => {
-      for (const app of ['Slack', 'Telegram', 'Discord', 'Webex']) expect(hint(lang)).toContain(app)
-    })
-  }
 })

@@ -1,5 +1,6 @@
 # Redaction classifies every value by what it can do: Secret, Bearer link or Identifier
 
+Summary: Credential redaction sorts every value into Secret, Bearer link or Identifier by what it can do, redacts Secrets and Bearer links, and never redacts an Identifier.
 Decided by: Bolin Chen (maintainer)
 Date: 2026-10-20
 

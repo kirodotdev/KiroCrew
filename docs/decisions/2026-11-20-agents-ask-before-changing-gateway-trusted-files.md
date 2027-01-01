@@ -1,5 +1,6 @@
 # Agents ask before changing the files the gateway trusts; only the person's click writes them
 
+Summary: Agents never write the files the gateway launches from or trusts; they ask through a tool that raises a card, and only the user's click writes the change, so the gateway trusts the content and does not ask again. First applied to the MCP registries and `request_server`.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-20
 

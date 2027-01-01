@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         consume_reinjection,
         context_meter_reading,
         cron_tab_name,
-        current_job,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
         engine_attributed_model,
@@ -80,7 +79,6 @@ if TYPE_CHECKING:
         read_context_tokens,
         read_effective_agent,
         read_turn_model,
-        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -571,6 +569,8 @@ async def _cron_run_single(
                 if _single_mode == "auto"
                 else ToolApprovalPolicy.HOOK_BASED
             ),
+            # A grant that ends mid-turn leaves the job's own mode: the hook gate.
+            auto_holds=lambda: _run_mode_now() == "auto",
             hooks=self.ctx_builder.hooks,
             # The job names the call it waits on, so its deadline can say so.
             # The job name ends the requester line, as on the sequence site.
@@ -601,11 +601,9 @@ async def _cron_run_single(
             on_tool_gate=_gate.note,
             # The job's own Reads as the prompt was taken (``cap.reads_at_capture``),
             # which a later change or a policy deny can withdraw per request but
-            # never add (``reads_job_holds`` on the scheduler's current record).
+            # never add (``run_mode.JobMode``).
             trust_reads=(
-                (lambda: reads_job_holds(current_job(self.cron_svc, job)))
-                if cap.reads_at_capture
-                else None
+                (lambda: _run_mode_now() == "trust_reads") if cap.reads_at_capture else None
             ),
             on_complete=_note_complete,
             on_compaction=_note_compaction,

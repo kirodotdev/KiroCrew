@@ -1191,6 +1191,8 @@ def _record_refused_cycle(turn) -> None:
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
     slot = turn.slot
+    # Whatever turn it is: a pull request watch's wake turn is no loop's cycle.
+    slot._last_turn_cause = "model_refused"
     if not (_directive_self_wake and _directive_loop_id):
         return
     slot._last_turn_model_refused_loop_id = _directive_loop_id

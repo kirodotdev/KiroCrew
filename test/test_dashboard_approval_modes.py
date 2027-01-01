@@ -896,3 +896,79 @@ class TestToolCallIdRedaction:
                 "input_preview": "",
             },
         )
+
+
+class TestOwnCallMark:
+    """A card says that its call is the chat agent's own only when the transport proves it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("origin", "own"),
+        [
+            ({"child_calls_marked": True}, True),
+            ({}, False),
+            ({"child_calls_marked": True, "sub_session_id": "child"}, False),
+            ({"child_calls_marked": True, "native_child_call": True}, False),
+        ],
+    )
+    async def test_only_a_proven_own_call_is_marked(self, tmp_path, origin, own):
+        state, client = _make_state(tmp_path, context_builder=_context_builder())
+        slot = _make_slot()
+        event = _permission_event()
+        for name, value in origin.items():
+            setattr(event, name, value)
+        _set_stream(client, [event, _complete_event()])
+
+        answer = asyncio.create_task(_answer_approval(slot, "req-1", "rejected_once"))
+        with _patch_stats():
+            await finished(_run_chat(state, slot, "hello"), "the chat turn completing")
+        await finished(answer, "the approval answer landing")
+
+        row = next(m for m in slot.messages if m.get("role") == "permission")
+        assert (parse_cls_meta(row["cls"]).get("own_call") == "1") is own
+
+    @pytest.mark.asyncio
+    async def test_the_card_keeps_the_project_of_its_own_turn(self, tmp_path):
+        state, client = _make_state(tmp_path, context_builder=_context_builder())
+        slot = _make_slot()
+        mine, other = tmp_path / "mine", tmp_path / "other"
+        mine.mkdir()
+        other.mkdir()
+        slot.project = str(mine)
+        event = _permission_event()
+        event.child_calls_marked = True
+
+        async def stream():
+            slot.project = str(other)  # picked while the turn runs, before it asks
+            yield event
+            yield _complete_event()
+
+        client.stream = MagicMock(side_effect=lambda *_a, **_kw: stream())
+        answer = asyncio.create_task(_answer_approval(slot, "req-1", "rejected_once"))
+        with _patch_stats():
+            await finished(_run_chat(state, slot, "hello"), "the chat turn completing")
+        await finished(answer, "the approval answer landing")
+
+        row = next(m for m in slot.messages if m.get("role") == "permission")
+        assert parse_cls_meta(row["cls"])["own_project"] == str(mine)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("text", "brings"), [("two", True), ("", False)])
+    async def test_an_edit_shown_as_a_diff_says_whether_it_brings_text(
+        self, tmp_path, text, brings
+    ):
+        state, client = _make_state(tmp_path, context_builder=_context_builder())
+        slot = _make_slot()
+        event = _permission_event()
+        event.child_calls_marked = True
+        event.tool_name, event.tool_input = "str_replace", "--- a.md\n+++ a.md\n@@ -1 +1 @@\n-one"
+        event.raw_tool_params = {"path": "a.md", "oldStr": "one", "newStr": text}
+        _set_stream(client, [event, _complete_event()])
+
+        answer = asyncio.create_task(_answer_approval(slot, "req-1", "rejected_once"))
+        with _patch_stats():
+            await finished(_run_chat(state, slot, "hello"), "the chat turn completing")
+        await finished(answer, "the approval answer landing")
+
+        row = next(m for m in slot.messages if m.get("role") == "permission")
+        assert (parse_cls_meta(row["cls"]).get("own_text") == "1") is brings

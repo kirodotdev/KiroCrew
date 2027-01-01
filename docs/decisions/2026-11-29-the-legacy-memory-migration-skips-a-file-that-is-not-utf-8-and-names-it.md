@@ -1,5 +1,6 @@
 # The legacy memory migration skips a file that is not UTF-8 and names it
 
+Summary: The legacy memory migration skips a `preferences.md` or `projects.md` that is not UTF-8 text (a UTF-16 save) with a warning naming it and saying to re-save it as UTF-8 and run `kirocrew memory migrate`, counts it as one skipped item and migrates every other source; the boot's legacy-memory check counts such a file, and the boot still marks memory as migrated; the file is not decoded as UTF-16.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

@@ -381,6 +381,7 @@ async def _work_report(request: web.Request) -> web.Response:
         or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
+        last_report_status=cleaned.get("status"),
         event=_WIDEST_EVENT_TEXT,
         event_kind="report",
         event_id=_WIDEST_HEX_ID,
@@ -646,6 +647,7 @@ _WORKER_REPORT_FIELDS: tuple[str, ...] = (
     "pr",
     "round",
     "last_report_at",
+    "last_report_status",
 )
 
 

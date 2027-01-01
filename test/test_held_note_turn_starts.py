@@ -87,8 +87,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("dashboard/server_runtime/workflow_startup.py", "_initialize_workflow_service"): (
         f"a finished workflow's result: {_AUTOMATIC}"
     ),
-    ("dashboard/terminal_run_wake.py", "_start"): (
-        f"a terminal command the user ran has ended: {_AUTOMATIC}"
+    ("dashboard/gateway_wake.py", "start_turn"): (
+        "a terminal command the user ran has ended, or a person answered a change card "
+        f"the chat asked for: {_AUTOMATIC}"
     ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"

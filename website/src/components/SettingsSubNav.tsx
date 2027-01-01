@@ -89,6 +89,8 @@ interface SettingsSubNavProps<K extends string> {
    *  above the component would sit above the back bar and displace the
    *  one-position back control the mobile stack promises. */
   banner?: React.ReactNode
+  /** Drawn under every section's content, such as the page's one guide link. */
+  footer?: React.ReactNode
   /** Path-navigation seam. When set (e.g. "/settings"), the selection is
    *  URL-PATH-backed instead of query-backed: the sub key is read from path
    *  segment[1] under basePath (`${basePath}/<tab>/<sub>`) and selection
@@ -120,6 +122,7 @@ export function SettingsSubNav<K extends string>({
   listLabel,
   backLabel,
   banner,
+  footer,
   basePath,
   guideTargetPrefix,
 }: SettingsSubNavProps<K>) {
@@ -224,9 +227,12 @@ export function SettingsSubNav<K extends string>({
     // level, matching the iOS stack; the wide-mode rail click stays replace —
     // a selector should not mint history entries. Identical in both URL
     // models: only the write target differs (path segment vs query param).
+    // A narrow page that opens another one takes its place, marker included, so
+    // the back bar still leads to the list it names.
+    const sibling = !twoPane && key != null && selectedKey != null
     const writeOpts = {
-      replace: twoPane || key == null,
-      state: !twoPane && key != null ? { [SUBNAV_PUSH_STATE]: true } : undefined,
+      replace: twoPane || key == null || sibling,
+      state: sibling ? location.state : !twoPane && key != null ? { [SUBNAV_PUSH_STATE]: true } : undefined,
     }
     if (pathMode) {
       // The tab segment is owned by the level above (SettingsPage / the
@@ -448,7 +454,7 @@ export function SettingsSubNav<K extends string>({
           <NavBackBar label={backLabel ?? listLabel} onBack={() => choose(null)} className={isMobile ? '-mx-4 -mt-1' : ''} />
         )}
         {!twoPane && effectiveKey && banner}
-        <div className={twoPane ? 'flex-1 min-w-0' : 'w-full'}>{children(effectiveKey, select)}</div>
+        <div className={twoPane ? 'flex-1 min-w-0' : 'w-full'}>{children(effectiveKey, select)}{effectiveKey && footer}</div>
       </div>
     </div>
   )

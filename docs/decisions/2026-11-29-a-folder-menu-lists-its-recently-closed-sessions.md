@@ -1,5 +1,6 @@
 # A folder menu lists its recently closed sessions
 
+Summary: A sidebar folder's ⋯ and right-click menus carry a **Recently closed** submenu: up to 5 sessions filed in that folder (not its sub-folders) and not open in a tab, newest close first, read from the History listing on the server and reopened through History's resume; a folder with none shows a disabled row saying so
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

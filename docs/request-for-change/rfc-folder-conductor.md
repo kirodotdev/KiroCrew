@@ -1,5 +1,6 @@
 ---
 title: Folder conductor — every sidebar folder is a conductor you can talk to
+summary: "Nothing built. Verified at `88914fd0d1`: a folder record (`chat_folders_records.py`) names no conductor; the only folder conductor is #18438's browser-side guess, `detectFolderConductor` (`website/src/pages/chat-sidebar/folderConductor.ts`), with its pinned card behind `mc-preview-folder-conductor`; session control fences an agent-created caller to what it created (`caller_access.py`, enforced at `target_authorization.py`). Proposes a conductor stored on the folder and minted on first open, reach equal to the folder's membership plus its direct subfolders' conductors, the conductor session hidden so the chat reads as the folder, a three-beat animated empty state, and a last phase that renames Folder to Project and the chat's Project picker to Working folder."
 status: draft
 author: zezhexu
 created: 2026-10-19

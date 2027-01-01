@@ -167,7 +167,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _send_harness_command,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -287,6 +286,7 @@ from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _committed_if_accepted,
     _composer_locked_answer,
+    _send_harness_command,
     _send_id_of,
     _settle_send_race,
     _wait_over_refusal,
@@ -396,6 +396,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _pin_row_field,
     _push_live_effort,
     _restart_for_approve_for_me,
+    _workflow_launch_field,
     _write_session_switch,
     api_chat_slot_approve_for_me,
     api_chat_slot_auto_mode,
@@ -488,6 +489,7 @@ from kiro_crew.dashboard.chat_api.slot_settings import (  # noqa: F401
     _save_dropping_commit_on_cancel,
     _slot_agent_autocompact_fields,
     _slot_harness_managed_backend,
+    _slot_manual_compact_unsupported_backend,
     _slot_next_agent_autocompact_default,
     _turn_timeout_body_value,
     _turn_timeout_payload,
@@ -1313,6 +1315,7 @@ _TURN_OPENING_INJECT_KINDS = frozenset(
         "resource",
         "subagent_health",
         "terminal_run",
+        "card_result",
         "approval_answered",
         "webhook",
     }

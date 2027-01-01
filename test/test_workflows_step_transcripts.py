@@ -18,8 +18,10 @@ from aiohttp.test_utils import TestClient, TestServer
 import kiro_crew.workflows.agent_exec as agent_exec
 import kiro_crew.workflows.agent_pool as agent_pool
 from kiro_crew import redaction_seams
+from kiro_crew.acp.client import _TOOL_INTERRUPTED_MARKER
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
@@ -288,6 +290,22 @@ async def test_a_reply_after_a_tool_call_stays_after_the_call() -> None:
     entries = transcript.snapshot()["entries"]
     assert [e["kind"] for e in entries] == ["text", "tool", "text"]
     assert entries[-1]["text"] == "Done"
+
+
+async def test_a_steering_note_that_was_cut_takes_in_no_later_text() -> None:
+    fallback = AcpEvent(kind=EVENT_MODEL_FALLBACK)
+    report = AcpEvent(kind=EVENT_TEXT_CHUNK, text=_TOOL_INTERRUPTED_MARKER)
+    answer = AcpEvent(kind=EVENT_TEXT_CHUNK, text="Ready.")
+    for then in ([report], [fallback, answer], [AcpEvent(kind=EVENT_COMPLETE), answer]):
+        transcript = StepTranscript("wf_n", "a0", str)
+        opts: dict[str, Any] = {"_on_progress": lambda *_a, **_k: None, "_transcript": transcript}
+        on_event = agent_exec.step_on_event("wf:wf_n:0", [], opts, _Provider())
+        cut = AcpEvent(kind=EVENT_TEXT_CHUNK, text="Looking. [STEERING steer-1: I left")
+        for event in (cut, *then, AcpEvent(kind=EVENT_COMPLETE)):
+            await on_event(event)
+
+        entries = [e["text"] for e in transcript.snapshot()["entries"]]
+        assert entries == ["Looking. [STEERING steer-1: I left", then[-1].text]
 
 
 async def test_a_sentences_last_word_stays_before_the_tool_call_that_follows_it() -> None:

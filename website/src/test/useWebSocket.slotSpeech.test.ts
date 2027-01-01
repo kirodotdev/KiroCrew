@@ -117,6 +117,29 @@ describe('a registered chat is spoken as its reply streams', () => {
     hook.unmount()
   })
 
+  it('says nothing of a steering note, in pieces or at the end', async () => {
+    ends.push(speakRepliesOf('slot-1'))
+    const { hook, ws } = await mount()
+    const chunks = [FIRST, '\n\n[ST', 'EERING steer-398b321a: I did not repeat', ' the call.\nNo other work', ' was left.]']
+    await frames(ws, userTurn)
+    for (const [i, content] of chunks.entries()) await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content, seq: i + 1 } })
+    await frames(ws, { type: 'chat_done', data: { slot: 'slot-1' } })
+    expect(vi.mocked(api.voiceSynthesize).mock.calls.map(call => call[1])).toEqual([FIRST.trim()])
+    hook.unmount()
+  })
+
+  it('speaks a sentence when it ends, also with a steering note after it, and keeps a literal bracket at the end', async () => {
+    const said = () => vi.mocked(api.voiceSynthesize).mock.calls.map(call => call[1])
+    ends.push(speakRepliesOf('slot-1', { bySentence: true }))
+    const { hook, ws } = await mount()
+    await frames(ws, userTurn, { type: 'chat_chunk', data: { slot: 'slot-1', content: 'Ready to go on? ', seq: 1 } })
+    expect(said()).toEqual(['Ready to go on?'])
+    await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content: 'All is set.\n\n[STEERING steer-1a: I', seq: 2 } })
+    await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content: ' waited.]\n\nType [STEER', seq: 3 } }, { type: 'chat_done', data: { slot: 'slot-1' } })
+    expect(said()).toEqual(['Ready to go on?', 'All is set.', 'Type [STEER'])
+    hook.unmount()
+  })
+
   it.each([false, true])('does not begin while the person speaks, and a Stop meanwhile leaves it unsaid (stopped: %s)', async stopped => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     let speaks = true
@@ -308,6 +331,20 @@ describe('a registered chat is spoken as its reply streams', () => {
     }
     expect(await spoken({ bySentence: true })).toEqual(['I found three windows.', 'Open Safari.', 'Then Notes.', 'And Mail?', 'Or both'])
     expect(await spoken({})).toEqual(['I found three windows. Open Safari.', 'Then Notes. And Mail?\nOr both'])
+  })
+
+  it('a view that hears what plays has a list item\'s number spoken with its item, never alone', async () => {
+    vi.mocked(api.voiceSynthesize).mockReset().mockResolvedValue({})
+    const end = speakRepliesOf('slot-1', { bySentence: true })
+    const { hook, ws } = await mount()
+    await frames(ws, userTurn, { type: 'chat_chunk', data: { slot: 'slot-1', content: 'Here is what a garden is.\n\n1. ', seq: 1 } })
+    await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content: 'A garden is a place where plants grow.\n2. People plant it', seq: 2 } })
+    await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content: ' on purpose.\n3. Water', seq: 3 } }, { type: 'chat_done', data: { slot: 'slot-1' } })
+    expect(vi.mocked(api.voiceSynthesize).mock.calls.map(call => call[1])).toEqual([
+      'Here is what a garden is.', '1. A garden is a place where plants grow.', '2. People plant it on purpose.', '3. Water',
+    ])
+    hook.unmount()
+    end()
   })
 
   it('a view that hears what plays never has a flush cut a link, a table or a sentence still arriving', async () => {

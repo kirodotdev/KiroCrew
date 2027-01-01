@@ -100,8 +100,8 @@ def test_the_target_is_judged_before_any_file_is_read(
     assert audits == []
 
 
-@pytest.mark.parametrize("ref", [None, "x1", "f1e2"])
-def test_a_bad_or_cross_origin_frame_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
+@pytest.mark.parametrize("ref", [None, "x1", "f0"])
+def test_a_bad_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
     out = run(run_upload(_ctx(fake), {"ref": ref, "path": "/tmp/x"}))
     assert out["code"] == "bad_ref"
     assert "fileInput" not in fake.page_methods()
@@ -351,3 +351,77 @@ def test_a_path_the_shared_screen_refuses_is_never_probed(
         out = run(run_upload(_ctx(fake), {"ref": "e4", "path": target}))
     assert out["code"] == "path_refused" and probed == []
     assert _set_files_calls(fake) == []
+
+
+def test_the_copies_kept_for_a_late_form_are_bounded_by_size_and_the_fresh_ones_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(upload, "UPLOAD_KEEP_BYTES", 100_000)
+    for age, name, size in ((1, "fresh", 70_000), (601, "older", 5_000), (602, "oldest", 96_000)):
+        (tmp_path / name / "0").mkdir(parents=True)
+        (tmp_path / name / "0" / "f").write_bytes(b"x" * size)
+        os.utime(tmp_path / name, (1000 - age, 1000 - age))
+    # Before an upload is staged only age and count: if it fails, every earlier copy stays.
+    upload._prune(tmp_path, 1000)
+    assert len(list(tmp_path.iterdir())) == 3
+    # Once it reached its page, by size too, and never one whose form is open now.
+    upload._prune(tmp_path, 1000, staging=False)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fresh", "older"]
+    # And the copy just made does not cost another one its place.
+    monkeypatch.setattr(upload, "UPLOAD_KEEP", 2)
+    upload._prune(tmp_path, 1000, staging=False)
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_the_size_kept_counts_the_bytes_of_settled_uploads_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy on its way to a page, and the folders a copy is made of, cost no earlier upload
+    its place: those that fit stay to the last byte."""
+    monkeypatch.setattr(upload, "UPLOAD_KEEP_BYTES", 80_000)
+    for age, name in ((1, "in-flight"), (601, "older"), (602, "oldest")):
+        for index in range(5):
+            (tmp_path / name / str(index)).mkdir(parents=True)
+            (tmp_path / name / str(index) / "f").write_bytes(b"x" * 8_000)
+        os.utime(tmp_path / name, (1000 - age, 1000 - age))
+    upload._prune(tmp_path, 1000, staging=False)
+    assert len(list(tmp_path.iterdir())) == 3
+    (tmp_path / "older" / "0" / "f").write_bytes(b"x" * 8_001)
+    os.utime(tmp_path / "older", (399, 399))
+    upload._prune(tmp_path, 1000, staging=False)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in-flight", "older"]
+
+
+def test_names_too_long_for_one_call_are_refused_before_the_card_and_before_a_copy(
+    fake: FakeBrowser, tmp_path: Path
+) -> None:
+    """The browser is handed every path in one request, where such a character takes 12 bytes."""
+    names = [f"{i:03}" + "\U0001f600" * 60 for i in range(100)]
+    ctx = _ctx(fake)
+    groups = [upload._Group(name, False, [(str(tmp_path / name), "")], [1]) for name in names]
+    for count, code in ((100, "too_many_files"), (50, None)):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(upload, "_from_chat", lambda *_a: (groups[:count], 0))
+            shown = upload.card_preview({"path": [str(tmp_path / n) for n in names[:count]]}, ctx)
+        assert (shown["code"] if isinstance(shown, dict) else None) == code
+    assert not (fake.tmp / "uploads").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_large_copy_goes_once_its_form_is_no_longer_fresh_with_no_later_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop, later, pruned = asyncio.get_running_loop(), [], []
+    monkeypatch.setattr(loop, "call_later", lambda secs, call: later.append((secs, call)))
+    monkeypatch.setattr(loop, "run_in_executor", lambda _pool, *call: pruned.append(call))
+    upload.prune_behind(tmp_path)
+    [(secs, again)] = later
+    assert secs > upload.UPLOAD_FRESH_S and len(pruned) == 1
+    again()
+    assert pruned == [(upload.prune_by_size, tmp_path)] * 2
+
+
+def test_one_upload_takes_two_hundred_mebibytes_in_a_hundred_entries() -> None:
+    assert upload.UPLOAD_MAX_BYTES == 200 * 1024 * 1024
+    assert upload._entries({"path": ["/a"] * 100}) is not None
+    assert upload._entries({"path": ["/a"] * 101}) is None

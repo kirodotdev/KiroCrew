@@ -281,7 +281,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
             dispatch(addNotification({
               kind: 'approval',
               title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(a.id, a.tool) || i18nT('hooks.useWebSocket.unknown') }),
-              body: approvalNotificationBody(a.source, a.tool_input),
+              body: approvalNotificationBody(a.source, a.tool_input, a.tool_purpose, a.safety_flagged),
               ts: String(a.ts || Date.now() / 1000),
               approval_id: a.id,
               approval_instance: target.instance,
@@ -348,7 +348,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         const approvalNote = {
           kind: 'approval',
           title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(target.id, data.tool) || i18nT('hooks.useWebSocket.unknown') }),
-          body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose),
+          body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose, data.safety_flagged),
           ts: String(data.ts || Date.now() / 1000),
           approval_id: target.id,
           approval_instance: target.instance,

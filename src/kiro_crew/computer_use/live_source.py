@@ -71,6 +71,8 @@ REASON_LIVE_OFF = "live_off"
 REASON_UNSUPPORTED = "unsupported"
 REASON_NO_DESKTOP_SESSION = "no_desktop_session"
 REASON_SCREEN_LOCKED = "screen_locked"
+#: The lock could not be read, so the frame is held as if the screen were locked.
+REASON_LOCK_UNREADABLE = "lock_unreadable"
 REASON_NOT_RESPONDING = "not_responding"
 REASON_ANOTHER_WINDOW = "another_window"
 
@@ -86,6 +88,7 @@ PAUSE_REASONS = frozenset(
         REASON_OBSERVATION_WITHHELD,
         REASON_NO_DESKTOP_SESSION,
         REASON_SCREEN_LOCKED,
+        REASON_LOCK_UNREADABLE,
         REASON_NOT_RESPONDING,
     }
 )

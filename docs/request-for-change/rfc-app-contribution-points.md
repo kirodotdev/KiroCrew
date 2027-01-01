@@ -1,5 +1,6 @@
 ---
 title: App contribution points on one sandboxed frame model
+summary: "Version 1 and every deferred point are on main: the frame and `linkPreviews` ([#26479](https://github.com/kirodotdev/KiroCrew/pull/26479)), the shared frame contract ([#26875](https://github.com/kirodotdev/KiroCrew/pull/26875), [#26899](https://github.com/kirodotdev/KiroCrew/pull/26899)), `messageActions` ([#26878](https://github.com/kirodotdev/KiroCrew/pull/26878), `apps/app_frame.py`), `selectionActions` ([#27700](https://github.com/kirodotdev/KiroCrew/pull/27700)), `composerActions` ([#27718](https://github.com/kirodotdev/KiroCrew/pull/27718), `apps/composer_action_frame.py`), `linkOpen` ([#27737](https://github.com/kirodotdev/KiroCrew/pull/27737), `apps/link_open_frame.py`) and an app's own `agentTools` ([#32660](https://github.com/kirodotdev/KiroCrew/pull/32660), `apps/manifest_agent_tools.py`). The §8 roadmap is not built. The owner's scope decision (§12) and §13 answers merged with the document in #26859. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: buluoray, with kirocrew-worker
 created: 2026-10-30

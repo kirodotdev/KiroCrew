@@ -305,7 +305,9 @@ def build_interrupted_turn_preamble(
     # scrubbed here: a transcript row must not carry a structural marker past it.
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    user_text = ctx._neutralize_structural_markers(user_text)
+    # A person's own request keeps the code it holds, as it did on its first send.
+    typed = messages[opener_idx].get("role") == "user"
+    user_text = ctx._neutralize_structural_markers(user_text, typed=typed)
     assistant_text = ctx._neutralize_structural_markers(assistant_text)
     # Only a ``user`` row is the person's own words. Every other opener is an
     # automated delivery (a monitor loop's cycle, a sub-agent's completion, a

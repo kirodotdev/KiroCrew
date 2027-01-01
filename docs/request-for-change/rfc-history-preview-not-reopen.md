@@ -1,5 +1,6 @@
 ---
 title: An Older Sessions row click previews the session, Resume reopens it
+summary: "Accepted 2026-11-06 by the maintainer Bolin Chen (@bolichen97), on the product owner's decision of 2026-10-09: a click or Enter or Space on an Older Sessions row opens a read-only preview of the newest 200 rows and leaves the session closed; Resume in the preview footer or the row's hover toolbar reopens it. The preview reads a new owner route, `GET /api/sessions/{key}/preview`, answering `{key, title, messages, has_more}`; `GET /api/sessions/{key}` keeps its bare array for every caller, including an owning app and a hub's crew transcript read (#26334). Verified at `85dcaeed2f` and re-verified at `66db87b900` on 2026-11-03: the row's activation in `chat-sidebar/HistoryPane.tsx` dispatches `resumeFromHistory`, and `api.sessionDetail` has no consumer. Implementation in [#15730](https://github.com/kirodotdev/KiroCrew/pull/15730), tracking [#12257](https://github.com/kirodotdev/KiroCrew/issues/12257)."
 status: accepted
 author: Pearcekieser
 created: 2026-10-09

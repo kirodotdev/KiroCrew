@@ -1,5 +1,6 @@
 ---
 title: Mate-owned agent config — a copied custom agent in its own folder
+summary: "Shipped in [#23010](https://github.com/kirodotdev/KiroCrew/pull/23010): `src/kiro_crew/mate_config.py` (per-mate `~/.kiro/mates/agents/<id>.json`, the `owners.json` cross-instance guard), `mate_config_migration.py`, and the `kirocrew-mate-conductor` / `kirocrew-mate-worker` agents. [#21463](https://github.com/kirodotdev/KiroCrew/pull/21463) and [#22037](https://github.com/kirodotdev/KiroCrew/pull/22037) closed unmerged. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: gjjnn
 created: 2026-10-16

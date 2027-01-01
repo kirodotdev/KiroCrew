@@ -1,5 +1,6 @@
 # A browser step's card has no answer box, and a current-tab js card offers the site's Trust choice
 
+Summary: A browser step keeps asking on its question card, which draws no answer box, so only a choice answers it; a current-tab `js` on a person's chat also offers the `upload` card's "Trust <host> for this chat" choice where the Trust menu would, which runs the script and stores that `act` site grant; `cdp`, `http_get` and a `js` naming a `target_id` never offer it (supersedes, in part, the 2026-11-19 entry's Allow / Deny card for a current-tab `js` and the 2026-11-25 entry's "asks on its card as before" for that card's choices).
 Decided by: @buluoray (maintainer)
 Date: 2026-12-11
 Supersedes: 2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md (its Allow / Deny card that runs a `js` only on an Allow, for a current-tab `js` only)

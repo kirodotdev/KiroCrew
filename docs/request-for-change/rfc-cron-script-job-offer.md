@@ -1,5 +1,6 @@
 ---
 title: Cron script job offer -- offer once to make a repeating agent job a script job
+summary: "Nothing on main. Acceptance requested from a maintainer; the status flips to `accepted` when one records it in that document. Its implementation is open as [#53082](https://github.com/kirodotdev/KiroCrew/pull/53082). Verified at `b23dc28128`: no code offers a script job, and the `cron-cost-optimize` skill scans only when asked."
 status: draft
 author: jingchaodev
 created: 2026-12-14

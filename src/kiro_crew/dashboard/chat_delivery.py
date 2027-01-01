@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config import live
+from kiro_crew.dashboard import crew_api_chat_stream
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_meta import (  # noqa: F401 -- callers' import path
     ATTACHMENT_LIST_MAX_ITEMS,
@@ -389,6 +390,23 @@ def _log_stop_race(slot: Any, stop_gen: int, *, preserved: bool) -> None:
         int(getattr(slot, "_stop_generation", 0) or 0),
         "preserved" if preserved else "discarded",
     )
+
+
+def _cut_segment(state: Any, slot: Any, *, apps_only: bool = False) -> None:
+    """End the reply's open segment where a steer joins the turn, so the text before it is
+    a row of its own and the app's stream gets its whole tail. *apps_only*: only in a turn
+    an app started, where a steer that wrote no row of its own still ends what the app
+    sees. Never raises."""
+    if apps_only:
+        record = crew_api_chat_stream.running(state, slot.key)
+        if record is None or not record.starter:
+            return
+    cut = getattr(slot, "_steer_segment_cut", None)
+    if cut is not None:
+        try:
+            cut()
+        except Exception:
+            logger.warning("steer segment cut failed for slot %s", slot.key, exc_info=True)
 
 
 def _steer_target(slot: Any) -> tuple[object, bool, int]:
@@ -806,6 +824,9 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+        from kiro_crew.dashboard.handlers.guide_turn_origin import note_other_voice
+
+        note_other_voice(slot)
     elif not channel_origin:
         slot._turn_person_asked = True
     vouched = not owner_origin and creator_vouches(state, slot, sender_key)
@@ -924,6 +945,8 @@ async def steer_into_running_turn(
     slot._pending_steers.append(message)
     possibly_delivered = False
     wire_message = message
+    # Marked before the send: while it is under way the turn is no app's to approve for.
+    steer_sent = crew_api_chat_stream.steer_sending(state, slot)
     slot._steer_rpc_in_flight.add(message)
     try:
         wire_message = responsive_chat.steer_message(slot, message) if responsive else message
@@ -936,6 +959,8 @@ async def steer_into_running_turn(
         possibly_delivered = getattr(exc, "ambiguous_delivery", False) is True
     except BaseException:
         # Cancelled mid-write: it may have reached the turn, and no refusal follows.
+        _cut_segment(state, slot, apps_only=True)
+        steer_sent(True)
         turn_sender.steer_settled(slot, senders_undo)
         raise
     finally:
@@ -1021,6 +1046,7 @@ async def steer_into_running_turn(
             slot.key,
         )
         turn_sender.steer_settled(slot, senders_undo)  # it ran
+        steer_sent(False)  # as a turn of its own, not in the one it was sent to
         # No entry: the drain already STARTED a turn with this text, and
         # that turn recorded its own `message/received`. Writing `message/queued`
         # now would place the queued fact AFTER the received fact that supersedes
@@ -1044,6 +1070,8 @@ async def steer_into_running_turn(
             # possibly delivered (``_requeue_unconsumed_steers``), so the caller
             # must not resend it.
             slot._steer_possibly_delivered.add(message)
+            _cut_segment(state, slot, apps_only=True)
+            steer_sent(True)  # perhaps taken: the turn is the owner's from here
             return STEER_REQUEUED
         if not steered:
             # Unwind the optimistic registration so a queue fallback cannot
@@ -1074,6 +1102,7 @@ async def steer_into_running_turn(
             slot._steer_act_now.discard(message)
             slot._steer_decision_strips.pop(message, None)
             slot._steer_automation.pop(message, None)
+            steer_sent(False)
             return STEER_UNAVAILABLE
         if stopped:
             # Still registered means the teardown has not run yet and will
@@ -1086,6 +1115,7 @@ async def steer_into_running_turn(
             # never made. When the requeue does happen the text runs as its own
             # turn and reaches the log as that turn's `message/received`.
             _log_stop_race(slot, stop_gen, preserved=True)
+            steer_sent(False)
             return STEER_REQUEUED
         # Delivered and live: fall through to cut the segment and persist the row.
 
@@ -1103,6 +1133,7 @@ async def steer_into_running_turn(
         if stopped:
             _log_stop_race(slot, stop_gen, preserved=True)
         _record_steer_requeued(queued_id)
+        steer_sent(False)
         return STEER_REQUEUED
     # Absence alone does not say WHICH consumer took the registration. THREE
     # things remove one: the running turn CONSUMING the steer, the hard-kill
@@ -1124,6 +1155,7 @@ async def steer_into_running_turn(
         # it, but a person discarded it, so an unattended caller must not.
         if stopped:
             _log_stop_race(slot, stop_gen, preserved=False)
+        steer_sent(False)
         return STEER_DISCARDED
     if stopped:
         # Consumed, then stopped: the text is already delivered and its side
@@ -1201,12 +1233,8 @@ async def steer_into_running_turn(
     # …] — the order the client rendered live. Without this the whole segment
     # lands BELOW the steer bubble at end-of-turn and the refresh visibly
     # reorders the reply. Best-effort: a cut failure must never lose the steer.
-    cut = getattr(slot, "_steer_segment_cut", None)
-    if cut is not None:
-        try:
-            cut()
-        except Exception:
-            logger.warning("steer segment cut failed for slot %s", slot.key, exc_info=True)
+    _cut_segment(state, slot)
+    steer_sent(True)  # the turn is the owner's from here, the steer's own row too
 
     sanitized = sanitize_outbound(message)
     # `steer` marks the row as a steer (the client's turn-boundary logic reads it
@@ -1425,6 +1453,10 @@ async def steer_into_running_turn(
         # this the steer waits behind the card until someone clicks it. Text the
         # owner did not type answers no card: it waits for the owner's own click.
         reject_approvals_superseded_by_steer(state, slot, spoken=spoken)
+    if user_origin and not card_meta:
+        from kiro_crew.dashboard import browser_continue
+
+        browser_continue.forget(slot.key)  # their words lead the chat now
     return STEER_STEERED
 
 
@@ -1523,8 +1555,12 @@ def queue_for_next_turn(
     pastes: list[dict[str, Any]] | None = None,
     source_channels: tuple[str, ...] = (),
     text_injected: bool = False,
+    grant_mark: dict[str, str] | None = None,
 ) -> str:
     """Append *message* to the slot's queue and announce it; return the queue id.
+
+    *grant_mark* is the server-set mark of an app's message in its own chat
+    (``crew_api_app_chats.mark_meta``), kept on the entry and its drained row.
 
     *source_channels* are the channels admission judges the entry by. The entry
     carries them from the moment it joins the queue.
@@ -1662,6 +1698,7 @@ def queue_for_next_turn(
         meta.update(knowledge)
     if pastes:
         meta[PASTES_META_KEY] = pastes
+    meta.update(grant_mark or {})
     channels: dict[str, Any] = {"source_channels": source_channels} if source_channels else {}
     qid = slot.queue_append(
         message,

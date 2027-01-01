@@ -3,6 +3,7 @@ import { useOutageFailure } from '../../../hooks/useOutageFailure'
 import { X } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
+import { PinNotices } from '../pinNotices'
 import { lazyRetry } from '../../../components/lazyRetry'
 import VoicePlaybackNotice from '../../../components/VoicePlaybackNotice'
 import { Btn } from '../../../components/ui'
@@ -292,19 +293,7 @@ export default function ChatPaneNotices({
         testId="switch-slot-gone"
       />
       <VoicePlaybackNotice slot={activeSlot} onBlockedSlotChange={setVoiceRecoverySlot} />
-      <ErrorNotice
-        message={pinError}
-        onDismiss={dismissPinStatus}
-        askAgent
-        className="mx-4 mt-2 mb-0 animate-rise"
-        testId="pin-error"
-      />
-      {pinStatus && (
-        <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
-          <span className="text-sm text-text flex-1">{pinStatus}</span>
-          <button onClick={dismissPinStatus} aria-label={copy.dismiss} className="text-muted hover:text-text leading-none p-0.5"><X className="w-4 h-4" /></button>
-        </div>
-      )}
+      <PinNotices pinError={pinError} pinStatus={pinStatus} onDismiss={dismissPinStatus} />
       {/* Every resume entry point converges here (#5925): the sidebar row,
           the notification panel's Resume button and the two command-palette providers all end
           on /chat -- and the two providers are plain modules with no component

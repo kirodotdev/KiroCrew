@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import asyncio
+    import sys
     import time
 
     from kiro_crew.slack.gateway import (
@@ -199,6 +200,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         if controller is not None:
             await controller.tick(loop, now=time.time())
 
+    def _event_watch(loop_id: str) -> bool:
+        # Read where the service bound it: this owner imports no service module.
+        bridge = sys.modules.get("kiro_crew.autonudge_service.event_bridge")
+        return bridge is not None and bridge.is_watch(self.autonudge_svc, loop_id)
+
     def _observer(event: str, loop: NudgeLoop | None) -> None:
         if event == "expired" and loop is not None:
             self._notify_nudge_expired(loop)
@@ -209,6 +215,8 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             and is_structured_monitor_loop(loop)
             and loop.monitor is not None
             and not loop.active
+            # A watch on MCP events tells its own stop (``stop_notice``).
+            and not _event_watch(loop.id)
         ):
             state = loop.monitor
             if state.outcome in {
@@ -711,7 +719,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         slot_running=_slot_turn_running,
     )
     from kiro_crew.autonudge import join_loop_jobs
+    from kiro_crew.channel_host import patrol_keep
 
+    # A conductor patrol's wake kept on disk: nothing unless the switch was on at start.
+    # Before ``start()``, whose boot ticks a claimed patrol already goes through.
+    patrol_keep.attach(self.autonudge_svc, self)
     # The plain loops on the quiet-time schedule, which ``start_chat_wakes`` sets up.
     join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None))
 
@@ -740,7 +752,13 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
-    # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled.
+    # A source of watches on MCP events that bound first is joined now; one that binds
+    # later joins the service itself (``mcp_watch_turns.bind``).
+    watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    if watch_turns is not None:
+        await watch_turns.service_started(self.autonudge_svc)
+    # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled
+    # and its plain loops move there.
     join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None), started=True)
     # The patrol shadow: off unless KIROCREW_PATROL_SHADOW=1. It records the wakes the
     # Event side would give beside the patrol's own, and never raises.
@@ -948,8 +966,13 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                         "Restore its credentials before restarting."
                     ),
                     "provider_authorization": (
-                        "The monitor no longer has permission to read this pull request. "
-                        "Restore provider access before restarting."
+                        "The monitor lacks permission for a read it needs. Check your provider "
+                        "access before restarting. If you use self-managed GitLab, also check "
+                        "the allowed hosts setting."
+                    ),
+                    "provider_not_found": (
+                        "The provider could not find something this monitor reads. "
+                        "Check the address and your access before restarting."
                     ),
                     "provider_setup": (
                         "The monitor's provider setup is unavailable. "
@@ -985,7 +1008,13 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
             _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
-            if reason not in ("provider_setup", "provider_authentication"):
+            # A read no retry can fix; a transient or rate-limited one never stops.
+            if reason not in (
+                "provider_setup",
+                "provider_authentication",
+                "provider_authorization",
+                "provider_not_found",
+            ):
                 return True
             if monitor.kind not in ("github_pull_request", "gitlab_merge_request"):
                 return True  # on Bitbucket a token never set reads as rejected

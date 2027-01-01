@@ -615,15 +615,10 @@ describe('App routing', () => {
     expect(await screen.findByTestId('projects-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 
-  it('renders logs page at /logs', () => {
-    renderWithProviders(<App />, { route: '/logs' })
-    expect(screen.getByTestId('logs-page')).toBeInTheDocument()
-    return shellSettled()
-  })
-
   // Route-only pages load through React.lazy; each must still mount behind its
   // Suspense boundary once its chunk resolves.
   it.each([
+    ['/logs', 'logs-page'],
     ['/notifications', 'notifications-page'],
     ['/schedule', 'schedule-page'],
     ['/capabilities', 'capabilities-page'],

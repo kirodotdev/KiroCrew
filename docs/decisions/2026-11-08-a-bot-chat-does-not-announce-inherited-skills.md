@@ -1,5 +1,6 @@
 # A bot's chat does not announce that it still loads the person's own skills
 
+Summary: A new bot chat session shows no notice, and the bot says nothing in its reply, about the person's own skills its conductor still loads this release; a skill to keep is added in the bot's Abilities (supersedes, in part, the "mate tells the person" clause of the 2026-11-04 conductors entry).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-08
 Supersedes: 2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md

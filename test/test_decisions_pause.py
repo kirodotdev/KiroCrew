@@ -166,6 +166,7 @@ async def test_a_refused_key_or_a_used_up_quota_stops_every_decision(
     assert await _ask() is None and await _ask(OTHER) is None
     assert model.asks == 1
     assert rows[-1]["error"] == "refused:paused"
+    assert rows[-1]["model"] and rows[-1]["model"] == rows[0]["model"]
     clock[0] += pause.HOLD_SECS + 1
     # The reason stays on the card until an answer comes.
     assert gate.last_failure() == why

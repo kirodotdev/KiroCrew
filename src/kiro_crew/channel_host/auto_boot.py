@@ -2,7 +2,8 @@
 
 Behind the ``mcp_events`` Feature Preview (default off; read at start). It is the
 base the native MCP integrations (``slack_v2``) require. Off, nothing here runs and
-nothing changes.
+nothing changes. With it on, a saved change to the two lists reaches the running
+supervisor (:func:`apply_auto_events`) and its next pass.
 
 On, every :data:`RECONCILE_SECS` it looks at each Bot session (the open Bot
 threads, plus the ``channel_servers.auto_event_sessions`` keys with an open slot) and,
@@ -307,9 +308,9 @@ def _slot_agent(slot: Any) -> tuple[str, str, str]:
 class AutoEvents:
     def __init__(self, orch: Any, subscriptions: object, sessions: object, state_root: Path):
         self.orch = orch
-        self.subscriptions = parse_subscriptions(subscriptions)
-        raw = sessions if isinstance(sessions, list) else []
-        self.sessions = [s for s in raw if isinstance(s, str) and s]
+        self.subscriptions: dict[str, tuple[Subscription, ...]] = {}
+        self.sessions: list[str] = []
+        self.reconfigure(subscriptions, sessions)
         self.state_root = state_root
         self.tasks: dict[tuple[str, str, str, str], asyncio.Task[None]] = {}
         self._said: dict[str, str] = {}
@@ -323,6 +324,16 @@ class AutoEvents:
         #: stream (a rebind that keeps the entry and dir) takes over the held page
         #: and the events already taken. Kept only while a pass still wants the tag.
         self._pages: dict[str, Any] = {}
+
+    def reconfigure(self, subscriptions: object, sessions: object) -> None:
+        """Take the ``auto_event_subscriptions`` and ``auto_event_sessions`` saved now.
+
+        Nothing stops or starts here: the next pass stops each shim the lists leave out
+        and starts each new one, as it does for a chat whose kit changed.
+        """
+        self.subscriptions = parse_subscriptions(subscriptions)
+        raw = sessions if isinstance(sessions, list) else []
+        self.sessions = [s for s in raw if isinstance(s, str) and s]
 
     def _say(self, key: str, line: str, *args: Any) -> None:
         """Log *line* at INFO once while it stays the same for *key*."""
@@ -609,6 +620,8 @@ async def start_auto_events(orch: Any) -> None:
     )
     task = asyncio.create_task(supervisor.run(), name="auto-events")
     orch._auto_events_task = task
+    # What :func:`apply_auto_events` hands a saved change.
+    orch._auto_events_supervisor = supervisor
     # The in-place restart execs without the exit path's stop: each server copy
     # would outlive it, and the new image would start another beside it.
     from kiro_crew.pre_exec_stops import register_pre_exec_stop
@@ -625,8 +638,26 @@ def preview_at_start() -> bool:
     return started_with_preview
 
 
+def apply_auto_events(orch: Any, section: Any) -> bool:
+    """Hand *orch*'s running supervisor the lists *section* (``channel_servers``) holds.
+
+    False when none runs (the preview was off at start, or the supervisor stopped):
+    nothing to apply then, and a later start reads the lists itself.
+    """
+    supervisor = getattr(orch, "_auto_events_supervisor", None)
+    task = getattr(orch, "_auto_events_task", None)
+    if supervisor is None or task is None or task.done():
+        return False
+    supervisor.reconfigure(
+        getattr(section, "auto_event_subscriptions", None),
+        getattr(section, "auto_event_sessions", None),
+    )
+    return True
+
+
 async def stop_auto_events(orch: Any) -> None:
     """Stop the supervisor and its shims; safe to call again (the pre-exec stops may)."""
+    orch._auto_events_supervisor = None
     task = getattr(orch, "_auto_events_task", None)
     if task is not None and not task.done():
         task.cancel()

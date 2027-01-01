@@ -1,318 +1,284 @@
 ---
 name: widgets
-description: "Load when emitting an `<mcwidget>`: render rich HTML inline with theme-aware styling, so the iframe inherits the dashboard theme instead of clashing with light, dark or custom palettes."
-triggers: mcwidget, widget iframe, chart, visual, dashboard, render widget
+description: "Load when emitting an `<mcwidget>`: render HTML inline as a visual answer with the host's widget kit (a `kc` root: styled parts, charts, steppers, icons) in the dashboard theme, then lint it."
+triggers: mcwidget, widget iframe, chart of, chart this, chart it, chart the data, make a chart, create a chart, draw a chart, show a chart, generate a chart, plot chart, bar chart, line chart, pie chart, make it visual, visual explainer, dashboard widget, render widget, widget kit
 ---
 
-# Inline widgets (`<mcwidget>`)
+# Visual answers (`<mcwidget>`)
 
-You can embed rich HTML in assistant messages using
-`<mcwidget title="Title">HTML</mcwidget>`. The dashboard renders each tag as
-a sandboxed iframe with Tailwind CSS preloaded. Use this for styled visual
-content plain markdown cannot express: charts, color-coded tables, styled
-cards, visual summaries, simple interactive probes.
+Draw a widget when a picture, a chart or something the user can click explains
+better than text. The user does not need to ask for one. Plain prose, code, a
+bullet list and a small table stay markdown.
 
-Tailwind is preloaded and ready without any setup — it is served from the
-dashboard's own origin, not from `cdn.tailwindcss.com`, which the iframe CSP
-does NOT allow. Draw charts and diagrams as inline SVG: other libraries
-(Chart.js, D3, etc.) load from a CDN listed under Rules below, and many
-corporate networks block those CDNs, which leaves the widget blank.
+## Output contract
 
-## When to use
-
-- **Use** when styled HTML genuinely helps comprehension — inline SVG charts
-  and diagrams, color-coded comparison tables, status cards, before/after
-  previews, small interactive probes.
-- **Skip it** when markdown already says it: plain prose, a bullet list,
-  code, a simple table.
-- **Save to file** past about 50 KB: write an HTML file and return its
-  absolute path so the dashboard shows a thumbnail / link instead.
-
-## Make it look designed
-
-- **The explanation goes in your reply text; the widget holds only the
-  picture.** No sentences inside boxes.
-- **You default to cards of text.** For *how does X work*, draw the
-  mechanism; for *what are the steps*, draw the flow. Cards are only for lists.
-- **Lint a drawing before you show it:** `python3 scripts/lint.py body.html`
-  (`scripts/` beside this file) draws it and prints a JSON list of geometry
-  faults. If the list is not empty, fix exactly those items once. Change
-  nothing else; a last `more-faults` item means run it once more. Exit 3
-  means no browser could draw it: say you checked the code, not the pixels.
-- **Draw the shape the content has**: a sequence as lanes, a flow as arrows,
-  a quantity as a chart; cards and tables are for lists. Lead with the part
-  the question asks about.
-- **Every word reads in light and dark**, dimmed text too: dim with
-  `var(--muted)`, not text opacity below 0.6.
-- **Nothing clips at 390 px wide.**
-
-## Theme-aware styling (critical)
-
-The widget iframe inherits the dashboard's active theme through CSS
-custom properties injected into each srcdoc. Use these variables instead
-of hardcoded colors so widgets render correctly on every theme (light,
-dark, and user-defined custom palettes).
-
-Core palette (use these first):
-
-| Variable        | Role                            |
-|-----------------|---------------------------------|
-| `var(--bg)`     | Page background                 |
-| `var(--text)`   | Foreground text                 |
-| `var(--card)`   | Card / panel background         |
-| `var(--card-fg)`| Foreground text on `--card`     |
-| `var(--border)` | Borders and dividers            |
-| `var(--accent)` | Primary accent / links          |
-| `var(--muted)`  | Muted / secondary text          |
-| `var(--ok)`     | Success state                   |
-| `var(--warn)`   | Warning state                   |
-| `var(--danger)` | Error / destructive state       |
-| `var(--info)`   | Info / neutral callout (blue)   |
-
-Give colour a job: `--accent` marks what matters now, and status colours
-mean status.
-
-Extended palette (also available):
-
-| Variable                | Role                                                |
-|-------------------------|-----------------------------------------------------|
-| `var(--bg-elevated)`    | Raised surface above `--bg` (headers, modals)       |
-| `var(--bg-hover)`       | Hover state for interactive backgrounds             |
-| `var(--text-strong)`    | High-contrast text emphasis                         |
-| `var(--muted-strong)`   | Resting icons; in most dark themes fainter than `--muted` |
-| `var(--border-strong)`  | High-contrast border for emphasis                   |
-| `var(--accent-hover)`   | Hover state for accent elements                     |
-| `var(--accent-subtle)`  | Tinted background using accent (badges, highlights) |
-| `var(--ok-subtle)`      | Tinted ok background (success banners)              |
-| `var(--warn-subtle)`    | Tinted warn background (warning banners)            |
-| `var(--danger-subtle)`  | Tinted danger background (error banners)            |
-
-With Tailwind, use arbitrary values: `bg-[var(--card)]`,
-`text-[var(--card-fg)]`, `border-[var(--border)]`. Avoid `bg-gray-900`,
-`text-white`, `bg-white`, etc — they clash the moment the user switches
-themes.
-
-Only the names in these two tables reach the sandboxed frame; a parent
-theme override cannot add more. Two common names are aliased for you:
-`--surface` resolves to `--card` and `--surface-secondary` to
-`--bg-elevated`. Any other name (`--surface-raised`, `--panel`, ...) is
-undefined inside the frame, so `var(--panel, #1e1e1e)` always paints its
-dark literal and is unreadable on a light theme.
-
-The frame marks the active scheme as `data-mode="light"` or `data-mode="dark"`
-on `<body>`; Tailwind `dark:` utilities read it. The body carries no class, so
-a widget's own `.light` or `.dark` rule styles only the widget's own elements.
-
-### The theme contract
-
-These rules apply to **every artifact-bound HTML document**, not just
-inline widgets — a page generated by a script and pushed via
-`artifact_save` / `artifact_update` or the `kirocrew artifact` CLI
-renders in the same themed iframe:
-
-- **Never set one half of a foreground/background pair.** The iframe
-  injects `body{background:var(--bg);color:var(--text)}` defaults, so a
-  lone hardcoded `color:#111` lands on a dark canvas in dark mode (and a
-  lone light `background` swallows themed light text). Set both halves,
-  or neither.
-- **Hardcode nothing; fall back instead.** Content that must also render
-  standalone (outside the dashboard, where no theme vars exist) keeps a
-  literal fallback inside the var: `color:var(--text,#111);
-  background:var(--bg,#fff)`. Inside the dashboard the theme wins;
-  standalone, the fallback reproduces the intended palette.
-- **The renderer has a last-resort fallback, not a licence.** When a widget
-  carries a hardcoded light background (`bg-white`, `bg-<hue>-50|100|200`, a
-  light `#hex`) and references no `var(--…)` at all, a dark dashboard renders
-  it on a neutral light canvas with dark text instead of white-on-white.
-  That is a readability floor for content that already slipped through: it
-  cannot honor the user's palette, it turns off the moment a single theme var
-  appears, and it does nothing for a dark hardcoded palette. Write to the
-  contract above; never design for the fallback.
-- `artifact_save` / `artifact_update` attach a `⚠️` hint when widget/html
-  content carries literal colors (`#hex` / `rgb()` / `hsl()`) and no
-  `var(--…)` reference. Treat that hint as a defect to fix in the same
-  turn — **unless the user explicitly asked for a fixed palette** (brand
-  colors, a print-faithful mock): the heuristic cannot distinguish
-  deliberate branding, so honor the user's choice and say the hint was
-  intentionally not applied.
-
-## Format
+Reply with a short text answer, then one widget. Put the tag on its own line,
+after a blank line, never glued to a closing code fence:
 
 ```html
-<mcwidget title="Deploy status">
-<div class="p-4 rounded-lg" style="background:var(--card);color:var(--text);border:1px solid var(--border)">
-  <div class="text-sm font-semibold" style="color:var(--ok)">✅ Green across all stages</div>
-  <div class="text-xs" style="color:var(--muted)">last build 08:42 UTC</div>
-  <div class="text-xs">
-    <a href="https://github.com/example-org/example-repo/pull/1234"
-       target="_blank" rel="noopener noreferrer"
-       style="color:var(--accent)">#1234</a>
-  </div>
+<mcwidget title="Short title">
+<div class="kc">
+  ...
 </div>
 </mcwidget>
 ```
 
-The opening tag takes two attributes: `title=` and `slug=`. A `slug=` binds the
-impression to an artifact that already exists and suppresses registration; omit
-it for new content.
-Put `<mcwidget>` on its own line after a blank line, never glued to a closing ``` fence.
+- **Always start the body with `<div class="kc">`** and put everything inside
+  it. The `kc` class turns the widget kit on. A body without it gets none of
+  the kit: no kit styles, no `KC` runtime, no charts.
+- The body is an HTML fragment: no `<html>`, `<head>`, `<body>` or stylesheet
+  links. The frame's body has 16px padding; the `kc` root stacks its children
+  in a column with a 20px gap.
+- The explanation goes in your reply text. Inside the widget keep to labels,
+  numbers and one-line notes.
+- Write the widget in the user's language.
+- One `<mcwidget>` per visual. Do not nest widgets.
+- Past about 50 KB, write an HTML file and give its absolute path instead.
 
-## Every widget is already an artifact
+**Where the kit draws.** The inline chat widget and its bare-widget pop-out
+load the kit. In a Remote Crew desktop pane, **Open in new tab** opens the
+saved artifact when one exists; that artifact pop-out does not load the kit.
+The Artifacts page, a Bot's Dashboard and a published web page also draw
+with Tailwind only: kit classes are unstyled and charts stay empty. For a
+page the user will publish or keep on a Dashboard, use the theme variables
+and Tailwind below, not the kit.
 
-Each finalized `<mcwidget>` without `slug=` is auto-registered on the backend,
-keyed idempotently by message timestamp and a fingerprint of the widget body
-(two identical bodies in one message are one artifact), even if never viewed.
-Incognito and temporary sessions never register widgets. Unpinned auto-registered
-widgets are pruned oldest-first past 200; the user's star keeps one out of the sweep.
+## What the frame has
 
-Do **not** call `artifact_save` on emitted content: it creates a duplicate and
-returns a warning. `slug=` only binds an impression; it skips registration and
-neither reads nor writes the artifact. To revise one, call `artifact_get`, then
-`artifact_update` to persist a new version, and re-emit with
-`<mcwidget title="…" slug="<known-slug>">`.
+- **The kit stylesheet**, scoped under `.kc`. Every part below is styled from
+  the dashboard theme, so dark, light and custom themes all work.
+- **The `KC` runtime**: `KC.chart`, `KC.bind`, tooltips, tabs, steppers and
+  slider fills. See `references/interactive.md`.
+- **Observable Plot (`Plot`) and d3 (`d3`)**, but only when the body names
+  `KC.chart` or `Plot.`. See `references/charts.md`.
+- **Lucide icons**: `<i data-lucide="check"></i>` becomes the icon's SVG,
+  kit or not. Write the icon in the HTML. An icon a script writes later stays
+  blank.
+- **Tailwind** utilities, with `dark:` keyed to the frame's mode.
 
-Rules:
+The frame has no network. Put every value in the HTML; a widget cannot fetch
+its own data.
 
-- One `<mcwidget>` per visual payload — don't nest widgets.
-- Keep the body self-contained: Tailwind classes, inline `style=`, or a
-  short `<style>` block are all fine. Inline `<script>` is permitted for
-  small visualization code; third-party `<script src="…">` must target one
-  of the CSP-allowed CDNs (`cdn.jsdelivr.net`, `cdnjs.cloudflare.com`).
-- If you do use Chart.js, pull the library from jsdelivr and instantiate
-  against a `<canvas>` inside the widget body, e.g.:
-  ```html
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <canvas id="c"></canvas>
-  <script>new Chart(document.getElementById('c'), { /* config */ })</script>
-  ```
-- **Give a responsive canvas a definite height, or leave the aspect ratio
-  alone.** The Chart.js defaults (`responsive: true`,
-  `maintainAspectRatio: true`) are safe exactly as written above. Only set
-  `maintainAspectRatio: false` when the canvas's parent has an explicit pixel
-  height:
-  ```html
-  <div style="height:180px"><canvas id="c"></canvas></div>
-  ```
-  Without one, the canvas and its parent size each other and the self-sizing
-  iframe re-feeds the loop, so the chart never settles and the widget renders
-  blank. Any library that sizes a canvas from its container — Chart.js,
-  ECharts, Plotly's responsive mode — carries the same hazard; inline SVG with
-  a fixed `viewBox` has no feedback path at all.
-- The iframe CSP is `default-src 'none'`, which forbids more than script
-  sources: there are **no network calls** (`connect-src 'none'`, so `fetch`,
-  XHR and websockets fail), **no remote images or web fonts** (`img-src data:
-  blob:`, `font-src data:` — use inline SVG or a data URI), **no form
-  submission** (`form-action 'none'` — use the `data-action` event path
-  below), and **no `eval`** (`'unsafe-eval'` is not granted, so a library that
-  compiles at runtime is dead on arrival). Pass every value the widget needs
-  in its HTML; a widget cannot fetch its own data. A silently blank widget is
-  usually one of these.
-- Your widget's own CSS is NOT sanitized: the CSP above is the only
-  control on it. `website/src/lib/cssSanitize.ts` filters only the theme
-  variable VALUES the dashboard injects into the frame, so do not rely on
-  it to strip anything you write.
+## Check it before you show it
+
+Write the body (or the whole tag) to a file and run the lint beside this file:
+
+```bash
+python3 scripts/lint.py body.html --shots <scratch-dir>
+```
+
+It draws the widget the way the chat does, 800px wide in light and dark and
+390px wide, and prints a JSON list of faults. If the list is not empty, fix
+exactly those items once. A last `more-faults` item means run it once more.
+Then open `light.png`, `dark.png` and `390.png` in the shots directory and look
+at them: fix what is cramped, empty, unbalanced or hard to read. One or two
+rounds is normal.
+
+| Fault | Means |
+|---|---|
+| `script-error` | a script threw, or a script file did not load |
+| `resource-error` | an image or another non-script resource did not load |
+| `csp-refused` | the frame refused a fetch, `eval` or a remote image |
+| `wider-than-frame` | an element runs past the frame's right edge |
+| `unknown-icon` | no Lucide icon has that name |
+| `icon-from-script` | a script adds an unresolved `data-lucide` element, which stays blank |
+| `no-kc-root` | kit classes sit outside the `kc` root |
+| `clipped-390`, `tiny-text-390` | cut off or too small on a phone |
+| `text-past-box`, `overlap`, `arrow-through-box`, `past-viewbox` | an SVG drawing's parts collide or are cut off |
+| `low-contrast-dark` | text under 3:1 in a dark palette |
+
+Exit 3 means no browser could draw it: say you checked the code, not the
+pixels.
+
+## Pick the shape first
+
+Lead with what the user asked about: the verdict, the failing thing, the
+number. Then pick the shape the content has.
+
+| Content | Shape | Read |
+|---|---|---|
+| Status of several things (CI, deploys, tickets) | header, stats, list with the problem first | `references/status.md` |
+| Numbers over time, parts of a whole, a comparison | a Plot chart with one or two stats | `references/charts.md` |
+| "How does X work" for a newcomer | a stepper over a diagram | `references/explainers.md` |
+| "What if", trade-offs, pricing | controls that update a number and a chart | `references/interactive.md` |
+| Choose between options | cards or a table, the pick marked | `.grid` of `.card`, `.card.accent` on the pick |
+| A UI idea | a mockup with real controls | the parts below |
+
+Read the matching reference before you write. Combine shapes when the question
+has parts.
+
+## The parts
+
+Use these classes. You will rarely need CSS of your own.
+
+**Page.** Open with
+`<div class="header"><div class="eyebrow">Topic</div><h1>The answer in one line</h1><p class="lead">One supporting line.</p></div>`,
+then `h2` sections.
+
+**Layout.** `.grid` (auto columns, 160px minimum), `.grid.wide` (240px),
+`.split` (two columns that stack when narrow), `.row` and `.row.between`,
+`.stack` (a column with a 12px gap), `.grow` (takes the free width).
+
+**Surfaces.** `.card` is the default panel (soft tint, no border).
+`.card.framed` adds an edge for the one panel that should stand out.
+`.card.ok|warn|danger|accent` tint by meaning. `.canvas` is a dotted board for
+a diagram. Do not nest cards more than one level.
+
+**Pieces.**
+
+- Big number: `<div class="card stat"><span class="stat-label">Failed</span><span class="stat-value danger-text">1</span><span class="stat-delta down">+1</span></div>` (`.up` is green, `.down` red).
+- Badge: `<span class="badge ok"><span class="dot"></span>Passed</span>` (`ok warn danger accent info`).
+- Status icon: `<span class="status-icon danger"><i data-lucide="x"></i></span>`.
+- Icon tile: `<div class="icon-tile"><i data-lucide="lock"></i></div>`.
+- List: `.list > .list-row`, each row a `.status-icon`, a `.grow` holding `.title` and `.sub`, and a `.meta`; `.list-row.danger|warn|active` tints a row.
+- Table: `<div class="table-wrap"><table class="table">`; `td.num` right-aligns a number, `tr.hl` marks a row.
+- Progress: `<div class="progress"><span class="ok" style="flex:3"></span><span class="danger" style="flex:1"></span></div>`.
+- Bars without a chart: `.bars > .bar`, each a label, `.track > .fill` with `style="width:40%"`, and a value.
+- Steps: `<ol class="steps"><li class="done"><span class="title">…</span><span class="sub">…</span></li><li class="active">…</li></ol>`.
+- Flow: `.flow > .node` with `<i class="arrow" data-lucide="arrow-right"></i>` between nodes; `.node.active` marks one.
+- Callout: `<div class="callout warn"><i data-lucide="triangle-alert"></i><div><strong>Next</strong> …</div></div>` (the icon is a direct child).
+- Key and value: `<dl class="kv"><dt>Commit</dt><dd class="mono">a1b2c3d</dd></dl>`.
+- Buttons: `.btn`, `.btn.primary`, `.btn.ghost`; a segmented control is `.seg > button`, with `aria-selected="true"` or `.active` on the chosen one.
+- Text: `.muted .small .mono .num`, and `.ok-text .warn-text .danger-text .accent-text`; `data-tooltip="…"` on any element.
+
+**Icons.** Use current Lucide names: `check`, `x`, `circle-check`,
+`circle-x`, `triangle-alert`, `info`, `loader-circle`, `clock`, `lock`,
+`key-round`, `server`, `monitor`, `database`, `globe`, `git-branch`,
+`git-pull-request`, `arrow-right`, `chevron-left`, `chevron-right`, `play`,
+`pause`, `send`. Old names (`alert-triangle`, `loader-2`, `check-circle`) draw
+nothing. Use icons, not emoji, for status marks; an emoji is fine as an
+illustration. The kit has no spin animation: a running item is a `loader-circle`
+icon that stands still, or one you turn with your own `@keyframes`.
+
+## Color
+
+Status colors mean status only: green passed, yellow running or warning, red
+failed. `--accent` marks what matters now.
+
+Never write a literal color in a kit widget. Inside `.kc` these exist besides
+the theme variables below:
+
+| Variable | Use |
+|---|---|
+| `--c1` … `--c6` | chart series, the accent and hues turned from it |
+| `--surface-1`, `--surface-2` | soft panel tints (a card is `--surface-1`) |
+| `--dim` | secondary text |
+| `--line`, `--line-strong` | hairlines and borders |
+
+For a chart use `t.palette` and `t.ok` and friends (`references/charts.md`).
+For an SVG drawing use `currentColor` and the variables.
+
+### Theme variables (every widget, kit or not)
+
+The frame injects the dashboard's active theme as CSS variables. Only these
+names reach it:
+
+| Variable | Role |
+|---|---|
+| `--bg`, `--text` | page background and text |
+| `--card`, `--card-fg` | panel background and its text |
+| `--border`, `--border-strong` | borders |
+| `--accent`, `--accent-hover`, `--accent-subtle`, `--accent-fg` | accent, its hover, its tint, text on it |
+| `--muted`, `--muted-strong` | secondary text; resting icons (in most dark themes fainter than `--muted`) |
+| `--ok`, `--warn`, `--danger`, `--info` | status colors |
+| `--ok-subtle`, `--warn-subtle`, `--danger-subtle` | status tints |
+| `--bg-elevated`, `--bg-hover`, `--text-strong` | raised surface, hover, strong text |
+
+`--surface` is an alias of `--card` and `--surface-secondary` of
+`--bg-elevated`. Any other name is undefined in the frame, so
+`var(--panel, #1e1e1e)` always paints its dark fallback. The body carries
+`data-mode="light"` or `data-mode="dark"`.
+
+These rules hold for every themed HTML document, a saved html artifact too:
+
+- **Set both halves of a pair or neither.** The frame sets
+  `body{background:var(--bg);color:var(--text)}`, so a lone `color:#111` is
+  unreadable in dark mode.
+- **Hardcode nothing.** Content that must also render outside the dashboard
+  keeps a fallback inside the variable: `color:var(--text,#111)`.
+- With Tailwind, use arbitrary values: `bg-[var(--card)]`,
+  `text-[var(--card-fg)]`. Not `bg-white`, `text-gray-900` or `bg-green-50`.
+- `artifact_save` and `artifact_update` warn when content carries literal
+  colors and no variable. Fix that in the same turn, unless the user asked for
+  a fixed palette (brand colors, a print mock); then say so.
+
+## Frame limits
+
+The frame is a sandboxed iframe with this policy:
+
+- **No network.** `fetch`, XHR and WebSockets fail. Script files load only
+  from the dashboard itself (the kit's charts) and from `cdn.jsdelivr.net` and
+  `cdnjs.cloudflare.com`. Many networks block those two, which leaves the
+  widget blank, so do not load a library from them: draw with the kit.
+- **No remote images or fonts.** Use an inline SVG, a Lucide icon or a data URI.
+- **No form submission.** Use `data-action` (below).
+- **No `eval` or `new Function`.** A library that compiles code at run time fails.
+- Your own CSS and inline scripts are allowed and are not sanitized.
 
 ## Links
 
-**Always open links in a new tab.** Every `<a>` inside an `<mcwidget>` MUST
-carry `target="_blank"` AND `rel="noopener noreferrer"`. The widget iframe
-is sandboxed; without `target="_blank"`, navigation either fails silently
-or replaces the iframe content with the link target — both broken UX. The
-`rel` attribute is non-negotiable for security: it blocks reverse-tabnabbing
-and prevents the destination from accessing `window.opener`.
+Every `<a>` carries `target="_blank"` and `rel="noopener noreferrer"`. Without
+`target`, a click goes nowhere or replaces the widget; `rel` keeps the new tab
+from reaching back.
 
-Style links with `style="color:var(--accent)"` (or Tailwind
-`text-[var(--accent)]`) for theme-correct contrast. Add `hover:underline`
-or `underline` based on density — long copy benefits from underline,
-chips / badges look cleaner without.
+Link an identifier (a PR, a commit, a run) to its known `https://` page and
+keep the identifier as the label. When the URL is unknown, leave plain text.
+Paste a URL the user shared exactly; never rebuild one. A long URL gets a short
+label.
+
+## Interaction
+
+Tabs, steppers and controls that update a chart are welcome; see
+`references/interactive.md`. Every control must change something the user can
+see.
+
+**`data-action` fills the composer; it does not send.** Any clickable element
+can carry `data-action` and an optional `data-payload` (a JSON string):
 
 ```html
-<a href="https://github.com/example-org/example-repo/pull/1234"
-   target="_blank" rel="noopener noreferrer"
-   style="color:var(--accent)">#1234</a>
+<button class="btn primary" data-action="fix-e2e" data-payload='{"tests":3}'>Fix the 3 failing tests</button>
 ```
 
-**Render identifiers and bare URLs as links** to their known canonical `https://`
-targets, keeping the identifier as the label. If a canonical URL is unknown, leave
-the identifier as plain text rather than guessing.
-
-For chat messages, paste the full URL the user shares; never reconstruct.
-
-When the visible label can be made shorter than the URL (e.g. a long doc
-title), use a meaningful label (`<a href="…">Migration design doc</a>`)
-rather than dumping the raw URL.
+A click PRE-FILLS the chat composer with `[UI] fix-e2e: {"tests":3}`. The user
+reads it and presses send; only then do you get it as a normal message. Inputs
+with a `name`, `id` or `data-field` are collected into the payload as
+`formData`. Never tell the user a click submits anything, and do not wait on a
+click as if it were a reply. Offer one or two such buttons, only for a real
+next step.
 
 ## Animation
 
-Move only when the motion itself carries information. The test: freeze one
-frame. If the meaning survives, keep it still.
+Move only when the motion carries information. Freeze one frame: if the
+meaning survives, keep it still. Steps in order, change over time and things
+flowing may move. Tables, lookups, code and a status panel watched all day
+stay still.
 
-| Content | Animate? | Example |
-|---|---|---|
-| Change over time | Yes | a CI queue growing |
-| Steps in order | Yes | one request walking the stack |
-| Things flowing | Yes | messages entering a queue |
-| Before / after | Yes | old vs new layout |
-| Space, 3D | Yes | an architecture diagram turning |
-| The user asked for animation | Yes | a playful scene |
-| Lookups, tables | No | a PR list |
-| Code, prose | No | a diff, a report |
-| Something watched all day | No | a status panel |
+- An animation that runs past about 5 seconds has a pause control. The
+  stepper's play button is one.
+- Honor `prefers-reduced-motion: reduce` with an equal still version. The
+  stepper's autoplay is already off then.
+- Stop when done. Only a small decorative loop may run forever.
+- On a canvas, use `requestAnimationFrame` and size it to `devicePixelRatio`.
 
-Every animation:
+How to move is the `living-ui` skill's job. Load it once you decide to move.
+If the user wants the picture elsewhere (a slide, Slack, an email), a widget is
+the wrong container: make a video or image file.
 
-- Has a play / pause control, unless it runs under ~5 seconds and stops.
-- Honours `matchMedia('(prefers-reduced-motion: reduce)')`: show an
-  equal still version instead, such as every step labelled side by side.
-- Stops when it is done. Only small decorative loops may run forever.
-- On Canvas, uses `requestAnimationFrame` and sizes the canvas to
-  `devicePixelRatio`, so it stays sharp and pauses in a hidden tab.
-- Carries every value it needs in the HTML: the frame blocks runtime
-  fetches (see Rules).
+## Every widget is already an artifact
 
-How to move is the `living-ui` skill's job. Once the test above says move,
-load it: it covers how motion feels, where the eye goes, where words sit,
-keyboard and screen-reader use, and how to check the result before you show
-it. It never picks a colour, a font or a shape.
+Each finished `<mcwidget>` without `slug=` is registered as an unpinned
+artifact, keyed by the message time and the body, even if nobody opens it.
+Incognito and temporary sessions never register one. Unpinned ones past 200
+are pruned oldest first; the user's star keeps one.
 
-If the user wants to take it elsewhere (a slide, Slack, an email), a widget is
-the wrong container: render a video or GIF file instead.
+- Do not call `artifact_save` on a widget you emitted: it makes a duplicate.
+- The tag takes two attributes, `title=` and `slug=`. `slug=` binds the widget
+  to an artifact that exists and skips registration; it neither reads nor
+  writes it. To revise one, `artifact_get` it, `artifact_update` it, then emit
+  `<mcwidget title="…" slug="<known-slug>">`.
 
-## Interactive widgets
+## Density setting
 
-Widgets can send events back to the agent. Add `data-action` and an
-optional `data-payload` (JSON string) attribute to any clickable element:
-
-```html
-<button data-action="approve" data-payload='{"id":"123"}'>Approve</button>
-```
-
-When clicked, the dashboard PRE-FILLS the chat composer with a message of
-the form `[UI] approve: {"id":"123"}`; it never sends it on its own. The
-user reviews the text and presses send, and only then does the agent
-receive it as a normal message and respond with text, a new widget, or
-both. Do not tell the user a click "submits" anything, and do not wait on a
-click as if it were a reply: nothing arrives until they send.
-
-Form inputs (`<input>`, `<select>`, `<textarea>`) carrying a `name` (or
-`id`, or `data-field`) are auto-collected on click and merged into the payload as
-`formData`. Use this for creation forms: render pre-filled elements, the
-user adjusts values, clicks the action button, then sends the pre-filled
-message, and the agent receives every field.
-
-Styling for interactive controls (consistent with the dashboard chrome):
-
-- Buttons: `text-xs py-1.5 px-3.5 rounded-md` + theme-var background.
-- Labels: `text-[11px]` + `text-[var(--muted)]`.
-- Inputs: `text-sm px-2.5 py-2 rounded-md` + `bg-[var(--bg)]` +
-  `border-[var(--border)]`.
-- Zero hardcoded hex colors. Use the theme variables above for every
-  background, foreground, and border.
-
-## Density config
-
-`cfg.dashboard.widget_density` (`more` / `less`, default `more`) controls
-the wording of the short pointer that lives in the system prompt. `less`
-biases against widgets by default; `more` encourages them. Users can flip
-this in dashboard settings. Either way, this skill holds the full rules —
-the main prompt only discovers that `<mcwidget>` exists.
+`dashboard.widget_density` (`more` or `less`, default `more`) only changes the
+short pointer in your prompt: `less` prefers markdown, `more` draws unasked.
+This skill holds the rules either way.

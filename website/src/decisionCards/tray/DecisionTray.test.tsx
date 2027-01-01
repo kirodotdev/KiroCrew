@@ -960,6 +960,31 @@ describe('DecisionTray', () => {
       await waitFor(() => expect(labels()).toEqual(['Second card']))
     })
 
+    it('comes back in full for a card that arrives just as its last one has gone', async () => {
+      flags.add(PREVIEW_DECISION_CARDS)
+      motion.reduced = false
+      listing([card()], 1)
+      const { qc } = mount()
+      await screen.findByRole('button', { name: 'Which page?' })
+      const box = document.querySelector<HTMLElement>('[data-tray-box]')!
+      const tray = screen.getByTestId('decision-tray')
+      let faded: string | null = null
+      // The new card comes on the first frame of the tray's own exit: its last card has gone by then.
+      const mo = new MutationObserver(() => {
+        if (faded !== null || Number(tray.style.opacity || 1) >= 1) return
+        faded = box.style.opacity
+        applyDecisionCardsFrame(qc, body([second()], 3))
+      })
+      await waitFor(() => expect(Number(tray.style.opacity || 1)).toBe(1))
+      mo.observe(tray, { attributes: true, attributeFilter: ['style'] })
+      await act(async () => { applyDecisionCardsFrame(qc, body([], 2)) })
+      await waitFor(() => expect(faded).toBe('0.000'), { timeout: WITHDRAW_MS * 10 })
+      await screen.findByRole('button', { name: 'Second card' })
+      expect(document.querySelector('[data-tray-box]')).toBe(box)
+      await waitFor(() => expect(box.style.opacity).toBe(''))
+      mo.disconnect()
+    })
+
     it('closes the open card it took away without flying it, and keeps the 1 on the last card', async () => {
       flags.add(PREVIEW_DECISION_CARDS)
       motion.reduced = false

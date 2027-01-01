@@ -24,6 +24,7 @@ import {
 } from '../utils/navIntent'
 import { hardNavigate, installSoftNavigate } from '../utils/errorReport'
 import { fetchNotifications, armBootNotificationsFallback } from '../store/notificationsSlice'
+import { localCovered, setActiveId } from '../store/instancesSlice'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useDashboardHealthProbe } from '../hooks/useDashboardHealthProbe'
 import { useGatewayConnecting } from '../hooks/useConnected'
@@ -68,6 +69,7 @@ import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
 import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
+import { switchOrResumeLinkedSession } from '../lib/openClosedSession'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { usePaletteShortcutsEnabled } from '../hooks/useCommandPalette'
 import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
@@ -478,8 +480,15 @@ export function useAppShell() {
     if (isPopout || isEmbed) return
     const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
-        navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
+        // The page is the local Crew's: once the one on screen may be left, a Remote Crew in front makes way.
+        navigate: to => {
+          if (localCovered(appStore.getState())) dispatch(setActiveId(null))
+          navigate(to)
+        },
+        switchSlot: (slotKey) => {
+          if (intent.slotIdentity) switchOrResumeLinkedSession(slotKey, dispatch, appStore.getState, { identity: intent.slotIdentity })
+          else dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true, leaveSplit: intent.leaveSplit }))
+        },
         mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current

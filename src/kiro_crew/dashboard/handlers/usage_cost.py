@@ -139,7 +139,10 @@ def rank_spend(
     to the preceding period's credits. The key and the displayed name differ only
     for folders, whose names are not unique, so the delta is looked up by key.
     *places* is the rounding of the amounts: one decimal for credits, more for
-    dollars (see ``cost_breakdown``'s ``unit``).
+    dollars (see ``cost_breakdown``'s ``unit``). ``share_ratio`` is the row's
+    credits over *total* before either is rounded, or None when *total* is 0: a part
+    can round to the window's total, and only that ratio then says it is a part.
+    ``share_pct`` is the same share as a percentage, to one decimal.
     """
     out = []
     for key, e in sorted(bucket.items(), key=lambda kv: -float(kv[1]["credits"])):
@@ -150,6 +153,7 @@ def rank_spend(
             "turns": int(e["turns"]),
             "per_turn": _per_turn(e, places),
             "share_pct": round(float(e["credits"]) / total * 100, 1) if total else 0.0,
+            "share_ratio": float(e["credits"]) / total if total else None,
         }
         if deltas is not None:
             was = deltas.get(key, 0.0)

@@ -1,5 +1,6 @@
 ---
 title: Resource control — CPU in the host posture, re-wakes while the host stays tight, and a conductor-authored wake filter
+summary: "Accepted when #39344 merged on 2026-11-19 after the repository owner's review. Section 4 (re-wakes while the host stays tight, per-worker growth) shipped in [#39604](https://github.com/kirodotdev/KiroCrew/pull/39604), beside `wake_for_posture_change` in `conductor_wake.py`. Section 3 (CPU in the posture) and section 5 (the conductor-authored wake filter) are not built. Re-audited 2026-11-20 against `0c5d8bd5f3`. Amended 2026-11-23 for [#41354](https://github.com/kirodotdev/KiroCrew/issues/41354): a recovery inside a level no longer raises the §4.2 step reference (§4.2, §10 test 7), taking effect with the approving review of the pull request that carries it."
 status: partial
 author: zejiangg (drafted with an agent session)
 created: 2026-11-19

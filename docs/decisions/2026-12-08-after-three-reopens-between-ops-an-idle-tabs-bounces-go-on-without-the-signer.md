@@ -1,5 +1,6 @@
 # After three re-opens between ops, an idle tab's bounces go on without the signer
 
+Summary: Once the sign-in guard has re-opened a tab's page three times after renewals, with no op that can move the page since, that tab's bounces go on to the sign-in host without the signer (or to the edition's `sign_in_hop` answer); the tab's next such op is asked again; nothing is refused (adds to the 2026-12-04 and 2026-12-05 entries).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-08
 

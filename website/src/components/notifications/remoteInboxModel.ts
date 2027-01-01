@@ -34,6 +34,7 @@ export interface RemoteApproval {
   tool_input: string
   tool_purpose: string
   session_allow?: string
+  safety_flagged?: string
 }
 
 export interface RemoteWait {
@@ -47,8 +48,13 @@ export interface RemoteWait {
   silenced: boolean
   dismissId: string
   /** What a dismissal names: `dismissId`, and for a recorded question the reply that passes
-   *  it on (`askWaitIds`), so that reply does not come back as an item of its own. */
+   *  it on (`askWaitIds`), so that reply does not come back as an item of its own. For a
+   *  conductor's item, each request it counts. */
   dismissIds: string[]
+  /** On a conductor's one item: how many of its workers wait on a tool approval. */
+  crewCount?: number
+  /** On that item, which shows no request: Kiro's safety check flagged one it counts. */
+  safetyFlagged?: string
   brief: NotificationInboxServerItem['brief']
   context: NotificationInboxServerItem['context']
   what: 'approval' | 'question' | 'choice' | 'note'
@@ -133,9 +139,16 @@ export function remoteItem(crew: RemoteCrew, raw: unknown): RemoteInboxItem | nu
   if (what === 'approval') {
     const a = record(payload.approval)
     const input = a.tool_input
+    if (Number.isSafeInteger(item.crew_count) && (item.crew_count as number) > 0) {
+      wait.crewCount = item.crew_count as number
+      wait.safetyFlagged = text(item.safety_flagged) || undefined
+      const requests = (Array.isArray(item.dismiss_ids) ? item.dismiss_ids : []).filter((i): i is string => !!text(i))
+      if (wait.dismissId && requests.length) wait.dismissIds = requests
+    }
     // A wait that names no request is only its chat's to show.
     if (Object.keys(a).length) wait.approval = {
       tool: text(a.tool), tool_purpose: text(a.tool_purpose), ...(text(a.session_allow) ? { session_allow: text(a.session_allow) } : {}),
+      ...(text(a.safety_flagged) ? { safety_flagged: text(a.safety_flagged) } : {}),
       tool_input: typeof input === 'string' ? input : input === undefined || input === null ? '' : JSON.stringify(input, null, 2),
     }
     if (answerable && payload.origin === 'native' && chat && text(item.request_id) && text(item.request_mid)) {
@@ -191,6 +204,12 @@ export function remoteItems(crew: RemoteCrew, body: unknown): { enabled: boolean
     .filter(item => !seen.has(item.id) && !!seen.add(item.id))
   return { enabled: true, items }
 }
+
+/** The names of the wait *item* shows, as the bell tells it from the last one: its own id, and
+ *  for a conductor's item one per request it counts, so a new request is news and an
+ *  answered one is not. */
+export const remoteWaitNames = ({ id, crew, remote }: RemoteInboxItem): string[] =>
+  remote.crewCount === undefined || !remote.dismissIds.length ? [id] : remote.dismissIds.map(one => `crew:${crew.id}:${one}`)
 
 /** Whether *item* can be taken off its crew's list: an older crew names no id to do it by. */
 export const remoteRemovable = ({ remote }: RemoteInboxItem): boolean =>

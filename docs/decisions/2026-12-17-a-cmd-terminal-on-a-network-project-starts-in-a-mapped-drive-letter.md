@@ -1,5 +1,6 @@
 # A cmd terminal on a network project starts in a mapped drive letter's spelling of it
 
+Summary: On Windows a cmd terminal on a network (UNC) project starts in the drive-letter spelling of the same folder when a drive letter of the session is already mapped to a folder that contains it; with none it keeps the notice, Kiro Crew maps no letter, and other shells are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 

@@ -21,10 +21,14 @@ import { renderWithProviders, createTestStore } from './helpers'
 import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { useAppSelector } from '../store'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { setActiveSlot } from '../store/chatSlice'
+import { setActiveSlot, type ChatState } from '../store/chatSlice'
+import { resumeLandedActions } from './resumeLanded'
+import { filePopoutSlot } from '../utils/filePopout'
 import { setActiveId } from '../store/instancesSlice'
 import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
 import type { NavIntent } from '../utils/popoutController'
+import { api } from '../api/client'
+import { i18nT } from '../i18n/t'
 import App from '../App'
 import SidePanelLayout, { useSidePanelLeaveGuard } from '../components/SidePanelLayout'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
@@ -83,6 +87,25 @@ vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: 
 const navIntent = vi.hoisted(() => ({
   artifactHandler: null as ((intent: NavIntent) => void) | null,
   appHandler: null as ((intent: NavIntent) => void) | null,
+  fromFile: vi.fn(),
+  files: new Set<string>(),
+}))
+// The module reads the address the window was loaded with when it is imported, before the
+// sign-in token of a Remote Crew's pop-out is taken out of it.
+vi.mock('../utils/filePopout', async (importOriginal) => {
+  window.history.replaceState(null, '', '/popout/file?path=%2Fw%2Fnotes.md&sid=alpha&token=planted')
+  const loaded = await importOriginal<typeof import('../utils/filePopout')>()
+  window.history.replaceState(null, '', '/')
+  return { ...loaded, forwardToMain: navIntent.fromFile }
+})
+// The file window's own two parts, its first read and its viewer, as small as its buffer needs.
+vi.mock('../pages/chat/SidePanel', () => ({
+  HydratingFileTab: ({ onDiskContent }: { onDiskContent: (text: string) => void }) => <button onClick={() => onDiskContent('on disk')}>read</button>,
+}))
+vi.mock('../components/MarkdownPanel', () => ({
+  hasUnaddedCommentDraft: () => false,
+  default: ({ content, onContentChange, filePath }: { content: string; onContentChange: (text: string) => void; filePath: string }) =>
+    navIntent.files.add(filePath) && <textarea aria-label="file text" value={content} onChange={e => onContentChange(e.target.value)} />,
 }))
 vi.mock('../utils/artifactPopout', async (importOriginal) => {
   const real = await importOriginal<typeof import('../utils/artifactPopout')>()
@@ -655,6 +678,87 @@ describe('native app-menu navigation leave guard', () => {
   })
 })
 
+describe("a jump inside a file's own window", () => {
+  const address = '/popout/file?path=%2Fw%2Fnotes.md&sid=alpha'
+  beforeEach(() => { navIntent.fromFile.mockClear(); navIntent.files.clear(); window.history.replaceState(null, '', address) })
+  afterEach(() => { window.history.replaceState(null, '', '/'); cleanup() })
+
+  const openBeta = (chat: ChatState, ok = true) => resumeLandedActions(chat, { ok, key: 'beta', messages: [] }, 'r', { key: 'beta', title: 'Beta' })
+  const editFile = async () => {
+    // The frame is a lazy route: its chunk loads before the first read shows.
+    fireEvent.click(await screen.findByText('read', {}, LAZY_ROUTE_CHUNK))
+    fireEvent.change(screen.getByLabelText('file text'), { target: { value: 'my edit' } })
+  }
+
+  it.each([
+    ['a page', '/schedule?tab=runs', () => [], { path: '/schedule', search: '?tab=runs' }],
+    ['a chat', '/chat', () => [setActiveSlot('beta')], { path: '/chat', slotKey: 'beta', leaveSplit: true }],
+    ['a chat that the gateway opens first', '/chat', openBeta, { path: '/chat', slotKey: 'beta', leaveSplit: true }],
+    ['its chat page for a chat that cannot be opened', '/chat', (chat: ChatState) => openBeta(chat, false), { path: '/chat' }],
+  ])('keeps the unsaved edit, and the main window shows %s', async (_what, to, opens, handed) => {
+    const { store } = renderDashboard(address)
+    await editFile()
+    const [opened, landed] = opens(store.getState().chat)
+    act(() => { if (opened) store.dispatch(opened); navigateInTest(to) })
+    if (landed) {
+      await waitFor(() => expect(routeCommits.at(-1)).toBe(to))
+      expect(navIntent.fromFile).not.toHaveBeenCalled()
+      window.history.replaceState(null, '', to)
+      expect(filePopoutSlot()).toBe('alpha') // what is kept from the file now is still its own chat's
+      act(() => { store.dispatch(landed) })
+    }
+    await waitFor(() => expect(navIntent.fromFile.mock.calls).toEqual([[handed]]))
+    await waitFor(() => expect(screen.getByTestId('router-location').textContent).toBe(address)) // the token stays out
+    expect(screen.getByLabelText('file text')).toHaveValue('my edit')
+    expect(store.getState().chat.activeSlot).toBeNull() // the next jump carries no chat of this one
+    expect([...navIntent.files]).toEqual(['/w/notes.md'])
+    act(() => { navigateInTest(-1) }) // Back in the window: no second jump
+    expect(navIntent.fromFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands over the newer jump when the chat of an older one opens before it renders', async () => {
+    const { store } = renderDashboard(address)
+    await editFile()
+    const [opened, landed] = openBeta(store.getState().chat)
+    act(() => { store.dispatch(opened); navigateInTest('/chat') })
+    await waitFor(() => expect(routeCommits.at(-1)).toBe('/chat'))
+    act(() => { navigateInTest('/schedule'); store.dispatch(landed) })
+    await waitFor(() => expect(navIntent.fromFile.mock.calls).toEqual([[{ path: '/schedule' }]]))
+    expect(screen.getByLabelText('file text')).toHaveValue('my edit')
+  })
+
+  it('hands an open chat over at once while a chat picked before it is still being opened', async () => {
+    const { store } = renderDashboard(address)
+    await editFile()
+    const [opened, landed] = openBeta(store.getState().chat)
+    act(() => { store.dispatch(opened); navigateInTest('/chat') })
+    await waitFor(() => expect(routeCommits.at(-1)).toBe('/chat'))
+    act(() => { store.dispatch(setActiveSlot('gamma')); navigateInTest('/chat') })
+    const gamma = [[{ path: '/chat', slotKey: 'gamma', leaveSplit: true }]]
+    await waitFor(() => expect(navIntent.fromFile.mock.calls).toEqual(gamma))
+    act(() => { store.dispatch(landed) })
+    expect(navIntent.fromFile.mock.calls).toEqual(gamma)
+    expect(screen.getByLabelText('file text')).toHaveValue('my edit')
+  })
+
+  it('shows its file and hands the jump over when the jump was quicker than the file', async () => {
+    renderDashboard('/schedule?tab=runs') // the window was loaded with the file, and is here already
+    // The frame is a lazy route: its chunk loads before it can hand the jump over.
+    await waitFor(() => expect(navIntent.fromFile.mock.calls).toEqual([[{ path: '/schedule', search: '?tab=runs' }]]), LAZY_ROUTE_CHUNK)
+    await waitFor(() => expect(screen.getByTestId('router-location')).toHaveTextContent(address))
+    await editFile()
+    expect([...navIntent.files]).toEqual(['/w/notes.md'])
+  })
+
+  it('leaves the other pop-outs as they are', async () => {
+    window.history.replaceState(null, '', '/popout/terminal')
+    renderDashboard('/popout/terminal')
+    act(() => { navigateInTest('/schedule') })
+    await waitFor(() => expect(screen.getByTestId('router-location')).toHaveTextContent('/popout/terminal'))
+    expect(navIntent.fromFile).not.toHaveBeenCalled()
+  })
+})
+
 describe('native history step relayed from a macOS swipe', () => {
   // The desktop shell relays a swipe (how a mouse's Back/Forward buttons reach
   // the macOS app under Logitech's Options software) as one history step. The
@@ -708,5 +812,43 @@ describe('popout hand-off to the session already on screen', () => {
     deliver(store, 'chat-2')
     expect(store.getState().chat.mainComposerAppend).toBeNull()
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toContain('"prompt":"ref"')
+  })
+
+  it.each([[true, 1], [undefined, 0]])('leaves Split View only when the hand-off says so: %s', async (leaveSplit, times) => {
+    const store = createTestStore()
+    renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    act(() => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1', leaveSplit }) })
+    expect(store.getState().chat.leaveSplitSeq ?? 0).toBe(times)
+  })
+
+  it('opens a slot only while it still shows the conversation the hand-off names', async () => {
+    const store = createTestStore()
+    const asked = vi.fn().mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }))
+    Object.assign(api, { chatSlotDetail: asked })
+    renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    await act(async () => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1', slotIdentity: 'its-chat', leaveSplit: true }) })
+    expect(JSON.stringify(asked.mock.calls)).toContain('its-chat')
+    delete (api as { chatSlotDetail?: unknown }).chatSlotDetail
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toBe(i18nT('store.chatSlice.session_closed_find_in_older_sessions')))
+  })
+
+  it('brings the local Crew forward over a Remote Crew pane, once the page may be left', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const store = createTestStore()
+    store.dispatch(setActiveId('remote-1'))
+    renderWithProviders(<NavigationLeaveGuardProvider><RouterProbe /><App /></NavigationLeaveGuardProvider>, { route: '/capabilities?tab=drafts', store })
+    await paneReady()
+    typeDraft('half-written prompt')
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    const handOff = () => act(() => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1' }) })
+    handOff()
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(store.getState().instances.activeId).toBe('remote-1')
+    confirmSpy.mockReturnValue(true)
+    handOff()
+    expect(store.getState().instances.activeId).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('router-location').textContent).toBe('/chat'))
   })
 })

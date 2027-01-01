@@ -1,5 +1,6 @@
 ---
 title: The follow-up card's Start sends its prompt
+summary: "Shipped as amended (opt-in, pre-fill stays the default) in [#25926](https://github.com/kirodotdev/KiroCrew/pull/25926) (`11684ff344`): the \"Send follow-ups with one click\" setting (`followupStartSends.ts`), the prompt preview in `FollowUpCard.tsx` and send-without-switching in `useOpenFollowupSession`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: Pearcekieser, with kirocrew-contributor
 created: 2026-10-30

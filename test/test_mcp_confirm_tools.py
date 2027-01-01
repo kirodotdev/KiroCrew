@@ -51,11 +51,11 @@ def test_confirm_tools_drops_non_string_entries() -> None:
     assert cfg.confirm_tools == ["@jira"]
 
 
-def test_confirm_tools_is_restart_marked() -> None:
-    """The static grants are rebuilt at restart, so a saved change must say so."""
+def test_confirm_tools_is_not_restart_marked() -> None:
+    """The dashboard rebuilds the static grants on a change (test_config_live_tool_grants.py)."""
     from kiro_crew.config.schema import requires_restart
 
-    assert requires_restart("hooks.confirm_tools")
+    assert not requires_restart("hooks.confirm_tools")
     assert not requires_restart("hooks.auto_approve_tools")
     assert not requires_restart("hooks")
 

@@ -16,6 +16,34 @@ pub const FORMAT_MRKDWN: &str = "mrkdwn";
 /// Errors Slack gives a block it will not take; the post is then sent as text.
 pub const BLOCK_REFUSALS: [&str; 2] = ["invalid_blocks", "invalid_blocks_format"];
 
+/// Whether `rest`, the text after a `<!`, makes it a whole channel-wide or user-group
+/// ping: `channel>`, `here>`, `everyone>` or `subteam^ID>`, each with or without a
+/// `|label`.
+fn is_ping(rest: &str) -> bool {
+    let Some((inner, _)) = rest.split_once('>') else {
+        return false;
+    };
+    let token = inner.split('|').next().unwrap_or("").to_ascii_lowercase();
+    match token.strip_prefix("subteam^") {
+        _ if inner.contains('<') => false,
+        Some(id) => !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()),
+        None => ["channel", "here", "everyone"].contains(&token.as_str()),
+    }
+}
+
+/// `text` with every such ping broken by a zero-width space, as the built-in reply path
+/// does: Slack shows `<\u{200b}!here>` as written and notifies no one. Runs before a text
+/// is cut into parts, so the added character counts toward the block cap.
+pub fn defang_broadcast(text: &str) -> String {
+    let mut parts = text.split("<!");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for rest in parts {
+        out.push_str(if is_ping(rest) { "<\u{200b}!" } else { "<!" });
+        out.push_str(rest);
+    }
+    out
+}
+
 fn clen(s: &str) -> usize {
     s.chars().count()
 }
@@ -436,8 +464,9 @@ fn text_body(text: String) -> Map<String, Value> {
     m
 }
 
-/// The `chat.postMessage` bodies, in order, that post `text` in `fmt`.
+/// The `chat.postMessage` bodies, in order, that post `text` in `fmt`, pings defanged.
 pub fn bodies(text: &str, fmt: &str) -> Result<Vec<Map<String, Value>>, String> {
+    let text = &defang_broadcast(text);
     if check_format(fmt)? == FORMAT_MRKDWN {
         return Ok(vec![text_body(text.into())]);
     }
@@ -458,11 +487,12 @@ pub fn bodies(text: &str, fmt: &str) -> Result<Vec<Map<String, Value>>, String> 
         .collect())
 }
 
-/// The `chat.update` body that rewrites a message as `text` in `fmt`.
+/// The `chat.update` body that rewrites a message as `text` in `fmt`, pings defanged.
 ///
 /// An edit is one message, so a text over the block cap is sent as mrkdwn text.
 /// A text-only edit sends `blocks: []`, so the message's old blocks go.
 pub fn update_body(text: &str, fmt: &str) -> Result<Map<String, Value>, String> {
+    let text = &defang_broadcast(text);
     let cleared = |text: String| {
         let mut m = text_body(text);
         m.insert("blocks".into(), json!([]));
@@ -513,6 +543,24 @@ mod tests {
         let b = bodies(text, "markdown").unwrap();
         assert_eq!(b[0]["blocks"][0]["text"], text);
         assert_eq!(b[0]["text"], text);
+    }
+
+    #[test]
+    fn a_channel_or_group_ping_is_broken_in_a_post_and_in_an_edit() {
+        let pings = "<!channel> <!here|here> <!Everyone> <!subteam^S012AB> `<!here>`";
+        let kept = " <@U1> (?<!channel) <!DOCTYPE html> <!here <!subteam^> <!hereby>";
+        let text = format!("{pings}{kept}");
+        let want = json!(pings.replace("<!", "<\u{200b}!") + kept);
+        for fmt in [FORMAT_MARKDOWN, FORMAT_MRKDWN] {
+            let mut sent = bodies(&text, fmt).unwrap();
+            sent.push(update_body(&text, fmt).unwrap());
+            for body in sent {
+                assert_eq!(body["text"], want);
+                if fmt == FORMAT_MARKDOWN {
+                    assert_eq!(body["blocks"][0]["text"], want);
+                }
+            }
+        }
     }
 
     #[test]

@@ -986,9 +986,9 @@ async def test_a_turn_ceiling_refusal_leaves_the_wake_unread_and_held(wake, monk
     refuse = [True]
     real_gate = handler.turn_ceiling.gate
 
-    def _gate(key, begin):
+    def _gate(key, begin, **kwargs):
         if not refuse[0]:
-            return real_gate(key, begin)
+            return real_gate(key, begin, **kwargs)
 
         def _refused():
             raise TurnCeilingExceeded("paused", announce=False)

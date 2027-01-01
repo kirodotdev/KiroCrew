@@ -183,7 +183,7 @@ function SelAuditRow({ feature }: { feature: SecurityFeature }) {
 /* ── Defense-in-depth section ── */
 export function LayersSection() {
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.defense_in_depth_architecture')} hint={i18nT('pages.settings.securityPanel.kirocrew_implements_6_security_layers_each_layer')}>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.defense_in_depth_architecture')}>
       <SettingsCard>
         <div className="divide-y divide-border">
           {FEATURES.map(f => f.key === 'sel_audit'

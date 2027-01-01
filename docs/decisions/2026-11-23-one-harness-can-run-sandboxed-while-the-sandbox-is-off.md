@@ -1,5 +1,6 @@
 # One harness can run sandboxed while the sandbox is off, through an opt-in per-harness floor
 
+Summary: `agent.harness_sandbox` gives a harness that is refused while the sandbox is off an opt-in floor (`auto` or `strict`): its sessions start at the stricter of `agent.sandbox` and that floor with their credential mask, everything else keeps `agent.sandbox`, there is no default, and Kiro CLI, KAS and Claude Code do not read it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

@@ -496,6 +496,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "<default>",
         _BOUNDED_CONTROL_FIELDS,
     ),
+    # One value id of at most 64 characters.
+    "handlers/chat_workflow_launch.py::api_chat_slot_workflow_launch": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
+    ),
     # chat_folders_routes.py: the reorder endpoint carries a bounded list of folder
     # ids and integer orders, capped at the folder ceiling, so it takes a
     # per-route byte ceiling sized from that entry budget rather than the
@@ -525,6 +530,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # the cap; the sites that carry a chat message, queued-edit text, follow-up
     # prompts, or injected context/note content stay uncapped.
     "chat_api/chat_send.py::_api_chat_send": ("None", _UNBOUNDED_USER_CONTENT),
+    # The same body once more, after the chat refused it: read once already.
+    "desktop_run.py::settle": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_create.py::api_chat_slot_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A hub's decision on a remote work item: one string, capped by the store.
     "handlers/remote_work_item.py::api_chat_slot_work_item_patch": (
@@ -633,6 +640,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/automation.py::api_automation": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # empty or an empty object: every field is refused
     "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # an app's create: a Bot id and a title; BODY_MAX is the shared 64 KB
+    "crew_api_app_chats.py::create": ("BODY_MAX", _BOUNDED_CONTROL_FIELDS),
     # a label, a target, an instruction of at most 2,000 characters and one switch
     "crew_api_inbound_webhooks.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),

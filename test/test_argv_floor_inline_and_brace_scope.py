@@ -914,6 +914,8 @@ class TestInlinePayloadNamesTheMintSurface:
                 "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
             ),
             "owner_chat_ids": "names those chat ids for the owner's slots; returns the ids",
+            # ``crew_api_closed_chats``: the key only keys the same chat-id HMAC.
+            "closed_own": "whether a chat id names an app's own closed chat; returns a bool",
         }
         misses = []
         for mod in seeds:

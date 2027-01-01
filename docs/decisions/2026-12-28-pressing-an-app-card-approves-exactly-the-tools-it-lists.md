@@ -1,5 +1,6 @@
 # Pressing an app card approves exactly the tools it lists
 
+Summary: Pressing the change card that installs, updates or enables an app is the owner's per-tool approval for exactly the tools it lists, in every mode; a tool added or changed later asks again (supersedes the 2026-12-20 pinned-app tools and 2026-12-03 detail-page approval entries in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 Supersedes: 2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md (in part: the per-tool approval can also be given by pressing the change card that installs, updates or enables the app)

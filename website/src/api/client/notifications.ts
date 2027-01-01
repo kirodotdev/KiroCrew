@@ -1,7 +1,7 @@
 /**
  * The notification center: list, delete, clear, ack/unack/ack-all, the
  * per-channel notification settings, the gateway's Do Not Disturb, and the
- * answers and learned rules of "Learn when to ping from my answers".
+ * answers and learned rules of "Let me choose how bots notify me".
  */
 
 import type { NoteAnswer, NotificationBotRule } from '../../types'

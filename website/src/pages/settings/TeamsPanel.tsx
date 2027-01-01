@@ -21,9 +21,6 @@ const AZURE_BOT_URL = 'https://portal.azure.com/#create/Microsoft.AzureBot'
 const SETUP_GUIDE =
   'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/teams-integration.md'
 const WEBHOOK_PATH = '/api/messaging/teams'
-/** In-chat commands the soft-threshold nudge names. Protocol tokens the channel
- *  matches by value, so they stay code constants rather than catalog values. */
-const TEAMS_COMMANDS = { compact: '/compact', new: '/new' } as const
 /** Percentage bounds the backend enforces on both context thresholds. */
 const PCT_MIN = 1
 const PCT_MAX = 100
@@ -394,13 +391,7 @@ export function TeamsPanel() {
       {/* ── Credentials guide ── */}
       <SettingsSection title={i18nT('pages.settings.teamsPanel.get_your_credentials')}>
         <SettingsCard>
-          <p className="text-[13px] text-text m-0">
-            <Trans
-              i18nKey="pages.settings.teamsPanel.register_azure_bot_intro"
-              components={{ channel: <strong>{i18nT('pages.settings.teamsPanel.microsoft_teams')}</strong>, path: <code>{WEBHOOK_PATH}</code> }}
-            />
-          </p>
-          <div className="flex items-center gap-2 mt-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
             <a
               href={AZURE_BOT_URL}
               target="_blank" rel="noopener noreferrer"
@@ -421,7 +412,7 @@ export function TeamsPanel() {
             <span className="text-[12px] text-text">
               <Trans
                 i18nKey="pages.settings.teamsPanel.public_host_required_detail"
-                components={{ strong: <strong />, localhost: <code>{i18nT('pages.settings.teamsPanel.localhost')}</code>, host: <code>{i18nT('pages.settings.teamsPanel.your_host')}</code> }}
+                components={{ strong: <strong />, localhost: <code>{i18nT('pages.settings.teamsPanel.localhost')}</code> }}
               />
             </span>
           </div>
@@ -479,7 +470,6 @@ export function TeamsPanel() {
           <SecretField
             key={`pw-${formKey}`}
             label={i18nT('pages.settings.teamsPanel.app_password_client_secret')}
-            hint={i18nT('pages.settings.teamsPanel.azure_bot_client_secret_stored_only_in_env_never')}
             placeholder={i18nT('pages.settings.teamsPanel.paste_azure_bot_client_secret')}
             isSet={data.app_password_set}
             preview={SECRET_MASK}
@@ -509,14 +499,13 @@ export function TeamsPanel() {
         <SettingsCard index={3}>
           <SettingsToggle
             label={i18nT('pages.settings.teamsPanel.enable_teams_channel')}
-            hint={i18nT('pages.settings.teamsPanel.start_the_channel_at_gateway_boot_when_the_app_i')}
             checked={draft.enabled}
             onChange={v => upd({ enabled: v })}
             disabled={ro}
           />
           <TagListEditor
             label={i18nT('pages.settings.teamsPanel.allowed_users_email_or_aad_object_id')}
-            description={i18nT('pages.settings.channels.empty_allows_nobody')} hint={i18nT('pages.settings.teamsPanel.azure_ad_upns_emails_or_object_ids_permitted_to')}
+            description={i18nT('pages.settings.channels.empty_allows_nobody')}
             values={draft.allowed_emails}
             placeholder={i18nT('pages.settings.teamsPanel.you_example_com_or_00000000_0000_0000_0000_00000')}
             onChange={v => upd({ allowed_emails: v })}
@@ -528,7 +517,6 @@ export function TeamsPanel() {
           <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder')}
-              hint={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: CHANNEL_NAME })}
               checked={draft.session_folder_on}
               onChange={v => upd({ session_folder_on: v })}
               disabled={ro}
@@ -537,7 +525,6 @@ export function TeamsPanel() {
               <div className="mt-4">
                 <SettingsInput
                   label={i18nT('pages.settings.botChannelPanel.session_folder_name')}
-                  hint={i18nT('pages.settings.botChannelPanel.session_folder_name_desc')}
                   value={draft.session_folder}
                   onChange={v => upd({ session_folder: v })}
                   placeholder={CHANNEL_NAME}
@@ -562,10 +549,6 @@ export function TeamsPanel() {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.botChannelPanel.soft_context_threshold')}
-            hint={i18nT('pages.settings.channels.threshold_description', {
-              compact: TEAMS_COMMANDS.compact,
-              new: TEAMS_COMMANDS.new,
-            })}
             type="number"
             min={PCT_MIN}
             max={PCT_MAX}
@@ -579,7 +562,6 @@ export function TeamsPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.channels.hard_threshold_label')}
-            hint={i18nT('pages.settings.channels.hard_threshold_description')}
             type="number"
             min={PCT_MIN}
             max={PCT_MAX}

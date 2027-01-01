@@ -479,8 +479,8 @@ class KasHarness(MembershipHarness):
             env.setdefault("NODE_USE_SYSTEM_CA", "1")
         else:
             pin_mandatory_mcps_env(env, spawned_binary=spawned_binary)
-        # Off by default; the runtime spawn turns it on only for a session the
-        # person opted in (``kas_approve_for_me.apply_runtime_env``).
+        # Off by default; the runtime spawn turns it on only for a session the person opted in
+        # or a sub-agent that follows it (``kas_approve_for_me.apply_runtime_env``).
         kas_approve_for_me.force_off(env)
         apply_child_env_defaults(env)
         if engine_bundle:

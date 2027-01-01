@@ -1,5 +1,6 @@
 # A lone NO_PROXY is a bypass list, and the system proxy still applies
 
+Summary: On Windows and macOS a lone `NO_PROXY` only lists hosts to reach directly: requests that pick their proxy per URL still use the system proxy settings, and a host on `NO_PROXY` or the system bypass list stays direct.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-14
 

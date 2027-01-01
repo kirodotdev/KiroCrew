@@ -833,6 +833,8 @@ class TailnetOriginState:
         compare=False,
     )
     task: asyncio.Task[None] | None = field(default=None, repr=False, compare=False)
+    #: Told once recovery trusts the origin, for a caller that records the tailnet path.
+    on_activated: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 def running_tailnet_origin(
@@ -892,60 +894,77 @@ async def _origin_governance_pinned(*, audit_tool: str = "") -> bool:
         return True
 
 
-async def _recover_tailnet_origin(app: web.Application, state: TailnetOriginState) -> None:
-    """Retry until one validated origin is activated or the opt-in is removed."""
+def _log_no_loader() -> None:
+    logger.error(
+        "tailnet origin recovery stopped: config loader is unavailable; "
+        "the request boundary remains unchanged"
+    )
+
+
+async def _try_activate_origin(app: web.Application, state: TailnetOriginState) -> bool | None:
+    """One attempt to trust this machine's tailnet origin.
+
+    ``True`` when the origin is trusted now, ``False`` when there is nothing left to
+    try (the opt-in is off, or the app has no origin set), ``None`` to try again later.
+    """
 
     load_enabled = state.load_enabled
     if load_enabled is None:
+        _log_no_loader()
+        return False
+
+    enabled = await _origin_configured_enabled(load_enabled)
+    if enabled is False:
+        logger.info("tailnet origin recovery stopped because the setting is off")
+        return False
+    if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
+        return None
+
+    host = await asyncio.to_thread(self_dns_name)
+    if not host:
+        return None
+
+    # Re-check both controls immediately before widening the request boundary.
+    # No await occurs between the final decision and the set/state update.
+    enabled = await _origin_configured_enabled(load_enabled)
+    if enabled is False:
+        return False
+    if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
+        return None
+
+    allowed_origins = app.get("allowed_origins")
+    if not isinstance(allowed_origins, set):
         logger.error(
-            "tailnet origin recovery stopped: config loader is unavailable; "
+            "tailnet origin recovery stopped: allowed_origins is unavailable; "
             "the request boundary remains unchanged"
         )
-        return
+        return False
 
+    origin = tailnet_https_origin(host, state.https_port)
+    allowed_origins.add(origin)
+    state.host = host
+    state.resolved_at = _origin_resolved_now()
+    logger.info(
+        "tailnet origin recovered in background: trusting %s (bind and auth unchanged)",
+        origin,
+    )
+    if state.on_activated is not None:
+        state.on_activated()
+    return True
+
+
+async def _recover_tailnet_origin(app: web.Application, state: TailnetOriginState) -> None:
+    """Retry until one validated origin is activated or the opt-in is removed."""
+
+    if state.load_enabled is None:
+        _log_no_loader()
+        return
     delay = _ORIGIN_RECOVERY_INITIAL_SECS
     while True:
         await asyncio.sleep(delay)
-
-        enabled = await _origin_configured_enabled(load_enabled)
-        if enabled is False:
-            logger.info("tailnet origin recovery stopped because the setting is off")
+        if await _try_activate_origin(app, state) is not None:
             return
-        if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
-            delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
-            continue
-
-        host = await asyncio.to_thread(self_dns_name)
-        if not host:
-            delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
-            continue
-
-        # Re-check both controls immediately before widening the request boundary.
-        # No await occurs between the final decision and the set/state update.
-        enabled = await _origin_configured_enabled(load_enabled)
-        if enabled is False:
-            return
-        if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
-            delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
-            continue
-
-        allowed_origins = app.get("allowed_origins")
-        if not isinstance(allowed_origins, set):
-            logger.error(
-                "tailnet origin recovery stopped: allowed_origins is unavailable; "
-                "the request boundary remains unchanged"
-            )
-            return
-
-        origin = tailnet_https_origin(host, state.https_port)
-        allowed_origins.add(origin)
-        state.host = host
-        state.resolved_at = _origin_resolved_now()
-        logger.info(
-            "tailnet origin recovered in background: trusting %s (bind and auth unchanged)",
-            origin,
-        )
-        return
+        delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
 
 
 async def _run_origin_recovery_guarded(
@@ -1657,9 +1676,10 @@ async def governed_tailnet_trust(
     if trust.identity_unknown:
         named = ", ".join(unreadable_files) or "dashboard.tailscale in config.json"
         logger.error(
-            "tailnet identity policy could not be read (%s), so the login "
-            "allowlist is unknown — forwarded tailnet peers are DENIED until it "
-            "is fixed and the gateway restarted. Access from this machine "
+            "tailnet identity policy could not be read in full (%s), so the "
+            "login allowlist is not known as written — every forwarded tailnet "
+            "peer it does not name is DENIED, and while a whole file cannot be "
+            "read it names none. Access from this machine "
             "itself is unaffected, so on a headless host repair over SSH (or an "
             "SSH port-forward to the dashboard), not over the tailnet.",
             named,

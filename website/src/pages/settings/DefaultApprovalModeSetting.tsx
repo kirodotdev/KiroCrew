@@ -21,6 +21,7 @@ import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { SettingsSelect } from '../../components/settings'
 import { Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { segmentLine } from '../../components/ApprovalModePicker'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
 import { useCanSetApprovalModes } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
@@ -191,8 +192,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
 
   // The answer to the switch, while it is on.
   const done = applyOn && applied !== null && applied.mode === current
-  // The row shows only the field and the switch: the (i) says what each reaches. A
-  // note is left only for a stored mode the policy blocks.
+  // The row shows only the field and the switch: the (i) says what each reaches, and the
+  // open menu what each mode allows. A note is left only for a stored mode the policy blocks.
   const note = blocked ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) }) : ''
 
   return (
@@ -206,6 +207,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         value={value}
         options={options}
         optionLabels={options.map(modeLabel)}
+        optionSublines={options.map(segmentLine)}
         onChange={v => {
           if (refused(v as StartMode)) return
           // A new default never rides the switch: it goes back off, so open chats keep their mode.

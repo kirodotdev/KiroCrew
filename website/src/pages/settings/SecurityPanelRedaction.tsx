@@ -111,7 +111,7 @@ function CredentialRedactionCard() {
         <>
           <SettingsToggle
             label={i18nT('pages.settings.securityPanel.credential_redaction_toggle')}
-            hint={i18nT('pages.settings.securityPanel.credential_redaction_toggle_help')}
+            description={i18nT('pages.settings.securityPanel.credential_redaction_toggle_help')}
             checked={view.enabled}
             busy={set.isPending}
             disabled={view.locked_by_policy}

@@ -124,11 +124,12 @@ describe('TurnBlock places the card in the transcript', () => {
   const turn = (items: TurnItem[], complete = false): Extract<DisplayItem, { kind: 'turn' }> => ({ kind: 'turn', items, complete })
   const renderItem = (it: TurnItem) => <div data-testid={`row-${it.kind === 'single' ? (it.msg.meta?.tool_call_id as string) ?? it.msg.role : 'group'}`} />
 
-  it('once per turn, after its last Computer Use row, inside the message column', () => {
+  it('once per turn, after its last Computer Use row, inside the message column', async () => {
     const { container } = renderWithProviders(
       <TurnBlock turn={turn([row('1', 'read'), row('2', 'computer_get_state'), row('3', 'computer_click'), row('4', 'shell'), row('5', 'computer_end_turn')])} renderItem={renderItem} browserLiveSessionKey={KEY} />,
     )
-    expect(screen.getAllByTestId('computer-use-live-card')).toHaveLength(1)
+    // The card loads with the first turn that draws one (lazyLiveCards.tsx).
+    expect(await screen.findAllByTestId('computer-use-live-card', undefined, { timeout: 5_000 })).toHaveLength(1)
     const order = Array.from(container.querySelectorAll('[data-testid^="row-"], [data-testid="computer-use-live-card"]')).map(e => e.getAttribute('data-testid'))
     expect(order).toEqual(['row-tc-1', 'row-tc-2', 'row-tc-3', 'computer-use-live-card', 'row-tc-4', 'row-tc-5'])
     // A row of the transcript at the column's width, not a window over the page.
@@ -141,11 +142,19 @@ describe('TurnBlock places the card in the transcript', () => {
     }
   })
 
-  it('anchors on the first Computer Use call, so the card keeps its identity as calls arrive', () => {
+  it('anchors on the first Computer Use call, so the card keeps its identity as calls arrive', async () => {
     const { rerender } = renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_get_state')])} renderItem={renderItem} browserLiveSessionKey={KEY} />)
-    const first = screen.getByTestId('computer-use-live-card')
+    const first = await screen.findByTestId('computer-use-live-card', undefined, { timeout: 5_000 })
     rerender(<TurnBlock turn={turn([row('2', 'computer_get_state'), row('3', 'computer_click')])} renderItem={renderItem} browserLiveSessionKey={KEY} />)
     expect(screen.getByTestId('computer-use-live-card')).toBe(first)
+  })
+
+  it('draws the loading frame only for a running turn, so a past turn that draws nothing never shifts the rows', () => {
+    const view = renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_click')], true)} renderItem={renderItem} browserLiveSessionKey={KEY} />)
+    expect(screen.queryByTestId('live-card-loading')).toBeNull()
+    view.unmount()
+    renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_click')])} renderItem={renderItem} browserLiveSessionKey={KEY} />)
+    expect(screen.queryByTestId('live-card-loading') ?? screen.queryByTestId('computer-use-live-card')).not.toBeNull()
   })
 
   it('not without a session key, nor for a turn whose only call ends the turn', () => {
@@ -207,7 +216,7 @@ describe('the card\'s faces', () => {
     expect(screen.getByTestId('cu-live-app')).toHaveTextContent(/^TextEdit$/)
     expect(inlineCanvas().className).not.toContain('hidden')
     expect(screen.getByTestId('cu-live-frame-box').style.aspectRatio).toBe('640 / 400')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Read-only')
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Live view, read-only$/)
   })
 
   it('paused: the frame stays, the badge goes, and the line says why', async () => {
@@ -245,7 +254,7 @@ describe('the card\'s faces', () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'live', reason: '' })
     })
     expect(state()).toBe('live')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Read-only')
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Live view, read-only$/)
   })
 
   it('off: the relayed screenshots, a line that says the view is off, and the way to turn it on', async () => {
@@ -322,16 +331,36 @@ describe('the card\'s faces', () => {
     }
     const browser = await denied()
     expect(screen.queryByTestId('cu-live-settings')).toBeNull()
+    expect(screen.getByTestId('cu-live-where')).toHaveTextContent(/^Allow screenshots in the Mac app's Settings$/)
     browser.unmount()
     vi.mocked(useDesktopAgentOffered).mockReturnValue(true)
     await denied()
     const link = screen.getByTestId('cu-live-settings')
     expect(link).toHaveTextContent(/^Allow screenshots in Settings$/)
+    expect(screen.queryByTestId('cu-live-where')).toBeNull()
     const to = new URL(link.getAttribute('href')!, 'http://x')
     expect(to.pathname).toBe('/settings/computer-use')
-    // The setup's own switch, never the page's "Attach screenshots" (`DesktopAgentCard.test.tsx`
+    // The setup's own switch, never the page's "Automatic screenshots in chats" (`DesktopAgentCard.test.tsx`
     // holds the anchor to that row, `useSettingHighlight.test.ts` waits for it to mount).
     expect(to.searchParams.get('highlight')).toBe(`key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`)
+  })
+
+  it.each([
+    ['observation_withheld', /^Live view stopped: /],
+    ['no_desktop_session', /^Live view stopped: /],
+    ['unsupported', /^Live view not available here$/],
+  ])('%s before any picture: no "yet" and no password tip', async (reason, says) => {
+    await show()
+    await act(async () => { computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: '', state: 'ended', reason }) })
+    const empty = screen.getByTestId('cu-live-empty')
+    expect(empty).toHaveTextContent(/^No picture\.$/)
+    expect(within(empty).queryByRole('button')).toBeNull()
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(says)
+    await act(async () => { screen.getByTestId('cu-live-expand').click() })
+    await settle()
+    const sheet = within(screen.getByTestId('cu-live-sheet'))
+    expect(sheet.getByTestId('cu-live-empty')).toHaveTextContent(/^No picture\.$/)
+    expect(sheet.getByTestId('cu-live-status')).toHaveTextContent(says)
   })
 
   it('waiting with the live view on: the empty picture over a footer that names no screenshot', async () => {

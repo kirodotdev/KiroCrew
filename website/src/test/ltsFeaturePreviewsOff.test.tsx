@@ -233,6 +233,20 @@ describe('LTS: Feature Previews off', () => {
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
+  it('draws no Kiro Workflows switch, and Settings search offers none', async () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.use-kiro-workflows')
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(true)
+    const label = i18nT('pages.developer.featurePreviewsTab.kas_workflows')
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'crew', backend: 'kas', kas_backend: true, kas_workflows: false })
+    await renderPanel()
+    expect(screen.getByRole('switch', { name: label })).toBeInTheDocument()
+    cleanup()
+    lockLts()
+    await renderPanel()
+    expect(screen.queryByText(label)).toBeNull()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
   it('keeps conductor mode off, though it is on with no preview in the oss edition', () => {
     // Maintainer ruling: conductor mode left Feature Previews, and LTS keeps it off.
     const conductorKeys = ['dashboard.new_chat_crew_mode', 'dashboard.auto_open_conductor_board']

@@ -82,6 +82,16 @@ def _on_disk(home: Path, name: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+async def _nothing_owed(home: Path) -> None:
+    """Wait until no end is owed on disk. The read polls off the loop, and a refused one is
+    "not yet": on Windows a read that meets the store's replace of the file is refused."""
+    await async_wait_until(
+        lambda: _on_disk(home, wake_owed.FILE_NAME) == {},
+        ignoring=(PermissionError,),
+        off_loop=True,
+    )
+
+
 async def _job(wakes: ChatWakes, when: dict[str, Any]) -> Any:
     made = await wakes.schedule(CHAT, "check", when, follows=True)
     assert wakes.cron is not None
@@ -251,7 +261,7 @@ async def test_the_end_is_owed_on_disk_before_the_row_is_acked(
         # The fire's wait is short: what is asserted is waited for, not the fire.
         await async_wait_until(lambda: bool(owed_at_ack) and bool(chat.taken))
         assert chat.taken[0] in owed_at_ack[0]
-        await async_wait_until(lambda: _on_disk(home, wake_owed.FILE_NAME) == {})
+        await _nothing_owed(home)
     finally:
         await wakes.stop()
 
@@ -301,7 +311,7 @@ async def test_an_end_that_could_not_be_reported_is_tried_at_the_next_turn_end(
         assert "sch_a_60" in _on_disk(home, wake_owed.FILE_NAME)
         down["value"] = False
         await wakes.reader._settle(CHAT, "sch_b_60", event, signed=True, turn=False)
-        await async_wait_until(lambda: _on_disk(home, wake_owed.FILE_NAME) == {})
+        await _nothing_owed(home)
     finally:
         await wakes.stop()
 
@@ -341,7 +351,7 @@ async def test_a_late_end_of_a_consumed_one_shot_in_the_same_process(
         # Its end finds its row and ends it; nothing stays owed.
         assert wakes.pending is not None
         await async_wait_until(lambda: wakes.pending.row(job.id).ended == event_id)
-        await async_wait_until(lambda: _on_disk(home, wake_owed.FILE_NAME) == {})
+        await _nothing_owed(home)
         assert len(chat.taken) == 1 and (not signed or chat.taken == [event_id])
     finally:
         await wakes.stop()
@@ -364,7 +374,7 @@ async def test_a_late_end_of_a_consumed_one_shot_after_a_restart(
         assert again.pending is not None and again.pending.row(job.id).pending == event_id
         await async_wait_until(lambda: len(chat.taken) == 1)
         await async_wait_until(lambda: again.pending.row(job.id).ended == event_id)
-        await async_wait_until(lambda: _on_disk(home, wake_owed.FILE_NAME) == {})
+        await _nothing_owed(home)
         assert len(chat.taken) == 1 and (not signed or chat.taken == [event_id])
     finally:
         await again.stop()
@@ -476,7 +486,7 @@ async def test_a_fire_after_a_late_end_takes_its_outcome_and_judges_nothing(
         done = f"sch_{job.id}_{int(at)}"
         _put(wakes, job.id, pending.Row(ended=done, outcome={"error": "the chat is gone"}))
 
-        def judged(*_a: Any) -> str:
+        def judged(*_a: Any, **_k: Any) -> str:
             raise AssertionError("an occurrence that ran is not judged again")
 
         monkeypatch.setattr(chat_wakes, "governance_refusal", judged)

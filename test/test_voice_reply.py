@@ -70,6 +70,23 @@ class TestStripMarkdown:
     def test_removes_markdown_links(self) -> None:
         assert strip_markdown("[click](https://example.com)") == "click"
 
+    @pytest.mark.parametrize(
+        ("line", "spoken"),
+        [
+            ("1. Boil the water.", "1, Boil the water."),
+            ("Steps:\n1. Boil it.\n12. Serve 3. Done.", "Steps:\n1, Boil it.\n12, Serve 3. Done."),
+            ("- **2. Notes** is open.", "- 2, Notes is open."),
+            ("3. 点击邮件。", "3, 点击邮件。"),
+            ("4.\tStir it.", "4,\tStir it."),
+            ("I found 3. All are open.", "I found 3. All are open."),
+            ("2024. It rained.", "2024. It rained."),
+            ("3.5 litres. Then stir.", "3.5 litres. Then stir."),
+            ("7.", "7."),
+        ],
+    )
+    def test_a_list_items_number_is_no_sentence_of_its_own(self, line: str, spoken: str) -> None:
+        assert strip_markdown(line) == spoken
+
     def test_a_balanced_pair_in_a_link_url_leaves_only_the_label(self) -> None:
         url = "https://en.wikipedia.org/wiki/Python_(programming_language)"
         assert strip_markdown(f"see [Python]({url}) now") == "see Python now"
@@ -349,6 +366,28 @@ class TestTextToSsml:
         expected = f"<speak>{head[: head.rfind('.') + 1]}</speak>"
         assert text_to_ssml("word. " * 1000, engine="neural") == expected
 
+    def test_a_long_list_without_stops_is_cut_after_its_last_whole_item(self) -> None:
+        items = [f"{i}. Open window number {i} and read its title" for i in range(1, 100)]
+        reply = ["Here is the checklist.", "", *items]
+        _, *spoken = text_to_ssml("\n".join(reply), engine="neural").split(
+            '<break time="300ms"/>\n'
+        )
+        assert spoken[0] == "1, Open window number 1 and read its title"
+        assert spoken[-1] == items[len(spoken) - 1].replace(".", ",") + "</speak>"
+        assert len("\n".join(reply[: len(spoken) + 3])) >= MAX_CHARS
+
+    @pytest.mark.parametrize("lead", ["Attendees:", "Here they are.", "1. Dana\n2. Kim"])
+    def test_a_long_line_under_a_short_one_is_spoken_as_far_as_it_fits(self, lead: str) -> None:
+        body = text_to_ssml(f"{lead}\n" + "Dana Lee, " * 400, engine="neural")
+        assert body.count("Dana Lee") > (MAX_CHARS - 40) // len("Dana Lee, ")
+
+    def test_a_line_that_ends_at_the_limit_is_kept(self) -> None:
+        lines = ["word " * 400 + "ends", "word " * 178 + "final"]
+        assert len("\n".join(lines)) == MAX_CHARS
+        assert text_to_ssml("\n".join([*lines, "And more"]), engine="neural").endswith(
+            "word final</speak>"
+        )
+
     def test_adds_paragraph_breaks(self) -> None:
         result = text_to_ssml("para one\n\npara two")
         assert 'break time="600ms"' in result
@@ -404,6 +443,12 @@ class TestSplitSentences:
         assert split_sentences("**Bold sentence.** Another one.") == [
             "Bold sentence.",
             "Another one.",
+        ]
+
+    def test_a_list_items_number_stays_with_its_item(self) -> None:
+        assert split_sentences("1. Boil the water.\n2. Add salt.") == [
+            "1, Boil the water.",
+            "2, Add salt.",
         ]
 
     def test_splits_at_devanagari_danda_and_double_danda(self) -> None:

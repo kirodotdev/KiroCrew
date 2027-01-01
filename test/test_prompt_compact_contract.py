@@ -632,7 +632,7 @@ def test_browser_keeps_the_gate_takeover_and_ref_rules() -> None:
         browser,
         r"Public http\(s\) URLs only",
         r"loopback, private or link-local address are refused",
-        r"Local preview origins.*never add one yourself",
+        r"Browser → More → Local addresses.*never add one yourself",
         # A listed local page opens only for an agent that tries it, in a helper too: a
         # chat asked to have a helper open one otherwise answers that it is blocked.
         r"Do not guess whether one is listed: try `navigate`, or start the helper you were"
@@ -740,7 +740,7 @@ def test_the_mechanics_the_browser_section_leaves_out_are_the_tools_own_text() -
         r"fill \{ref, text",
         r"wait_for_element \{selector",
         r"upload \{ref \| x,y, path, via\?\}",
-        r"at most 100 files and 25 MiB",
+        r"at most 100 files and 200 MiB",
         r"drop drops them on the ref, a drop zone",
         r"set_appearance \{scheme: light\|dark\|reset\}",
         r"resize \{width, height\} sets the current tab's viewport in CSS pixels",

@@ -1,5 +1,6 @@
 ---
 title: "Third-party app agent tools: an owner grant on top of the prompted server"
+summary: "Nothing built yet; accepted on maintainer bolichen97's review of [#35966](https://github.com/kirodotdev/KiroCrew/pull/35966) on 2026-11-12, which also answered the three open questions. Verified at `029b6db029`: `apps/app_agent_tools.py` reads a first-party app's `agentTools` only, and `apps/point_grants.py` registers no `agentTools` family. It builds on the prompted `kirocrew-apps` server open as [#17015](https://github.com/kirodotdev/KiroCrew/pull/17015). Amended 2026-11-23 by the owner revision (Ray Xu, [#32727](https://github.com/kirodotdev/KiroCrew/issues/32727#issuecomment-7084356946)): the install card approves exactly the tools it showed, approved tools are listed on `kirocrew-core` with no prompt per call, and the owner revokes each one on the app page; #17015 was rebuilt on that direction. Re-audited 2026-11-23 against `516db85995`: still nothing built on main. Tracked by [#32727](https://github.com/kirodotdev/KiroCrew/issues/32727)"
 status: accepted
 author: pearcekieser, with kirocrew-worker
 created: 2026-11-12

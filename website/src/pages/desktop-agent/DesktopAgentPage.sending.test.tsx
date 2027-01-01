@@ -10,6 +10,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { bridge, calls, echoSteer, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, panel, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { api, ApiError } from '../../api/client'
+import { editField } from '../../test/editField'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { appendSlotMessage, confirmOptimisticSend, setQuestionCard, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
@@ -43,11 +44,27 @@ describe('desktop agent panel: sending', () => {
     expect(calls).toEqual(['summon', 'ask', 'sendTurn'])
     // One id names the ask and the message that answers it.
     expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'desktop-send-1', undefined)
-    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'press 3 in Calculator', slot: SLOT, meta: { sendId: 'desktop-send-1' } }))
+    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'press 3 in Calculator', slot: SLOT, meta: { sendId: 'desktop-send-1' }, typed: 'press 3 in Calculator' }))
     expect(fx.disarmForSend).toHaveBeenCalled()
     await waitFor(() => expect(userRow(view.store)?.meta?.optimistic).toBeUndefined())
     await viewIs('island')
     expect(field().value).toBe('')
+  })
+
+  it('a draft that a new panel brings back does not go as the person\'s own words', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    const first = mount(state('idle'))
+    await ready()
+    type('open localhost:5173')
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    first.unmount()
+
+    mount(state('idle'))
+    await ready()
+    expect(field().value).toBe('open localhost:5173')
+    enter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect((fx.sendTurn.mock.calls[0][0] as { typed?: string }).typed).toBeUndefined()
   })
 
   it('while a send is on its way, Stop is the first control on the pill, and it stops', async () => {
@@ -229,6 +246,8 @@ describe('desktop agent panel: sending', () => {
     fireEvent.click(screen.getByText('Submit'))
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
     expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'desktop-send-1', true)
+    // It is the agent's own option, so it does not go as the person's own words.
+    expect((fx.sendTurn.mock.calls[0][0] as { typed?: string }).typed).toBeUndefined()
   })
 
   it('a question\'s answer the shell would not take live comes back into the field, unsent', async () => {
@@ -1118,7 +1137,12 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     fireEvent.click(screen.getByText('Submit'))
     await act(async () => { answerSend({ status: 'dispatched', body: {} }) })
     await viewIs('island')
+    // The panel put the answer into the field, so it does not go as the person's own words, nor
+    // does it once they cleared it and an undo brought it back.
+    type('')
+    editField(field(), 'Work', 'historyUndo')
     await bareEnterSendsAgain('Work', 1)
+    expect((fx.sendTurn.mock.calls[1][0] as { typed?: string }).typed).toBeUndefined()
   })
 
   it('a question\'s answer whose wait is gone', async () => {

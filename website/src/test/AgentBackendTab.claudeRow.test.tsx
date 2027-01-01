@@ -67,7 +67,7 @@ it('says each thing about Claude Code once, in its own words', async () => {
   expect(within(detail).getByTestId('agent-harness-about-summary').textContent).toBe(
     'About Claude Code\u00a0· 7 of 7 main features\u00a0· Some tools may run without asking')
   expect(within(detail).getByText(/normally needs approval/).textContent).toBe(
-    "Claude Code normally needs approval before it runs commands, changes files or opens web pages. It reads files, and uses other tools your Claude settings allow, without asking. Kiro Crew doesn't check or log those. In Auto mode, Claude can approve commands, file changes and web pages itself.")
+    "Claude Code normally needs approval before it runs commands, changes files or opens web pages. It reads files, and uses other tools your Claude settings allow, without asking. Kiro Crew doesn't check or log those. If Claude Code's Auto mode is on, Claude may approve commands, file changes and web pages without asking you.")
   expect(within(detail).getByText('Main features')).toBeInTheDocument()
   expect(within(detail).getByText('Other features')).toBeInTheDocument()
   const ignored = within(detail).getByText(/These Kiro Crew agent settings don't work with Claude Code:/)

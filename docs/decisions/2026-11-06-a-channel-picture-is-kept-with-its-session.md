@@ -1,5 +1,6 @@
 # A picture sent on a channel is kept with that session's transcript, so the dashboard still shows it after the turn
 
+Summary: A picture the gateway downloads from a channel message is copied into its session's attachments store and shown from there after the turn; it is kept and deleted with the transcript, Incognito and Temporary included, and a path the user typed is never copied.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-06
 

@@ -4,13 +4,16 @@
  * restarts. Its card says to restart Kiro Crew and offers no Resume; an
  * ordinary interrupted error row keeps its Resume.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { useChatPaneRenderers } from '../components/ChatPaneTranscript'
 import { resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { newestErrorOwnsRecovery } from '../pages/chat/transcriptRenderers'
 import type { ChatMessage } from '../types'
+
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
 
 const installRemoved = {
   role: 'error',

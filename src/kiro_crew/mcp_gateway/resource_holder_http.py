@@ -84,6 +84,7 @@ from kiro_crew.mcp_gateway.resource_holder_sse import (  # noqa: F401 -- re-expo
 from kiro_crew.mcp_gateway.resource_holder_stored import (  # noqa: F401 -- re-exported
     _session_binding,
     entry_for_provider,
+    remote_names_for_provider,
     stored_entry,
 )
 
@@ -106,6 +107,7 @@ ALLOWED_METHODS = frozenset(
         "resources/subscribe",
         "resources/unsubscribe",
         "events/list",
+        "events/poll",
         "notifications/cancelled",
     }
 )
@@ -201,7 +203,7 @@ class _Refused(ConnectionError):
 
 
 #: Requests whose 400/403 answer refuses the one URI (or event key) they serve, not the session.
-_PER_KEY_METHODS = frozenset({"resources/subscribe", "events/list"})
+_PER_KEY_METHODS = frozenset({"resources/subscribe", "events/list", "events/poll"})
 
 
 class _Unauthorized(Exception):
@@ -453,10 +455,13 @@ class _RemoteLink:
             raise ConnectionError("the link has no open session")
         self._may_send()
         sent = self._sent_revision()
+        headers = self._headers(accept="application/json, text/event-stream")
+        if frame.get("method") == "events/poll":
+            headers["Mcp-Name"] = str(frame["params"]["name"])  # the SEP's routing header
         async with session.post(
             self.url,
             data=json.dumps(frame),
-            headers=self._headers(accept="application/json, text/event-stream"),
+            headers=headers,
             allow_redirects=False,
             timeout=_timeout(REQUEST_TIMEOUT_SECS),
         ) as resp:
@@ -583,11 +588,14 @@ class _RemoteLink:
             ):
                 # The current upstream session already confirmed this URI.
                 self._refs.setdefault(uri, set()).add(holder)
+                self._events.reopen_if_owed(uri, holder)
                 return {"jsonrpc": "2.0", "result": {}}
             # A server may send the first update before the subscribe's answer: it
             # is held for the pending holder and reported once the answer accepts.
             held = self._pending.setdefault(uri, {})
             held[holder] = ""
+            # Pending now, so a replay its row asked for reaches it.
+            self._events.reopen_if_owed(uri, holder)
             try:
                 reply = await self._hold_uri(
                     uri,
@@ -1104,6 +1112,10 @@ class _RemoteLink:
 
     def _unwatch(self, holder: "RemoteResourceHolder") -> None:
         unwatch = getattr(self._tokens, "unwatch", None)
+        # A session's resource holder and its Event rows' holder share one owner name
+        # on this reader: the entry stops vouching only once neither is on the link.
+        if any(other.owner == holder.owner for other in self._holders if other is not holder):
+            return
         if unwatch is not None:
             unwatch(holder.owner)
 

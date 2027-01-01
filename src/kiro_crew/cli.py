@@ -620,7 +620,7 @@ def main() -> None:
         from kiro_crew.agent_sdk.host_auth import for_terminal
         from kiro_crew.cli_commands_eval import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
         from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
-        from kiro_crew.terminal_safe import safe_terminal_line
+        from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F811
 
         _eval_refusal = _eval_run_flag_refusal(args)
         if _eval_refusal:
@@ -919,7 +919,8 @@ _LAZY_OWNERS = {
         "ConversationLog HistoryConsolidator KiroCrewConfig KnowledgeStore MemoryStore"
         " SessionManager SkillsLoader _PEER_LEASE_POLL_SECS _consolidate_cmd _knowledge"
         " _knowledge_stats _lease_holder_is_live asyncio build_provider_factory config_dir"
-        " dedup_sweep display_width json knowledge_store logger logging sel sys time"
+        " dedup_sweep display_width json knowledge_store logger logging safe_terminal_line sel"
+        " sys time"
     ).split(),
 }
 for _owner in _OWNERS:
@@ -1013,6 +1014,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _knowledge,
         _knowledge_stats,
     )
+    from kiro_crew.cli_log_files import GATEWAY_LOG_FORMAT, GatewayLogFormatter  # noqa: F401
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_FORMAT,
@@ -1110,3 +1112,4 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.session import SessionManager  # noqa: F401
     from kiro_crew.skills import SkillsLoader  # noqa: F401
     from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401
+    from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F401

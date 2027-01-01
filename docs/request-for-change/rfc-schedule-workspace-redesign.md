@@ -1,5 +1,6 @@
 ---
 title: Schedule workspace redesign — Operations Inbox, time runway, and Run Ledger
+summary: "Nothing built; it changes no code. Verified at `c1740eb61f`: `SchedulePage` still owns List, Calendar, and Executions; List is the six-column, `948px`-minimum table from [#53053](https://github.com/kirodotdev/KiroCrew/pull/53053), whose `JobWhen` cell puts next timing or current state above the last run; `WeekGrid` expands forecast dots locally; `ExecutionsView` pages completed runs through `api_cron_history_all`; and `CronRunRecord` stores no owner, Bot, app, session, or route snapshot. Proposes Operations Inbox, a fixed NOW-centered runway backed by an authorization-scoped server preview, Run Ledger, and detail-only redacted route labels. The owner chose one atomic implementation PR; maintainer acceptance is still required. Tracks [#52885](https://github.com/kirodotdev/KiroCrew/issues/52885)."
 status: draft
 author: LundyLife
 created: 2026-12-14

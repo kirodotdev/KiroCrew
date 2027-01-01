@@ -21,6 +21,7 @@ from aiohttp import web
 from kiro_crew import members
 from kiro_crew.dashboard.chat_delivery import (
     CHAT_BANNER_META_KEY,
+    STEER_STATE_WRITTEN,
     attachment_meta,
     knowledge_meta,
     normalize_send_id,
@@ -425,7 +426,8 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     they reach the model together and earn one reply instead of one each. The run
     stops at anything that has to run alone: an entry that is not the person's own
     waiting send, one carrying attachments, a steer that may already have reached
-    the model, text with a different injected-context mark, or a send whose row was
+    the model, text with a different injected-context mark, a send of another starter
+    in an app's own chat (``crew_api_app_chats.same_starter``), or a send whose row was
     never written where it was sent (merging that one would leave it without a
     bubble).
     """
@@ -433,6 +435,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
         STEER_POSSIBLY_DELIVERED_META,
         carries_attachments,
     )
+    from kiro_crew.dashboard.crew_api_app_chats import same_starter
 
     run: list[dict] = []
     for item in slot._queue:
@@ -442,6 +445,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
             or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
             or _present_row(slot, item) is None
             or (run and item.get(PUT_BACK_KEY) != run[0].get(PUT_BACK_KEY))
+            or (run and not same_starter(item, run[0]))
         ):
             break
         if run and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
@@ -514,8 +518,13 @@ def native_turn_active(slot: Any) -> bool:
 
 
 def _recovery_rows(slot: Any) -> list[dict[str, str]]:
-    """Bounded reference copy of the interrupted opener and observed output."""
-    rows = slot.messages
+    """Bounded reference copy of the interrupted opener and observed output.
+
+    A steer the turn has not taken yet is left out: it is the message this pause
+    answers, which the prompt gives as the current request. In the reference, which
+    calls itself "not a new request", it read as work already done and went unanswered.
+    """
+    rows = [row for row in slot.messages if not _untaken_steer(row)]
     start = next(
         (
             i
@@ -549,6 +558,12 @@ def _recovery_rows(slot: Any) -> list[dict[str, str]]:
         newest_first.append(entry)
         remaining -= sum(len(value) for value in entry.values())
     return [opener_entry, *reversed(newest_first)]
+
+
+def _untaken_steer(row: dict) -> bool:
+    """A steer row the running turn has not read: its bytes were written, nothing more."""
+    meta = row.get("meta") or {}
+    return meta.get("steer") is True and meta.get("steerState") == STEER_STATE_WRITTEN
 
 
 def _reference_entry(row: dict, remaining: int) -> dict[str, str]:
@@ -705,6 +720,7 @@ async def accept(
     *answers*: the wait the send answers, if it named one (``_wait_over_refusal``).
     """
     from kiro_crew.dashboard.chat_handlers import late_wait_over_refusal
+    from kiro_crew.shared_crew.send_race import ON_ACCEPTED_REQUEST_KEY
 
     state = request.app["state"]
     turn = turn_state(slot)
@@ -716,6 +732,8 @@ async def accept(
             request, state, slot, turn, message, meta, text_injected=text_injected
         )
         if steered is not None:
+            if steered.get("steered"):
+                request.pop(ON_ACCEPTED_REQUEST_KEY, None)  # it is for a turn of its own only
             return web.json_response(steered)
     # Shared Crew: a queued responsive send is admitted and charged to its
     # sender like any other queued send (``chat_send``'s queue path), and the
@@ -730,6 +748,8 @@ async def accept(
     if queued_admission.rejected:
         return queued_admission.refusal_response()
     if queued_admission.replayed:
+        # Accepted once already: what that did is not done again.
+        request.pop(ON_ACCEPTED_REQUEST_KEY, None)
         return _sc_entry.chat_replay_response(queued_admission, slot_key=slot.key)
     if (closed := await _sc_entry.refuse_if_slot_closed(state, slot, queued_admission)) is not None:
         return closed

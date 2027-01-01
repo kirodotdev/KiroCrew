@@ -1,5 +1,6 @@
 # A push-to-talk press that turns out to be a shortcut reports no failure
 
+Summary: A push-to-talk key press discarded before the tap-or-hold cutoff (another key joins it, as Option+Left Arrow does) shows no error and plays no stopped-dictation sound for its own capture; a hold or a tap that turns dictation on reports the failure as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

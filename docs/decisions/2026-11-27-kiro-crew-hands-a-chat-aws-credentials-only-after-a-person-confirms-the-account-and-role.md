@@ -1,5 +1,6 @@
 # Kiro Crew hands a chat AWS credentials only after a person confirms the account and role in that chat
 
+Summary: Every chat is wired for an AWS hand-out by default and is handed nothing until a person confirms the account and role in that chat; no approval mode answers for the person. The confirm is "once" or "no"; "always" ships only with a list and remove.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-27
 

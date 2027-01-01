@@ -2,7 +2,7 @@
  * The streaming controls must be gated on a CAPABILITY, not on a provider name.
  *
  * When the on-device `apple` provider was added, this panel still read
- * `provider === 'transcribe'`, so selecting `apple` hid the Streaming toggle
+ * `provider === 'transcribe'`, so selecting `apple` hid the streaming toggle
  * entirely — the provider's whole reason for existing became unreachable from the
  * UI and could only be enabled by hand-editing config.json. The backend owns the
  * capability list (`stt_stream._STREAMING_PROVIDERS`) and serves it as
@@ -73,13 +73,11 @@ function mount(over: Record<string, unknown> = {}) {
 }
 
 /**
- * The Streaming row, identified by its LABEL and reached through the Fine-tuning
+ * The streaming row, identified by its LABEL and reached through the Fine-tuning
  * disclosure that now holds it.
  *
- * Two consequences of the panel keeping only the necessary decisions on its surface:
- * the row lives inside a collapsed group, so it has to be opened before it exists in
- * the DOM at all, and its explanation lives in a "?" tip, so the description copy is
- * not a way to find it.
+ * The panel keeps only the necessary decisions on its surface, so the row lives
+ * inside a collapsed group and has to be opened before it exists in the DOM at all.
  */
 async function openFineTuning() {
   const header = await screen.findByRole('button', { name: /fine-tuning/i })
@@ -91,7 +89,7 @@ async function streamingRow() {
   const header = screen.queryByRole('button', { name: /fine-tuning/i })
   if (!header) return null
   await openFineTuning()
-  return screen.queryByText('Streaming')
+  return screen.queryByText('Show words while I speak')
 }
 
 /**

@@ -32,6 +32,8 @@ export interface SpeechProviderEntry {
   description?: string
   /** Its page about itself, https only. */
   learnMoreUrl?: string
+  /** A duplex voice provider whose model can also talk with the person by itself. */
+  converses?: boolean
   available: boolean
   /** Why it cannot run now; null when it can or the provider gave no reason. */
   reason: string | null
@@ -66,6 +68,7 @@ function parseEntry(raw: unknown): SpeechProviderEntry | null {
     builtin: r.builtin === true,
     ...(typeof r.description === 'string' && r.description ? { description: r.description } : {}),
     ...(typeof r.learn_more_url === 'string' && r.learn_more_url.slice(0, 8).toLowerCase() === 'https://' ? { learnMoreUrl: r.learn_more_url } : {}),
+    ...(r.converses === true ? { converses: true } : {}),
     // Missing means available: a provider the gateway lists is accepted, and
     // a false here would show a reason the gateway never sent.
     available: r.available !== false,

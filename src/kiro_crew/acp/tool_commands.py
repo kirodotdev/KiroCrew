@@ -18,6 +18,9 @@ so a workflow runner a server detaches is never recorded
 (``runtime-ownership.md``, rule 7), and a job a command itself detached has
 the command's shell as its parent.
 
+Once a background job says it runs, the commands found are marked, so that the kernel's
+out-of-memory killer takes them before the engine (:func:`prefer_for_oom`).
+
 The end signals the command's process group, each member vouched by this
 spawn's ``KIROCREW_SPAWN_INSTANCE`` and pinned by its start id
 (:func:`session_pid.signal_orphaned_spawn_group`), and only while the
@@ -32,12 +35,15 @@ import asyncio
 import functools
 import logging
 import os
+import threading
 import time
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.runtime_process_tree import _get_child_pids
+from kiro_crew.acp.kas_background_jobs import METHOD_JOB_UPDATE
+from kiro_crew.acp.runtime_process_tree import _direct_children, _get_child_pids
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.session_pid import group_vouching_available, signal_orphaned_spawn_group
 
@@ -48,11 +54,26 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 _UPDATE_METHODS = frozenset({"session/update", "_kiro.dev/session/update"})
 
-#: The engine announces a call before it spawns the command, so the tree is
-#: read at the frame and again after each of these delays. shortcut: a command
-#: spawned and orphaned inside one gap is not recorded; closing that needs the
+#: How long after a tool frame the tree is read. The engine announces a call before it
+#: spawns the command, so a read at the frame itself finds nothing of that call, while it
+#: slows the answer to the call's own permission request. The frames that arrive
+#: meanwhile share the read. A job that says it runs is read at once.
+_SETTLE_SECS = 0.1
+
+#: When the tree is read again, each counted from the read before it. shortcut: a command
+#: spawned and orphaned between two reads is not recorded; closing that needs the
 #: engine to report the pid it spawned, which ACP does not carry today.
-_FOLLOW_UPS_SECS = (0.1, 0.4, 1.5)
+_FOLLOW_UPS_SECS = (0.4, 1.5)
+
+#: How many trees are read at the same time. A read is a few ms of Python work, so more
+#: would wait for each other, and with one alone a slow read would hold up every engine's.
+_READ_WORKERS = 2
+_read_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data
+_read_pool_lock = threading.Lock()
+
+#: The most passes over one command's processes: one forked before its parent was
+#: marked is found by the next pass, or by a follow-up if it was not listed yet.
+_MARK_PASSES = 3
 
 #: How long a signalled command gets to exit before the SIGKILL.
 _TERM_GRACE_SECS = 2.0
@@ -76,39 +97,105 @@ def is_tool_call_frame(data: Mapping[str, Any]) -> bool:
     return kind == "tool_call_update" and isinstance(update, dict) and "status" in update
 
 
-def _stdout_pipe(pid: int) -> str | None:
-    """``pipe:[inode]`` that *pid*'s stdout writes to, or None."""
+def is_job_running_frame(data: Mapping[str, Any]) -> bool:
+    """Whether *data* says a background job runs, which KAS sends once it spawned the command."""
+    params = data.get("params")
+    return (
+        data.get("method") == METHOD_JOB_UPDATE
+        and isinstance(params, dict)
+        and params.get("status") == "running"
+    )
+
+
+def _stdout_of(pid: int) -> str | None:
+    """What *pid*'s stdout is (``pipe:[inode]``, ``/dev/null``), or None when it cannot be read."""
     try:
-        link = os.readlink(Path("/proc") / str(pid) / "fd" / "1")
+        return os.readlink(f"/proc/{pid}/fd/1")
     except OSError:
         return None
-    return link if link.startswith("pipe:") else None
 
 
 def find_tool_commands(root: int) -> dict[int, str]:
     """``pid -> start id`` of each command the engine under *root* is running.
+
+    Only the engine's own processes are asked for their children: the root, and each one
+    below it whose stdout is the root's or cannot be read. A command and an MCP server
+    have a stdout of their own, so what they started is never looked at, and the cost of
+    a read follows what the engine itself started.
 
     The caller proves *root* is still its process on both sides of the call.
     Linux only: the session and the pipe come from ``/proc``.
     """
     if not platform_compat.IS_LINUX:
         return {}
-    pipe = _stdout_pipe(root)
+    pipe = _stdout_of(root)
     root_stat = platform_compat.read_proc_stat(root)
-    if pipe is None or root_stat is None or root_stat.session is None:
+    if pipe is None or not pipe.startswith("pipe:"):
+        return {}
+    if root_stat is None or root_stat.session is None:
         return {}
     found: dict[int, str] = {}
-    for pid in _get_child_pids(root):
-        stat = platform_compat.read_proc_stat(pid)
-        if stat is None or stat.session != pid or pid == root_stat.session:
-            continue
-        if stat.start_ticks is None or stat.ppid is None or _stdout_pipe(stat.ppid) != pipe:
-            continue
-        # The parent read is a window: a pid that changed hands in it is dropped.
-        start = str(stat.start_ticks)
-        if platform_compat.get_process_start_id(pid) == start:
-            found[pid] = start
+    seen = {root}
+    to_ask = [root]
+    while to_ask:
+        parent = to_ask.pop()
+        leaders: dict[int, str] = {}
+        for pid in _direct_children(parent):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            stdout = _stdout_of(pid)
+            if stdout is None or stdout == pipe:
+                to_ask.append(pid)
+            # One read answers for the process: a pid that changed hands since the
+            # listing has another parent.
+            stat = platform_compat.read_proc_stat(pid)
+            if stat is None or stat.ppid != parent or stat.start_ticks is None:
+                continue
+            if stat.session == pid and pid != root_stat.session:
+                leaders[pid] = str(stat.start_ticks)
+        # Asked last: a process between its fork and its exec still shows the stdout of
+        # the one that started it.
+        if leaders and _stdout_of(parent) == pipe:
+            found.update(leaders)
     return found
+
+
+def prefer_for_oom(command: int, again: bool = False) -> bool:
+    """Mark *command* and all below it to be the kernel's first kill. Blocking.
+
+    ``oom_score_adj`` 1000, as the ``tool`` spawns have, which what they start later
+    inherits. Raising it needs no privilege. Never raises: a process that is gone, or
+    refuses (``sudo``), is passed over, not what it started. A command marked before is
+    passed over with all below it, unless *again*: a process whose fork was under way at
+    the mark took the old score and was not listed yet. Returns whether it marked any.
+    """
+    leader = _mark_for_oom(f"/proc/{command}/oom_score_adj")
+    if leader is False and not again:
+        return False
+    marked = leader is True
+    for _ in range(_MARK_PASSES):
+        below = [_mark_for_oom(f"/proc/{pid}/oom_score_adj") for pid in _get_child_pids(command)]
+        if not any(below):
+            break
+        marked = True
+    return marked
+
+
+def _mark_for_oom(path: str) -> bool | None:
+    """Whether this call raised the score at *path* to 1000; None when it cannot be."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+        try:
+            if os.read(fd, 16).strip() == b"1000":
+                return False
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, b"1000")
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
 
 
 def _still_running(commands: Mapping[int, str]) -> dict[int, str]:
@@ -199,9 +286,28 @@ def end_tool_commands_sync(
     return [pid for pid in ended if pid not in left], left
 
 
-def _read_commands(root: int, record: Mapping[int, str]) -> tuple[dict[int, str], dict[int, str]]:
-    """``(kept, found)``: the recorded commands still running, then the ones running now."""
-    return _still_running(record), find_tool_commands(root)
+def _read_commands(
+    runtime: AcpRuntime, root: int, record: Mapping[int, str]
+) -> tuple[dict[int, str], dict[int, str]] | None:
+    """*record* brought up to date, and the commands that run now. Blocking.
+
+    A recorded one that the read does not find stays while it runs. None when *root* is not
+    proven to be this runtime's process on both sides of the read.
+    """
+    if not runtime._root_identity_holds():
+        return None
+    found = find_tool_commands(root)
+    unseen = {pid: start for pid, start in record.items() if pid not in found}
+    kept = _still_running(unseen)
+    if not runtime._root_identity_holds():
+        return None
+    return {**kept, **found}, found
+
+
+def _mark_commands(found: Mapping[int, str], again: Collection[int]) -> set[int]:
+    """Mark each of *found* that still runs, and look below it once more if it is in *again*
+    (:func:`prefer_for_oom`). Returns those it marked. Blocking."""
+    return {pid for pid in _still_running(found) if prefer_for_oom(pid, pid in again)}
 
 
 async def _woken(runtime: AcpRuntime, delay: float) -> bool:
@@ -216,47 +322,117 @@ async def _woken(runtime: AcpRuntime, delay: float) -> bool:
 
 
 def _wake_event(runtime: AcpRuntime) -> asyncio.Event:
+    """Set by every frame that tells of a command."""
     wake = getattr(runtime, "_tool_command_wake", None)
     if wake is None:
         wake = runtime._tool_command_wake = asyncio.Event()
     return wake
 
 
-async def _capture(runtime: AcpRuntime) -> None:
-    """Add the commands the engine runs now to the record, under the root's identity."""
+def _job_event(runtime: AcpRuntime) -> asyncio.Event:
+    """Set by a job that says it runs."""
+    started = getattr(runtime, "_tool_command_job", None)
+    if started is None:
+        started = runtime._tool_command_job = asyncio.Event()
+    return started
+
+
+async def _settled(runtime: AcpRuntime) -> None:
+    """Wait :data:`_SETTLE_SECS`, or until a job says it runs. Any other frame changes
+    nothing here, so a burst of them cannot put the read off."""
+    try:
+        await asyncio.wait_for(_job_event(runtime).wait(), _SETTLE_SECS)
+    except asyncio.TimeoutError:
+        pass
+
+
+def _build_read_pool() -> ThreadPoolExecutor:
+    """Blocking: it starts threads."""
+    global _read_pool
+    with _read_pool_lock:
+        if _read_pool is None:
+            _read_pool = EnqueueOnlyThreadPoolExecutor(
+                max_workers=_READ_WORKERS, thread_name_prefix="mc-toolcmds"
+            )
+        return _read_pool
+
+
+async def read_pool() -> ThreadPoolExecutor:
+    """The pool the reads run on, built by another thread at the first one.
+
+    They share none with the clean-ups: what dead engines left holds a worker of
+    ``subprocess_executor`` for seconds, and a sweep one of ``maintenance_executor`` for
+    minutes. A command that no read has recorded by the time its own engine dies runs on.
+    """
+    if _read_pool is not None:
+        return _read_pool
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(subprocess_executor(), _build_read_pool)
+
+
+async def _capture(
+    runtime: AcpRuntime, mark: bool, again: Collection[int] = frozenset()
+) -> set[int]:
+    """Bring the record up to date with the commands the engine runs now. With *mark*, mark
+    them too, and return those it marked (:func:`_mark_commands`)."""
+    pool = await read_pool()
     pid = runtime._pid  # pid-owner-ok: the runtime reads its own root
-    if pid is None or not runtime._root_identity_holds():
-        return
+    if pid is None:
+        return set()
+    loop = asyncio.get_running_loop()
     record = dict(getattr(runtime, "_tool_commands", {}))
-    kept, found = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _read_commands, pid, record
-    )
-    # The identity holds for the same number, so the walk was this root's. Published
-    # with no await in between, so a cancel cannot drop a command already found.
-    if runtime._root_identity_holds():
-        runtime._tool_commands = {**kept, **found}
+    read = await loop.run_in_executor(pool, _read_commands, runtime, pid, record)
+    if read is None:
+        return set()
+    # A teardown cancels this scan before it drops the record or ends the commands, so
+    # what is written here is still the record of that root. It is written before the
+    # marks: a teardown that cuts those short ends what this read found.
+    runtime._tool_commands, found = read
+    if not mark or not found:
+        return set()
+    return await loop.run_in_executor(pool, _mark_commands, found, again)
 
 
 async def _scan(runtime: AcpRuntime) -> None:
-    """Read the tree at a tool frame and at each follow-up, while frames keep coming."""
+    """Read the tree after a tool frame and at each follow-up, while frames keep coming.
+
+    From the first job that says it runs, each read marks what it finds: which command is
+    the job's is not told, and a follow-up can be the first to find it. A follow-up also
+    marks what a command was starting when it was marked.
+    """
+    job = _job_event(runtime)
     try:
+        mark = False
+        fresh: set[int] = set()  # marked, and no follow-up has looked below them since
         restart = True
         while restart:
             restart = False
+            await _settled(runtime)
+            mark = mark or job.is_set()
+            job.clear()
             _wake_event(runtime).clear()
-            await _capture(runtime)
+            fresh |= await _capture(runtime, mark)
             for delay in _FOLLOW_UPS_SECS:
-                # A new frame reads the tree at once and starts the follow-ups again.
+                # A new frame starts over.
                 if await _woken(runtime, delay):
                     restart = True
                     break
-                await _capture(runtime)
+                fresh = await _capture(runtime, mark, again=fresh)
             # A frame that arrived during the last capture is read too.
             restart = restart or _wake_event(runtime).is_set()
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.debug("AcpRuntime: tool command scan failed", exc_info=True)
+
+
+def note_frame(runtime: AcpRuntime, data: Mapping[str, Any]) -> None:
+    """Have the tree read when *data* tells of a command. Never waits."""
+    if is_job_running_frame(data):
+        _job_event(runtime).set()
+    elif not is_tool_call_frame(data):
+        return
+    note_tool_call(runtime)
 
 
 def note_tool_call(runtime: AcpRuntime) -> None:

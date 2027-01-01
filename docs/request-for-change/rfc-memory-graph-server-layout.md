@@ -1,5 +1,6 @@
 ---
 title: Memory graph -- lay out every memory on the server, draw it with cosmos.gl
+summary: "The server lays out every memory of a store once and keeps the layout in a file beside the store, so the Memory graph shows all memories and not a sample. Partly on main since [#42948](https://github.com/kirodotdev/KiroCrew/pull/42948)."
 status: partial
 author: buluoray
 created: 2026-11-26

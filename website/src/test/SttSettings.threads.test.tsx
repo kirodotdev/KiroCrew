@@ -1,5 +1,5 @@
 /**
- * The decode-thread picker in Settings -> Voice -> Fine-tuning.
+ * The decode-thread picker in Settings -> Voice -> Fine-tuning -> Advanced.
  *
  * Its choices are the gateway's to serve (`thread_options`, sized to the host's
  * cores), so these tests pin that the panel renders exactly those, saves the
@@ -70,9 +70,9 @@ function mountPanel(over: Record<string, unknown> = {}) {
   )
 }
 
-async function openFineTuning() {
-  await waitFor(() => expect(screen.getByRole('button', { name: /fine-tuning/i })).toBeTruthy())
-  fireEvent.click(screen.getByRole('button', { name: /fine-tuning/i }))
+async function openAdvanced() {
+  fireEvent.click(await screen.findByRole('button', { name: /fine-tuning/i }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }))
 }
 
 describe('decode thread picker', () => {
@@ -86,15 +86,17 @@ describe('decode thread picker', () => {
   })
   afterEach(() => cleanup())
 
-  it('stays behind the Fine-tuning disclosure', async () => {
+  it('stays folded under Fine-tuning > Advanced', async () => {
     mountPanel()
     await waitFor(() => expect(screen.getByRole('combobox', { name: /model/i })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /fine-tuning/i }))
+    expect(await screen.findByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('combobox', { name: /decode threads/i })).toBeNull()
   })
 
   it('offers the served choices, with 0 labelled Auto and its resolved count, and saves a number', async () => {
     mountPanel()
-    await openFineTuning()
+    await openAdvanced()
     const picker = await screen.findByRole('combobox', { name: /decode threads/i })
     expect(picker.textContent).toContain('Auto (16)')
 
@@ -110,7 +112,7 @@ describe('decode thread picker', () => {
 
   it('labels Auto alone when the gateway does not send its resolved count', async () => {
     mountPanel({ threads_auto: undefined })
-    await openFineTuning()
+    await openAdvanced()
     const picker = await screen.findByRole('combobox', { name: /decode threads/i })
     expect(picker.textContent).toContain('Auto')
     expect(picker.textContent).not.toContain('(')
@@ -118,7 +120,7 @@ describe('decode thread picker', () => {
 
   it('names the environment override when the gateway has one', async () => {
     mountPanel({ threads_env: '48' })
-    await openFineTuning()
+    await openAdvanced()
     const picker = await screen.findByRole('combobox', { name: /decode threads/i })
     expect(screen.getByText(/This gateway uses 48 threads, set by KIROCREW_STT_THREADS/)).toBeTruthy()
     // A choice has no effect while the variable wins, so the picker is disabled.
@@ -127,14 +129,14 @@ describe('decode thread picker', () => {
 
   it('stays enabled when no environment override is set', async () => {
     mountPanel()
-    await openFineTuning()
+    await openAdvanced()
     const picker = await screen.findByRole('combobox', { name: /decode threads/i })
     expect((picker as HTMLButtonElement).disabled || picker.getAttribute('aria-disabled') === 'true').toBe(false)
   })
 
   it('is absent for a provider that does not run the local model', async () => {
     mountPanel({ provider: 'transcribe' })
-    await openFineTuning()
+    await openAdvanced()
     expect(screen.queryByRole('combobox', { name: /decode threads/i })).toBeNull()
   })
 })

@@ -371,7 +371,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(model: 'str', agent: 'str', *, crew_agent: 'str | None' = None, backend: 'str | None' = None, task_kind: 'str | None' = None) -> 'str | None'",
         ),
         ("_effort_channel", "function", "(backend: 'str | None') -> 'str | None'"),
-        ("_effort_judged_at_session_start", "function", "(backend: 'str | None') -> 'bool'"),
+        (
+            "_effort_judged_at_session_start",
+            "function",
+            "(backend: 'str | None', model: 'str' = '') -> 'bool'",
+        ),
         (
             "_launch_effort_note",
             "function",
@@ -658,6 +662,11 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_forget_pending_start": ("method", "(self, agent_id: 'str') -> 'None'"),
     "_take_spawn_attempt": ("method", "(self, agent_id: 'str') -> 'Any'"),
     "_take_spawn_follows": ("method", "(self, agent_id: 'str', queued: 'bool') -> 'bool'"),
+    "_take_spawn_approve_for_me": (
+        "method",
+        "(self, agent_id: 'str', queued: 'bool', parent_session_key: 'str')"
+        " -> 'tuple[bool, tuple[str, ...] | None]'",
+    ),
     "keep_queued_senders": ("method", "(self, agent_id: 'str') -> 'None'"),
     "_take_spawn_senders": (
         "method",

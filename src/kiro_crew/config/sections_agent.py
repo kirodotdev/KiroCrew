@@ -100,11 +100,9 @@ class AgentConfig:
         default="auto",
         metadata=_meta(
             "Approval Mode",
-            "Tool approval mode. Every channel dispatcher resolves it once at start "
-            "(with the CLI --approval override), so a change takes effect at the "
-            "next restart.",
+            "Tool approval mode. Every channel reads it at its next turn; the CLI "
+            "--approval flag overrides it for that launch.",
             enum=["auto", "interactive"],
-            restart=True,
         ),
     )
     streaming: bool = field(
@@ -362,7 +360,7 @@ class AgentConfig:
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
             KAS_API_KEY_HELP["kas_api_key_sign_in"],
             # A running KAS process keeps the environment it started with.
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_api_key_first: bool = field(
@@ -371,7 +369,7 @@ class AgentConfig:
             "KAS: use KIRO_API_KEY before a stored sign-in",
             KAS_API_KEY_HELP["kas_api_key_first"],
             # Read at spawn: a running KAS process keeps the sign-in it started on.
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_persist_mcp_sign_in: bool = field(
@@ -390,7 +388,7 @@ class AgentConfig:
             "be read, keeps sign-ins in memory.",
             # Declared in the engine's initialize, so a running KAS process keeps
             # what it declared until it is replaced.
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_repair_kiro_cli_extract: bool = field(
@@ -462,35 +460,41 @@ class AgentConfig:
             "KAS: engine credential",
             KAS_MACHINE_HELP["kas_auth"],
             enum=list(KAS_AUTH_MODES),
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_token_path: str = field(
         default=KAS_MACHINE_TOKEN_PATH_DEFAULT,
-        metadata=_meta("KAS: machine token file", KAS_MACHINE_HELP["kas_token_path"], restart=True),
+        metadata=_meta(
+            "KAS: machine token file", KAS_MACHINE_HELP["kas_token_path"], component="kas_engines"
+        ),
     )
     kas_endpoint: str = field(
         default="",
-        metadata=_meta("KAS: machine endpoint", KAS_MACHINE_HELP["kas_endpoint"], restart=True),
+        metadata=_meta(
+            "KAS: machine endpoint", KAS_MACHINE_HELP["kas_endpoint"], component="kas_engines"
+        ),
     )
     kas_control_plane_endpoint: str = field(
         default="",
         metadata=_meta(
             "KAS: machine control plane endpoint",
             KAS_MACHINE_HELP["kas_control_plane_endpoint"],
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_region: str = field(
         default="",
-        metadata=_meta("KAS: machine region", KAS_MACHINE_HELP["kas_region"], restart=True),
+        metadata=_meta(
+            "KAS: machine region", KAS_MACHINE_HELP["kas_region"], component="kas_engines"
+        ),
     )
     kas_machine_env_drop: list[str] = field(
         default_factory=list,
         metadata=_meta(
             "KAS: variables kept from the engine",
             KAS_MACHINE_HELP["kas_machine_env_drop"],
-            restart=True,
+            component="kas_engines",
         ),
     )
     native_skill_projection: bool = field(
@@ -507,7 +511,7 @@ class AgentConfig:
             "which still disables projection whatever this says.",
             # Latched at spawn: a running native process keeps the mode it was
             # launched under until it is replaced.
-            restart=True,
+            component="kas_engines",
         ),
     )
     default_agent: str = field(
@@ -888,12 +892,11 @@ class AgentConfig:
         metadata=_meta(
             "Dangerously Skip Permissions",
             "Skip EVERY tool approval confirmation, permanently. Declaring it here "
-            "is a standing instruction: the grant does not expire and is "
-            "re-established on every startup. This is the advanced, "
-            "config-file-only escape hatch — there is deliberately no dashboard "
-            "toggle for it. An enterprise policy can forbid it, which falls back "
-            "to the ad-hoc duration below.",
-            restart=True,
+            "is a standing instruction: the grant does not expire, is "
+            "re-established on every startup, and a change applies at once. This "
+            "is the advanced, config-file-only escape hatch — there is "
+            "deliberately no dashboard toggle for it. An enterprise policy can "
+            "forbid it, which falls back to the ad-hoc duration below.",
         ),
     )
     yolo_duration: str = field(

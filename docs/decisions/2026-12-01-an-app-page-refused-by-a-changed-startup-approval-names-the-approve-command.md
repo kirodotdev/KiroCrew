@@ -1,5 +1,6 @@
 # An app page refused by a changed startup approval names the approve and revoke commands
 
+Summary: The per-file startup-approval check on an approved app's `ui/` stays; when it refuses the file an app's page or side-panel tab loads first, the dashboard says the files changed since the startup approval and names `kirocrew app startup <name>` and `kirocrew app startup <name> --revoke`, then a page reload, instead of a raw import error.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

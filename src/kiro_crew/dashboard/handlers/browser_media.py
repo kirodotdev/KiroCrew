@@ -250,6 +250,8 @@ async def api_browser_media(request: web.Request) -> web.Response:
         logger.warning("browser media %s failed: %s", action, type(exc).__name__)
         result = {"ok": False, "code": "browser_error", "error": "the browser did not answer"}
     finally:
+        if action != "state":
+            hub.note_input(key, getattr(supervisor, "relay", None))
         windows.window_lock(key).release()
     if result.get("ok"):
         # A player page driving or reading its media is the window in use.

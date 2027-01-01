@@ -98,8 +98,9 @@ function describe(item: InboxItem, t: (key: string, opts?: Record<string, unknow
 
 function describeBase(item: InboxItem, t: (key: string, opts?: Record<string, unknown>) => string, slotByKey: ReadonlyMap<string, ChatSlot>): { tint: Tint; title: string; summary: string } {
   if (item.kind === 'remote') {
-    const { what, title, summary, approval, questions } = item.remote
+    const { what, title, summary, approval, questions, crewCount } = item.remote
     const waiting = t('components.notifications.notificationInbox.waiting_title')
+    if (crewCount !== undefined) return { tint: APPROVAL_TINT, title: t('commandCenter.crew_approval_waiting', { count: crewCount }), summary: '' }
     if (what === 'approval') return { tint: APPROVAL_TINT, title: (approval && approvalTitle({ id: item.remote.id, ...approval })) || title || t('commandCenter.approval_needed'), summary: approval?.tool_purpose.trim() || summary }
     // As this gateway's own rows: a choice is titled with its reply, and says what to pick from.
     if (what === 'choice') return { tint: REPLY_TINT, title: summary || title || waiting, summary: questions[0]?.options.length ? fmtList(questions[0].options.map(o => o.label), { type: 'disjunction' }) : '' }
@@ -496,8 +497,9 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
       {face}
       <div className="flex-1 min-w-0 flex flex-col">
         {senderLine}
-        {/* A long title scrolls in place: the answer controls below it stay on a phone's screen. */}
-        <h3 id={headingId} ref={headingRef} tabIndex={-1} className="m-0 max-h-[30vh] overflow-y-auto text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none">{title}</h3>
+        {/* A long title scrolls in place: the answer controls below it stay on a phone's screen.
+            A step's call is whole in its own box below, so here its start is enough. */}
+        <h3 id={headingId} ref={headingRef} tabIndex={-1} className={`m-0 ${question?.questions.some(q => q.choicesOnly) ? 'line-clamp-2' : 'max-h-[30vh] overflow-y-auto'} text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none`}>{title}</h3>
         {meta && <span className="text-[12px] text-muted mt-0.5">{meta}</span>}
       </div>
       </div>

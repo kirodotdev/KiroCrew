@@ -469,6 +469,7 @@ async def _file_one(
             deliverables=rows or None,
             pr=work_ledger.MAX_PR,
             last_report_at=_WIDEST_STAMP,
+            last_report_status=cleaned.get("status"),
             received_at=_WIDEST_STAMP,
             event=_WIDEST_EVENT_TEXT,
             event_kind="report",

@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { KiroProfileChange } from '../pages/developer/KiroProfileChange'
 import { KiroSignInCard } from '../pages/developer/KiroSignInCard'
 import { api, type KasLoginProfileChoice, type KasLoginStatus } from '../api/client'
 import { ApiError } from '../api/apiError'
@@ -212,6 +213,51 @@ describe('KiroProfileChange', () => {
       'Your organization gives this sign-in one Kiro profile, the one in use.',
     )
     expect(within(choice).getByRole('button', { name: 'Close' })).toBeInTheDocument()
+  })
+
+  it('says why the other profiles are left out for a sign-in made with a code', async () => {
+    const { choice } = await choosing({ ...CHOICE, profiles: [CHOICE.profiles[0]], hidden_profiles: 2 })
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(
+      "Kiro profiles that don't allow sign-in with a code are hidden (2).",
+    )
+    expect(within(choice).queryByTestId('kas-profile-choice-hidden')).toBeNull()
+  })
+
+  it('counts the hidden profiles under the ones it offers', async () => {
+    const { choice } = await choosing({ ...CHOICE, hidden_profiles: 1 })
+    expect(within(choice).getByTestId('kas-profile-choice-hidden')).toHaveTextContent('are hidden (1).')
+  })
+
+  it.each([
+    ['takes only codes', 'device' as const, "You can't change your Kiro profile because your organization turned off sign-in with a code. Ask your admin to turn it on."],
+    ['was opened from another computer', 'loopback' as const, "You can't change your Kiro profile because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in again. Otherwise, ask your admin to turn it on."],
+  ])('says a sign-in made with a code has no profile left to change to: Kiro Crew %s', async (_label, transport, sentence) => {
+    beginProfileChoice.mockRejectedValue(
+      new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
+    )
+    await card({ ...COMPANY, transport })
+    fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent(sentence)
+    expect(error).not.toHaveTextContent('gateway sentence')
+  })
+
+  it.each([
+    [true, 'kas', false],
+    [false, 'kas', true],
+    [true, 'kiro', true],
+  ])('gates the code-disabled hand-off for auto=%s on %s', async (auto, backend, handoff) => {
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
+    beginProfileChoice.mockRejectedValue(
+      new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
+    )
+    renderWithProviders(<KiroProfileChange auto={auto} />)
+    if (!auto) fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent('turned off sign-in with a code')
+    const askAgent = within(error).queryByRole('button', { name: /Ask the agent/ })
+    if (handoff) expect(askAgent).toBeInTheDocument()
+    else expect(askAgent).toBeNull()
   })
 
   it('offers the change to a sole listed profile that is not the one in use', async () => {

@@ -1,5 +1,6 @@
 # On macOS an `agent.sandbox: "off"` KAS session runs without Kiro Crew's sandbox whether or not kiro-cli is installed
 
+Summary: With `agent.sandbox: "off"` a KAS session on macOS runs without Kiro Crew's sandbox whether or not kiro-cli is installed; Kiro Crew never raises the operator's sandbox setting on its own.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-19
 

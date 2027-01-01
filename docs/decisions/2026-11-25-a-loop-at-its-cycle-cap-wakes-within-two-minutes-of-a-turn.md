@@ -1,5 +1,6 @@
 # A loop at its cycle cap wakes within two minutes of a turn
 
+Summary: After a turn in its slot ends, a prompt loop whose cycle cap is spent wakes within two minutes so its cycle-cap branch runs then, not one interval later, and keeps its deadline; not the moment the turn ends, and an arm that follows no turn (a revival, a restart, a reconciler rescue) keeps the deadline.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

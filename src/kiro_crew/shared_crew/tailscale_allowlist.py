@@ -1,14 +1,17 @@
 """Write an invited login into ``dashboard.tailscale.allowed_logins``.
 
-The allowlist in ``config.json`` is what the next gateway start reads; the live
-overlay (:mod:`kiro_crew.dashboard.tailnet_live_allowlist`) covers the time
-until then. Adding a login also turns on ``enabled`` and ``trust_identity`` and
+The running gateway applies the written allowlist, and the ``enabled`` and
+``trust_identity`` it may turn on, as soon as the config watcher loads it
+(:mod:`kiro_crew.dashboard.tailnet_live`); under the Shared Crew preview the live
+overlay (:mod:`kiro_crew.dashboard.tailnet_live_allowlist`) decides admission
+meanwhile. Adding a login also turns on ``enabled`` and ``trust_identity`` and
 keeps this machine's own login on the list, the same durable shape one-click
 mobile setup writes, so the first accepted invite cannot lock the owner's own
 devices out. Removing a login never removes the machine owner's own login.
 
-Returns whether a restart is needed: identity trust that was off in the file is
-off in the running gateway too, which then checks no forwarded login at all.
+Returns whether a restart is needed: only when the write turned identity trust on
+and no config watcher runs in this process to apply it, since identity trust that is
+off in the running gateway checks no forwarded login at all.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ def _mutate(
     lower = {e.strip().lower() for e in logins}
     before = list(logins)
     if add:
-        out["restart"] = (
+        out["turned_on"] = (
             tailscale.get("enabled") is not True or tailscale.get("trust_identity") is not True
         )
         for wanted in (owner_login, login):
@@ -46,7 +49,7 @@ def _mutate(
         key = login.strip().lower()
         if key and key != owner_login.strip().lower():
             logins = [e for e in logins if e.strip().lower() != key]
-    if logins == before and not out.get("restart"):
+    if logins == before and not out.get("turned_on"):
         return None
     tailscale["allowed_logins"] = logins
     return data
@@ -59,11 +62,17 @@ async def write(login: str, *, add: bool) -> bool:
 
     me = await asyncio.to_thread(tailscale_invites.daemon_self_reader)
     owner_login = me.login if me is not None else ""
-    out: dict[str, bool] = {"restart": False}
+    out: dict[str, bool] = {"turned_on": False}
     async with _get_config_lock():
         await asyncio.to_thread(
             update_config_locked,
             config_path(),
             mutate=lambda data: _mutate(data, login, add, owner_login, out),
         )
-    return out["restart"]
+    if not out["turned_on"]:
+        return False
+    from kiro_crew.config import live
+    from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
+
+    await _hot_apply_after_write()
+    return not live.watch().started

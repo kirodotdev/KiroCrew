@@ -1,5 +1,6 @@
 # macOS has no agent-tree memory ceiling; it stays best-effort
 
+Summary: macOS has no agent-tree memory ceiling; it stays best-effort because macOS has no cgroup or Job-object equivalent.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-10-09
 

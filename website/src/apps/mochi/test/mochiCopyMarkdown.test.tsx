@@ -37,14 +37,14 @@ describe('mochi ChatPanel copy-markdown button', () => {
   })
 
   it('copies the exact message text through the shared helper and confirms, then reverts', async () => {
-    render(<Bubble animate={false} message={assistantMessage('the answer is 42')} />)
+    render(<Bubble animate={false} message={assistantMessage('the answer is 42\n')} />)
 
     const btn = screen.getByLabelText(i18nT('apps.mochi.chatPanel.copy_markdown'))
     await act(async () => {
       fireEvent.click(btn)
     })
 
-    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('the answer is 42'))
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('the answer is 42\n'))
     await waitFor(() =>
       expect(screen.getByLabelText(i18nT('apps.mochi.chatPanel.copied'))).toBeInTheDocument(),
     )
@@ -53,6 +53,18 @@ describe('mochi ChatPanel copy-markdown button', () => {
     await waitFor(() =>
       expect(screen.getByLabelText(i18nT('apps.mochi.chatPanel.copy_markdown'))).toBeInTheDocument(),
     )
+  })
+
+  it('neither shows nor copies the note on a message the agent took mid-turn', async () => {
+    const { container } = render(<Bubble animate={false}
+      message={assistantMessage('Pick one.\n\n[options: A|B]\n[STEERING steer-1a: Took it.]')} />)
+
+    expect(container).not.toHaveTextContent('STEERING')
+    expect(screen.queryByText('Took it.')).toBeNull()
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText(i18nT('apps.mochi.chatPanel.copy_markdown')))
+    })
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('Pick one.'))
   })
 
   it('renders no confirmation when the copy fails', async () => {

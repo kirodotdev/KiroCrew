@@ -1,5 +1,6 @@
 # A dashboard chat in YOLO or "Trust all tools" does not ask the person to confirm a step in prose
 
+Summary: Superseded by the 2026-12-27 entry on YOLO and approval cards. While YOLO or "Trust all tools" answers a dashboard chat's tool approvals, each turn a person sends tells the model not to ask in prose to confirm a step (deletes, sends and pushes included) but to do it and report; a step needing a sign-in, credential or permission only the person holds is reported as blocked; the note is gone on the first turn after the mode is off, and cron runs, loop wakes and sub-agents never get it. Only what the model is told changes.
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-09
 

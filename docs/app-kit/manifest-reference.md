@@ -2291,8 +2291,8 @@ your preserved data (a root entry named `data` never survives an install
 verbatim in either shape — nor `Data` where the filesystem folds case, as the
 desktop's usually do — and a root `data` that is a link, whatever it points at,
 or a regular file is refused outright before anything is installed: the Gateway
-keeps that directory as the app's data across updates and moves it aside and back
-around a reinstall, and a link kept or relocated there would lose the directory it named), at `.app_secret`, which the
+keeps that directory in place as the app's data across updates and reinstalls, and a
+link kept there would lose the directory it named), at `.app_secret`, which the
 Gateway removes — a shipped file or link alike, the link never followed — before
 writing its own credential there, or under a name the copy drops
 at any depth (`node_modules`, `.venv`, `.git`, `__pycache__`), a regular file so
@@ -2644,17 +2644,16 @@ own backend still writes it, and so does any in-gateway code your app runs.
 - A symlink at a listed directory, or at a directory between the data home and it,
   refuses every sandboxed spawn until it is replaced with a real directory.
 - On Linux an absent listed directory is created (empty) before a sandboxed process
-  starts, once your app's `data/` folder exists, so it can be sealed. While Kiro Crew
-  holds your data aside for an uninstall or a reinstall there is no `data/` folder, so a
-  process started in that window finds the directory absent and only the file-tool fence
-  applies.
+  starts, once your app's `data/` folder exists, so it can be sealed. With no
+  `data/` folder a process that starts finds the directory absent, and only the file-tool
+  fence applies.
 - On macOS and Linux a sandboxed process cannot rename or remove the folders above a
   listed directory; it can still create and edit other files in them.
-- The fence stays on your data across an update, which leaves it in place, and follows it
-  after an uninstall that keeps your data (`apps/.<name>-agent-readonly-dirs.json` keeps
-  the list). A Linux sandboxed process already running when an uninstall or a reinstall
-  moves the data keeps the seals it started with, so it can write the moved directories
-  until it restarts; every process started after the move sees them read-only.
+- The fence stays on your data across an update, an uninstall that keeps your data and a
+  reinstall, which all leave it in place (`apps/.<name>-agent-readonly-dirs.json` keeps
+  the list). A process that is already running keeps its fence too. The exception is data
+  an interrupted uninstall or install of an older Kiro Crew left aside: once it is put
+  back, restart agents that were already running on Linux.
 - The installed app folder is writable from inside the sandbox, so this protects the
   directory from an agent that writes files, not from one that rewrites your `app.json`.
 - Hosts at App Kit seam level 7 or later honour the field; read `ctx.sdk_level` and

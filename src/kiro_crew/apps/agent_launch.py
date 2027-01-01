@@ -601,12 +601,21 @@ def app_agent_runs_as_copy(backend: str | None) -> bool:
     return backend == ACP_BACKEND_KIRO
 
 
-async def app_agent_turn_backend(sessions: Any, session_key: str, cfg: Any = None) -> str | None:
+async def app_agent_turn_backend(
+    sessions: Any,
+    session_key: str,
+    cfg: Any = None,
+    backend_override: str | None = None,
+    *,
+    new_chat: bool = False,
+) -> str | None:
     """The backend the turn about to claim *session_key* would run on.
 
     A live provider registered under the key is the one the claim reuses, so its own
     identity answers (None when it names none). Otherwise the claim allocates through
-    the same member-aware selector this reads, from *cfg* (loaded when None). The
+    the same member-aware selector this reads, from *cfg* (loaded when None), with the
+    *backend_override* the claim is sent with in place of the session's pick. With
+    *new_chat* the key holds nothing, so a pick left by an earlier chat is not read. The
     claimed provider is checked again after the claim (:func:`claimed_launch_refusal`);
     this read only spares a refused turn its cold start and decides whether the turn
     launches the app's copy (:func:`app_agent_runs_as_copy`).
@@ -621,7 +630,9 @@ async def app_agent_turn_backend(sessions: Any, session_key: str, cfg: Any = Non
     from kiro_crew.crewmate_harness import crewmate_backend_pin
     from kiro_crew.members import select_provider_backend, session_backend_pick
 
-    pick = session_backend_pick(session_key)
+    pick = backend_override
+    if pick is None and not new_chat:
+        pick = session_backend_pick(session_key)
     return select_provider_backend(
         session_key,
         cfg.agent.member_acp_backend,

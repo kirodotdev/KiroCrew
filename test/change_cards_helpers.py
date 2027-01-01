@@ -36,19 +36,28 @@ class Clock:
         return self.now
 
 
-def _propose(store: CardStore, kind="setting.change", params=None, before=None) -> dict:
+def _propose(
+    store: CardStore,
+    kind="setting.change",
+    params=None,
+    before=None,
+    *,
+    slot_key: str = SLOT,
+    raised_on_person_turn: bool = False,
+) -> dict:
     params = params or {"path": "chat.verbosity", "value": "ultra-brief"}
     before = before if before is not None else {"value": "standard"}
     preview = catalog.build_preview(kind, params, before, {})
     return store.propose(
-        slot_key=SLOT,
-        session_key=SK,
+        slot_key=slot_key,
+        session_key=f"dashboard:{slot_key}",
         kind=kind,
         params=params,
         reason="you asked for shorter answers",
         preview=preview,
         before=before,
         context={},
+        raised_on_person_turn=raised_on_person_turn,
     )
 
 

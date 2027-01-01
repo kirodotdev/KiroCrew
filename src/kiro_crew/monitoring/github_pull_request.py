@@ -493,7 +493,7 @@ class GitHubPullRequestProvider:
     ) -> set[str]:
         """Re-read the rate-limited subjects on REST and name the ones that recovered.
 
-        A watch reading only GraphQL retires on ``max_provider_errors`` whenever
+        A watch reading only GraphQL learns nothing for as long as
         the account's point budget is spent, with the REST bucket untouched and
         answering. This is the one place that asymmetry is spent.
 
@@ -1858,11 +1858,9 @@ def _exception_failure(error: BaseException) -> _Failure:
 
     ``provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
     derivable from the kind. The split is not cosmetic: TRANSIENT becomes
-    RETRY_PROVIDER, but only until ``max_provider_errors`` (3 by default) is
-    reached, after which it too retires the monitor; SETUP is not retryable at all
-    and retires it on the FIRST occurrence (STOP_BLOCKED, outcome BLOCKED). So a
-    host fault mislabelled SETUP costs the whole watch immediately rather than
-    after the budget. If that classifier ever gains a third kind, this must gain
+    RETRY_PROVIDER until the runtime budget ends the watch; SETUP is not retryable
+    at all and retires it on the FIRST occurrence (STOP_BLOCKED, outcome BLOCKED).
+    So a host fault mislabelled SETUP costs the whole watch immediately. If that classifier ever gains a third kind, this must gain
     the matching reason rather than stamping ``"provider_setup"`` on it.
     """
     return _classified_failure(provider_exception_kind(error))

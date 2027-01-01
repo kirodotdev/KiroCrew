@@ -341,8 +341,9 @@ async function showLoadingThenConnect(deps,
         message = error.message;
       } else if (portConflict) {
         title = `Kiro Crew — port ${deps.PORT} already in use`;
-        message = `Another Kiro Crew gateway is already using port ${deps.PORT} (it may be wedged). `
-          + `Force-stop it and retry, or quit. From a terminal you can also run: `
+        message = `Another Kiro Crew gateway on this computer most likely holds port ${deps.PORT}. `
+          + `Force-stop & Retry ends that gateway at once, if it can. Saved chats are kept; a `
+          + `reply still being written stops.\n\nTo stop it yourself, run in a terminal: `
           + `kirocrew stop --port ${deps.PORT}`;
       } else if (failedToStart) {
         title = "Kiro Crew — gateway failed to start";

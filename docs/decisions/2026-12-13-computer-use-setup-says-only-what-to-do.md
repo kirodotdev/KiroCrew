@@ -1,5 +1,6 @@
 # The Computer Use setup card and dialog say only what the user needs to do
 
+Summary: The Computer Use setup card and dialog say only what the user needs to do: a short title for each step and its buttons, with no explanatory text for each button.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 

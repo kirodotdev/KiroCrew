@@ -7,7 +7,8 @@ the one timeout classifier (:func:`ax_timed_out`), the read scope that stops a c
 reads at its first timeout (:func:`ax_read_scope`), and the action or write sent under
 its element's own timeout (:func:`ax_perform_bounded`, :func:`ax_set_true_bounded`);
 settable writes; process trust; the AX-to-CoreGraphics window id; and the system-wide
-hit test the real-pointer guard asks (:func:`ax_system_wide`, :func:`ax_element_at`).
+hit tests: the real-pointer guard's (:func:`ax_system_wide`, :func:`ax_element_at`) and an
+app's own (:func:`ax_app_element_at`).
 
 **No accessibility request leaves this process while its grant read says it does not
 hold the Accessibility grant**, except from the setup step's Run check
@@ -31,6 +32,8 @@ every name defined here. :func:`ax_perform_bounded` times its action on this mod
 from __future__ import annotations
 
 import ctypes
+import itertools
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -231,11 +234,13 @@ def ax_timed_out(err: int, elapsed_secs: float) -> bool:
 
 
 class AxReadScope:
-    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out."""
+    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out, or once the
+    monotonic time *ends* came."""
 
-    __slots__ = ("timed_out",)
+    __slots__ = ("ends", "timed_out")
 
-    def __init__(self) -> None:
+    def __init__(self, ends: "float | None" = None) -> None:
+        self.ends = ends
         self.timed_out = False
 
 
@@ -245,15 +250,17 @@ _READ_SCOPE: "ContextVar[AxReadScope | None]" = ContextVar("ax_read_scope", defa
 
 
 @contextmanager
-def ax_read_scope() -> Iterator[AxReadScope]:
-    """Stop every read in the block at its first timeout.
+def ax_read_scope(ends: "float | None" = None) -> Iterator[AxReadScope]:
+    """Stop every read in the block at its first timeout, and at the monotonic time *ends*,
+    which holds for a scope inside it too.
 
     Inside it, a read that :func:`ax_timed_out` classifies marks the scope, and every
     later read answers as unreadable (``-25204``, an empty value) without an AX call.
     An app that stopped answering would otherwise cost a full timeout per read: about
     five per node, over a walk of hundreds of nodes.
     """
-    scope = AxReadScope()
+    outer = _READ_SCOPE.get()
+    scope = AxReadScope(outer.ends if ends is None and outer is not None else ends)
     token = _READ_SCOPE.set(scope)
     try:
         yield scope
@@ -262,17 +269,27 @@ def ax_read_scope() -> Iterator[AxReadScope]:
 
 
 def ax_read_timed_out() -> bool:
-    """True when the calling thread's open read scope has met a timeout."""
+    """True when the calling thread's open read scope has met a timeout or its end."""
     scope = _READ_SCOPE.get()
+    if scope is not None and scope.ends is not None and time.monotonic() >= scope.ends:
+        scope.timed_out = True
     return scope is not None and scope.timed_out
 
 
 def _timed_call(call: Any, *args: Any) -> int:
-    """Run one AX C call and mark the open read scope if it timed out."""
-    started = time.monotonic()
+    """Run one AX C call on ``args[0]`` and mark the open read scope if it timed out.
+
+    In a scope with an end the call gets the time that is left: such a walk is dropped when
+    it is late, so a healthy read that is cut short costs nothing. The element has its usual
+    time again after it, for whoever asks it next."""
+    scope, started = _READ_SCOPE.get(), time.monotonic()
+    if scope is not None and scope.ends is not None:
+        left = min(AX_MESSAGING_TIMEOUT_SECS, max(0.01, scope.ends - started))  # 0 is no limit
+        _frameworks().ax.AXUIElementSetMessagingTimeout(args[0], c_float(left))
     err = int(call(*args))
+    if scope is not None and scope.ends is not None:
+        ax_bound(args[0])
     if err == AX_ERR_CANNOT_COMPLETE:
-        scope = _READ_SCOPE.get()
         if scope is not None and ax_timed_out(err, time.monotonic() - started):
             scope.timed_out = True
     return err
@@ -397,16 +414,18 @@ def ax_bool_opt(elem: Any, name: str) -> "bool | None":
         return cf_bool_value(value)
 
 
-def ax_switch_opt(elem: Any, name: str) -> "bool | None":
-    """Whether a switch is on by its attribute *name*: the number 1 or 0, or a boolean.
+def ax_switch_opt(elem: Any, name: str) -> "tuple[bool | None, bool]":
+    """Whether a switch is on by its attribute *name*, the number 1 or 0 or a boolean, and
+    whether it is in between, the 2 of a box that is ticked in part.
 
-    ``None`` for anything else: absent, a string, or the 2 of a box that is ticked in part.
+    ``(None, False)`` for anything else: absent, or a string.
     """
     with ax_owned_attr(elem, name) as (value, err):
         if err != AX_ERR_SUCCESS or value is None:
-            return None
+            return None, False
         said = cf_number_int(value)
-        return {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
+        on = {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
+        return on, said == 2
 
 
 def ax_is_settable(elem: Any, name: str) -> bool:
@@ -507,6 +526,33 @@ def same_element(a: Any, b: Any) -> bool:
     if not a or not b or a is AX_NOT_GRANTED or b is AX_NOT_GRANTED:
         return False
     return bool(_frameworks().cf.CFEqual(a, b))
+
+
+#: How many elements have a number at one time. One that falls out gets another the next time.
+MAX_NUMBERED = 64
+_numbers = itertools.count(1)
+_numbering = threading.Lock()
+
+
+def element_number(elem: Any) -> "int | None":
+    """The number that stands for *elem* on the driver seam, which carries data only.
+
+    The same one each time for the same element (:func:`same_element`). Another one that took its
+    place has another, however alike it is. The app is not asked.
+    """
+    if not elem or elem is AX_NOT_GRANTED:
+        return None
+    libs = _frameworks()
+    with _numbering:
+        kept = libs.numbered
+        number = next((at for at, one in kept.items() if same_element(one, elem)), None)
+        if number is None:
+            number = next(_numbers)
+            kept[number] = libs.cf.CFRetain(elem)
+        kept.move_to_end(number)
+        if len(kept) > MAX_NUMBERED:
+            libs.cf.CFRelease(kept.popitem(last=False)[1])
+    return number
 
 
 def ax_frame(elem: Any) -> "tuple[float, float, float, float] | None":
@@ -935,10 +981,10 @@ def ax_window_id(window: Any) -> int:
     if window is AX_NOT_GRANTED:
         return 0
     getter = ax_get_window_function()
-    if getter is None or not window:
+    if getter is None or not window or ax_read_timed_out():
         return 0
     out = c_uint32(0)
-    if int(getter(window, ctypes.byref(out))) != AX_ERR_SUCCESS:
+    if _timed_call(getter, window, ctypes.byref(out)) != AX_ERR_SUCCESS:
         return 0
     return int(out.value)
 
@@ -1064,18 +1110,10 @@ def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | No
     ``None`` with no AX call for :data:`AX_NOT_GRANTED`, the answer to the
     ``kAXErrorAPIDisabled`` macOS gives a process without the grant.
     """
-    if not system_wide or system_wide is AX_NOT_GRANTED:
+    element = _copied_at(system_wide, x, y)
+    if element is None:
         return None
     libs = _frameworks()
-    out = c_void_p()
-    err = int(
-        libs.ax.AXUIElementCopyElementAtPosition(
-            system_wide, c_float(float(x)), c_float(float(y)), ctypes.byref(out)
-        )
-    )
-    if err != AX_ERR_SUCCESS or not out.value:
-        return None
-    element = out.value
     try:
         owner = c_int32(0)
         if int(libs.ax.AXUIElementGetPid(element, ctypes.byref(owner))) != AX_ERR_SUCCESS:
@@ -1088,8 +1126,41 @@ def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | No
         libs.cf.CFRelease(element)
 
 
+def ax_app_element_at(elem: Any, x: float, y: float, window_id: int) -> Any:
+    """The element of *elem*'s app at screen point ``(x, y)`` as a RETAINED reference.
+
+    ``AXUIElement.h`` restricts a hit test asked of an application element to that
+    application, so a window of another app over the point does not answer for it.
+    ``None`` when nothing answers, or when the element is not in the window *window_id*:
+    the app's own topmost window at the point can be another one.
+    """
+    element = _copied_at(elem, x, y)
+    if element is None:
+        return None
+    if not window_id or _hit_window_id(element) != window_id:
+        release_all([element])
+        return None
+    return element
+
+
+def _copied_at(root: Any, x: float, y: float) -> Any:
+    """``AXUIElementCopyElementAtPosition`` on *root*: the element, +1 and bound before anything
+    is read of it (:func:`ax_bound`), or ``None``."""
+    if not root or root is AX_NOT_GRANTED:
+        return None
+    out = c_void_p()
+    # Not through ``_timed_call``, which sets a timeout: on the system-wide element that
+    # would be every client's default (:func:`ax_system_wide`).
+    err = int(
+        _frameworks().ax.AXUIElementCopyElementAtPosition(
+            root, c_float(float(x)), c_float(float(y)), ctypes.byref(out)
+        )
+    )
+    return ax_bound(out.value) if err == AX_ERR_SUCCESS and out.value else None
+
+
 def _hit_window_id(element: Any) -> int:
-    """The CoreGraphics window id of a hit-tested *element*, or ``0``.
+    """The CoreGraphics id of the window *element* is in, or ``0``.
 
     Its ``AXWindow`` when it has one, type-checked as an element before it is used; a
     value of any other type answers ``0`` rather than being handed to
@@ -1099,5 +1170,5 @@ def _hit_window_id(element: Any) -> int:
         if err == AX_ERR_SUCCESS and window:
             if not cf_is(window, type_ids().ax_element):
                 return 0
-            return ax_window_id(window)
+            return ax_window_id(ax_bound(window))
     return ax_window_id(element)

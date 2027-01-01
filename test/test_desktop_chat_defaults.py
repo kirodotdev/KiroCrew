@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
+import json
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from dashboard_owner_helpers import as_owner
 
-from kiro_crew import approval_mode_policy, model_registry
+from kiro_crew import approval_mode_policy, change_card_catalog_plans, model_registry
 from kiro_crew.agent_sdk import kas_approve_for_me, kas_model_catalog
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -42,6 +44,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.effective_mode import effective_chat_mode
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as desk
+from kiro_crew.shared_crew.teammate_rules import owner_rule_for_config_key
 from kiro_crew.testing.wait import async_wait_until
 
 SONNET = model_registry.ASK_PANEL_MODEL
@@ -116,12 +119,16 @@ def _app(state: Any) -> web.Application:
     return app
 
 
+#: No two asks have one id: the second would be the first, sent again.
+_SENT = itertools.count(100)
+
+
 async def _ask(state: Any, *bodies: dict[str, Any]) -> list[Any]:
     """The chats that the panel's asks with *bodies* are on."""
     slots = []
     async with TestClient(TestServer(as_owner(_app(state)))) as client:
-        for n, body in enumerate(bodies):
-            answer = await client.post(ASK, json={"send_id": f"desktop-{n}", **body})
+        for body in bodies:
+            answer = await client.post(ASK, json={"send_id": f"desktop-{next(_SENT)}", **body})
             assert answer.status == 200, await answer.text()
             slots.append(state._slots[(await answer.json())["slot"]])
     return slots
@@ -163,6 +170,36 @@ async def test_a_model_that_is_not_listed_leaves_model_and_effort_alone(
     (slot,) = await _ask(state, {})
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "approve_for_me"
+
+
+@pytest.mark.parametrize(
+    ("made_with", "why", "now"),
+    [
+        ([], "", (SONNET, "low")),  # the list came in after the chat was made
+        (["auto", SONNET], "", None),
+        ([], "no list yet", None),
+        (["auto", SONNET], "the list is gone", None),
+        ([], "auto chosen", None),
+        ([], "theirs is not in it", ("", "")),
+        ([], "unreadable", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_chat_made_ahead_learns_the_model_its_list_named_since(
+    cfg, lists, state, monkeypatch, made_with, why, now
+) -> None:
+    if why == "auto chosen":
+        cfg.agent.role_models = {"ask_panel": "auto"}
+    elif why == "theirs is not in it":
+        cfg.agent.role_models = {"ask_panel": "claude-opus-9.9"}
+    lists["me"] = made_with
+    asked, _ = await asyncio.to_thread(desktop_chat_defaults._read_blocking)
+    model, effort = await desktop_chat_defaults._model_and_effort(state, None, asked)
+    start = desktop_chat_defaults.Start(model=model, effort=effort)
+    lists["me"] = [] if why in ("no list yet", "the list is gone") else ["auto", SONNET]
+    if why == "unreadable":
+        monkeypatch.setattr(desktop_chat_defaults, "_read_blocking", lambda: 1 / 0)
+    assert await desktop_chat_defaults.model_now(state, None, start) == now
 
 
 @pytest.mark.asyncio
@@ -243,6 +280,70 @@ async def test_a_stricter_choice_of_the_owner_wins_and_a_looser_one_does_not(
     assert _mode(state, slot) == mode
 
 
+@pytest.mark.parametrize(
+    ("panel", "every_chat", "mode"),
+    [
+        ("normal", "off", "normal"),
+        ("normal", "trust_reads", "normal"),
+        ("normal", "trust", "normal"),
+        ("trust_reads", "off", "trust_reads"),
+        ("trust_reads", "normal_all_chats", "normal"),
+        ("approve_for_me", "trust_reads", "trust_reads"),
+        ("approve_for_me", "normal_all_chats", "normal"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_stricter_of_the_panels_mode_and_every_chats_wins(
+    cfg, lists, state, panel, every_chat, mode
+) -> None:
+    cfg.computer_use.desktop_agent.start_mode = panel
+    cfg.dashboard.default_approval_mode = every_chat
+    (slot,) = await _ask(state, {})
+    assert (_mode(state, slot), slot.model) == (mode, SONNET)
+    # The gateway notes that it is the panel's, also on a mode that ends with the app's Quit.
+    assert slot._panel_mode == (mode if mode == "approve_for_me" else "")
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        ({}, "approve_for_me"),
+        ({"start_mode": "approve_for_me"}, "approve_for_me"),
+        ({"start_mode": "trust_reads"}, "trust_reads"),
+        ({"start_mode": "normal"}, "normal"),
+        ({"start_mode": "Normal"}, "normal"),
+        ({"start_mode": "trust"}, "normal"),
+        ({"start_mode": None}, "normal"),
+        ({"start_mode": ["approve_for_me"]}, "normal"),
+    ],
+)
+def test_the_start_mode_is_read_from_the_file(tmp_path, monkeypatch, stored, read) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    text = json.dumps({"computer_use": {"desktop_agent": stored}})
+    (tmp_path / "config.json").write_text(text, encoding="utf-8")
+    assert KiroCrewConfig.load().computer_use.desktop_agent.start_mode == read
+
+
+@pytest.mark.parametrize("over", [{"computer_use": None}, {"computer_use": {"desktop_agent": 1}}])
+def test_a_section_that_is_no_object_does_not_widen_a_chosen_normal(
+    tmp_path, monkeypatch, over
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    chosen = {"computer_use": {"desktop_agent": {"start_mode": "normal"}}}
+    (tmp_path / "config.json").write_text(json.dumps(chosen), encoding="utf-8")
+    (tmp_path / "config.local.json").write_text(json.dumps(over), encoding="utf-8")
+    assert KiroCrewConfig.load().computer_use.desktop_agent.start_mode == "normal"
+
+
+def test_the_start_mode_is_the_machine_owners_and_ranked() -> None:
+    key = "computer_use.desktop_agent.start_mode"
+    assert owner_rule_for_config_key(key) is not None
+    assert change_card_catalog_plans._setting_risk(key, "normal", "approve_for_me") == "widen"
+    # On a harness without Approve for me the chat was on Normal, and Reads runs there.
+    assert change_card_catalog_plans._setting_risk(key, "approve_for_me", "trust_reads") == "widen"
+    assert change_card_catalog_plans._setting_risk(key, "approve_for_me", "normal") == "tighten"
+
+
 @pytest.mark.parametrize("why", ["policy", "profile", "engine", "config", "not-saved"])
 @pytest.mark.asyncio
 async def test_where_approve_for_me_cannot_run_the_chat_asks(
@@ -267,10 +368,27 @@ async def test_where_approve_for_me_cannot_run_the_chat_asks(
     assert slot.model == ("" if why == "config" else SONNET)
 
 
+@pytest.mark.parametrize(("why", "mode"), [("engine", "trust_reads"), ("profile", "normal")])
+@pytest.mark.asyncio
+async def test_reads_chosen_for_the_panel_runs_on_any_engine_but_under_no_profile(
+    cfg, lists, state, monkeypatch, why, mode
+) -> None:
+    cfg.computer_use.desktop_agent.start_mode = "trust_reads"
+    if why == "engine":
+        cfg.agent.acp_backend = ACP_BACKEND_CLAUDE
+    else:
+        monkeypatch.setattr(approve_for_me, "profile_binds", lambda *_a: True)
+    (slot,) = await _ask(state, {})
+    assert _mode(state, slot) == mode
+
+
 def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
-    slot = desktop_routine._new_chat(state, SimpleNamespace(id="j1", name="Morning"))
+    slot = desktop_routine._new_chat(
+        SimpleNamespace(state=state), SimpleNamespace(id="j1", name="Morning")
+    )
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "normal"
+    assert slot._panel_mode is None
 
 
 @pytest.mark.asyncio
@@ -481,7 +599,7 @@ async def test_a_choice_that_cannot_be_read_is_not_overruled(
     assert (slot.model, slot.reasoning_effort) == ("", "")
 
 
-@pytest.mark.parametrize("section", ["agent", "dashboard"])
+@pytest.mark.parametrize("section", ["agent", "dashboard", "computer_use"])
 @pytest.mark.asyncio
 async def test_a_section_that_cannot_be_read_leaves_normal(
     cfg, lists, state, monkeypatch, section

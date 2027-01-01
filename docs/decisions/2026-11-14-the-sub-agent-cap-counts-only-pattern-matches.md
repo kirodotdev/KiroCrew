@@ -1,5 +1,6 @@
 # The cap of 8 sub-agents no longer counts the agents that an agent's `availableAgents` list names outright; it counts only the agents a `*` pattern adds
 
+Summary: The cap of 8 sub-agents (`MAX_SUBAGENT_TARGETS`) no longer counts the agents that an agent's `availableAgents` list names outright; it counts only the agents a `*` pattern adds, and there is no new setting for the cap.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-14
 

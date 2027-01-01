@@ -1,5 +1,6 @@
 # A pod signs in with this computer's Kiro Crew sign-in or with a Kiro API key, as the owner picks
 
+Summary: Besides the saved Kiro API key, the machine owner can choose `host_login` for pods, so a pod borrows this computer's Kiro Crew sign-in (access tokens only, through the existing lend and its checks) without the Feature Preview; only the owner's own dashboard request turns it on the first time or withdraws it, an app or agent tool may switch between modes the owner already made usable, an LTS build never lends, and `host` stays today's behaviour.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 

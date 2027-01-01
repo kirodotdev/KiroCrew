@@ -218,6 +218,7 @@ async def test_an_app_wakes_a_bot_of_its_grant_and_the_end_reaches_its_stream_al
     slot = entered["slot"]
     assert slot.key.startswith("resp-g-w")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
+    assert (slot.workspace, slot._workspace_from_bot) == ("default", False)
     assert entered["kwargs"] == {"_directive_user_origin": False, "_message_is_typed": False}
     await async_wait_until(lambda: not client.state._slots.get(slot.key))
     _no_wake_left(client)
@@ -307,6 +308,7 @@ async def test_the_owner_wakes_any_bot_and_reads_the_end_on_the_owners_stream(cl
     assert _ends(instance_events.OWNER_STREAM) == [(PRIVATE, "m1", "completed")]
     slot = client.turn.entered[0]["slot"]
     assert slot.key.startswith("resp-w") and slot._app == ""
+    assert slot._workspace_from_bot is True
     assert client.turn.entered[0]["message"] == app_bot_wake.wake_prompt(
         {bot_wake.OWNER_LABEL: ["m1"]}
     )

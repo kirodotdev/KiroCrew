@@ -48,21 +48,21 @@ def _open_route(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     mp.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
 
 
-def _req(body: dict[str, Any]) -> web.Request:
+def _req(body: dict[str, Any], caller: str = CONDUCTOR) -> web.Request:
     app = web.Application()
     state = MagicMock()
     state.get_slot = MagicMock(return_value=None)
     app["state"] = state
     req = make_mocked_request(
-        "POST", "/api/work-ledger/record", app=app, headers={"X-Session-Key": CONDUCTOR}
+        "POST", "/api/work-ledger/record", app=app, headers={"X-Session-Key": caller}
     )
     req["internal_auth"] = True
     req.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
     return req
 
 
-async def _record(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    resp = await routes.api_work_ledger_record(_req(body))
+async def _record(body: dict[str, Any], caller: str = CONDUCTOR) -> tuple[int, dict[str, Any]]:
+    resp = await routes.api_work_ledger_record(_req(body, caller))
     return resp.status, json.loads(resp.text)
 
 
@@ -98,6 +98,20 @@ async def test_a_dispatch_create_with_a_ledger_goes_through() -> None:
     assert status == 200, body
     (item,) = wl.list_work_items(CONDUCTOR)
     assert item.item_id == body["item"]["item_id"]
+
+
+async def test_a_fresh_bot_thread_dispatches_once_its_goal_is_recorded() -> None:
+    """A Bot's own thread is taught ``work_dispatch``: on a fresh ledger the dispatch is
+    refused ``no_ledger`` and opens none, and after ``action=goal`` it goes through."""
+    bot = "dashboard_member-cove"
+    status, body = await _record(_dispatch_create(), bot)
+    assert (status, body["code"]) == (404, wl.CODE_NO_LEDGER)
+    assert wl.read_conductor(bot) is None
+    status, _ = await _record({"action": "goal", "goal": "ship the fix"}, bot)
+    assert status == 200
+    status, body = await _record(_dispatch_create(), bot)
+    assert status == 200, body
+    assert body["item"]["item_id"]
 
 
 def _scratch_refusal(bar: dict[str, Any]) -> str:

@@ -578,8 +578,10 @@ class NotificationCoordinator:
         from kiro_crew.dashboard.ws_event_scope import owner_only_note
 
         if owner_only_note(note):
-            # A push subscription records no reader, and a Shared Crew teammate may
-            # subscribe, so a note only the machine owner may read stays in the bell.
+            # A push subscription records no reader, and the store can hold a row a
+            # Shared Crew teammate stored on a gateway that let a teammate subscribe
+            # (subscribing is the owner's alone, ``web_push.subscribe``), so a note only
+            # the machine owner may read stays in the bell.
             return
         try:
             self._web_push_fanout(dict(note))

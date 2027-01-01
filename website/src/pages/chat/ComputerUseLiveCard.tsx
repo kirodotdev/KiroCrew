@@ -2,18 +2,14 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { AppWindow, Maximize2 } from 'lucide-react'
 
-import type { ChatMessage } from '../../types'
 import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useComputerUseLive, type ComputerUseLiveView } from '../../hooks/useComputerUseLive'
 import { useShows, useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
-import { stepFromRow } from '../desktop-agent/desktopAgentSteps'
 import { frameBoxStyle, useFrameFit } from './browserLiveFit'
-import { REFUSED_AS, cardCaption } from './computerUseLiveCaption'
+import { NO_PICTURE_REASONS, REFUSED_AS, cardCaption } from './computerUseLiveCaption'
 import { AgentName, AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, agentLabel, appLabel } from './ComputerUseLiveParts'
-import type { DrivingRun } from '../../types/drivingRun'
-import { runAnchor, type TurnLive } from './turnLiveCards'
 import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
 /**
@@ -48,11 +44,6 @@ import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liv
  * and watches through the chat, which the gateway checks the run against.
  * Strictly read-only: there is no takeover, no click-through and no input relay.
  */
-
-/** Whether a row is a Computer Use call the card shows (never `computer_end_turn`). */
-export function isComputerUseToolMessage(msg: ChatMessage): boolean {
-  return stepFromRow(msg, 0) !== null
-}
 
 export interface ComputerUseLiveCardProps {
   sessionKey: string
@@ -115,6 +106,9 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
   // Waiting for another chat's stream with nothing to show yet: that line alone, in
   // the picture's place.
   const busyWait = !hasPicture && live.status?.reason === 'busy'
+  const emptyLine = busyWait
+    ? caption.line ?? undefined
+    : NO_PICTURE_REASONS.includes(live.status?.reason ?? null) ? i18nT('components.computerUseLiveView.no_picture') : undefined
 
   // On-screen tracking, as the browser card: an observer where the host has one; a host
   // without counts the card as visible, so the stream is never stuck off.
@@ -251,7 +245,7 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
                 fit={done ? 'cover' : 'contain'}
                 empty={done
                   ? <div className="absolute inset-0 grid place-items-center text-muted"><AppWindow size={22} aria-hidden="true" /></div>
-                  : <EmptyPicture line={busyWait ? caption.line ?? undefined : undefined} />}
+                  : <EmptyPicture line={emptyLine} />}
               />
             </div>
           </div>
@@ -267,6 +261,7 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
           relayFrame={relay.frame}
           live={state === 'live'}
           oneLine={busyWait}
+          emptyLine={emptyLine}
           agent={run?.name}
         />
       )}
@@ -277,14 +272,4 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
 const LiveCard = memo(ComputerUseLiveCard)
 export default LiveCard
 
-/** The card of a window a sub-agent drives. */
-export const SubagentLiveCard = ({ sessionKey, run }: { sessionKey: string; run: DrivingRun }) => (
-  <LiveCard sessionKey={sessionKey} run={run} anchorKey={runAnchor(run)} anchorTs={run.since} running={run.running} />
-)
-
-/** The same below a row that is no turn of its own: a prompt, or a lone reply, that a
- *  person retried from. The cards show while the row is hidden for the pinned prompt
- *  that stands in for its bubble (`data-pinned-standin`), as its actions do. */
-export const RowLiveCards = ({ sessionKey, live }: { sessionKey: string | null | undefined; live: TurnLive | undefined }) => (
-  sessionKey && live?.runs.length ? <div style={{ visibility: 'visible' }}>{live.runs.map(run => <SubagentLiveCard key={run.id} sessionKey={sessionKey} run={run} />)}</div> : null
-)
+export { isComputerUseToolMessage } from './computerUseRow'

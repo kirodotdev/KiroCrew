@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import kiro_crew.config.resolution as _resolution
 from kiro_crew import model_registry, model_scope, platform_compat
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
     ACP_BACKENDS_EFFORT_AT_LAUNCH,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
     effort_config_option_clear_value,
@@ -148,7 +149,7 @@ from kiro_crew.config.sections import (
     coerce_effort,
     normalize_agent_model,
 )
-from kiro_crew.effort import is_valid_effort, model_supports_effort
+from kiro_crew.effort import is_valid_effort, model_effort_known, model_supports_effort
 
 if TYPE_CHECKING:
     from kiro_crew.required_harness import StartableRequiredPick
@@ -429,11 +430,11 @@ class KiroCrewConfig:
         metadata=_meta(
             "Hooks",
             "Script hook definitions keyed by hook ID.",
-            # Declared so the schema can carry the restart mark: the gate follows
-            # a change at once, but the static grants it withholds are written
-            # when the agent spec is rebuilt, so a saved change reports that a
-            # restart is needed instead of claiming it applied. The field stays a
-            # plain dict, so every other hooks key still round-trips untouched.
+            # Declared so the schema can describe the confirm list: the gate
+            # follows a change at once, and the dashboard's applier rebuilds the
+            # agent spec whose static grants it withholds
+            # (``server_runtime/config_watch.py``). The field stays a plain dict,
+            # so every other hooks key still round-trips untouched.
             properties={
                 "confirm_tools": {
                     "type": "array",
@@ -445,11 +446,10 @@ class KiroCrewConfig:
                             "ask before running. A matching MCP server stays mounted but "
                             "loses its blanket auto-approve grant, and a match outranks an "
                             "auto_approve_tools or auto_approve_tool_identities grant at the "
-                            "gate. The gate follows a change "
-                            "at once; a grant already in the agent spec is withdrawn at the "
-                            "next restart, when the spec is rebuilt."
+                            "gate. The gate follows a change at once, and the agent config "
+                            "is rewritten with it; an open chat that applies MCP changes "
+                            "live drops a withdrawn grant at its next message."
                         ),
-                        "restart": True,
                     },
                 },
                 "batch_write_guard": {
@@ -650,6 +650,8 @@ class KiroCrewConfig:
     #: Sections discarded by this load alone, without process-wide sticky observations.
     #: None denotes a manually constructed snapshot without read provenance.
     _read_degraded_sections: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    #: Which of those this load discarded whole (``resolution.whole_discards``).
+    _read_whole_discards: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     #: True when the load that built this instance found ``config.json`` present
     #: but unparseable, so every base setting here is a DEFAULT, not the user's.
@@ -1869,7 +1871,15 @@ class KiroCrewConfig:
                 _launch_ok = launch_effort_supported(_backend, _eff)
             else:
                 _launch_ok = False
-            _registry_ok = _launch_ok or (is_valid_effort(_eff) and model_supports_effort(m))
+            # On claude a model id nothing in Crew knows (an operator's own, served
+            # through ANTHROPIC_BASE_URL) is judged by the effort option the adapter
+            # builds for it at ``session/new`` (``acp_model_effort._effort_option_answers``).
+            _option_judges = (
+                _backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL and model_effort_known(m) is None
+            )
+            _registry_ok = _launch_ok or (
+                is_valid_effort(_eff) and (_option_judges or model_supports_effort(m))
+            )
             # With nothing pinned there is no model id to key the level under
             # yet: the backend picks the model and reports it on ``session/new``.
             # The level is carried unkeyed and the provider binds it to the

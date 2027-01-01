@@ -655,6 +655,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _work_peer_report,
         _work_reason,
         _work_render,
+        _work_report_predates_bind,
         _work_reset_board,
         _work_set_round,
         _work_settle,

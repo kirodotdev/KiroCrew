@@ -323,9 +323,9 @@ def _emit_session_urls(port: int, token: str) -> None:
     # settings appear reset. Keeping the host consistent avoids that. The one
     # exception is the gateway's own: while it cannot hold the other loopback
     # family, every login link names the literal it holds.
-    from kiro_crew.dashboard.urls import login_link_host
+    from kiro_crew.dashboard.urls import printed_link_host
 
-    host = login_link_host(resolve_dashboard_host(local_only=True), port)
+    host = printed_link_host(resolve_dashboard_host(local_only=True), port)
     print(f"http://{host}:{port}?token={token}")
     cfg = KiroCrewConfig.load()
     origin = dashboard_origin(cfg.dashboard.url)

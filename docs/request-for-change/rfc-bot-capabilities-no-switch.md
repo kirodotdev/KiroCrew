@@ -1,5 +1,6 @@
 ---
 title: Every Bot can ask for its worker's capabilities, with no per-Bot switch
+summary: "Accepted 2026-12-12 by maintainer bolichen97 in [the sign-off on #51442](https://github.com/kirodotdev/KiroCrew/pull/51442#issuecomment-7656732104). Shipped in [#51344](https://github.com/kirodotdev/KiroCrew/pull/51344); verified at `cce2f5f390` with it applied: `crewmate_dynamic_capabilities.py`, `enabled_for` and `continue_after_opt_in` are gone. Records the owner decision of 2026-12-11 that #51344 implements: the per-Bot `dynamic_capabilities` preview switch, its Profile row and the Preview opt-in card go, and every Bot can ask for its worker's capabilities on a `crewmate.capabilities` card that still needs the owner's press. Before it, at `e2be22e558`, the switch was `enabled_for` in `crewmate_dynamic_capabilities.py`, and its opt-in card held the request until Turn on (`continue_after_opt_in` in `dashboard/handlers/member_self.py`). Amends `rfc-bot-hears-user-card-answers.md`, `rfc-bot-workers-conduct.md` and `rfc-conductor-worker-profiles.md`. Answers [#51303](https://github.com/kirodotdev/KiroCrew/issues/51303)."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-12-11
