@@ -34,7 +34,7 @@ import { CHAT_PANE_MIN_W } from '../pages/chat/useSidePanelSize'
 import { SIDEBAR_LS_KEY } from '../pages/chat-sidebar/persistence'
 import { setFocusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
 import { setRailWidth, __resetRailWidth } from '../hooks/useRailWidth'
-import { openBottomTerminal, closeBottomTerminal, setTerminalPosition, setBottomTerminalWidth, setTerminalFullscreen, __resetBottomTerminal } from '../hooks/useBottomTerminal'
+import { openBottomTerminal, closeBottomTerminal, setTerminalPosition, setBottomTerminalWidth, setTerminalFullscreen, releaseRightDockExit, __resetBottomTerminal } from '../hooks/useBottomTerminal'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 
 afterEach(() => { cleanup(); __resetSessionsListOnScreen() })
@@ -322,12 +322,30 @@ describe('the sessions list beside a reported fold', () => {
       }
     })
 
+    it('on close, the list waits for the dock\'s exit to complete before it widens', () => {
+      act(() => { setRailWidth(74) })
+      const { result } = renderHook(() => useSidebarResize({ onWidthChange: undefined, onDragChange: undefined, boardActive: false }))
+      const before = result.current.paintedSidebarWidth
+      const chatBefore = chatW(74, before)
+      act(() => { closeBottomTerminal() })
+      // Close start: the dock is still animating out, so the list keeps its width
+      // and the transcript keeps its allocation.
+      expect(result.current.paintedSidebarWidth).toBe(before)
+      expect(chatW(74, result.current.paintedSidebarWidth)).toBe(chatBefore)
+      // The exit completes: the dock is gone and the list ends at the fold again.
+      act(() => { releaseRightDockExit() })
+      expect(result.current.paintedSidebarWidth).toBe(475.5 - 74)
+      expect(867 - 74 - result.current.paintedSidebarWidth).toBeGreaterThanOrEqual(chatBefore)
+    })
+
     it('with the terminal closed or fullscreen, the list ends at the fold again', () => {
       act(() => { setRailWidth(74) })
       const { result } = renderHook(() => useSidebarResize({ onWidthChange: undefined, onDragChange: undefined, boardActive: false }))
       act(() => { setTerminalFullscreen(true) })
       expect(result.current.paintedSidebarWidth).toBe(475.5 - 74)
       act(() => { setTerminalFullscreen(false); closeBottomTerminal() })
+      // No panel is mounted here to finish the exit, so complete it by hand.
+      act(() => { releaseRightDockExit() })
       expect(result.current.paintedSidebarWidth).toBe(475.5 - 74)
     })
   })

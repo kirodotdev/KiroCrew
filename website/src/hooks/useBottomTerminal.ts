@@ -403,6 +403,7 @@ function set(next: BottomTerminalState) {
 
 /** Open the panel, minting a first terminal tab if it has none. */
 export function openBottomTerminal(cwd?: string): void {
+  setRightDockExitWidth(0)
   const tabs = state.tabs.length ? state.tabs : [{ id: mintId(), cwd }]
   set({ ...state, open: true, tabs, activeId: state.activeId ?? tabs[0].id })
 }
@@ -410,7 +411,28 @@ export function openBottomTerminal(cwd?: string): void {
 /** Hide the panel WITHOUT killing its shells — they stay warm for reopen. */
 export function closeBottomTerminal(): void {
   if (!state.open) return
+  // A right dock keeps its width in the row while its exit animation runs;
+  // BottomTerminalPanel releases it when that exit completes.
+  setRightDockExitWidth(state.position === 'right' && !state.fullscreen ? clampToViewport(state.width, 'width') : 0)
   set({ ...state, open: false })
+}
+
+/* The width a closing right dock still takes in the chat row until its exit
+ * animation completes (0 when none is exiting). Kept apart from the persisted
+ * state so it never reaches storage or other windows. */
+let rightDockExitWidth = 0
+const exitListeners = new Set<() => void>()
+function setRightDockExitWidth(px: number): void {
+  if (px === rightDockExitWidth) return
+  rightDockExitWidth = px
+  for (const cb of exitListeners) cb()
+}
+/** Called by BottomTerminalPanel once the right dock's exit has finished. */
+export function releaseRightDockExit(): void { setRightDockExitWidth(0) }
+function subscribeExit(cb: () => void): () => void { exitListeners.add(cb); return () => { exitListeners.delete(cb) } }
+function getExitWidth(): number { return rightDockExitWidth }
+export function useRightDockExitWidth(): number {
+  return useSyncExternalStore(subscribeExit, getExitWidth, getExitWidth)
 }
 
 export function toggleBottomTerminal(cwd?: string): void {
@@ -654,6 +676,7 @@ export function useTerminalHydratePending(): boolean {
 /** Test-only: reset the module store and its persisted copy. */
 export function __resetBottomTerminal(): void {
   volatileNames.clear()
+  setRightDockExitWidth(0)
   state = { open: false, fullscreen: false, height: DEFAULT_HEIGHT, width: DEFAULT_WIDTH, position: 'bottom', tabs: [], activeId: null }
   restoredIds = new Set()
   ruling = newRuling(restoredIds)

@@ -6,7 +6,7 @@ import { leadingEdge } from '../../lib/layoutFormTransition'
 import { CHAT_PANE_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useFocusMode, FOCUS_INSET } from '../../hooks/useFocusMode'
-import { useBottomTerminal } from '../../hooks/useBottomTerminal'
+import { useBottomTerminal, useRightDockExitWidth } from '../../hooks/useBottomTerminal'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useWindowWidth } from '../../hooks/useWindowWidth'
@@ -80,7 +80,12 @@ export function useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange
   const terminal = useBottomTerminal()
   const terminalEnabled = useTerminalEnabled()
   const terminalPoppedOut = useTerminalPoppedOut()
-  const terminalW = terminalEnabled && !terminalPoppedOut && terminal.open && !terminal.fullscreen && terminal.position === 'right' ? terminal.width : 0
+  // A closing right dock still holds its width until its exit animation ends,
+  // so the list widens only once the dock is gone.
+  const exitingDockW = useRightDockExitWidth()
+  const terminalW = !terminalEnabled || terminalPoppedOut ? 0
+    : terminal.open ? (!terminal.fullscreen && terminal.position === 'right' ? terminal.width : 0)
+    : exitingDockW
   const paintedSidebarWidth = foldLocked && segments
     ? Math.min(
       foldSidebarWidth({ segments, railW: room.railW, leading, inset: foldInset() + focusGutter }),
