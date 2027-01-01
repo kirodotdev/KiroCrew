@@ -12,7 +12,7 @@ import pytest
 
 from kiro_crew.acp.tool_call_facts import ToolCallFacts
 from kiro_crew.dashboard import chat_tool_data, crew_tool_data
-from kiro_crew.dashboard.chat_turn.file_change_shapes import _names_a_write
+from kiro_crew.dashboard.chat_turn import file_change_shapes
 
 
 async def _patch_threads(monkeypatch, raw_input) -> tuple[dict, list[int]]:
@@ -61,4 +61,6 @@ async def test_a_long_frame_still_goes_to_a_worker_thread(monkeypatch) -> None:
     ],
 )
 def test_only_a_frame_naming_a_write_is_snapshotted(event, names_a_write) -> None:
-    assert _names_a_write(event) is names_a_write
+    names = getattr(file_change_shapes, "_names_a_write", None)
+    assert names is not None, "a frame naming no write must skip the snapshot thread"
+    assert names(event) is names_a_write
