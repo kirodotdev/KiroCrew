@@ -461,6 +461,7 @@ async def api_file_raw(request: web.Request) -> web.Response:
                 request.query.get("path", ""),
                 tool_name="file_raw",
                 max_bytes=_MAX_UPLOAD_BYTES,
+                space_variant=True,
             ),
             transfer=True,
             stall_path=request.query.get("path", ""),
@@ -1124,7 +1125,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 # The same checked, no-follow open the file read uses, so a
                 # path swapped after the first check is refused, not read.
                 checked = _open_checked_file(
-                    raw_path, tool_name="file_diff", log_open_failure=False, space_variant=False
+                    raw_path, tool_name="file_diff", log_open_failure=False
                 )
                 if isinstance(checked, _OpenDenied):
                     # Fail closed like any failed read, and keep the code for the

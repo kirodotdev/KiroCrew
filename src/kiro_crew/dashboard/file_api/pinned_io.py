@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         bounded_read,
         config_dir,
         credential_alias_refused,
+        is_picture_name,
         is_sensitive_path,
         logger,
         open_access_control_source,
@@ -163,7 +164,7 @@ class _TextRead(NamedTuple):
     lossy: bool = False
 
 
-def _read_request_path(raw: str, read_cap: int) -> _TextRead:
+def _read_request_path(raw: str, read_cap: int, *, space_variant: bool = False) -> _TextRead:
     """Validate, no-follow open and read a request path in ONE transaction.
 
     Blocking; callers run it on a worker thread. It exists because validating in
@@ -201,9 +202,9 @@ def _read_request_path(raw: str, read_cap: int) -> _TextRead:
         probe = _probe_request_path(raw)
         if not probe.path:
             return _TextRead("invalid", "", "")
-        if not probe.is_file and not probe.is_dir:
-            # The narrow-space retry of _open_checked_file, so HEAD and file-kinds
-            # name the file the GET serves. The probe opens nothing, so the
+        if space_variant and not probe.is_file and not probe.is_dir:
+            # The narrow-space retry of file-raw, so a picture's chip names the
+            # file its thumbnail is served from. The probe opens nothing, so the
             # candidate takes the refusals the GET's prefix makes before its open.
             found = _space_variant_probe(probe.path, raw)
             if found is not None:
@@ -297,7 +298,7 @@ def _open_checked_file(
     tool_name: str,
     fstat_cap: int | None = None,
     log_open_failure: bool = True,
-    space_variant: bool = True,
+    space_variant: bool = False,
 ) -> _CheckedFile | _OpenDenied:
     """The open-and-check half of the file-serving security prefix, with the narrow-space retry.
 
@@ -306,13 +307,16 @@ def _open_checked_file(
     :func:`space_variant_sibling` for the one entry in the same folder whose name
     matches once U+202F and U+00A0 read as a plain space (a macOS screenshot's
     name, retyped), and runs that name through the whole check again, from
-    validation on, exactly as if it had been typed. Only a served file replaces
+    validation on, exactly as if it had been typed. The validated name must be
+    the listed entry itself, so an entry swapped for a link after the listing is
+    not followed out of the folder. Only a served file replaces
     the first answer: a missing, refused or unreadable candidate leaves the typed
     path's own ``not_found``, so the answer tells a caller nothing about what the
     folder holds. A refused typed path is answered before any folder is listed.
 
-    *space_variant* False keeps the typed name only, for a caller whose "missing"
-    means the file is gone (a diff side), not mistyped.
+    The retry runs only with *space_variant*, which only ``/api/file-raw`` (a
+    picture's bytes) passes. Every other caller keeps the typed name, so an
+    editor buffer, a watch, a diff side or a save never binds to another file.
     """
     checked = _open_checked_file_once(
         raw_path, tool_name=tool_name, fstat_cap=fstat_cap, log_open_failure=log_open_failure
@@ -330,7 +334,19 @@ def _open_checked_file(
         # The candidate's check could not finish: answered as the typed path, so a
         # 503 never says that a sibling exists.
         return checked
-    return found if isinstance(found, _CheckedFile) else checked
+    if not isinstance(found, _CheckedFile):
+        return checked
+    if not _same_checked_path(found.path, candidate):
+        # The entry became a link after it was listed: its target was judged away
+        # from the folder the typed path was checked in, so it is not served.
+        with contextlib.suppress(Exception):
+            found.file.close()
+        return checked
+    return found
+
+
+def _same_checked_path(checked: str, candidate: str) -> bool:
+    return os.path.normcase(checked) == os.path.normcase(candidate)
 
 
 def _space_variant_candidate(path: str, raw: str) -> str | None:
@@ -354,7 +370,8 @@ def _space_variant_probe(path: str, raw: str) -> str | None:
 
     Stat only, as the probe is: the candidate takes the probe's validation and then
     the refusals :func:`_open_checked_file_once` makes before its open (the live
-    memory store, the sensitive-path recheck, a hard-link alias of a credential).
+    memory store, the sensitive-path recheck, a hard-link alias of a credential),
+    and must still be itself once validated (not a link).
     Any refusal, or a check that cannot finish, answers ``None``: missing, as typed.
     """
     candidate = _space_variant_candidate(path, raw)
@@ -362,7 +379,7 @@ def _space_variant_probe(path: str, raw: str) -> str | None:
         return None
     try:
         found = _probe_request_path(candidate)
-        if not found.path or not found.is_file:
+        if not found.path or not found.is_file or not _same_checked_path(found.path, candidate):
             return None
         if _is_live_memory_store_file(found.path) or is_sensitive_path(found.path):
             return None
@@ -591,6 +608,7 @@ def _open_checked(
     *,
     tool_name: str,
     max_bytes: int,
+    space_variant: bool = False,
 ) -> _OpenedFile | _OpenRefusal:
     """The dashboard file endpoints' shared WHOLE-READ envelope.
 
@@ -630,7 +648,7 @@ def _open_checked(
             **kw,
         )
 
-    checked = _open_checked_file(raw_path, tool_name=tool_name)
+    checked = _open_checked_file(raw_path, tool_name=tool_name, space_variant=space_variant)
     if isinstance(checked, _OpenDenied):
         return _open_refusal(checked, tool_name=tool_name)
 
@@ -736,7 +754,7 @@ def _classify_request_paths(raws: list[str]) -> list[tuple[str, str, str]]:
             except ValidationError:
                 out.append(("missing", "denied", resolved))
                 continue
-            verdict = _read_request_path(resolved, 0)
+            verdict = _read_request_path(resolved, 0, space_variant=is_picture_name(resolved))
         except (OSError, ValueError):
             out.append(("missing", "denied", raw))
             continue

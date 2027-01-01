@@ -3,7 +3,8 @@
 macOS names a screenshot ``Screenshot ... at 4.58.49\u202fPM.png``, with a
 narrow no-break space (U+202F) before ``PM``. An agent that retypes the path writes a
 plain space, so the typed name does not exist. The shared open prefix
-(``_open_checked_file``) and the path probe then look in the same folder for the one
+(``_open_checked_file``, asked by ``/api/file-raw``) and the ``/api/file-kinds`` probe of a
+picture name then look in the same folder for the one
 entry whose name is equal once U+202F and U+00A0 read as a plain space, and serve it
 through every check a typed path gets. None or several matches answer 404 as before.
 """
@@ -63,24 +64,34 @@ def shots(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_every_read_route_serves_the_narrow_space_file(shots, mock_sel):
+async def test_the_picture_bytes_and_chip_find_the_narrow_space_file(shots, mock_sel):
     typed = str(shots / _TYPED)
     async with TestClient(TestServer(_make_app())) as client:
         raw = await client.get("/api/file-raw", params={"path": typed})
         raw_body = await raw.read()
-        download = await client.get("/api/file-download", params={"path": typed})
-        download_body = await download.read()
-        head = await client.head("/api/file-read", params={"path": typed})
+        raw_head = await client.head("/api/file-raw", params={"path": typed})
         kinds = await client.post("/api/file-kinds", json={"paths": [typed]})
         kinds_body = await kinds.json()
 
     assert raw.status == 200, raw_body
     assert raw_body == _PNG
     assert raw.headers["Content-Type"] == "image/png"
-    assert download.status == 200, download_body
-    assert download_body == _PNG
-    assert head.status == 200
+    assert raw_head.status == 200
     assert kinds_body == {"kinds": {typed: "file"}}
+
+
+@pytest.mark.asyncio
+async def test_the_editor_read_and_download_keep_the_typed_name(shots, mock_sel):
+    # Only a picture's bytes and its chip take the retry: an editor buffer, its
+    # watch and its save, and a download, never bind to a file they do not name.
+    typed = str(shots / _TYPED)
+    async with TestClient(TestServer(_make_app())) as client:
+        read = await client.get("/api/file-read", params={"path": typed})
+        head = await client.head("/api/file-read", params={"path": typed})
+        download = await client.get("/api/file-download", params={"path": typed})
+    assert read.status == 404
+    assert head.status == 404
+    assert download.status == 404
 
 
 @pytest.mark.asyncio
@@ -184,7 +195,7 @@ async def test_the_probe_refuses_what_the_read_refuses(shots, mock_sel, monkeypa
     gate = handlers.files.is_sensitive_path
     monkeypatch.setattr(handlers.files, "is_sensitive_path", lambda p: p == real or gate(p))
     async with TestClient(TestServer(_make_app())) as client:
-        head = await client.head("/api/file-read", params={"path": typed})
+        head = await client.head("/api/file-raw", params={"path": typed})
         kinds = await client.post("/api/file-kinds", json={"paths": [typed]})
         kinds_body = await kinds.json()
     assert head.status == 404
@@ -202,12 +213,12 @@ async def test_a_no_break_space_name_is_found_too(tmp_path, mock_sel):
     assert body == _PNG
 
 
-def test_the_diff_side_keeps_the_typed_name(shots):
+def test_the_shared_open_keeps_the_typed_name_unless_asked(shots):
     typed = str(shots / _TYPED)
-    kept = handlers.files._open_checked_file(typed, tool_name="file_diff", space_variant=False)
+    kept = handlers.files._open_checked_file(typed, tool_name="file_diff")
     assert isinstance(kept, handlers.files._OpenDenied)
     assert kept.code == "not_found"
-    served = handlers.files._open_checked_file(typed, tool_name="file_raw")
+    served = handlers.files._open_checked_file(typed, tool_name="file_raw", space_variant=True)
     assert isinstance(served, handlers.files._CheckedFile)
     served.file.close()
 
@@ -260,3 +271,41 @@ def test_the_typed_narrow_space_finds_a_plain_space_file(tmp_path):
 
     (tmp_path / _TYPED).write_bytes(_PNG)
     assert space_variant_sibling(str(tmp_path / _REAL)) == str(tmp_path / _TYPED)
+
+
+def test_a_lowercase_pm_name_is_found(tmp_path):
+    from kiro_crew.dashboard.file_name_spaces import space_variant_sibling
+
+    (tmp_path / "Screenshot at 4.58.49\u202fpm.png").write_bytes(_PNG)
+    found = space_variant_sibling(str(tmp_path / "Screenshot at 4.58.49 pm.png"))
+    assert found == str(tmp_path / "Screenshot at 4.58.49\u202fpm.png")
+
+
+def test_a_document_name_lists_nothing(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.file_name_spaces import space_variant_sibling
+
+    (tmp_path / "Report 4.58.49\u202fPM.md").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(os, "scandir", MagicMock(side_effect=AssertionError("listed")))
+    assert space_variant_sibling(str(tmp_path / "Report 4.58.49 PM.md")) is None
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+@pytest.mark.asyncio
+async def test_an_entry_that_turns_into_a_link_after_the_listing_is_not_served(
+    shots, tmp_path, mock_sel, monkeypatch
+):
+    # The listing named a regular file; by the retry's validation it is a link out
+    # of the folder. The validated name is then not the listed entry: not served.
+    target = tmp_path / "elsewhere.png"
+    target.write_bytes(_PNG + b"outside")
+    link = shots / _REAL
+    link.unlink()
+    os.symlink(target, link)
+    monkeypatch.setattr(handlers.files, "_space_variant_candidate", lambda path, raw: str(link))
+    typed = str(shots / _TYPED)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/file-raw", params={"path": typed})
+        kinds = await client.post("/api/file-kinds", json={"paths": [typed]})
+        kinds_body = await kinds.json()
+    assert resp.status == 404
+    assert kinds_body == {"kinds": {typed: "missing"}}
