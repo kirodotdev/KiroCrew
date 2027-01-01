@@ -8531,10 +8531,14 @@ nothing: it runs when the newest of the engine's other chats that heard from tha
 URL is connected to it (`acp/mcp_joining_fabric.py`). The block names such a server
 as joining: use its tools without a wait, and call `mcp_server_wait` once only when
 the request needs it and its tools are in neither the tool list nor the catalogue
-of deferred tools (`context_mcp_servers_fabric.py`). Every other server keeps the
-still-starting words: one whose process is down or in its handshake, one on a stub
-of the chat's own, one gatewayd runs once per chat, and one that was up or failed
-in this chat before.
+of deferred tools (`context_mcp_servers_fabric.py`). It says that each is connected
+when the model reads it "or a few seconds later", because a large set takes the
+engine seconds to join: of the servers named so, a new chat with 7 or 11 servers had
+every one in that same request, one with 31 about half, and the last connected up to
+4.5 seconds after the request left. Every other server keeps the still-starting
+words: one whose process is down or in its handshake, one on a stub of the chat's
+own, one gatewayd runs once per chat, and one that was up or failed in this chat
+before.
 
 The rules the table is held to (`test/test_job_tools.py`):
 
