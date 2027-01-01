@@ -1,5 +1,6 @@
 ---
 title: A cron job created from a chat can run as a turn in that chat instead of in its own session
+summary: "Nothing built; it changes no code. Answers [#35874](https://github.com/kirodotdev/KiroCrew/issues/35874): proposes a per-job `deliver_to: own_session | origin` so a cron job created from a chat can run as a turn in that chat through `session_deliver.deliver`, with `own_session` (its own `cron:{id}` session) staying the default."
 status: draft
 author: kidbrax, with a kirocrew agent session
 created: 2026-11-19
