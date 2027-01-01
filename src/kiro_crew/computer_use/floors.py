@@ -15,7 +15,8 @@ The rules:
 * **Screenshot suppression** (:func:`screenshot_permitted`,
   :func:`harden_snapshot`): no pixels leave a backend for a window that holds a
   secure element, whose walk was truncated or depth-truncated (``has_secure``
-  then means "none seen", not "none present"), or whose window id is unknown.
+  then means "none seen", not "none present", unless only ``walk_stop.UNSEEN``
+  cut it), or whose window id is unknown.
   Whole-window, because a sub-rectangle of an encoded JPEG cannot be reliably
   blanked.
 * **Secure values never travel**: a secure element's value is dropped, and the
@@ -64,7 +65,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from kiro_crew.computer_use import enable_state, live_source, policy
+from kiro_crew.computer_use import enable_state, live_source, policy, walk_stop
 from kiro_crew.computer_use.types import (
     OMITTED_BLANK_FRAME,
     OMITTED_MINIMIZED,
@@ -122,7 +123,7 @@ def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
     """Why *snap*'s window must not be captured, or ``None`` when it may be."""
     if snap.has_secure or any(e.secure for e in snap.elements):
         return WITHHELD_SECURE
-    if snap.truncated or snap.depth_truncated:
+    if (snap.truncated or snap.depth_truncated) and snap.walk_stop != walk_stop.UNSEEN:
         return WITHHELD_INCOMPLETE
     if snap.app.window_id <= 0:
         return WITHHELD_NO_WINDOW

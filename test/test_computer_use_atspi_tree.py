@@ -679,7 +679,10 @@ def test_walk_reads_properties_one_by_one(clock: ManualClock) -> None:
         "Get:Name",
         "Get:ChildCount",
     ]
-    assert bus.sent_twice() == []
+    # Only the text field is asked again, last: it can start to hide its text meanwhile.
+    again = [call[1:4:2] for call in bus.sent_twice()]
+    assert sorted(again) == [("/b1", "GetRole"), ("/b1", "GetState")]
+    assert [call[1:4:2] for call in bus.calls[-2:]] == again
 
 
 def test_walk_reads_states_names_and_extents(clock: ManualClock) -> None:
