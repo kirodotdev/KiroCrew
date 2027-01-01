@@ -122,7 +122,7 @@ class ProcessView:
     #: an MCP server whose configured command is ``bash -c ...`` has the same shape
     #: and parent as the shell tool, but not its environment.
     is_shell_tool: Callable[[int], bool] = lambda _pid: False
-    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
+    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), empty or None.
     #: On a runtime several sessions share it names which of them started the tree.
     session_id: Callable[[int], str | None] = lambda _pid: None
     #: Whether runtime *pid*'s own cgroup scope uses more than its ``memory.high``.
@@ -157,7 +157,7 @@ class Candidate:
     #: ``(pid, start_id)`` leaf first, as ``terminate_pids_pinned`` takes them.
     targets: tuple[tuple[int, str], ...]
     members: tuple[Member, ...] = ()
-    #: The root's ``KIRO_SESSION_ID``, or None.
+    #: The root's ``KIRO_SESSION_ID``, empty or None.
     acp_session: str | None = None
     #: The runtime's scope was over its own ``memory.high`` when the tree was read.
     over_high: bool = False
@@ -197,6 +197,9 @@ class MemoryGuardState:
     #: Whether the last pass chose a tree or job to stop; None while one runs or
     #: after one failed. The idle pressure recycle acts only on False.
     last_found: bool | None = None
+    #: Whether free memory still falls, read after a ``fall`` pass's re-measure
+    #: (``ResourcePressureNotifier.fall_continues``); None when not wired: act anyway.
+    fall_continues: Callable[[], bool] | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -235,12 +238,14 @@ def _linux_pss_mb(pid: int) -> float:
 SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
 
 
-def _linux_environ(pid: int) -> list[bytes] | None:
+def _linux_environ(pid: int, proc: str = "/proc") -> list[bytes] | None:
     try:
-        with open(f"/proc/{pid}/environ", "rb") as handle:
-            return handle.read().split(b"\x00")
+        with open(f"{proc}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
     except OSError:
         return None
+    # An exiting process has no memory left: its environment and argv both read as empty.
+    return raw.split(b"\x00") if raw or _pid_cmdline(pid, Path(proc)) else None
 
 
 def _linux_is_shell_tool(pid: int) -> bool:
@@ -248,12 +253,18 @@ def _linux_is_shell_tool(pid: int) -> bool:
     return any(item.startswith(SHELL_TOOL_MARKERS) for item in env)
 
 
-def _linux_session_id(pid: int) -> str | None:
-    for item in _linux_environ(pid) or []:
-        if item.startswith(SHELL_TOOL_MARKERS[0]):
-            value = item[len(SHELL_TOOL_MARKERS[0]) :].decode("ascii", errors="ignore")
-            return value or None
-    return None
+def linux_session_id(pid: int, proc: str = "/proc") -> str | None:
+    """The ``KIRO_SESSION_ID`` *pid* was exec'd with; None when its environment cannot be read.
+
+    Empty when it carries none. A second entry, or a value that is not ASCII, reads as a
+    text that is no session's id: a signal follows from it, so a doubt names no chat.
+    """
+    env = _linux_environ(pid, proc)
+    if env is None:
+        return None
+    marker = SHELL_TOOL_MARKERS[0]
+    ids = [item[len(marker) :] for item in env if item.startswith(marker)]
+    return b"\x00".join(ids).decode("ascii", errors="backslashreplace")
 
 
 def _darwin_is_shell_tool(pid: int) -> bool:
@@ -397,7 +408,7 @@ def host_view() -> ProcessView | None:
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
-            session_id=_linux_session_id,
+            session_id=linux_session_id,
             over_high=_linux_over_high,
         )
     if platform_compat.IS_MACOS:
@@ -1089,6 +1100,13 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         )
         items = {**fresh, **items}
         remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
+        if state.fall_continues is not None and not state.fall_continues():
+            # The fall levelled off during the re-measure: the tree that grew in that
+            # second is not what made free memory fall, so nothing is stopped. The
+            # pass's trigger is gone, so its verdict stays unknown (None): the idle
+            # pressure recycle acts only on a pass that still held and found nothing.
+            state.last_found = None
+            return
         growing = pick_growing(candidates, again or [])
         if growing is None:
             state.last_found = False

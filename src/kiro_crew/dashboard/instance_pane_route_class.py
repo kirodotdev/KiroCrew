@@ -187,6 +187,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         #  - apps, whose backend runs on the remote, and the registries they
         #    install from.
         ("POST", "/api/apps/install"),
+        ("POST", "/api/apps/import-plugin"),
         ("POST", "/api/apps/market/install"),
         ("POST", "/api/apps/market/install/confirm"),
         ("POST", "/api/apps/registry/install"),

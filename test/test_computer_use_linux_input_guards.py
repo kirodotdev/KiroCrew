@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_GLOBAL,
     ERR_POINT_NOT_OWNED,
+    NEXT_CLICK_SETTLE_SECS,
     NOTE_FOCUS_MAY_HAVE_MOVED,
     NOTE_FOCUS_TAKEN,
     REFUSAL_SECURE_TARGET,
@@ -182,6 +183,40 @@ def test_a_global_click_the_server_aims_elsewhere_presses_nothing(desk: Desk) ->
     assert result.moved_pointer is True
     assert [t for t, *_ in desk.display.fake_inputs] == [xw.MOTION_NOTIFY]
     assert desk.display.buttons == 0
+
+
+@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("then", ["the same", "closed", "covered", "held"])
+def test_a_further_click_goes_only_where_the_window_still_is(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, then: str, count: int
+) -> None:
+    """After the first click the window closes, another app's comes over the point, or another
+    program holds the pointer, as a window picker does, which the hit test does not see."""
+    waits: list[float] = []
+
+    def settle(secs: float) -> None:
+        waits.append(secs)
+        if then == "closed":
+            desk.display.remove_window(CALC)
+        elif then == "covered":
+            add_fixture(desk.display, x=100, y=50)
+        elif then == "held":
+            desk.display.pointer_grab_status = xw.GRAB_ALREADY_GRABBED
+
+    monkeypatch.setattr(desk.backend, "_sleep", settle)
+    result = _click(desk, None, method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0), count=count)
+    sent = [(t, d) for t, d, *_ in desk.display.fake_inputs]
+    one = [(xw.MOTION_NOTIFY, 0), (xw.BUTTON_PRESS, 1), (xw.BUTTON_RELEASE, 1)]
+    clicks = count if then == "the same" else 1
+    assert sent == [(xw.MOTION_NOTIFY, 0), *one * clicks]
+    assert waits == [NEXT_CLICK_SETTLE_SECS] * (count - 1 if then == "the same" else 1)
+    assert result.ok is (then == "the same")
+    if not result.ok:
+        why = ERR_POINT_NOT_OWNED.format(x=150, y=100, app=desk.app.label, winner="")
+        if then == "held":
+            why = x11_input.ERR_POINTER_GRABBED.format(app=LABEL) + "."
+        assert result.text == f"{why} 1 of {count} clicks had gone out by then."
+        assert result.moved_pointer
 
 
 def test_a_posted_click_needs_no_grab_probe(desk: Desk) -> None:

@@ -793,7 +793,11 @@ async def _grant_late_trust(
 
     session_key = thread_ts
     try:
-        linked = SessionMap().get_session_for_thread(thread_ts)
+        session_map = SessionMap()
+        if session_map.bindings_unknown():
+            # A failed load leaves an empty map: no link found would not mean unlinked.
+            raise OSError("the session map could not be read or parsed")
+        linked = session_map.get_session_for_thread(thread_ts)
         if linked:
             session_key = linked
     except Exception:

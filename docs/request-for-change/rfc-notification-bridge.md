@@ -1,5 +1,6 @@
 ---
 title: Notification Bridge (bus egress fanout to chat transports)
+summary: "B1 ([#32384](https://github.com/kirodotdev/KiroCrew/pull/32384), [#32537](https://github.com/kirodotdev/KiroCrew/pull/32537): `src/kiro_crew/notifications/bridge*.py`), the B2 sinks for Discord, Telegram, Webex and Feishu (`TRANSPORT_SINKS`) and the B3 Settings UI ([#32918](https://github.com/kirodotdev/KiroCrew/pull/32918)) are on main; there is no WeCom sink. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: zezhexu
 created: 2026-07-28

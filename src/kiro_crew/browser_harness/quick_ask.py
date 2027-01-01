@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from kiro_crew.browser_harness.budgets import ASK_TIMEOUT_S, HUMAN_CHECK_TIMEOUT_S
+from kiro_crew.browser_harness.budgets import ASK_TIMEOUT_S
 
 #: The target roles each kind takes, and which of them are required.
 ROLES: dict[str, tuple[tuple[str, bool], ...]] = {
@@ -316,9 +316,8 @@ class QuickAsk:
             self.top_origin = self.top_origin or self.origin
 
     def start_clock(self, now_mono: float) -> None:
-        span = HUMAN_CHECK_TIMEOUT_S if self.spec.takes_over else ASK_TIMEOUT_S
-        self.deadline = now_mono + span
-        self.expires_at = int((time.time() + span) * 1000)
+        self.deadline = now_mono + ASK_TIMEOUT_S
+        self.expires_at = int((time.time() + ASK_TIMEOUT_S) * 1000)
 
     def settle(self, outcome: str) -> bool:
         if self.outcome:
@@ -1013,7 +1012,7 @@ async def bind_ask(
         raise AskError("not_web_page")
     # The same committed-URL gate the ops apply: no value is written into a
     # document the agent may not open, top frame or child.
-    if not url_allowed(top_origin):
+    if not await asyncio.to_thread(url_allowed, top_origin):
         raise AskError("frame_unverified")
     top_ctx = await top.world(top_id)
     s = scale if scale > 0 else 1.0
@@ -1037,7 +1036,7 @@ async def bind_ask(
             raise AskError("frame_unverified")
         if not origin:
             raise AskError("not_web_page")
-        if not url_allowed(origin):
+        if not await asyncio.to_thread(url_allowed, origin):
             raise AskError("frame_unverified")
         ctx = await fprobe.world(frame_id)
     bindings: list[Binding] = []
@@ -1123,7 +1122,7 @@ async def _bind_sign_in(
     if login is not None:
         origin = login.origin
         mode = "required" if login.user else "none"
-    if not url_allowed(origin):
+    if not await asyncio.to_thread(url_allowed, origin):
         raise AskError("frame_unverified")
     found = await top.evaluate(top_ctx, _REGION_JS)
     if not isinstance(found, dict):

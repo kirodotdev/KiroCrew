@@ -947,8 +947,8 @@ async def _get_or_create_impl(
                 bound_profile,
             )
         extra_env = bound_env
-    # KAS approve-for-me: only a session a person opted in starts its engine with
-    # the switch on, and it keys onto a process of its own (``acp.kas_approve_for_me``).
+    # KAS approve-for-me: only a session a person opted in, or a sub-agent that follows it,
+    # starts its engine with the switch on, on a process of its own (``acp.kas_approve_for_me``).
     extra_env = kas_approve_for_me.session_env(key, extra_env)
 
     # Reconciliation can publish a new template model. Resolve only after

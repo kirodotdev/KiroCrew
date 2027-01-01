@@ -748,7 +748,7 @@ export function MembersPageThreadColumn({
   // The thread answers the move-to-background chord on its dictation key's
   // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
   // composer has no stop key, so neither answers it there.
-  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
+  useMoveToBackgroundShortcut(thread.confirmedSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? thread.confirmedSlot : null)
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
@@ -1320,6 +1320,8 @@ export function MembersPageThreadColumn({
                         // for this Bot: a cached key kept through a refusal is shown, never written.
                         onShowPins={thread.confirmedSlot === activeSlot ? openMemberPins : undefined}
                         hostPinError={hostPinError}
+                        // Same rule for Stop: no job bar on an unconfirmed slot.
+                        backgroundTasks={thread.confirmedSlot === activeSlot}
                         threads={threadHooks}
                         onFileOpen={openFileGuarded}
                         onFolderOpen={openFolderGuarded}

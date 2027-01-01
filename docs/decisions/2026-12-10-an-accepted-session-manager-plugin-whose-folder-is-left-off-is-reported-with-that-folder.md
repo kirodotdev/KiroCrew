@@ -1,5 +1,6 @@
 # An accepted Session Manager plugin whose folder the gateway leaves off its children's PATH is reported with that folder and why
 
+Summary: A Session Manager plugin the gateway accepts but whose folder it leaves off the PATH it gives its aws and ssh children is reported with that folder and why; the checks that turn Launch on and that start a connect still count it as installed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-10
 

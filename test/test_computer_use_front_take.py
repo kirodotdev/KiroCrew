@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import ctypes
 import importlib
+from contextlib import nullcontext
 from ctypes import wintypes
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +41,15 @@ from mcp_computer_helpers import _dispatch, _enable, _get_state
 from test_computer_use_focus_take_audit import _pressable_index, _search_index, _taking
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import apps_macos, effect, focus_guard
+from kiro_crew.computer_use import (
+    apps_macos,
+    effect,
+    focus_guard,
+    launch_macos,
+    macos_driver,
+    macos_ffi,
+    structured,
+)
 from kiro_crew.computer_use import types as cu_types
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.focus_guard import (
@@ -72,6 +81,7 @@ from kiro_crew.computer_use.types import (
     ComputerUseError,
     DriverResult,
     ElementRec,
+    LaunchIdentity,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
 from kiro_crew.testing.fake_computer_use import (
@@ -244,6 +254,79 @@ class TestTheLaunchSaysIt:
         assert app is not None
         assert NOTE_CAME_TO_FRONT not in text
         assert reported_focus_take(text) is False
+
+    def test_an_app_already_in_front_before_its_launch_is_not_a_take(self, monkeypatch):
+        """A macOS app whose last window is closed stays the app in front."""
+        spawned: list[str] = []
+        who = LaunchIdentity(display="Notes", key="com.apple.Notes")
+        window = AppRef(name="Notes", pid=42, bundle_id=who.key, window_id=7)
+        monkeypatch.setattr(launch_macos, "resolve_target", lambda _q: ("/x/Notes.app", "Notes"))
+        monkeypatch.setattr(launch_macos, "target_identity", lambda _t, _n: who)
+        monkeypatch.setattr(launch_macos, "spawn_detached", spawned.append)
+        monkeypatch.setattr(macos_driver, "_running_app", lambda _who: window if spawned else None)
+        monkeypatch.setattr(apps_macos, "runs_unusable", lambda _who: False)
+        monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: True)
+        # raising=False: without the pre-launch read, this fails on the assertions below.
+        monkeypatch.setattr(apps_macos, "launched_is_front", lambda _who: True, raising=False)
+        text, app = _service(MacOSBackend()).launch_app("Notes")
+        assert app == window
+        assert NOTE_CAME_TO_FRONT not in text
+        assert reported_focus_take(text) is False
+
+    @pytest.mark.parametrize("already", [True, False])
+    def test_the_macos_launch_asks_who_is_in_front_before_it_spawns(self, monkeypatch, already):
+        order: list[str] = []
+        who = LaunchIdentity(display="Notes", key="com.apple.Notes")
+        window = AppRef(name="Notes", pid=42, bundle_id=who.key, window_id=7)
+        monkeypatch.setattr(launch_macos, "resolve_target", lambda _q: ("/x/Notes.app", "Notes"))
+        monkeypatch.setattr(launch_macos, "target_identity", lambda _t, _n: who)
+        monkeypatch.setattr(launch_macos, "spawn_detached", lambda _t: order.append("spawn"))
+        monkeypatch.setattr(structured, "gate", lambda: order.append("gate"))
+        monkeypatch.setattr(
+            macos_driver, "_running_app", lambda _who: window if "spawn" in order else None
+        )
+        monkeypatch.setattr(apps_macos, "runs_unusable", lambda _who: False)
+        monkeypatch.setattr(
+            apps_macos, "launched_is_front", lambda asked: order.append(asked.key) or already
+        )
+        result = MacOSBackend().launch_app("Notes")
+        assert result.ok, result.text
+        assert result.was_front is already
+        # The stop gate stays the last step before the spawn, after the read.
+        assert order == [who.key, "gate", "spawn"]
+
+    @pytest.mark.parametrize(
+        ("focused", "bundle_id", "frontmost", "answer"),
+        [
+            (42, "com.apple.Notes", True, True),
+            (42, "com.apple.TextEdit", True, False),
+            (42, "com.apple.Notes", False, False),
+            (42, "com.apple.Notes", None, False),
+            (0, "com.apple.Notes", True, False),
+        ],
+        ids=["it is", "another app", "only has the keys", "unread front", "unread focus"],
+    )
+    def test_already_in_front_needs_the_focused_app_to_be_it_and_frontmost(
+        self, monkeypatch, focused, bundle_id, frontmost, answer
+    ):
+        monkeypatch.setattr(macos_ffi, "ax_system_wide", lambda: nullcontext("system"))
+        monkeypatch.setattr(macos_ffi, "ax_owned_attr", lambda *_a: nullcontext(("app", 0)))
+        monkeypatch.setattr(macos_ffi, "ax_pid", lambda _elem: focused)
+        monkeypatch.setattr(
+            apps_macos,
+            "resolve_identity",
+            lambda _pid: apps_macos.AppIdentity(bundle_id=bundle_id, display_name="x"),
+        )
+        monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: frontmost)
+        who = LaunchIdentity(display="Notes", key="com.apple.Notes")
+        assert apps_macos.launched_is_front(who) is answer
+
+    def test_a_focused_app_that_cannot_be_read_is_not_already_in_front(self, monkeypatch):
+        def _boom():
+            raise OSError("no frameworks here")
+
+        monkeypatch.setattr(macos_ffi, "ax_system_wide", _boom)
+        assert apps_macos.launched_is_front(LaunchIdentity(display="Notes")) is False
 
     def test_a_launch_with_no_window_is_not_watched(self):
         probe = _Probe(True)

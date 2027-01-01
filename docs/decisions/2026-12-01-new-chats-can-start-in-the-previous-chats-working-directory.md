@@ -1,5 +1,6 @@
 # A New chat can start in the working directory of the chat the person last had open
 
+Summary: Settings > Chat > Sessions has "Use the Previous Chat's Working Directory for New Chats", off by default; on, a New chat opens in the working directory of the chat the person last had open, directory only; a chosen linked folder keeps its project, a default folder linked elsewhere is skipped, a chat with a Bot or one an agent, app, schedule or channel started lends nothing, and an unusable directory falls back with a notice.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

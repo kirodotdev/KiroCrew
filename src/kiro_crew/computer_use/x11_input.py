@@ -40,10 +40,12 @@ from typing import Callable, Iterator, Sequence
 from kiro_crew.computer_use import keymap
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.types import (
+    ERR_CLICKS_SENT,
     MAX_CLICK_COUNT,
     MOUSE_BUTTON_LEFT,
     MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
+    NEXT_CLICK_SETTLE_SECS,
     ComputerUseError,
 )
 from kiro_crew.computer_use.x11_windows import (
@@ -224,7 +226,7 @@ ERR_KEYBOARD_GRABBED = (
 )
 ERR_POINTER_GRABBED = (
     "a program holds the pointer right now (an open menu, which may be {app}'s own, a "
-    "drag or a password prompt), so a click could go to it instead of {app}, and none was "
+    "drag or a password prompt), so a click could go to it instead of {app} and was not "
     "sent. Use an element_index or click_method 'app_post', or try again once the pointer "
     "is let go"
 )
@@ -791,14 +793,20 @@ def xtest_click(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     moved: Callable[[], None] | None = None,
+    elsewhere: Callable[[], str | None] = lambda: None,
 ) -> None:
     """Move the real pointer to root (*x*, *y*) and click *count* times.
 
     The checks of :func:`_aim` run first, so a point the server keeps the
     pointer from refuses before any button goes down. Then the motion is sent
-    again with the first press right behind it, with no read between them, so a
+    again with each press right behind it, with no read between them, so a
     move during the aim's read back is undone before the press. See :func:`_aim`
     for what this cannot see.
+
+    *elsewhere* says why the next click would not reach the app any more, or ``None``. It
+    is asked before each click after the first, once the app had ``NEXT_CLICK_SETTLE_SECS``
+    for the one before, which can close the window over another app's. Another program can
+    take the pointer meanwhile. With a reason no further click is sent.
 
     *moved* runs once the motion is out. Whatever this raises after that comes
     after the real pointer moved, so the caller can say so.
@@ -807,13 +815,20 @@ def xtest_click(
     gesture = f"{_BUTTON_LABELS[b]}-click"
     label = _button_label(b)
     before = _state(conn)
+    why = None
     _aim(conn, opcode, x, y, moved)
     with _holding(conn, opcode, gesture=gesture) as pressed:
-        _move(conn, opcode, x, y)
-        for _ in range(n):
+        for sent in range(n):
+            if sent:
+                sleep(NEXT_CLICK_SETTLE_SECS)
+                if why := elsewhere():
+                    break
+            _move(conn, opcode, x, y)
             pressed.press(xw.BUTTON_PRESS, b, label)
             pressed.release_last()
     _check_released(conn, before, [(BUTTON_MASKS[b], label)], gesture, clock=clock, sleep=sleep)
+    if why:
+        raise InputRefused(ERR_CLICKS_SENT.format(why=why.rstrip("."), sent=sent, count=n))
 
 
 def _is_at(where: xw.PointerReply, x: int, y: int) -> bool:

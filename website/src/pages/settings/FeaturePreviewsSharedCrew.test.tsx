@@ -54,10 +54,7 @@ function mount() {
   return qc
 }
 const toggle = () => screen.findByRole('switch', { name: 'Shared Crew' })
-/** The text of the row's info tip, read from the glyph's resting `title`. */
-const tipOf = (label: string) =>
-  screen.getByRole('switch', { name: label }).closest('[data-setting-label]')
-    ?.querySelector('[data-settings-hint] [title]')?.getAttribute('title')
+const LINE = 'Needs a restart.'
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -101,7 +98,7 @@ describe('Shared Crew preview card', () => {
     read.mockResolvedValue(setting({ enabled: true, active: false, restart_required: false }))
     mount()
     expect(await screen.findByTestId('shared-crew-preview-restart')).toHaveTextContent('Restart the gateway to apply')
-    expect(tipOf('Shared Crew')).toContain('Takes effect after a gateway restart')
+    expect(screen.getByRole('switch', { name: 'Shared Crew' })).toHaveAccessibleDescription(LINE)
   })
 
   it('a matching stored choice and running state asks for nothing', async () => {
@@ -110,9 +107,9 @@ describe('Shared Crew preview card', () => {
     await toggle()
     expect(screen.queryByTestId('shared-crew-preview-restart')).toBeNull()
     // No warn-coloured "Restart" badge either: with nothing pending, only the
-    // row's tip says that a change applies at the next restart.
+    // row's line says that a change needs a restart.
     expect(screen.queryByText('Restart')).toBeNull()
-    expect(tipOf('Shared Crew')).toBe('Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.')
+    expect(screen.getByRole('switch', { name: 'Shared Crew' })).toHaveAccessibleDescription(LINE)
   })
 
   it('shows a failed refresh over the last preview answer and keeps the switch', async () => {
@@ -287,7 +284,7 @@ describe('Connected computers on a shared Crew', () => {
     expect(computer).toHaveAttribute('aria-checked', 'false')
     expect(computer).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByText('Off on a shared Crew')).toBeInTheDocument()
-    expect(tipOf('Connected computers')).toContain('Chats on this server can work in a folder you approve on your own computer.')
+    expect(screen.getByText('Chats can work in a folder you approve on your computer.')).toBeInTheDocument()
     fireEvent.click(computer)
     expect(localStorage.getItem(PREVIEW_CONNECTED_COMPUTERS)).toBe('1')
     expect(computer).toHaveAttribute('aria-checked', 'false')

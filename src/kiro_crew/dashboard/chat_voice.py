@@ -536,6 +536,13 @@ def _response_code(resp: web.Response) -> object:
     return body.get("code") if isinstance(body, dict) else None
 
 
+def _reading(text: str) -> str:
+    """*text* as an English voice reads it, for the client's echo check."""
+    from kiro_crew.spoken_match import in_words  # with the first request, as duplex_voice loads it
+
+    return in_words(text)
+
+
 async def _synthesize_request(
     state: DashboardState,
     body: dict,
@@ -601,6 +608,7 @@ async def _synthesize_request(
                     **identity,
                     "index": idx,
                     "sentence": sentence,
+                    "words": _reading(sentence),
                     "audio": base64.b64encode(mp3_bytes).decode(),
                     "audioMime": "audio/mpeg",
                 },
@@ -653,7 +661,7 @@ async def _synthesize_request(
         # the fallback voices placeholders (not raw code/markup) without
         # re-implementing strip_markdown.
         fallback = code in _CLIENT_FALLBACK_CODES
-        extra = {"speakable": speakable} if fallback else {}
+        extra = {"speakable": speakable, "words": _reading(speakable)} if fallback else {}
         state.broadcast_ws(
             "voice_error",
             {**identity, "error": err_msg, "code": code, **extra},
@@ -668,6 +676,7 @@ async def _synthesize_request(
                 "code": code,
                 "request_id": request_id,
                 "speakable": speakable if fallback else None,
+                "words": extra.get("words"),
             },
             status=502,
         )
@@ -717,6 +726,7 @@ async def _synthesize_registered_stream(
                     **identity,
                     "index": len(chunks) - 1,
                     "sentence": sentence if isinstance(sentence, str) else "",
+                    "words": _reading(sentence) if isinstance(sentence, str) else "",
                     "audio": base64.b64encode(audio).decode("ascii"),
                     "audioMime": chunk.mime,
                 },
@@ -786,7 +796,11 @@ async def _synthesize_nonstreaming(
             # On voice_unavailable the client speaks locally, so hand it the
             # cleaned (strip_markdown) text rather than letting it read raw
             # markdown/code/widget markup.
-            extra = {"speakable": speakable} if code == "voice_unavailable" else {}
+            extra = (
+                {"speakable": speakable, "words": _reading(speakable)}
+                if code == "voice_unavailable"
+                else {}
+            )
             state.broadcast_ws("voice_error", {**identity, "error": msg, "code": code, **extra})
             # Literal body + literal `code` (the error-code ratchet treats a
             # `**spread` body as opaque). `speakable` is read only on
@@ -798,6 +812,7 @@ async def _synthesize_nonstreaming(
                     "code": code,
                     "request_id": identity["request_id"],
                     "speakable": speakable if code == "voice_unavailable" else None,
+                    "words": extra.get("words"),
                 },
                 status=502,
             )
@@ -810,6 +825,7 @@ async def _synthesize_nonstreaming(
                 **identity,
                 "index": 0,
                 "sentence": speakable,
+                "words": _reading(speakable),
                 "audio": audio_b64,
                 "audioMime": "audio/wav",
             },

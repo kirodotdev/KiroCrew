@@ -194,8 +194,9 @@ refused rather than emptied under a stale dialog.
   countdown, architecture rows, cost, Cancel / Tear down), Expired (tombstone plus **Redeploy**).
 - **Cost.** What-if traffic scenarios, for example `1,000 views - $0.05`, built from live AWS
   Pricing API rates for the profile's region (cached for a day, with a fallback price table so an
-  estimate never blocks on a pricing lookup). These are **estimates, not a bill**; you pay only
-  for actual usage.
+  estimate never blocks on a pricing lookup). When any lookup fails, for example because the
+  profile's SSO session expired, the prices are kept for five minutes instead of a day.
+  These are **estimates, not a bill**; you pay only for actual usage.
 
 ---
 

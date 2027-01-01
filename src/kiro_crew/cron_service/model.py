@@ -485,6 +485,10 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The agents that made this job. A ``task`` profile of one that turns
+    # ``capabilities.cron`` off refuses every fire. Empty: no agent made it, or an
+    # earlier build did.
+    creator_agents: list[str] = field(default_factory=list)
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
     # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
     # make on the Schedule page clears it and pauses the job.
@@ -662,8 +666,8 @@ class CronJob:
         self.routine_ended = True
         self.consecutive_failures = 0  # those were the routine's
 
-    def set_run_result(self, value: str) -> None:
-        """Record a result produced by the CURRENT run.
+    def set_run_result(self, value: str, at: float | None = None) -> None:
+        """Record a result produced by the CURRENT run, now or *at* the time it was over.
 
         Sole write path for executor callbacks: pairs the ``last_result``
         assignment with the runtime-only ``result_produced`` marker so the
@@ -677,7 +681,7 @@ class CronJob:
         # Stamped and RENDERED here rather than at injection time so all of a
         # run's injection sites emit one identical header -- see
         # ``last_result_stamp`` for why re-rendering duplicates rows.
-        self.last_result_ts = time.time()
+        self.last_result_ts = time.time() if at is None else at
         self.last_result_stamp = self._render_run_stamp(self.last_result_ts)
 
     def _render_run_stamp(self, when_ts: float) -> str:

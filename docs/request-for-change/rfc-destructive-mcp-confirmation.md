@@ -1,5 +1,6 @@
 ---
 title: Ask before an MCP tool its server marks destructive runs, on every approval path
+summary: "Accepted 2026-11-09 on the direction maintainer bolichen97 signed in a comment on #33754 (not an approval of the document), for PR 1 only: the Trust rung, the Trust signal on the native-crew rung and the live config read, with the setting off by default. Static grants, the refresh on a setting or probe change and the unattended-session policy wait for open questions 3 and 4. Nothing built; it changes no code. Verified at `45227dfbae`: no code reads `destructiveHint` to decide approval; `_slot_is_trusted` and `_native_crew_should_auto_approve` in `src/kiro_crew/dashboard/chat_turn/tool_approval.py` approve a trusted session's MCP call with no card (except in a turn that runs a Dashboard card's reply), and `may_skip_gate_now` in `src/kiro_crew/platform/governance.py` withholds a static `allowedTools` grant only for the ceiling, the profiles and `hooks.confirm_tools`. Proposes an opt-in setting `hooks.confirm_destructive_mcp_tools` (default off) read by one predicate on the dashboard rungs and in `may_skip_gate_now`, from the live last-valid config snapshot; lists every path that approves an MCP call without a card and which ones it covers. The prototype is the closed pull request #33661."
 status: accepted
 author: javenciu
 created: 2026-11-09

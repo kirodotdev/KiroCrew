@@ -1,0 +1,334 @@
+[
+  {
+    "after": null,
+    "before": {
+      "trusted": false
+    },
+    "changes": [
+      {
+        "after": "trusted",
+        "before": "not trusted",
+        "label": "notes-pad"
+      },
+      {
+        "after": "https://github.com/acme/notes-pad",
+        "label": "Repository"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753806.349867,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840206.349867,
+    "finished_at": null,
+    "id": "cc_Z4ZHQR33DjrZLp4B",
+    "inflight": null,
+    "kind": "trust.app",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad",
+      "repository": "https://github.com/acme/notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "repository": "https://github.com/acme/notes-pad"
+          },
+          "method": "POST",
+          "path": "/api/security/trusted-apps/notes-pad"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "widen",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Trust app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "no_identity_check",
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "trusted": false
+    },
+    "changes": [
+      {
+        "after": "trusted",
+        "before": "not trusted",
+        "label": "radar"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753806.3510823,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840206.3510823,
+    "finished_at": null,
+    "id": "cc_4IIjIF4mk69eE28v",
+    "inflight": null,
+    "kind": "trust.app",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "radar"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": null,
+          "method": "POST",
+          "path": "/api/security/trusted-apps/radar"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "widen",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Trust app radar",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "no_identity_check",
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "exists": false
+    },
+    "changes": [
+      {
+        "add": [
+          "curl evil.example"
+        ],
+        "label": "Pattern"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753806.3513615,
+    "dismissed": false,
+    "editable": [
+      "note",
+      "enabled"
+    ],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840206.3513615,
+    "finished_at": null,
+    "id": "cc__hUqLrJ1IozXFs4K",
+    "inflight": null,
+    "kind": "denied_command",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "action": "add",
+      "note": "n",
+      "pattern": "curl evil.example"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "note": "n",
+            "pattern": "curl evil.example"
+          },
+          "method": "POST",
+          "path": "/api/security/denied-commands/user"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "tighten",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Add denied-command rule",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "no_identity_check",
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "exists": true,
+      "fields": {
+        "message": "old text"
+      }
+    },
+    "changes": [
+      {
+        "after": "new text",
+        "before": "old text",
+        "field": "message",
+        "label": "message"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753806.351503,
+    "dismissed": false,
+    "editable": [
+      "fields"
+    ],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840206.351503,
+    "finished_at": null,
+    "id": "cc_YID-cMerBdFBWLKl",
+    "inflight": null,
+    "kind": "schedule.update",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "fields": {
+        "message": "new text"
+      },
+      "id": "j1"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "message": "new text"
+          },
+          "method": "PATCH",
+          "path": "/api/crons/j1"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "normal",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Update schedule “j1”",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "no_identity_check",
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "slug": "investigate",
+      "slug_taken": false
+    },
+    "changes": [
+      {
+        "after": "Investigate",
+        "field": "name",
+        "label": "Name"
+      },
+      {
+        "after": "/workflow investigate",
+        "field": "workflow_command",
+        "label": "Command"
+      },
+      {
+        "after": "META = {\"name\": \"investigate\", \"description\": \"Find the cause\"}\nasync def workflow(ctx):\n    ctx.log('hi')\n    return 1",
+        "field": "workflow_source",
+        "label": "Script"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753806.3521805,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840206.3521805,
+    "finished_at": null,
+    "id": "cc_hm1_S2QgbHqqqiSR",
+    "inflight": null,
+    "kind": "workflow.save",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "description": "",
+      "name": "Investigate",
+      "slug": "investigate",
+      "source": "META = {\"name\": \"investigate\", \"description\": \"Find the cause\"}\nasync def workflow(ctx):\n    ctx.log('hi')\n    return 1"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "description": "",
+            "exact_slug": true,
+            "name": "Investigate",
+            "slug": "investigate",
+            "source": "META = {\"name\": \"investigate\", \"description\": \"Find the cause\"}\nasync def workflow(ctx):\n    ctx.log('hi')\n    return 1"
+          },
+          "method": "POST",
+          "path": "/api/workflows/definitions"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "code_exec",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Save workflow “Investigate” to the library",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "no_identity_check",
+    "widen": false
+  }
+]

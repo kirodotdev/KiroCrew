@@ -166,6 +166,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import _proxy_env_has_crede
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
+from kiro_crew.apps.routes_import_plugin import handle_import_plugin
 from kiro_crew.apps.routes_install import (
     apply_app_update,
     handle_install_app,
@@ -277,6 +278,8 @@ def register_app_routes(app: web.Application) -> None:
     app.router.add_post("/api/apps/registry/install", handle_registry_install)
     app.router.add_post("/api/apps/registry/install-stream", handle_registry_install_stream)
     app.router.add_post("/api/apps/install", handle_install_app)
+    # A Claude Code or Codex plugin folder from the chat's folder, installed turned off.
+    app.router.add_post("/api/apps/import-plugin", handle_import_plugin)
     # Kiro Space install: prepare, then confirm. Registered before the
     # `/api/apps/{name}` catch-all; `market` is a reserved first segment.
     register_market_install_routes(app)
@@ -344,6 +347,7 @@ def register_app_routes(app: web.Application) -> None:
 #   ``routes_bot_grants`` -- The Bots the owner ticked for an app (``permissions.bots``).
 #   ``routes_kiro`` -- An app's calls to its approved Kiro operations (``permissions.kiroOperations``).
 #   ``routes_install`` -- Installing from a local path, updating, and registering an external app.
+#   ``routes_import_plugin`` -- A plugin folder from the chat's folder, converted and installed off.
 #   ``routes_market_install`` -- Installing an app from Kiro Space: prepare, then confirm.
 #   ``routes_market_registry`` -- Kiro Space stores as sources: add, sign in, list, one listing.
 #   ``routes_uninstall`` -- The uninstall, its preview and cron retry, and migrated-app cleanup.
@@ -359,6 +363,7 @@ _OWNERS = (
     "kiro_crew.apps.routes_bot_grants",
     "kiro_crew.apps.routes_kiro",
     "kiro_crew.apps.routes_install",
+    "kiro_crew.apps.routes_import_plugin",
     "kiro_crew.apps.routes_market_install",
     "kiro_crew.apps.routes_market_registry",
     "kiro_crew.apps.routes_uninstall",
@@ -455,6 +460,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _revoke_agent_tools,
         _stop_crew_api_turns,
         _sync_builtin_config,
+    )
+    from kiro_crew.apps.routes_import_plugin import (  # noqa: F401
+        _IMPORT_DIGEST_RE,
+        _IMPORT_PATH_MAX,
+        _close_unclaimed_stage,
+        _import_fields,
+        _import_refusal,
+        _stage_off_loop,
     )
     from kiro_crew.apps.routes_install import (  # noqa: F401
         _locked_preflight,

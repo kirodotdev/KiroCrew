@@ -662,6 +662,10 @@ def run_script_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
+            if sandboxed_argv != argv:  # the sandbox hides ~/.npmrc: pass its registries
+                from kiro_crew.cron_npm_registry import npm_registry_env
+
+                clean_env.update(npm_registry_env(cron_scratch, clean_env))
         # Operator-granted vault secrets are NOT placed in the child's execve
         # environment: /proc/<pid>/environ is the startup-env snapshot and is
         # readable by any same-UID process, so they travel in the stdin
@@ -1412,6 +1416,7 @@ def run_command_sandboxed(
                 mode="cc",
                 extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
             )
+        hides_npmrc = sandboxed_argv != argv
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
@@ -1419,6 +1424,10 @@ def run_command_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
+            if hides_npmrc:  # pass the hidden ~/.npmrc's registries, never its tokens
+                from kiro_crew.cron_npm_registry import npm_registry_env
+
+                clean_env.update(npm_registry_env(cron_scratch, clean_env))
         if _cancel_recorded(job_id, run_cancelled):
             # Cancelled before the spawn, in the probe's backoff (the registry) or
             # anywhere earlier (the run's claim). Report it WITHOUT spawning:

@@ -103,6 +103,18 @@ def test_the_notifier_trigger_reaches_the_guard_request(monkeypatch: pytest.Monk
     assert seen == [(state.sessions, "status", 12.0, "psi")]
 
 
+def test_the_guard_reads_the_notifiers_fall_watch() -> None:
+    state = _state({})
+    state.sessions._memory_guard = session_memory_guard.MemoryGuardState()
+
+    def fall_continues() -> bool:
+        return False
+
+    state.resource_pressure_notifier.fall_continues = fall_continues
+    wire_memory_guard(state)
+    assert state.sessions._memory_guard.fall_continues is fall_continues
+
+
 def test_a_stop_posts_one_notice_and_files_the_report(filed: list[tuple[str, str]]) -> None:
     slot = Slot("chat-2-worker")
     state = _state({"chat-2-worker": slot})

@@ -876,6 +876,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 session_key,
                 execution_context,
                 expected=previous_execution,
+                unless_bound=True,
                 replace_existing=previous_execution is not None,
             )
         _require_current_binding(turn)
@@ -1978,4 +1979,5 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
 
     _request_prefix_context = ""
     turn._request_prefix_context = _request_prefix_context
+    turn.skill_expanded = False
     return None

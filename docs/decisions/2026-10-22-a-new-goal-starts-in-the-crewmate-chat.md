@@ -1,5 +1,6 @@
 # A new crewmate goal starts in the crewmate's chat, and the Goals tab has no "track something" row
 
+Summary: A new goal starts from the Goals tab's Create a goal row as a conversation in the crewmate's chat, with no text editor for it on the tab; the "Add something to track" row is gone.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-22
 

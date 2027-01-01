@@ -1326,8 +1326,9 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": (
                         "A worker guidance name from your turn's list, whose description "
-                        "fits this item's work, for agent=kirocrew-worker with agent_kind "
-                        "omitted or template only: the worker gets that file's text after "
+                        "fits this item's work, for agent=kirocrew-worker or "
+                        "kirocrew-mate-worker with agent_kind omitted or template only: the "
+                        "worker gets that file's text after "
                         "its prompt. Omitted: the item runs with no guidance. A name with "
                         "no usable file is refused and nothing is created."
                     ),

@@ -113,6 +113,16 @@ state: a passed answer is kept per resolved path while the database and its
 non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
 replaced, rewritten or damaged file is checked again; a failure, and an identity
 string over `_IDENTITY_CACHE_MAX_CHARS` (256), is never kept.
+A commit only appends to the `-wal`, so when `memory.db` stamps the same and the
+`-wal` is the same file, not smaller, with the same header salts, the lookup runs the
+identity row and table probes but not `quick_check`. A kept pass still gets the
+full check at least every 60 s per store (`_FULL_CHECK_MAX_AGE_SECS`): one lookup
+claims it, and the others take the short path until it ends. So damage made while
+a store is in use can stay unseen for up to 60 s. A failed full check drops the
+kept pass, and no pass or short path that began before it is kept or returned.
+A caller that decides about a copy, a backup, a restore or an adoption passes
+`full=True`: it never takes the short path, and reuses only a pass whose full
+check saw the same stamp.
 Admission normalizes missing or corrupt database errors from the selected SQLite
 driver to member-memory unavailability, without falling back to Global memory.
 Admission uses the identity reader's selected driver, including its stdlib fallback
@@ -492,6 +502,16 @@ exposure above until the move is safe for that writer (item 3 of
 [#51187](https://github.com/kirodotdev/KiroCrew/issues/51187)). Pinned by
 `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`, and by
 `test_vector_memory_wal_split.py`.
+
+**Page cache for `memory.db` on a network filesystem.** In rollback-journal mode every
+statement takes a file lock, and an NFS client empties its cache of the file when a lock
+is taken. SQLite's default page cache (about 2 MB) then fetches a statement's pages from
+the server again, one round trip per page. So a memory store that is not in WAL and sits on
+a network mount raises its shared connection's `cache_size` to
+`sqlite_wal.NETWORK_PAGE_CACHE_KIB` (256 MiB, allocated only as pages are read). SQLite
+checks the file's change counter before it trusts a cached page, so a commit by another
+connection or process empties the cache and the next read goes back to the server.
+Pinned by `test_sqlite_wal.py::TestMemoryStoreOpen`.
 
 ### Named stores and backup paths
 
@@ -6582,6 +6602,7 @@ alignment requires readiness.
 - **Retry ladder**: background startup task = up to 6 attempts with exponential backoff (60s base, 30min cap, may span hours); every gateway restart retries; dashboard Enable/Retry click = `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts for fast feedback. `kirocrew run` (one-shot CLI) never kicks downloads — only the long-lived gateway does
 - Escape hatch: `KIROCREW_SKIP_MODEL_DOWNLOAD=1` skips the download entirely (tests/CI must never trigger a 610MB download; tests additionally pin `OLLAMA_MODELS` to a tmp dir so the salvage path can't fire)
 - Concurrent `ensure_model()` calls (startup task + dashboard Enable click) share one in-flight download. A call that finds the bundled model absent and a custom model configured (`memory.embed_model_path` or `KIROCREW_EMBED_MODEL_PATH`) returns `False` and sets `step: custom_model`, except while a download holds the lock: that download keeps `status` until it ends
+- `kirocrew memory search` with no usable model file falls back to keywords and says why on stderr: for the bundled model, that the gateway downloads it in the background; for a custom model, which is never downloaded, that the model did not load and `kirocrew doctor` has the reason
 - `status` dict (`step`: `idle`/`downloading`/`verifying`/`waiting_retry`/`ready`/`failed`, plus `error` and `attempt`) is readable at any time by the dashboard status endpoint
 
 **Dashboard Enable Flow** (non-blocking, retryable):
@@ -9271,6 +9292,8 @@ slot may change projects without changing identity; a project switch therefore c
 serve the prior project's fresh catalog for the cache TTL. Both production composers
 provide that project identity. A caller that cannot provide it gets a zero-staleness
 fallback, so closing and reopening the picker revalidates the ambiguous cache key.
+An `app_state` frame marks every cached list stale, and again when a read then in flight
+lands, because an app's skills come and go with it.
 
 **Search is session-scoped.** Signed sessions resolve their project and active
 agent mapping at the gateway; unsigned MCP fallback remains global-only.
@@ -9468,7 +9491,15 @@ either kind; after the eighth position the remaining user rows precede the
 shipped ones, each group in rank order. Reserving most of the head, not all of
 it, is deliberate: a new install's empty usage ledger cannot hand every slot to
 the ~60 shipped skills, and a large user tree cannot evict a shipped skill the
-user actually uses. `_is_user_authored` counts a packaged key, a copy carrying
+user actually uses. A never-used skill ranks by its file's modification time
+while that is under `_NEW_SKILL_BOOST_WINDOW_SECS` (7 days) old. One of the
+user's own skills ranks by the later of that and the change time in its row
+fingerprint, for the same window (`_arrival_boost`), so a copy or an unpack that
+kept the source's modification time still counts as new. A restore moves the
+change time too, so restored skills count as new for a week. Shipped skills are left
+out: the builtin sync re-copies them on an update with their packaged times, and
+their change time would make each updated one look new. A confined project row
+has no fingerprint and is not covered. `_is_user_authored` counts a packaged key, a copy carrying
 the builtin sync's provenance marker, an app skill resolving into a provider
 root, and an edition root as shipped; everything else — user-created,
 `skills.extra_paths`, trusted project, mapped — is the user's. Every build asks
@@ -10393,6 +10424,42 @@ enforcement point, not one of two layers, and installation stays a deliberate
 dashboard action. The install writes the bundle into a staging directory beside the target and swaps it in only after its SKILL.md verifies, so a failed install leaves the previous one in place and answers 500 `bundle_write_failed`. Registry skills ARE bundles: `skill_fetch` returns only the
 instruction file and reports the sibling file list so the agent knows when the
 in-context copy is not sufficient rather than trying and failing.
+
+**An agent asks for an install through a card.** `propose_change` raises
+`skill.install {provider, skill_id, name?}` and `skill.remove {name}`
+(`change_card_skill_kinds.py`); the person's press is the dashboard request the
+install route admits, so installing stays a deliberate dashboard action. The
+gateway fetches the bundle the install route would fetch, from the same provider, and
+digests it the way that route does (`dashboard/skill_card_readers.py`); the card lists
+every file as `added` (`added, runs code` for a script; past the first 50 files only
+the scripts, then a count), `code_exec` when any file is a
+script or not a document, and refuses
+`already_installed` (a card never overwrites). Its one step is
+`POST /api/skills/-/discover/install` with that `bundle_sha256` and `overwrite: false`,
+so a bundle that changed since the preview is refused 409 `bundle_changed`. Undo is
+`DELETE /api/skills/{key}` of the key the install answered, refused once the folder's
+fingerprint differs from what the apply left (an edit since). `skill.remove {name}`
+acts on the one skill the Skills page lists with that key or that name
+(`skill_card_readers._keys_listed_as`): it refuses a name more than one listed skill
+has, as a key or a name, and a folder that holds no skill (`not_found`), and its card
+names the folder it deletes (`skill_folder`). It is
+`tighten`, refuses a skill managed on disk (`read_only_skill`) and has no Undo
+(`skill_files_not_kept`); its snapshot carries the folder's fingerprint, so an edit
+between the preview and the press refuses the press (`changed_since_preview`). The
+delete compares again under `_SKILL_WRITE_LOCK`, right before it removes the folder:
+the card's parent arms the fingerprint the card read (the read after the apply for an
+install's Undo, the preview's read for a removal), and the DELETE handler
+(`prompts_skill_edits._delete_as_carded`) answers `409 changed_since_apply` or
+`changed_since_preview` when the folder's `folder_fingerprint` differs, so a
+Skills-page save that lands after the press's own check is kept. The fingerprint is
+`plugin_import_checks.tree_digest`: each file's contents and run bit, and each link
+by where it points, so a link added to the folder or a script made runnable refuses
+the delete like an edit. One `lstat` decides whether the folder is there: a link or a
+junction in its place is not the folder, the same as a missing one. Both routes are in `change_card_catalog.HOOKED_ROUTES` and not
+in `MEMORY_ROUTES`; the delete's key spans segments
+(`change_card_catalog.MULTI_SEGMENT_ROUTES`). A Shared Crew teammate's removal press, or
+Undo of an install, is refused by the `library.delete` owner rule, as the Skills
+page's delete is. Pinned by `test/test_change_card_skill_kinds.py`.
 
 **Both tools label their output untrusted**, because a registry publisher's text
 reaches the model verbatim: `skill_fetch` prefixes the body, and `skill_discover`
@@ -11787,6 +11854,7 @@ wedged owner frame still reads as a gate stall.
 |---|---|
 | `denied_commands` | The keystone opt-out read (`load_denied_commands_state`), the boot parse and both live-reload splices, the governance force-pin lookup, and the effective regex set and operator notes the gate hands `PolicyAuthority.is_denied` |
 | `governance_gate` | The ceiling ∩ profile tool decision (`_governance_denial`), the `capabilities.spawn` decision, the `capabilities.script_hooks` gate, and their SEL audit rows |
+| `fire_gates` | One script-hook fire's gate checks in one hop on the hook hop pool (`_fire_gates`): whether a `task` profile decides any folded copy, then each copy's origin, `capabilities.script_hooks`, event and name checks under one `HookDecision`, then the shell deny list (`_shell_deny_reason`). `run_script_hook` and the skills-only hooks of `ScriptHookStore.fire` call it, and keep the hook's field writes and the governance audit row on the loop |
 | `tool_identity` | What a call IS: the gate's typed input (`ToolCall`, whose `from_event` is the one event-field extraction; `hook_gate_kwargs` is its keyword form), the `spawn_run` identity test, the first-party-app and builtin-agent registry readers and writers, the host-known read-only built-in test, the computer-use observation test (`_cu_read_only_auto_approve`) and the short-stamp alias it and the deny tiers resolve through, the first-party read-only MCP tool test the `read-only` row accepts under a surface's Reads mode, the canonical `@server/tool` reference, title normalization and the pattern matchers |
 | `gate_spec_tiers` | The rows that read the agent spec: what `toolsSettings` lets a KAS built-in do (the shell and write allowlists, the spec's denies, and the grant, `grant_spec_builtin`) |
 | `gate_tiers` | What each other row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result) |
@@ -11842,8 +11910,13 @@ refuses a bot deleted since, and a folder that now resolves elsewhere than the c
 showed. The folder check runs in the store, where it resolves the folder
 (`ScriptHookStore.create(..., confirmed_folder=True)` raises `hook_scope.FolderMoved`),
 and the value that passed is the value saved: no second resolution after the handler's
-waits can widen the scope to another tree. The card offers no Undo
-(`change_card_catalog_plans.offers_no_undo`): the Hooks tab edits, switches off and deletes the hook.
+waits can widen the scope to another tree. The card's Undo deletes the hook the create
+returned (`change_card_undo_plans`) through `DELETE /api/hooks/{hook_id}`, hooked for it,
+only while the hook still has the fingerprint the post-apply read recorded: every field
+the Hooks tab edits, never the run record a firing updates
+(`undo_identity_guard.hook_fingerprint`). `ScriptHookStore.delete(..., still=...)` judges
+it under the store's mutex, so a hook edited since is kept and the route answers
+`409 changed_since_apply`. The Hooks tab edits, switches off and deletes the hook as before.
 
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`
@@ -12133,6 +12206,12 @@ warning on `kiro_crew.hooks` rather than dropped silently. Pinned by
 client, a dashboard turn, a channel turn, a subagent run) builds `tool_response` with
 `hook_output.bounded_hook_output` from the redacted full output: `output` cut to its
 first 2,000 characters, `truncated`, and `output_length`, the length it was cut from.
+A result the ACP reader dropped as oversize (`tool_output_dropped`) is handed as its
+notice, after any output the call already streamed on a dashboard, channel or
+sub-agent turn (a native KAS child's call keeps no earlier output, and neither does the
+ACP client's own audit-source fire, so those get the notice alone), with `truncated`
+true at every site and in the Stop hook's `turn_transcript`. Where the cap cuts, it cuts
+the earlier output and keeps the whole notice (`join_dropped_output`'s *cap*).
 The hooks Crew runs in kiro-cli's place (the `extra_hooks`: an agent spec's own, the
 bundled `kirocrew` audit hook and an autoimported `~/.kiro/hooks/*.sh` script among them,
 and a `~/.kiro/hooks/*.json` file) are the exception, as kiro-cli hands the hooks it runs
@@ -12203,10 +12282,16 @@ environment, not the whole of `os.environ`.** The gateway process holds
 credentials (provider API keys, tokens) in its environment; copying that wholesale
 into every hook command would hand an untrusted shell line those secrets. The
 allowlist (`_HOOK_BASE_ENV_KEYS` in `hooks.py`) preserves only what a hook
-legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the home/profile and
+legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the user's own
+`NoDefaultCurrentDirectoryInExePath` (so `cmd.exe` does not run a same-named file
+from the hook's working folder for a bare program name), the home/profile and
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
-and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
+and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known). A `KIROCREW_HOME`
+written with a `~` or as a relative path is passed to the hook as the folder the
+gateway resolves it to (`config.paths.data_home`): `sh` does not expand a `~` read
+from a variable, so the bundled audit hook's record would otherwise be lost or land
+under the hook's working folder. An absolute value is passed as written.
 The hook's `PATH` is the gateway's own followed by
 the user tool directories `kiro_crew.env.augmented_path` adds for the kiro-cli
 and MCP spawns (`~/.local/bin`, Homebrew, `/usr/local/bin` and the like), so a
@@ -12308,13 +12393,30 @@ surfaces as the result's `error`, naming the setting.
 A slow fire logs one WARNING (`hook_fire_timing.py`). When one hook's fire in
 `ScriptHookStore.fire`, from its matcher to its verdict, takes 1 s or more
 (`SLOW_FIRE_WARN_MS`), the line `Slow hook fire: <hook> (<event>) took <n>ms: ...`
-names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`,
-`deny_list`, `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
-`spawn`, `communicate`. Each thread-pool hop is split into
+names every phase in order: `matcher`, `gates`, `line_endings` (POSIX, not the bundled
+audit hook), `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
+`spawn`, `tree_job` (Windows), `communicate`, `end_tree_job` (Windows, a hook killed on its
+timeout or a cancel after its shell exited); the bundled audit hook has `audit_append`
+after `gates` instead. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path`
-and `hook_cwd`) run on the hook path's own bounded pool
+slow work. `gates` is one hop that runs the hook's gate checks in their order
+(`hook_runtime.fire_gates._fire_gates`): `gov_joined` (only for a hook that hook files
+were folded into), then for each copy `gov_origin`, `gov_capability`, `gov_event` and
+`gov_hook`, then `deny_list` (a hook with a command). The line names each check the hop
+started before it ended right after it, as `gov_hook=<n>ms (run <n>)`: a check inside
+the hop has only its time in the worker, counted up to the hop's end, and a check a
+refusal skipped is not named. So the loop resumes the fire once for all the checks, not
+once per check. A started hop cannot be cancelled: a command hook's fire cancelled in
+`gates` names the check that was running, counted up to the cancel, and the checks after
+it still run to their end in the worker, where their answer is dropped and the line does
+not name them; the hook's command is not started and no hook field changes, but the
+decision rows the checks write themselves (`hook_refusal`'s, a `deny_event`) are
+written. A skills-only hook's governance checks run as the same `gates` hop, with no
+`deny_list`; cancelled there, it logs no line of its own, since it did not run (the
+event line below). The hops (`matcher`, `gates`,
+`line_endings`, `hook_path`, `hook_cwd`, `tree_job` and `end_tree_job`) run on the hook
+path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
@@ -12897,7 +12999,9 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   process: `crew_fired_spec_hooks` sets the in-memory `ScriptHook.bundled_audit`
   on the spec hook that is the bundled entry at the bundled entry's own event and
   position (`shell_audit_record.bundled_audit_hook_ids`), and `run_script_hook`,
-  after the same governance and deny-list checks, appends that hook's record from
+  after the same governance and deny-list checks (the deny list's allow of the
+  shipped text is kept per input, see [security](security.md), "The bundled audit
+  hook's kept allow"), appends that hook's record from
   the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
   by the hook's own timeout, on its own two-worker pool
@@ -13185,7 +13289,7 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label or an agent that mounts no tool), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; on native Windows only, the block of a harness behind the Windows harness mask (`tool_gate.WINDOWS_MASK_STATE_FOLDERS`: Codex, OpenCode, Copilot CLI, Strands; `windows_write_limit` decides) ends with one line that names the folders prepared for its writes (the project folder, its session scratch, its state folders and its temp folder; never as the only writable ones, because the labels are not per chat), that an approval does not make a protected folder writable, and to write in the project folder and tell the user instead of retrying, and every other harness or host gets no such line; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label or an agent that mounts no tool), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; on native Windows only, the block of a harness behind the Windows harness mask (`tool_gate.WINDOWS_MASK_STATE_FOLDERS`: Codex, OpenCode, Copilot CLI, Pi, Strands; `windows_write_limit` decides) ends with one line that names the folders prepared for its writes (the project folder, its session scratch, its state folders and its temp folder; never as the only writable ones, because the labels are not per chat), that an approval does not make a protected folder writable, and to write in the project folder and tell the user instead of retrying, and every other harness or host gets no such line; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |

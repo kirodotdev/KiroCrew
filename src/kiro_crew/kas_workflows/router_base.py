@@ -240,6 +240,9 @@ class PendingApproval:
     #: The step named a command in a shape ``policy.resolve_step_command`` cannot
     #: read: like a plan, only a person answers it, and no grant is recorded.
     command_unreadable: bool = False
+    #: The file or folder a read or write asks for (``policy.request_path``; redacted,
+    #: capped), shown on the card.
+    path: str | None = None
     #: KAS's plain-text plan (redacted, capped), shown on the card.
     plan_text: str | None = None
     #: What an "always" answer grants in Crew (:func:`_step_grant_key`): the
@@ -287,6 +290,7 @@ class PendingApproval:
             "workflowId": self.workflow_id,
             "nodeId": self.node_id,
             "title": self.title,
+            "path": self.path,
             "command": self.command,
             "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps

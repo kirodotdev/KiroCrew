@@ -798,6 +798,7 @@ def _interactive_approval(
 
                 # The prompt says what a yes on it covers, as the dashboard's button does.
                 _risk = person_ask.soft_card_text(_person_only)
+                _flag = person_ask.FLAG_NOTICE if person_ask.flagged(event) else ""
                 _scope = session_approvals.scope_line(_person_only.get("session_allow", ""))
                 # A start held for a backend guard, or a card whose yes covers the
                 # session, which no other grant's press may stand for: no Trust button.
@@ -806,7 +807,7 @@ def _interactive_approval(
                     event,
                     is_dm=is_dm and not _no_trust,
                     source=source,
-                    notice="\n".join(filter(None, [_risk, _scope and f"{_scope}."])),
+                    notice="\n".join(filter(None, [_risk, _flag, _scope and f"{_scope}."])),
                 )
                 if requester_md:
                     blocks.append(

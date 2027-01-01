@@ -319,14 +319,36 @@ _CRON_RESERVED_ENV_KEYS: frozenset[str] = CRON_RESERVED_ENV_KEYS
 
 
 def cron_job_env_without_reserved(job_env: dict[str, str] | None) -> dict[str, str]:
-    """Return *job_env* minus :data:`_CRON_RESERVED_ENV_KEYS`.
+    """Return *job_env* minus :data:`_CRON_RESERVED_ENV_KEYS` and the names
+    ``agent.env`` refuses as code channels or harness homes.
+
+    :func:`kiro_crew.config.sections_agent_env._agent_env_denied` (``PATH``,
+    ``NODE_OPTIONS``, loader, ``GIT_*``, ``SystemRoot``...) would make the agent
+    child run code its owner never named, and a harness home override
+    (``CODEX_HOME``, ``PI_CODING_AGENT_DIR``...) would move the harness's sign-in
+    and config directory. The overlay lands after ``agent.env`` was filtered, so
+    both are checked here too, case-insensitively. ``agent.env``'s credential-name
+    rule is not applied: it is about plaintext config, not about what runs.
 
     A module-level function rather than a comprehension inside the caller's
     closure so the seam has a name a test can drive: the property it carries is
     about an untrusted map reaching a spawned session, and a closure is reachable
     only by standing a whole gateway up.
     """
-    return {k: v for k, v in (job_env or {}).items() if k.upper() not in _CRON_RESERVED_ENV_KEYS}
+    # Local: this body runs on the gateway facade's globals, which do not hold it.
+    from kiro_crew.config.sections_agent_env import (
+        _agent_env_denied,
+        _agent_env_home_override_names,
+    )
+
+    homes = _agent_env_home_override_names()
+    return {
+        k: v
+        for k, v in (job_env or {}).items()
+        if (upper := str(k).upper()) not in _CRON_RESERVED_ENV_KEYS
+        and upper not in homes
+        and not _agent_env_denied(upper)
+    }
 
 
 async def _pre_create_cron_slot(dashboard_state: "DashboardState", job: CronJob) -> None:

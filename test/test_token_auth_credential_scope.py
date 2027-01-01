@@ -642,11 +642,17 @@ async def test_the_frozen_chat_completions_route_keeps_the_html_refusal() -> Non
 async def test_an_api_route_without_a_credential_keeps_the_flat_refusal() -> None:
     import json
 
+    from kiro_crew.dashboard.crew_api_errors import SESSION_HINT
+
     mw = token_auth_middleware()
     resp = await mw(_make_request(path="/api/members"), _ok_handler)
     assert resp.status == 403
     assert resp.headers["X-Auth-Required"] == "true"
-    assert json.loads(resp.body) == {"error": "Token required", "code": "forbidden"}
+    assert json.loads(resp.body) == {
+        "error": "Token required",
+        "code": "forbidden",
+        "hint": SESSION_HINT,
+    }
     assert "X-Request-Id" not in resp.headers
 
 

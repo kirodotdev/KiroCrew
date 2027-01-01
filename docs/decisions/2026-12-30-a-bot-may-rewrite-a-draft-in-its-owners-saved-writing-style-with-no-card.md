@@ -1,5 +1,6 @@
 # A Bot may rewrite a draft in its owner's saved writing style, with no approval card, and three points of it are accepted
 
+Summary: A Bot may rewrite a draft in its owner's saved writing style with no approval card. Accepted with it: the note and each draft can go to another company's model, nothing checks names, numbers and links in the result, and the saved note is the owner's alone (supersedes, in part, the 2026-12-26 entry on a teammate's rights).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 Supersedes: 2026-12-26-a-teammate-has-the-owners-rights-except-security-settings-and-destroying-work-for-good.md (in part: a Bot's saved writing style is a third thing that stays the owner's, because it is the owner's private text; the two kinds of action named there are unchanged)

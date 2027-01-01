@@ -11,7 +11,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
-  menuBarInset, placeOrigin, rememberInset,
+  menuBarInset, orbSize, placeOrigin, rememberInset,
   BUILT_IN_MENU_BAR, OTHER_MENU_BAR, PANEL_EDGE_GAP, PANEL_ORB_SIZE,
 } = require("../runtime/desktop-agent/panel-placement");
 
@@ -33,6 +33,18 @@ const EXTERNAL = Object.freeze({
 const hidden = (display) => ({ ...display, workArea: { ...display.workArea, y: display.bounds.y, height: display.bounds.height } });
 /** The orb's center for a spot. */
 const center = ({ x, y }) => ({ x: x + PANEL_ORB_SIZE / 2, y: y + PANEL_ORB_SIZE / 2 });
+
+test("a size of the orb is a whole number from 36 to 224, and anything else is the usual one", () => {
+  for (const size of [36, 37, 112, 224]) assert.equal(orbSize(size), size);
+  for (const bad of [35, 225, 0, -112, 112.5, NaN, Infinity, "200", null, undefined, true, {}, [200]]) {
+    assert.equal(orbSize(bad), PANEL_ORB_SIZE, String(bad));
+  }
+});
+
+test("an orb of any size has its middle at the display's center, and its top where it is", () => {
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 33, width: 1512, height: 900 } };
+  for (const orb of [36, 112, 224]) assert.deepEqual(placeOrigin(display, new Map(), orb), { x: 756 - orb / 2, y: 41 });
+});
 
 test("the constants: a 112 orb, 8 from the menu bar, 38 and 25 for a menu bar never seen", () => {
   assert.deepEqual([PANEL_ORB_SIZE, PANEL_EDGE_GAP, BUILT_IN_MENU_BAR, OTHER_MENU_BAR], [112, 8, 38, 25]);

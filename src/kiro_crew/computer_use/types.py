@@ -279,6 +279,11 @@ NOTE_APPS_SILENT = (
 # a second row deleted). 150ms is what the reference implementation settled on after
 # live tuning, and it is below the threshold where a turn feels slow.
 POST_ACTION_SETTLE_SECS = 0.15
+#: How long an app gets for one click of the real pointer before its point is looked at again for
+#: the next one, on Windows and on Linux. Measured on Windows with a button that a click renames or
+#: replaces, in a Win32 window and in Edge: the hit test had the new name after 3 to 4 ms, at most
+#: 14, in 59 of 60 clicks. In the other one, the first in a new Edge, no new name came within 2 s.
+NEXT_CLICK_SETTLE_SECS = 0.05
 
 # ── Observation channels ──
 # Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
@@ -369,6 +374,8 @@ AX_SUBROLE = "AXSubrole"
 AX_TITLE = "AXTitle"
 AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
+#: What a person writes a text in on a Mac. One with no value is empty.
+AX_TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 AX_CHILDREN = "AXChildren"
 AX_WINDOWS = "AXWindows"
 AX_FOCUSED_WINDOW = "AXFocusedWindow"
@@ -416,12 +423,15 @@ AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
 #: A window's document, as a URL string: the file, a Finder folder, or a page's address.
 AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
+#: Asked of a window, it brings the window and its app to the front.
+AX_RAISE_ACTION = "AXRaise"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is
 # recoverable: a disclosure triangle answers ``AXConfirm``, a Finder row and a link
 # answer ``AXOpen``, and a right-click target answers ``AXShowMenu`` and nothing
 # else. Trying the siblings costs one AX round-trip each (~1ms) and converts a
 # refusal — which the model can only answer by guessing coordinates — into a click.
+# A text field is never sent ``AXConfirm`` by a click: there it submits the text.
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
@@ -764,6 +774,8 @@ ERR_POINT_NOT_OWNED = (
     "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
     "with an element_index), which deliver to '{app}' directly."
 )
+#: After why the next click of the real pointer was not sent. What went out before it stays.
+ERR_CLICKS_SENT = "{why}. {sent} of {count} clicks had gone out by then."
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
 #: reason an unknown mouse button is refused: a substituted shape draws a DIFFERENT
@@ -1342,6 +1354,9 @@ class Snapshot:
     #: The text the selection lies in, when the walk could read it: read with the rest for
     #: credentials (``render.cleaned``), and not kept.
     selected_from: str = ""
+    #: Where the selection starts in the focused element and its length, 0 for a caret alone.
+    #: ``None`` where the walk did not read it, as in a password field. Only compared.
+    caret: "tuple[int, int] | None" = None
     #: The tree budget this snapshot was actually WALKED at, stamped by
     #: ``service.snapshot``. The drift-verification re-walk reads it so it re-walks
     #: the same tree the model was shown: verifying a snapshot taken at
@@ -1459,6 +1474,9 @@ class DriverResult:
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
     unsupported: bool = False
+    #: A launch's result: the app read as in front before it was launched (a running
+    #: app with no window), so its being in front afterwards is not a focus take.
+    was_front: bool = False
 
 
 @dataclass(frozen=True)
@@ -1566,6 +1584,16 @@ class ClickRequest:
     #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
     #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
     resolved_from: "tuple[float, float] | None" = None
+    #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
+    #: state has it, so it is sent as an event and the result says to read the window again.
+    another_there: bool = False
+    #: That control itself (``point_click.PointHit.itself``), for a yes that is for it alone, and
+    #: its ``PointHit.text``.
+    resolved_to: "int | tuple[int, ...] | None" = None
+    resolved_text: str = ""
+    #: Only this control was judged, or allowed by a person, so no other one is pressed in its
+    #: place.
+    for_it_alone: bool = False
 
     @property
     def moves_pointer(self) -> bool:

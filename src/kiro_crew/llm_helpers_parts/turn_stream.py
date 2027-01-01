@@ -366,6 +366,7 @@ async def stream_and_collect(
     late: LateApprovals | None = None,
     restart_reply: Callable[[LLMEvent], bool] | None = None,
     request_limit_continue: str = "",
+    auto_holds: Callable[[], bool] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -521,6 +522,8 @@ async def stream_and_collect(
             prompt would. Empty (default) carries nothing.
         deny_waivers: Deny-rule keys the turn's owner allowed, handed to each
             permission request (``_resolve_permission``). Empty (default) waives none.
+        auto_holds: Whether an ``AUTO_APPROVE`` turn's grant still holds, asked on
+            each permission request; False judges that call as ``HOOK_BASED``.
         trust_reads: Whether the turn's Reads approval mode holds, asked on each
             permission request and handed to the hook gate as ``trust_reads`` (a
             scheduled job's Reads). None (default) is Reads off.
@@ -817,6 +820,7 @@ async def stream_and_collect(
                             turn_approval_answered=turn_approval_answered,
                             deny_waivers=deny_waivers,
                             trust_reads=trust_reads,
+                            auto_holds=auto_holds,
                             late=late,
                             on_decision=_note_decision,
                             **(

@@ -1,5 +1,6 @@
 ---
 title: Composable Layout Mechanism — a reusable pane-layout foundation, first surfaced as custom member layouts
+summary: "PR 1 (the model, [#13572](https://github.com/kirodotdev/KiroCrew/pull/13572)) and PR 2a (the editor and harness, [#14062](https://github.com/kirodotdev/KiroCrew/pull/14062)) are on main under `website/src/components/crew/layout/`; PRs 3 to 11 (the renderer and elements) are not open. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: gjjnn
 created: 2026-09-24

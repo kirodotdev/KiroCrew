@@ -529,6 +529,34 @@ def test_update_pause_spools_new_before_generation_side_effects(tmp_path, monkey
     assert refused.text == "/new"
 
 
+@pytest.mark.parametrize(("written", "expected"), [(False, False), (True, None)])
+def test_a_late_shutdown_refusal_reports_a_failed_spool_write_as_not_handled(
+    tmp_path, monkeypatch, written, expected
+):
+    """Admitted, then refused by shutdown before the prompt (``SessionClosingError``).
+
+    With no spool entry the message was neither run nor recorded, so
+    ``handle_message`` says so (False) and the transport never checkpoints past it.
+    """
+    import kiro_crew.messaging.dispatch as dispatch
+
+    d, _client, sessions = _make(tmp_path)
+    sessions.closing = True
+    spooled: list[Any] = []
+
+    async def spool(*, channel_type, route):
+        spooled.append(route)
+        return written
+
+    monkeypatch.setattr(dispatch, "spool_refused_turn", spool)
+
+    result = asyncio.run(d.handle_message(_msg("hi")))
+
+    assert sessions.begin_turns == 1
+    assert len(spooled) == 1
+    assert result is expected
+
+
 def _file_and_image_msg():
     msg = _msg(text="see these")
     msg.attachments = [

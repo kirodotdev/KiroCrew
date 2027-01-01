@@ -168,7 +168,12 @@ async def session_key_of(state: Any, chat: Conversation) -> str | None:
 
 
 def governance_refusal(
-    session_key: str, job: CronJob | None = None, *, fire: bool = False, job_id: str = ""
+    session_key: str,
+    job: CronJob | None = None,
+    *,
+    fire: bool = False,
+    job_id: str = "",
+    agents: tuple[str, ...] = (),
 ) -> str | None:
     """Why policy or a profile forbids the chat on *session_key* to schedule, by the
     ``capabilities.cron`` gate ``cron_add`` runs; at a fire (*job*) also the gate a cron job's
@@ -184,7 +189,7 @@ def governance_refusal(
 
     # One tool name for the refusal and the permit.
     tool = "schedule_fire" if job is not None or fire else "schedule"
-    refused = _vet_cron_capability_governance(session_key, tool_name=tool)
+    refused = _vet_cron_capability_governance(session_key, tool_name=tool, agents=agents)
     if refused:
         return refused
     try:
@@ -205,6 +210,20 @@ def governance_refusal(
         _audit_fire_time_decision(job_id, "capabilities.cron", outcome, refused or "")
         return refused
     return None
+
+
+def creator_refusal(job: CronJob) -> str | None:
+    """Why a ``task`` profile of an agent that made *job* refuses it, or None. Blocking."""
+    from kiro_crew.mcp_cron import _vet_cron_capability_governance
+
+    if not getattr(job, "creator_agents", None):
+        return None
+    return _vet_cron_capability_governance(
+        f"cron:{job.id}",
+        tool_name="schedule_fire",
+        agents=tuple(job.creator_agents),
+        surface=False,
+    )
 
 
 def utc(at: float) -> str:
@@ -513,14 +532,16 @@ class ChatWakes:
             # With no signing key the wake goes unsigned, and the claim judges only a signed
             # one: then the fire judges it, as before.
             at_claim = self.policy_at_claim and await asyncio.to_thread(wake_rights.key_readable)
-            if not at_claim:
-                refused = await asyncio.to_thread(governance_refusal, key, job)
-                if refused:
-                    # A cron job's fire-time denial: a repeating one waits for its next
-                    # time, a one-shot parks.
-                    take_outcome(job, denial(refused))
-                    return None
-                checked = True
+            # A one-shot is gone by the claim, so its makers are asked here too.
+            refused = await asyncio.to_thread(
+                creator_refusal if at_claim else functools.partial(governance_refusal, key), job
+            )
+            if refused:
+                # A cron job's fire-time denial: a repeating one waits for its next
+                # time, a one-shot parks.
+                take_outcome(job, denial(refused))
+                return None
+            checked = not at_claim
         if (
             loop is None
             and every is not None
@@ -1171,12 +1192,13 @@ class ChatWakes:
         follows: wake_rights.Follows,
         lends: Callable[[], bool] = lambda: True,
         pause_began: float | None = None,
+        agents_of: Callable[[str], tuple[str, ...]] | None = None,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
         the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
-        kept pause (``dashboard.kept_pause``), one that began then. Raises ``ValueError``
+        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. Raises ``ValueError``
         with words for the model when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
@@ -1189,7 +1211,8 @@ class ChatWakes:
         key = await session_key_of(self._orch.dashboard_state, chat)
         if key is None:
             raise ValueError("this chat's transcript cannot be read now. Nothing was set.")
-        refused = await asyncio.to_thread(governance_refusal, key)
+        agents = agents_of(key) if agents_of is not None else ()
+        refused = await asyncio.to_thread(governance_refusal, key, agents=agents)
         if refused:
             raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
@@ -1232,6 +1255,7 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
+            job.creator_agents = list(agents)
             if when.get("every_secs"):
                 # A quiet time keeps today's 15 s floor (NU-A31), not cron_add's 60 s one,
                 # which the builder applies. Only this store holds such a job.

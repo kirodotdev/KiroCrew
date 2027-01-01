@@ -304,6 +304,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The ``_turn_generation`` of the turn a person's Stop ended (-1: none), so Resume
     # all does not continue it (``crew_pause.note_stop``).
     self._stopped_generation = -1
+    # A pause cut this slot's work and no turn has carried it on yet (``pause_cut_note``).
+    self._pause_cut_owed = False
     # False while the turn that Stop named still runs on the linked session, whose next
     # turn does not move ``_turn_generation`` (``crew_pause.stopping``).
     self._stopped_turn_ended = True
@@ -417,6 +419,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
     # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
     self._own_mode = ""
+    # In an Ask Kiro Crew chat, what it goes on with after the app's Quit (``chat_trust_restart``):
+    # Approve for me given as it was made (``seed_panel_chat``) or picked in it, for as long as
+    # the chat is in it; "" for nothing. None in any other chat.
+    self._panel_mode = None
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what

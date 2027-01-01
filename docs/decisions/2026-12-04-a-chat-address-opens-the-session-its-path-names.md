@@ -1,5 +1,6 @@
 # A chat address opens the session its path names
 
+Summary: A chat page that mounts on a sid-less `/chat/<segment>` opens what it names: a key or short name is that `?sid=` link; any other segment is read by the first pick as a listed key, else a title slug under the Shared Crew creator rule, else the usual pick with a notice saying why; links, embeds, popouts, the hub crew address, `?new=1` and in-app navigation are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-04
 

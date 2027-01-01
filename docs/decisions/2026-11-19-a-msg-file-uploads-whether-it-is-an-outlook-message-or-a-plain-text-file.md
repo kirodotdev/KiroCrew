@@ -1,5 +1,6 @@
 # A `.msg` file uploads whether it is an Outlook message or a plain-text file
 
+Summary: The chat composer and the Files panel accept a `.msg` file whether it is an Outlook message or plain text, and the agent gets the uploaded file, not extracted text.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-19
 

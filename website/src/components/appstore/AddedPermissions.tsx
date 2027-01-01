@@ -7,9 +7,8 @@
 import type { ReactNode } from 'react'
 import { Cpu, EyeOff, MessagesSquare, Monitor, Plug, Webhook, type LucideIcon } from 'lucide-react'
 
-import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import { memoryAccessLabel } from './memoryAccessLabel'
+import { permissionTitle } from './permissionTitles'
 import type { AddedPermissionSet } from './updateAsk'
 
 const CODE = 'max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text'
@@ -136,36 +135,38 @@ function AddedLaunch({ launch }: { launch: Item }) {
 }
 
 function permissionLine(app: string, family: string, value: unknown): ReactNode {
+  const title = permissionTitle(family, value) ?? family
   switch (family) {
     case 'chatLaunch':
       if (!value || typeof value !== 'object') break
       return <AddedLaunch launch={value as Item} />
     case 'chatSlots':
-      return <Box Icon={MessagesSquare} heading={i18nT('components.appstore.trustAppModal.chat_slots_heading')}>{line(i18nT('components.appstore.trustAppModal.chat_slots_desc'))}</Box>
+      return <Box Icon={MessagesSquare} heading={title}>{line(i18nT('components.appstore.trustAppModal.chat_slots_desc'))}</Box>
     case 'hiddenSessions':
-      return <Box Icon={EyeOff} heading={i18nT('components.appstore.trustAppModal.hidden_sessions_heading')}>{line(i18nT('components.appstore.trustAppModal.hidden_sessions_desc'))}</Box>
+      return <Box Icon={EyeOff} heading={title}>{line(i18nT('components.appstore.trustAppModal.hidden_sessions_desc'))}</Box>
     case 'sandboxedChildren':
-      return <Box Icon={Cpu} heading={i18nT('components.appstore.trustAppModal.sandboxed_children_heading')}>{line(i18nT('components.appstore.trustAppModal.sandboxed_children_desc'))}</Box>
+      return <Box Icon={Cpu} heading={title}>{line(i18nT('components.appstore.trustAppModal.sandboxed_children_desc'))}</Box>
     case 'webhookSource':
-      return <Box Icon={Webhook} heading={i18nT('components.appstore.trustAppModal.webhook_source_heading')}>{line(i18nT('components.appstore.trustAppModal.webhook_source_desc', { source: app }))}</Box>
+      return <Box Icon={Webhook} heading={title}>{line(i18nT('components.appstore.trustAppModal.webhook_source_desc', { source: app }))}</Box>
     case 'mcpInventory':
-      return <Box Icon={Plug} heading={i18nT('components.appstore.trustAppModal.mcp_inventory_heading')}>{line(i18nT('components.appstore.trustAppModal.mcp_inventory_desc'))}</Box>
+      return <Box Icon={Plug} heading={title}>{line(i18nT('components.appstore.trustAppModal.mcp_inventory_desc'))}</Box>
     case 'mcpTools':
-      if (strings(value).length === 0) return line(i18nT('components.appstore.updateAsk.mcp_tools_all'))
+      if (strings(value).length === 0) return line(title)
       return (
-        <Box Icon={Plug} heading={i18nT('pages.appDetailPage.mcp_tools')}>
+        <Box Icon={Plug} heading={title}>
           <div className="flex flex-wrap gap-1">{strings(value).map(tool => <code key={tool} className={CODE}>{tool}</code>)}</div>
         </Box>
       )
-    case 'spawn': return line(i18nT('components.appstore.updateAsk.spawn'))
-    case 'jobs': return line(i18nT('components.appstore.updateAsk.jobs'))
-    case 'agentTurns': return line(i18nT('components.appstore.updateAsk.agent_turns'))
-    case 'proposeCrewmate': return line(i18nT('components.appstore.updateAsk.propose_crewmate'))
-    case 'exposeToApps': return line(i18nT('components.appstore.updateAsk.expose_to_apps', { apps: fmtList(strings(value)) }))
-    case 'storage': return line(i18nT('pages.appDetailPage.storage_yes'))
-    case 'cron': return line(i18nT('pages.appDetailPage.cron_yes'))
-    case 'network': return line(i18nT('pages.appDetailPage.network_yes'))
-    case 'memory': return line(memoryAccessLabel(String(value)))
+    case 'spawn':
+    case 'jobs':
+    case 'agentTurns':
+    case 'proposeCrewmate':
+    case 'exposeToApps':
+    case 'storage':
+    case 'cron':
+    case 'network':
+    case 'memory':
+      return line(title)
   }
   return <code className={CODE}>{family}</code>
 }

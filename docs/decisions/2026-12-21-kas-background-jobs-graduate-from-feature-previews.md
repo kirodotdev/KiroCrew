@@ -1,5 +1,6 @@
 # KAS background jobs graduate from Feature previews and are on by default
 
+Summary: KAS background jobs leave Feature previews and are on by default in every chat kind that got them with the preview on (a stored switch is ignored); the Auto background switch stays and moves to Settings > Chat > Advanced
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-12-17-kas-background-jobs-reach-worker-and-conductor-chats.md (in part: the Feature Preview and its default off; which chats get jobs and every rule for them stand), 2026-12-17-a-bots-job-turn-asks-nobody.md (in part: the Feature Preview condition; every approval rule stands), 2026-12-21-a-bots-chat-draws-the-background-tasks-bar.md (in part: the Feature Preview condition; what the bar draws stands)

@@ -396,10 +396,11 @@ def test_harness_current_reads_the_lock_digest(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_the_startup_hook_reclaims_first_then_auto_sets_up(monkeypatch) -> None:
-    """The on_startup hook does not await the work; the task stops a stray daemon,
-    then runs the auto-setup, in that order."""
+    """The on_startup hook does not await the work; the task stops a stray daemon, drops the
+    large copies of files whose timer an earlier life took with it, then runs the auto-setup."""
     from aiohttp import web
 
+    from kiro_crew.browser_harness import upload
     from kiro_crew.dashboard import server
     from kiro_crew.dashboard.handlers import browser_harness_status
 
@@ -413,6 +414,7 @@ async def test_the_startup_hook_reclaims_first_then_auto_sets_up(monkeypatch) ->
         order.append("auto")
         return routes.AUTO_READY
 
+    monkeypatch.setattr(upload, "prune_behind", lambda folder: order.append(folder.name))
     monkeypatch.setattr("kiro_crew.browser_harness.supervisor.get_supervisor", lambda _home: _Sup())
     monkeypatch.setattr(browser_harness_status, "auto_setup_browser_harness", fake_auto)
 
@@ -430,7 +432,7 @@ async def test_the_startup_hook_reclaims_first_then_auto_sets_up(monkeypatch) ->
     for hook in app.on_startup:
         await hook(app)
     await asyncio.gather(*list(state._background_tasks))
-    assert order == ["stop", "auto"]
+    assert order == ["stop", "uploads", "auto"]
 
 
 @pytest.mark.asyncio

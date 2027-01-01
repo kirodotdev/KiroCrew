@@ -1,5 +1,6 @@
 ---
 title: An app with permissions.chatSlots may start, change, fire and stop goal loops on its own chat slots over /api/autonudge
+summary: "Accepted 2026-11-23 by Bolin Chen (maintainer) in [the design sign-off on #37981](https://github.com/kirodotdev/KiroCrew/pull/37981#pullrequestreview-6016390322); built in [#42097](https://github.com/kirodotdev/KiroCrew/pull/42097), which fixes [#37388](https://github.com/kirodotdev/KiroCrew/issues/37388), and takes effect when it merges. Before it, verified at `b6e2c8a6`: the four `/api/autonudge` write routes refuse every app token through `_require_monitor_owner`, while `ChatSlotSDK.arm_nudge` arms unbounded loops on an app's own slots that keep running after the app is disabled. Proposes the same chokepoint over HTTP for the app's own slots, a finite runtime for every app loop, and that disabling an app stops its loops."
 status: accepted
 author: tilakputta
 created: 2026-11-16

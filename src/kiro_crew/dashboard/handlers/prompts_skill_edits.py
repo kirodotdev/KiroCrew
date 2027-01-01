@@ -65,6 +65,33 @@ def _under_skill_write_lock(fn: Any, *args: Any) -> Any:
         return fn(*args)
 
 
+def _card_folder(request: Any) -> tuple[str, str] | None:
+    """``(key, fingerprint)`` a change card's step armed for this delete, or ``None``."""
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
+    for key in (undo_guard.REQ_CARD_UNDO_FINGERPRINT, undo_guard.REQ_CARD_PREVIEW_FINGERPRINT):
+        expected = undo_guard.expected_fingerprint(request, key)
+        if expected is not None:
+            return key, expected
+    return None
+
+
+def _delete_as_carded(skills: Any, name: str, armed: tuple[str, str] | None) -> Any:
+    """Delete skill *name*; for an armed card step, only while its folder is as the card read it.
+
+    Runs under ``_SKILL_WRITE_LOCK``, so a Skills-page save cannot land between the
+    compare and the delete.
+    """
+    if armed is not None:
+        from kiro_crew.dashboard.handlers.undo_identity_guard import UndoTargetChanged
+        from kiro_crew.dashboard.skill_card_readers import folder_fingerprint
+
+        key, expected = armed
+        if folder_fingerprint(name) != expected:
+            raise UndoTargetChanged(key)
+    return skills.delete_skill(name)
+
+
 # ── Skills ──
 
 
@@ -463,12 +490,20 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         nested: list[str] = []
         refusal = ""
         not_recorded = ""
+        from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
         try:
             # Under the write lock: deleting a built-in also records it as
             # uninstalled, and restore re-runs the builtin sync under this same
             # lock. Without it a restore's sync could read the record before this
             # delete lands and then reinstall the skill this request just removed.
-            ok = await asyncio.to_thread(_under_skill_write_lock, skills.delete_skill, name)
+            ok = await asyncio.to_thread(
+                _under_skill_write_lock, _delete_as_carded, skills, name, _card_folder(request)
+            )
+        except undo_guard.UndoTargetChanged as exc:
+            if exc.args and exc.args[0] == undo_guard.REQ_CARD_PREVIEW_FINGERPRINT:
+                return undo_guard.changed_since_preview("the skill")
+            return undo_guard.changed_since_apply()
         except SkillHasNestedSkills as exc:
             ok, nested, refusal = False, exc.nested, str(exc)
         except UninstallNotRecorded as exc:

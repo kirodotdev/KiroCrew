@@ -1,5 +1,6 @@
 # A webhook call that reuses a sessionKey starts a fresh conversation
 
+Summary: A `POST /api/hooks/agent` turn runs in a one-shot session: a later call on the same `sessionKey` starts a fresh conversation, except the next call after a turn that ended while a sub-agent still owed it a report.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

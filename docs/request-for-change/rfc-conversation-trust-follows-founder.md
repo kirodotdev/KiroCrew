@@ -1,5 +1,6 @@
 ---
 title: A conversation's trust follows its founder, not its continuer
+summary: "Accepted by maintainer bolichen97 on 2026-10-01 (recorded in the document). The first implementation, [#13109](https://github.com/kirodotdev/KiroCrew/pull/13109), closed unmerged on 2026-11-02; [#30632](https://github.com/kirodotdev/KiroCrew/pull/30632), merged 2026-11-06, shipped the decision. Verified at `c157748343`: `resolve_parent_policy` in `src/kiro_crew/subagent_manager/turn_session.py` keeps a continuing chat's `auto` only when the conversation's founding session (`_founding_session`) has it too, and otherwise asks under the founder. Main also auto-approves when both chats have Trust on, one step looser than the document's text."
 status: implemented
 author: Billy Gerhard
 created: 2026-09-30

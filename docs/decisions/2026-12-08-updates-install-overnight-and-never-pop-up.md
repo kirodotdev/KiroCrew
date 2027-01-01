@@ -1,5 +1,6 @@
 # Updates install overnight, resume what they cut, and never pop up
 
+Summary: No update dialog, overlay or notification opens by itself (the pill, the has-update dot and Settings > About remain); `overnight_update`, on for every install (an old `auto_update: false` does not carry over), restarts onto a staged or edition-reached update shortly after local midnight, at most once a night, even while work runs (after a grace of at most a minute), and every chat it cut resumes after the restart; nothing else is armed or installed by it (supersedes, in part, the 2026-11-10 updates entry, the two 2026-11-26 update entries and the 2026-11-28 update notices entry); update and app-update notices land in the bell only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-08
 Supersedes: 2026-11-10-updates-never-restart-a-running-gateway.md (in part), 2026-11-26-the-update-panel-is-one-line-and-one-button-per-step.md (in part), 2026-11-26-a-same-channel-signed-update-installs-with-one-click.md (in part), 2026-11-28-kiro-crews-own-update-notices-have-their-own-notification-source.md (in part)

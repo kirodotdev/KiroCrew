@@ -1,5 +1,6 @@
 # Add abilities leaves out a grant-only tool setting the Bot's worker already grants
 
+Summary: Add abilities leaves out a grant-only `toolsSettings` key the Bot's merged worker already grants (`web_fetch.trusted` under a bare `web_fetch` allow, `subagent.trustedAgents` whose literal names a carried `subagent` allow lists) and shows it as an "Already has" row instead of refusing; the worker merge still refuses either key in a file (supersedes the 2026-11-02 template-policy entry in part).
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-07
 Date: 2026-11-07
 Supersedes: 2026-11-02-a-crewmates-worker-carries-its-template-policy.md (in part: "every other `toolsSettings` key, in any form, is refused with its name", for `web_fetch.trusted` and `subagent.trustedAgents` that the merged worker already grants, at Add abilities time only)

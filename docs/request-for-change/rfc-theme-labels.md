@@ -1,5 +1,6 @@
 ---
 title: Theme labels — an opt-in theme.json block that renames four navigation words
+summary: "Nothing built; it changes no code. Answers [#43681](https://github.com/kirodotdev/KiroCrew/issues/43681) (`tier:T3`, parked); acceptance requested from a maintainer. Verified at `12aa002179`: a theme pack can change only `branding.botName` (sanitized in `_theme_asset_descriptor`), install ignores unknown manifest keys, navigation words come from `surfaceLabel()`, and the Experience parts are `sounds`, `overlays` and `persona`. Proposes an opt-in Level 2 `labels` block for four navigation words (`sessions`, `bots`, `schedule`, `workflows`) behind an off-by-default Labels switch that never appears in the first-activation dialog, with accessible names that start with the visible label and keep the built-in word; leaves the \"New\" button decision as recorded and proposes a narrow superseding entry for the Bot decision."
 status: draft
 author: doshiparth12
 created: 2026-11-28
