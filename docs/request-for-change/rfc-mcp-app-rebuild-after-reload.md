@@ -1,13 +1,13 @@
 ---
 title: Rebuild an MCP App frame after a reload, a reopened chat or an unattended turn
-summary: "Nothing built; it changes no code. Answers [#47477](https://github.com/kirodotdev/KiroCrew/issues/47477): proposes a `meta.mcp_app_ref` spool id on the lead row and an owner-only `POST /api/mcp-apps/rebuild` that rebuilds an MCP App frame after a reload, a reopened chat or an unattended turn, with the render-once gate, 24 h lifetime, caps, sandbox and CSP unchanged."
-status: draft
+summary: "Shipped in [#58496](https://github.com/kirodotdev/KiroCrew/pull/58496) for [#47477](https://github.com/kirodotdev/KiroCrew/issues/47477): a `meta.mcp_app_ref` spool id on the lead row and an owner-only `POST /api/mcp-apps/rebuild` rebuild an MCP App frame after a reload, a reopened chat or an unattended turn, with the render-once gate, 24 h lifetime, caps, sandbox and CSP unchanged. [`../system-specs/modules/mcp-apps.md`](../system-specs/modules/mcp-apps.md) owns the shipped behaviour."
+status: implemented
 author: chenmingwei23
 created: 2026-12-24
-last-audited: 2026-12-24
-audited-at: 5ca954bf7b
-doc-pr: null
-implementation-prs: []
+last-audited: 2027-01-01
+audited-at: 19cb1d73af
+doc-pr: 58473
+implementation-prs: [58496]
 tracking-issues: [47477]
 supersedes: []
 superseded-by: []
@@ -15,12 +15,19 @@ superseded-by: []
 
 # RFC: Rebuild an MCP App frame after a reload, a reopened chat or an unattended turn
 
-Status: draft. Nothing built on main. Answers
+Status: implemented. A maintainer accepted the design
+([comment](https://github.com/kirodotdev/KiroCrew/pull/58496#issuecomment-8176963625)),
+and [#58496](https://github.com/kirodotdev/KiroCrew/pull/58496) shipped it. Audited
+2027-01-01 at `19cb1d73af`: `api_mcp_apps_rebuild` in
+`src/kiro_crew/dashboard/handlers/mcp_apps.py` and `rebuild_frame` in
+`mcp_apps_render.py` are on main, and
+[`../system-specs/modules/mcp-apps.md`](../system-specs/modules/mcp-apps.md) owns the
+shipped behaviour, including the client's error and side-panel details, which this
+document does not track. Answers
 [#47477](https://github.com/kirodotdev/KiroCrew/issues/47477) (`tier:T3`) and the two
 rulings [#11985](https://github.com/kirodotdev/KiroCrew/pull/11985) left open: whether the
 render-at-most-once gate may be relaxed, and how the `callback_secret` reaches a rebuilt
-frame. A draft implementation is linked from the PR that adds this document, so the
-design and the code can be read together; it stays a draft until this is accepted.
+frame.
 
 ## Summary
 
@@ -114,7 +121,10 @@ credential deny list): `/call` lets a pane use a secret it was sent live, while
 `/rebuild` would hand it one again, valid for the record's 24 h and so past the
 pane's own capability. A relayed pane keeps today's notice after a reload.
 
-Denials are SEL-audited like the other two app routes. 404 `unknown_app` covers every
+Denials are SEL-audited like the other two app routes, with one exception: a missing
+or expired record answers an unaudited 404, since rebuilding an old chat's row is
+routine browsing, while a row the claim does not name answers an audited 404. 404
+`unknown_app` covers every
 "no longer available" case, so the client needs one fallback.
 
 ### 3. The client
@@ -175,8 +185,11 @@ on rows written meanwhile. No migration.
 
 - No new data on disk beyond a spool id the transcript's own tool text already carried
   before redaction stripped it.
-- The route adds one check (the claim) on top of the existing gate ladder, so it accepts
-  a strict subset of what `/api/mcp-apps/call` accepts for the same record.
+- The route runs the same owner and session gate ladder as `/api/mcp-apps/call`; the
+  endpoint checks then differ. `/call` asks the caller to present the record's
+  `callback_secret`. `/rebuild` asks instead that the record's claim names the asking
+  row, and then returns that secret to the owner's dashboard, the same audience the live
+  event reaches.
 - The rebuilt frame gets the sandbox, CSP and permissions the record declares, which are
   the ones the live frame got.
 
