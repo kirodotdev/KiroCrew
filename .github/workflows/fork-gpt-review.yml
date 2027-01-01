@@ -81,8 +81,8 @@ jobs:
     steps:
       # MUST be first: block egress except the endpoints the reviewer needs, so
       # an injection-driven exfil attempt fails at the network layer.
-      # SHA verified against the upstream tag: `git/ref/tags/v2.21.1` on
-      # step-security/harden-runner resolves to e14015d583714f6e62063499dc959a02595150a1,
+      # SHA verified against the upstream tag: `git/ref/tags/v2.24.1` on
+      # step-security/harden-runner resolves to 2729a7c62761011636927c1fdd6ae297c79cf96c,
       # the commit pinned below. Recorded here because a wrong pin reds every fork
       # PR on the security surface fail-closed, so the next reader should not have
       # to re-open the question -- re-verify only when the version comment moves.
@@ -108,7 +108,7 @@ jobs:
       # [BLOCK-MERGE] -- exactly the run that must not fail for an install
       # reason. Full rationale and exfil analysis: fork-opus-review.yml.
       - name: Harden runner (egress allowlist)
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           disable-telemetry: true
