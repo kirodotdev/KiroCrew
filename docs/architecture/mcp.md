@@ -6348,7 +6348,8 @@ operation through the gateway's Browser Harness supervisor to the agent's own
 browser, and re-checks `capabilities.browse` governance on every call: a denial
 refuses outright and never falls back to another driver. It accepts public
 HTTP(S) navigation only, plus the operator-listed
-`dashboard.browser_local_origins`; `type` refuses a password field; while the
+`dashboard.browser_local_origins` and a local `host:port` the owner named in that
+chat; `type` refuses a password field; while the
 person has taken the live card over, an op is held until they hand the browser
 back and then runs, and returns `user_in_control` only after
 `browser_harness.budgets.HOLD_TIMEOUT_S` (10 minutes) with the person still in

@@ -1120,6 +1120,18 @@ config/display label. `MemoryStoreConfig.owner_member_id` and the database's
 is descriptive display metadata, never execution authority. Templates and
 projects cannot select a member's memory.
 
+`bot_id` is a Bot's own id, `bot_` and a UUID v4 as 32 hex characters (#55167), read at each use
+(no applier); any other form reads as unknown. It holds no slug, no
+`member_id` and no person. `persist_member_config` writes a new one on every create, an
+adopt included, so a Bot that adopts a kept store never shares the deleted Bot's, and keeps
+the stored value on every update, so a rename or an edit written from a read made before it
+keeps it. Two entries holding one `bot_id` (one copied by hand) own nothing until one is
+changed. It is not Slack's or WeCom's bot id, nor the Crew API's `{bot_id}` path segment,
+which is the Bot's name. A Bot made before `bot_id` gets one from
+`channel_host/bot_id.py` at its first MCP event subscription,
+only while its entry has none (or the empty one a whole-record save writes) and it owns no
+subscription; a value this build did not write is never written over ([bot-subscription-parity](bot-subscription-parity.md)).
+
 The template-picker roster withholds `member_id`; the full configuration view
 applies the same credential and exfiltration redaction to this hand-editable
 string as other member fields. Stored identity values remain unchanged.

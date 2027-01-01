@@ -14011,7 +14011,8 @@
         "ask_kiro_crew_mac_app": "App de bureau Mac uniquement",
         "ask_kiro_crew_mac_app_on": "Activé dans l’app de bureau Mac",
         "ask_kiro_crew_setup": "Ouvrir Computer Use",
-        "decision_cards": "Cartes de décision"
+        "decision_cards": "Cartes de décision",
+        "bot_channels_tab": "Onglet Canaux sur la carte d’un Bot"
       },
       "kasBundleCard": {
         "installed": "Moteur intégré {{version}}",
@@ -22151,7 +22152,25 @@
         "summary_cost": "Utilise des crédits de modèle seulement après un changement dans {{sources}}, au plus {{calls}} appels par heure.",
         "summary_turn_on_tip": "Écrit un court texte à leur sujet sur cette page.",
         "summary_remove_approval": "Retirer l’approbation"
-      }
+      },
+      "bot_channels_tab": "Canaux",
+      "bot_channels_hears_nobody": "Connecté, personne ne peut encore le joindre",
+      "bot_channels_add_person": "Ajouter une personne",
+      "bot_channels_everyone": "Tout le monde dans ces canaux",
+      "bot_channels_remove_item": "Retirer {{name}}",
+      "bot_channels_chosen": "Canaux choisis",
+      "bot_channels_all": "Tous les canaux",
+      "bot_channels_add_channel": "Ajouter un canal",
+      "bot_channels_add_channel_hint": "Invite d’abord l’app : tape /invite @ et son nom dans le canal. Pour copier un ID de canal, clique sur son nom et descends dans About.",
+      "bot_channels_all_title": "Utiliser tous les canaux où se trouve l’app ?",
+      "bot_channels_err_last_channel": "Garde un canal ou choisis Tous les canaux.",
+      "bot_channels_settings": "Réglages de la connexion",
+      "bot_channels_saved": "Enregistré",
+      "bot_channels_not_set": "Non défini",
+      "bot_channels_people_none": "Personne ne peut encore le joindre.",
+      "bot_channels_people_none_pending": "Personne dans la liste. Cela s’applique dès que la connexion utilise ces réglages.",
+      "bot_channels_all_body": "Cela vide les canaux choisis.",
+      "bot_channels_reach_title": "Qui peut le joindre"
     },
     "tasksCapacityCard": {
       "title": "Tâches et capacité",

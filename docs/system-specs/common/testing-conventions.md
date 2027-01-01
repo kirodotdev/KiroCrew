@@ -2427,6 +2427,24 @@ in `_KNOWN_SECOND_BOOT_CHANGES` fails there. When startup grows a home-derived
 global, that test names it; put it on the reset list, or on the known list
 with its reason, in the same PR.
 
+The witness only sees what its own host and timing reach, so a green CI run does
+not prove the list complete. A Linux host whose namespace sandbox works creates
+the sealed keystone files (`denied_commands.json` as `{}`) at a boot's first
+spawn, and a global that caches one changes there and nowhere else. The
+`config_history` group (`config_history`, `bots_missing` and
+`config_history_note`) has one list, `config_history_fresh_values`, which both the
+unit suite's per-test reset and the harness apply, so a global added to it reaches
+both:
+
+```python
+# WRONG: the unit suite's per-test guard gains a global, this copy does not.
+bots_missing._known = bots_missing._seen = None
+
+# RIGHT: both layers read the list (test/conftest_resets_config_history.py).
+for module, name, value in config_history_fresh_values():
+    setattr(module, name, value)
+```
+
 A global that startup fills from a job it hands to an executor and never joins
 (`loop.run_in_executor`, `asyncio.to_thread` it does not await) needs both: the
 reset, and a teardown wait until no such job is queued or running. Reset alone
@@ -7232,6 +7250,46 @@ each to under 3 s. The other cannot filter: reading statements only took it from
 
 After filtering, plant one violation per assertion in a scratch module under
 `src/kiro_crew/`, see every test go red, and delete the module.
+
+### Ask an expensive source once per test, not once per item
+
+A helper that looks like a lookup can rebuild everything on each call. A managed
+MCP server's `tools/list` builds every descriptor, so a sum that calls it per tool
+pays that once per tool.
+
+```python
+# Wrong: one full tools/list for every tool in the sum
+cost = sum(
+    _schema_tokens(f"{server}::{name}", _served_tools(server)[name])
+    for name in _served_tools(server)
+)
+
+# Right: one tools/list, then read each descriptor from it
+cost = sum(_schema_tokens(f"{server}::{name}", tool) for name, tool in _served_tools(server).items())
+```
+
+### A fake that never changes makes a wait for change run to its deadline
+
+Product code that walks until a window settles runs until its time is up when the
+staged tree stays the same, and a test that sends hundreds of actions pays that
+for each. Set the wait's length to zero in the test that only reads the outcome;
+the tests of the wait itself keep the real one. For a test that is about the
+deadline, see [Production deadlines are not test
+boundaries](#production-deadlines-are-not-test-boundaries).
+
+```python
+# Wrong: every click that is sent polls an unchanging fake tree for WAIT_SECS
+for there in lives:
+    _dispatch(TOOL_CLICK, **call)
+
+# Right: the wait has nothing to see here
+monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
+```
+
+Measured on an eight-vCPU Linux host, `-n0` with `--cov --cov-branch`, three runs
+each, call time: the per-tool `tools/list` sum took 75 s, and 0.8 s once it
+listed each server once; one case of the unchanging-tree click test took 81 s and
+about 3 s with the wait at zero.
 
 ### Verify an optimization did not weaken the test
 

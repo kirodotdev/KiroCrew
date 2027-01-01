@@ -1426,7 +1426,7 @@ async def _dispatch_events(
                             "Compaction failed on session %s: %s",
                             self._session_id,
                             (
-                                summary
+                                compaction_failure_detail(params, with_raw=True)
                                 if self._runtime.recording_allowed
                                 else "reason not logged outside persistent memory"
                             ),

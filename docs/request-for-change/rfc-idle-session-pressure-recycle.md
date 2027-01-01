@@ -136,6 +136,8 @@ A session is a candidate only when:
 - it has been idle for at least `session.pressure_recycle_min_idle_secs`;
 - it is not persistent and not a channel session (the same skips as
   `_rss_threshold_check`);
+- its recorded pid is provably still its own runtime (the same check as
+  `_rss_threshold_check`);
 - its harness launched no background work recently (the same check as
   `_rss_threshold_check`);
 - it has no attached sub-agent work: `_has_attached_subagents(key)` answers

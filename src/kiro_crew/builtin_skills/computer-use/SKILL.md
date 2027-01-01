@@ -207,7 +207,9 @@ single/double/triple), and `click_method`:
 
 - **`auto`** (the default) — element index → the accessibility press; coordinates →
   a press of the button, link or other control there when your last state has it (the
-  result names it), else an app-scoped mouse event. Correct almost always; do not
+  result names it). Where nothing is to press there, a single left click on macOS is made with
+  `sky_click`, and the result says so; any other is an app-scoped mouse event. Correct almost
+  always; do not
   override it without a reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
   always the pointer-safe choice.
 - **`app_post`** — send the click to the target app at that point *without moving the
@@ -224,11 +226,12 @@ single/double/triple), and `click_method`:
   it is refused, do not retry: use `app_post` or find another route.
 
 - **`sky_click`** — clicks a window that is **behind other windows**, without
-  raising it and without moving the pointer. Ask for it by name when `app_post`
+  raising it and without moving the pointer. `auto` uses it by itself where nothing is to press
+  at the point. Ask for it by name when `app_post`
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform, Office pages). Also when an `auto` click says that no
+  VS Code, Slack, Freeform, Office pages). Also when an `auto` click says that no single
   control to press was found at the point, but not when it says that the control there changed:
   read the window again first. It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
@@ -301,7 +304,7 @@ The ladder, in order. Go down one rung per failure; never repeat a rung:
 4. **Keyboard** — `computer_press_key`. Menus, dropdowns, date pickers and
    scrollbars are frequently keyboard-reachable when they are click-hostile
 5. **Coordinates** — `x`/`y` from the element's own position, not from the screenshot
-6. **`click_method: "sky_click"`** if a click at a point changed nothing
+6. **`click_method: "sky_click"`** if a click at a point changed nothing and was not made with it
 7. **Stop and tell the user what you tried.** Two sentences, naming the rungs. That
    is a better outcome than a twentieth call
 

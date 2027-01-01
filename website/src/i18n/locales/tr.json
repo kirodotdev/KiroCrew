@@ -14529,7 +14529,8 @@
         "ask_kiro_crew_mac_app": "Yalnızca Mac masaüstü uygulaması",
         "ask_kiro_crew_mac_app_on": "Mac masaüstü uygulamasında açık",
         "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç",
-        "wecom_v2": "Her Bot'a kendi WeCom Bot ID'sini ve tüm WeCom araçlarını ver"
+        "wecom_v2": "Her Bot'a kendi WeCom Bot ID'sini ve tüm WeCom araçlarını ver",
+        "bot_channels_tab": "Bir Bot kartında Kanallar sekmesi"
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
@@ -16590,7 +16591,25 @@
       "bot_channels_wecom_add": "Ekle",
       "bot_channels_status_connecting": "WeCom'a bağlanılıyor.",
       "bot_channels_status_inbox_unreadable": "Bağlı değil: bu bağlantının kayıtlı mesajları okunamıyor. Yeniden deneniyor.",
-      "bot_channels_status_bot_id_changed": "Bağlı değil: bu Bot ID bu sayfanın dışında değiştirildi. Bot ID'yi buraya yeniden gir ya da elle yazılmış bir girdiye yeni bir ad ver."
+      "bot_channels_status_bot_id_changed": "Bağlı değil: bu Bot ID bu sayfanın dışında değiştirildi. Bot ID'yi buraya yeniden gir ya da elle yazılmış bir girdiye yeni bir ad ver.",
+      "bot_channels_tab": "Kanallar",
+      "bot_channels_hears_nobody": "Bağlandı, henüz kimse ulaşamıyor",
+      "bot_channels_add_person": "Kişi ekle",
+      "bot_channels_everyone": "Bu kanallardaki herkes",
+      "bot_channels_remove_item": "{{name}} kaldır",
+      "bot_channels_chosen": "Seçilen kanallar",
+      "bot_channels_all": "Tüm kanallar",
+      "bot_channels_add_channel": "Kanal ekle",
+      "bot_channels_add_channel_hint": "Önce uygulamayı davet et: kanala /invite @ ve adını yaz. Kanal kimliğini kopyalamak için kanal adına tıkla ve About'ta aşağı in.",
+      "bot_channels_all_title": "Uygulamanın olduğu tüm kanallar kullanılsın mı?",
+      "bot_channels_err_last_channel": "Bir kanal bırak ya da Tüm kanallar'ı seç.",
+      "bot_channels_settings": "Bağlantı ayarları",
+      "bot_channels_saved": "Kaydedildi",
+      "bot_channels_not_set": "Ayarlanmadı",
+      "bot_channels_people_none": "Henüz kimse ulaşamıyor.",
+      "bot_channels_people_none_pending": "Listede kimse yok. Bağlantı bu ayarlarla çalışınca geçerli olur.",
+      "bot_channels_all_body": "Bu, seçilen kanalları temizler.",
+      "bot_channels_reach_title": "Ona kimler ulaşabilir"
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

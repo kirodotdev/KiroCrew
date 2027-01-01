@@ -177,6 +177,9 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     const isVoicePaused = () => store.getState().chat.voicePaused
     // What a request reads aloud, for the echo comparison (`noteAudible`).
     const textOf = (requestId: string | null) => (requestId ? spokenRef.current.find(r => r.request_id === requestId)?.text ?? null : null)
+    // What a player reads aloud now, null for nothing. All of them sound in one device, as late as the PCM player does.
+    // That one ends a line before the loudspeaker does; a media element (Chromium's) and the webview's voice can have *waited*.
+    const notePlays = (spoken: string | null, waited = false) => noteAudible(spoken, Date.now(), pcmPlayerRef.current?.latency() ?? null, waited)
 
     const sounding = () => voiceQueueRef.current.length > 0 || voicePlayingRef.current || pcmPlayingRef.current || clientSpeakingRef.current
     const lastAskedEnded = () => !sounding() && !voiceRequestsRef.current.has(lastAskedRef.current?.id ?? '')
@@ -255,13 +258,13 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       const started = speakOnClient(spoken, {
         onPlaying: playing => {
           clientSpeakingRef.current = playing
-          if (!playing) noteAudible(null)
+          if (!playing) notePlays(null, true)
           dispatch(setVoicePlaying(playing))
           if (!playing) replyEndedIfDone()
         },
         // The engine may still be saying an earlier sentence when this one
         // is queued: this one plays once it starts.
-        onStart: () => noteAudible(spoken),
+        onStart: () => notePlays(spoken, true),
         // Speech the webview stopped short of its end: the reply was not
         // heard to its end either.
         onCut: () => noteVoiceCut(true),
@@ -317,7 +320,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       voiceQueueRef.current = []
       voicePlayingRef.current = false
       pcmPlayingRef.current = false
-      noteAudible(null)
+      notePlays(null)
       dispatch(setVoicePlaying(false))
       lastAskedRef.current = null
       wakeQuietWaiters()
@@ -356,7 +359,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           stopVoice()
         },
         isVoicePaused,
-        spoken => noteAudible(spoken),
+        spoken => notePlays(spoken),
       )
       return pcmPlayerRef.current
     }
@@ -515,7 +518,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       const { url, spoken } = voiceQueueRef.current.shift()!
       const audio = new Audio(url)
       activeAudioRef.current = audio
-      noteAudible(spoken)
+      notePlays(spoken, true)
       const finished = () => {
         URL.revokeObjectURL(url)
         if (activeAudioRef.current !== audio) return
@@ -525,7 +528,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         audio.onerror = null
         if (voiceQueueRef.current.length) playNextVoiceChunk()
         else {
-          noteAudible(null)
+          notePlays(null, true)
           dispatch(setVoicePlaying(false))
           replyEndedIfDone()
         }

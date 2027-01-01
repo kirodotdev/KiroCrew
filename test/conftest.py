@@ -244,6 +244,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     plant_day_link,
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
+    sessions_hold_their_runtimes,
     short_sock_dir,
     umask_022,
 )
@@ -403,6 +404,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _reset_app_event_runs,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
+from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
