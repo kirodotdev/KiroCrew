@@ -413,6 +413,42 @@ def test_a_cancelled_delete_removes_the_slugs_things_and_ends_their_runs(
     assert not _namespace_lock_is_held()
 
 
+def test_a_delete_cancelled_while_one_run_is_ended_still_ends_the_other_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delete cancelled while ``end_removed_runs`` waits for the first removed job's
+    run to end: the run of each other removed job is ended too, and the delete is then
+    cancelled. Each removed job is made to read as running, and the cron service's
+    ``cancel`` is replaced by a recorder that waits inside its first call."""
+    svc, _slug, _own = _seed()
+    ended: list[str] = []
+
+    async def run() -> None:
+        in_first, let_go = asyncio.Event(), asyncio.Event()
+
+        async def cancel(job_id: str, **kwargs: Any) -> None:
+            if not in_first.is_set():
+                in_first.set()
+                await let_go.wait()
+            ended.append(job_id)
+
+        monkeypatch.setattr(svc, "is_running", lambda job_id: True)
+        monkeypatch.setattr(svc, "cancel", cancel)
+        task = asyncio.ensure_future(
+            agents_mod._delete_crew_member(SimpleNamespace(crons=svc), BOT)
+        )
+        await asyncio.wait_for(in_first.wait(), _WAIT_SECS)
+        task.cancel()
+        let_go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, _WAIT_SECS)
+
+    asyncio.run(run())
+
+    assert len(ended) == len(CADENCES) + 1
+    assert BOT not in KiroCrewConfig.load().agents
+
+
 def test_a_namespace_lock_never_given_stops_the_delete_before_the_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

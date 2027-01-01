@@ -963,11 +963,13 @@ async def _delete_crew_member(
                 # the worker removed has its run ended below.
                 retired_store = await _drained_to_thread(_delete_member)
             finally:
-                # A run still going is stopped, as a Schedule delete stops it.
+                # A run still going is stopped, as a Schedule delete stops it. Drained
+                # too: a delete cancelled while one run is being ended ends the rest.
                 if removed_job_ids:
                     from kiro_crew.cron_service.removed_runs import end_removed_runs
+                    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
-                    await end_removed_runs(crons, removed_job_ids)
+                    await run_to_completion(end_removed_runs(crons, removed_job_ids))
         except _IdentityChanged:
             _sel().log_api_access(
                 caller=caller,
