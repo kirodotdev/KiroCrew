@@ -1,13 +1,13 @@
-"""What a turn that goes on after its engine ended is told of its commands.
+"""What a turn that goes on after its engine ended is told of its commands and its answer.
 
 The model sees a command without a result and cannot tell what became of it; told only to
 look before it repeats a step, it ran about one cut command in three again, also one the
 person wanted run once. So the prompt says what Kiro Crew knows: a command that ran when
 the engine died, with nothing of it left, was stopped partway (:data:`CUT_TEXT`); of any
-other it is not known (:data:`UNSURE_TEXT`). A turn with no command open reads the
-continuation as it is.
+other it is not known (:data:`UNSURE_TEXT`). Of the part of its answer the prompt hands back
+it says that the person has it (:mod:`kiro_crew.cut_answer_fabric`).
 
-:func:`note_cut_commands` keeps what a death cut, :func:`with_commands` reads it as a prompt
+:func:`note_cut_commands` keeps what a death cut, :func:`with_cut_turn` reads it as a prompt
 is built. Fabric-only.
 """
 
@@ -21,14 +21,18 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.cut_commands_fabric import at_death
 from kiro_crew.context_assembly.replay import opens_turn
+from kiro_crew.cron import cron_job_id_from_session_key
+from kiro_crew.cut_answer_fabric import already_shown
 from kiro_crew.dashboard import cut_turn
 from kiro_crew.dashboard.chat_utils import _redact_tool_field, folder_round_row_id
+from kiro_crew.dashboard.mate_thread_wakes import reporting_creator
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, parse_cls_meta
 from kiro_crew.dashboard.worker_recovery import WHY
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
 from kiro_crew.tool_row_prefix import tool_row_kind
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.chat_runner import _ChatTurn
     from kiro_crew.dashboard.state import _ChatSlot
 
 _ONCE_ONLY = (
@@ -66,35 +70,40 @@ def note_cut_commands(slot: _ChatSlot, client: object) -> None:
     _cut[slot] = kept
 
 
-async def with_commands(
-    prompt: str,
-    slot: _ChatSlot,
-    rows: list[dict[str, Any]],
-    resume_row: dict[str, Any] | None,
-    *,
-    message: str,
-    goes_on: bool,
+async def with_cut_turn(
+    turn: _ChatTurn, prompt: str, rows: list[dict[str, Any]], *, goes_on: bool
 ) -> str:
-    """*prompt*, built for *resume_row* and its *message*, with what it adds on the open
-    commands of the cut turn in *rows* it *goes_on* with, as does a worker resumed after a
-    restart or a death.
+    """*turn*'s *prompt*, with what it adds on the cut turn it *goes_on* with, which is in
+    *rows*, as does a worker resumed after a restart or a death.
 
     Read as each prompt is built, so the last of several deaths still tells of a command the
     first one cut, and in the prompt alone: the turn's message stays the runner's own words,
     which a retry sends again and the model steps know it by.
     """
-    if not goes_on and WHY["restart"] not in message and WHY["runtime_died"] not in message:
+    if not (goes_on or WHY["restart"] in turn.message or WHY["runtime_died"] in turn.message):
         return prompt
-    open_ = _open_commands(_turn_rows(slot, rows, resume_row))
-    if not open_:
-        return prompt
-    cut = _cut.get(slot, {})
-    text = UNSURE_TEXT
-    if open_ <= cut.keys():
-        leaders = {pid for one in open_ for pid in cut[one]}
-        if not await asyncio.to_thread(_any_left, leaders):
-            text = CUT_TEXT
-    return SegmentedPrompt([*segments_of(prompt), (SOURCE_INJECTED, text)])
+    rows = _turn_rows(turn.slot, rows, turn._current_replay_message)
+    told = ""
+    if turn._interrupted_turn_preamble and not _read_elsewhere(turn):
+        told = already_shown(rows)
+    if open_ := _open_commands(rows):
+        cut = _cut.get(turn.slot, {})
+        leaders = {pid for one in open_ for pid in cut.get(one, ())}
+        known = open_ <= cut.keys() and not await asyncio.to_thread(_any_left, leaders)
+        told += CUT_TEXT if known else UNSURE_TEXT
+    return SegmentedPrompt([*segments_of(prompt), (SOURCE_INJECTED, told)]) if told else prompt
+
+
+def _read_elsewhere(turn: _ChatTurn) -> bool:
+    """Whether *turn*'s reply goes where the cut part did not: to the chat's linked thread, to
+    a scheduled job as the result of the run that the turn finishes, or to the Bot whose
+    worker the chat is."""
+    key, state = turn.session_key, turn.state
+    return bool(
+        cron_job_id_from_session_key(key)
+        or state.sessions.get_mirror_link(key) is not None
+        or reporting_creator(state, turn.slot) is not None
+    )
 
 
 def _turn_rows(

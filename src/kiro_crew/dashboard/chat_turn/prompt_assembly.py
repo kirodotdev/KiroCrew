@@ -1301,12 +1301,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         if runtime_fabric_on() and _synthetic_recovery_turn:
             from kiro_crew.dashboard import cut_commands_fabric  # noqa: PLC0415 -- on only
 
-            full_message = await cut_commands_fabric.with_commands(
+            full_message = await cut_commands_fabric.with_cut_turn(
+                turn,
                 full_message,
-                slot,
                 rows_before_regenerate_target(slot, list(slot.messages)),
-                _current_replay_message,
-                message=message,
                 goes_on=_continues_cut_turn,
             )
             turn.full_message = full_message

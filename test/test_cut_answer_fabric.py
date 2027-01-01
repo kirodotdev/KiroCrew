@@ -1,12 +1,14 @@
 """A cut answer goes back to the model with its end.
 
 Pins session.md, "Interrupted-turn context restore": a model told to go on from where its
-answer stopped reads the end of it, how much is left out before that end, and that the user
-has all of it already. A stopped turn and a crashed task step are cut by the same rule.
+answer stopped reads the end of it, how much is left out before that end, and, where that is
+so, that the user has all of it already. A stopped turn and a crashed task step are cut by
+the same rule.
 """
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import re
@@ -21,9 +23,13 @@ import kiro_crew
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.context import build_cancelled_turn_preamble, build_interrupted_turn_preamble
 from kiro_crew.context_assembly.replay import _partial_turn_output
-from kiro_crew.cut_answer_fabric import keep_end
+from kiro_crew.cut_answer_fabric import ALREADY_SHOWN, already_shown, keep_end
+from kiro_crew.dashboard import mate_thread_wakes
+from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG, effective_session_key
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.history import ConversationLog
+from kiro_crew.members_parts.member_space import DM_SLOT_MODE
+from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.system_notice_kinds import SESSION_SWITCH_KIND
 from kiro_crew.testing.synthetic_credentials import (
     SAMPLE_AWS_SECRET,
@@ -37,7 +43,6 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 _ANSWER = "\n".join(f"{n}. Step {n} of the plan is done." for n in range(1, 364))
 _END = "363. Step 363 of the plan is done."
 _NOTE = re.compile(r"… \[([\d,]+) characters left out here\] …")
-_SHOWN = "already on the user's screen"
 _LABEL = "Partial response before the interruption:\n"
 _STEERED = "[Steered mid-turn] Also test it."
 _SECRETS = {
@@ -88,17 +93,43 @@ def _shows(text: str, secret: str) -> bool:
     return any(secret[at : at + 8] in text for at in range(len(secret) - 7))
 
 
+async def _answers_and_dies(engine: _Engine) -> AsyncIterator[AcpEvent]:
+    yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=_ANSWER)
+    raise engine.die()
+
+
 @pytest.mark.asyncio
 async def test_a_chat_whose_engine_dies_goes_on_from_the_end_of_its_answer(chat):  # noqa: F811
-    async def answers_and_dies(engine: _Engine) -> AsyncIterator[AcpEvent]:
-        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=_ANSWER)
-        raise engine.die()
-
-    _first, retried = await chat(answers_and_dies)
-    frame, answer = retried.split("\n[END INTERRUPTED TURN]")[0].split(_LABEL)
+    _first, retried = await chat(_answers_and_dies)
+    answer = retried.split("\n[END INTERRUPTED TURN]")[0].split(_LABEL)[1]
     assert answer.startswith("1. Step 1 of the plan is done.") and answer.endswith(_END)
     assert _adds_up(_ANSWER, answer) and 3900 < len(answer) <= 4000
-    assert _SHOWN in frame
+    assert retried.endswith(_CONN_RECOVER_MSG + ALREADY_SHOWN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["a-linked-thread", "a-scheduled-job", "a-bot"])
+async def test_a_reader_away_from_the_screen_is_not_said_to_have_the_answer(
+    chat, reader  # noqa: F811
+):
+    """Only what the next turn writes reaches the thread, is kept as the job's result, or is
+    what a Bot reads of its worker."""
+    slot = chat.state.get_or_create_slot("cut")
+    if reader == "a-linked-thread":
+        room = ChannelLink("slack", channel_id="C1", thread_id="1.0")
+        chat.state.sessions.set_mirror_link(effective_session_key(slot), room)
+    elif reader == "a-scheduled-job":
+        slot.linked_session_key = "cron:job1"
+    else:
+        bot = chat.state.get_or_create_slot("bot")
+        bot.mode, bot.agent = DM_SLOT_MODE, "scout"
+        bot.task = asyncio.get_running_loop().create_future()  # it reads once it is idle
+        slot._created_by, slot._reports_to_creator = bot.key, True
+    _first, retried = await chat(_answers_and_dies)
+    if reader == "a-bot":
+        assert mate_thread_wakes._pending(chat.state)["bot"]["cut"]["reply"] == "Done."
+    assert f"{_END}\n[END INTERRUPTED TURN]" in retried
+    assert retried.endswith(_CONN_RECOVER_MSG)
 
 
 def test_every_cut_keeps_the_end_and_counts_what_is_left_out():
@@ -126,16 +157,14 @@ def test_every_cut_keeps_the_end_and_counts_what_is_left_out():
 
 def test_an_answer_with_room_is_handed_back_whole():
     block = _restore(_own("a" * 1999), _own("b" * 2000))  # with the break between: 4,000
-    assert f"\n\n{_LABEL}{'a' * 1999}\n{'b' * 2000}\n[END INTERRUPTED TURN]" in block
-    assert _SHOWN in block
+    assert block.endswith(f"\n\n{_LABEL}{'a' * 1999}\n{'b' * 2000}\n[END INTERRUPTED TURN]")
     assert keep_end(f"\n\n{'a' * 500}\n", 500) == "a" * 500
 
 
 def test_a_turn_without_words_of_the_model_has_none_on_the_screen():
     """A steer is the user's own, and a notice the gateway wrote is no answer."""
-    block = _restore(_notice(), _steer())
-    assert f"{_LABEL}{_STEERED}\n" in block
-    assert _SHOWN not in block
+    assert f"{_LABEL}{_STEERED}\n" in _restore(_notice(), _steer())
+    assert already_shown([_notice(), _steer()]) == ""
 
 
 def test_a_stopped_turn_is_cut_by_the_same_rule(tmp_path):
@@ -146,7 +175,6 @@ def test_a_stopped_turn_is_cut_by_the_same_rule(tmp_path):
     block = build_cancelled_turn_preamble(log, "s").removesuffix("\n[END PREVIOUS TURN]")
     answer = block.split("Partial assistant response before cancel:\n")[1]
     assert _adds_up(_ANSWER, answer) and answer.endswith(_END) and len(answer) <= 2000
-    assert _SHOWN not in block  # nothing asks the model to go on with that answer
 
 
 @pytest.mark.asyncio
@@ -204,6 +232,5 @@ async def test_off_the_first_part_is_handed_back(runtime_fabric_off, tmp_path, m
     monkeypatch.setattr(task_step, "SECOND_PARTIAL", _ANSWER)
     block = _restore(_own(_ANSWER))
     assert block.endswith(f"\n\n{_LABEL}{_ANSWER[:4000]}… [truncated]\n[END INTERRUPTED TURN]")
-    assert _SHOWN not in block
     _passed, steps, _task = await task_step._run(tmp_path, monkeypatch, "death-after-output")
     assert f"before crash:\n{_ANSWER[:500]}\n\nContinue from where you left off." in steps[2]

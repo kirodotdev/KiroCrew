@@ -1463,37 +1463,31 @@ before this wait, and a Stop pressed during it cancels the retry
 
 ### What a turn is told of its commands
 
-The model sees a command without a result and cannot tell what became of it. Told only
-to check the current state before it repeats a step, it ran 24 of 67 such commands again,
-also where the person wanted one run; told that the command was stopped partway and to ask
-first, none of 68. So with Runtime Fabric on, the prompt that goes on with a turn an
-engine's death cut, and the one that resumes a worker after a gateway restart or such a
-death, ends with what Kiro Crew knows of the shell commands the turn had open
-(`dashboard.cut_commands_fabric.with_commands`), whether the engine died, was stuck or was
-ended by Kiro Crew.
+With Runtime Fabric on, the prompt that goes on with a cut turn (the chat's own retry, a
+Continue, a worker resumed after a gateway restart or its engine's death) ends with what
+Kiro Crew knows of the shell commands that turn left without a result
+(`dashboard.cut_commands_fabric.with_cut_turn`); the turn's own message and row do not
+change, and a turn with no command open is told nothing.
 
-- **Stopped partway** is said when each open command ran as its engine's death was announced
-  and no process of one is left as the prompt is built. Its later steps *may* never have
-  run: after a crash its processes are signalled one at a time, and a busy gateway lets a
-  shell reach its next step in between.
-- **May still be running, may have been stopped, may have finished** is said of any other:
-  one that outlived its engine, one that had finished by itself, one too young to be in the
-  record, and every one after a gateway restart or on macOS and Windows, where no command
+- **Stopped partway**, and that its later steps *may* never have run, is said when each of
+  them ran as its engine's death was announced and its process group has none left as the
+  prompt is built: after a crash its processes are signalled one at a time, so a shell can
+  reach its next step in between.
+- **May still be running, may have been stopped or may have finished** is said of any
+  other, and of every one after a gateway restart or on macOS and Windows, where no command
   is recorded.
 
-Both say to find out which steps took effect, and not to run the command again but to ask
-where the person wanted one run or a second could do harm. A call is open while it has no
-result, its card was not refused and no card of it waits; with none open the prompt is
-main's.
-
-The commands are the record above, read as the death is announced and before it is emptied
-(`agent_sdk.cut_commands_fabric.note_death`). Each names its chat in its environment
-(`KIRO_SESSION_ID`), and one older than the chat's oldest open call is a job an earlier call
-left. The chat keeps them until the call has a result (`note_cut_commands`), so after several
-deaths the last prompt still tells of a command the first one cut. The text stands in that
-prompt alone, as the gateway's own words: the turn's message and its row keep main's, and a
-retry looks again. A command that finishes by itself between the announcement and its signal
-is told as stopped. Pinned by `test_cut_commands_fabric.py`.
+Both say to find out which steps took effect, and to ask before a second run that the person
+ruled out or that could do harm: told only to check the current state, the model ran 24 of
+67 cut commands again, and told to ask first, none of 68. The commands are read from the
+record above as the death is announced, before it is emptied
+(`agent_sdk.cut_commands_fabric.note_death`), and the chat keeps them until a later death
+finds the call with a result, so the last of several deaths still tells of the first one's
+command. Not seen: a process that left the command's process group (a daemon, a
+container, another host); and a command that finished by itself is told as stopped partway
+when it did so between the announcement and its signal, or when its result was not delivered
+and a background process that another call started is counted for it. Pinned by
+`test_cut_commands_fabric.py`.
 
 ## Reconciliation: the kernel against the registry
 

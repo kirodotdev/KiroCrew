@@ -2,8 +2,8 @@
 
 Pins runtime-ownership.md, "What a turn is told of its commands": a command Crew knows to
 have ended with the engine was stopped partway, any other may still be running, and a turn
-with none open reads main's words alone. The commands are real processes; the engine is a
-double that dies as a runtime does, through ``runtime_death.announce``.
+with none open is told nothing of them. The commands are real processes; the engine is a double
+that dies as a runtime does, through ``runtime_death.announce``.
 """
 
 from __future__ import annotations
@@ -47,8 +47,10 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.agent_sdk.cut_commands_fabric import at_death, note_death
+from kiro_crew.cut_answer_fabric import ALREADY_SHOWN
 from kiro_crew.dashboard import cut_commands_fabric, worker_recovery
 from kiro_crew.dashboard.chat import _run_chat
+from kiro_crew.dashboard.chat_turn.regenerate_swap import RegenerateTarget
 from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG, _MANUAL_RESUME_MSG
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.prompt_segments import SOURCE_USER, segments_of
@@ -216,6 +218,12 @@ def _cut(start: Any, fate: str, call_id: str = "call-1", **call: Any) -> Act:
     return act
 
 
+def _retry(told: str = "") -> str:
+    """How the prompt of an automatic retry ends when *told* is what it adds on the commands:
+    each of these turns had written something."""
+    return _CONN_RECOVER_MSG + ALREADY_SHOWN + told
+
+
 @linux_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -229,7 +237,7 @@ def _cut(start: Any, fate: str, call_id: str = "call-1", **call: Any) -> Act:
 )
 async def test_the_next_turn_is_told_what_became_of_a_command(chat, run_command, fate, told):
     _first, retried = await chat(_cut(run_command, fate))
-    assert retried.endswith(_CONN_RECOVER_MSG + told)
+    assert retried.endswith(_retry(told))
 
 
 @linux_only
@@ -272,11 +280,11 @@ async def test_a_real_engines_end_names_the_command_it_cut(tmp_path, monkeypatch
 async def test_a_command_nobody_recorded_may_still_be_running(chat):
     """As on macOS and Windows, where no engine's commands are recorded or ended."""
     _first, retried = await chat(_cut(None, "unknown"))
-    assert retried.endswith(_CONN_RECOVER_MSG + cut_commands_fabric.UNSURE_TEXT)
+    assert retried.endswith(_retry(cut_commands_fabric.UNSURE_TEXT))
 
 
 @pytest.mark.asyncio
-async def test_a_turn_with_no_command_open_reads_mains_words_alone(chat):
+async def test_a_turn_with_no_command_open_is_told_nothing_of_commands(chat):
     """Whatever the turn before it left without a result."""
     slot = chat.state.get_or_create_slot("cut")
     slot.append("user", "List it.")
@@ -284,6 +292,23 @@ async def test_a_turn_with_no_command_open_reads_mains_words_alone(chat):
     slot.append("tool", "Tool: ls", "msg msg-tool", meta=left)
     slot.append("assistant", "Listed.")
     _first, retried = await chat(_dies_with_no_command)
+    assert retried.endswith(_retry())
+
+
+@pytest.mark.asyncio
+async def test_a_command_of_the_answer_a_regenerate_replaces_is_not_told(chat):
+    """The prompt leaves that answer out, so no command without a result stands in it."""
+
+    async def act(engine: _Engine) -> AsyncIterator[AcpEvent]:
+        slot = chat.state._slots["cut"]
+        left = {"tool_call_id": "left", "kind": "execute"}
+        old = slot.append("tool", "Tool: make", "msg msg-tool", meta=left)
+        slot._regenerate_target = RegenerateTarget(slot._turn_generation, [old], "key", "cut")
+        async for event in _dies_with_no_command(engine):
+            if event.kind != EVENT_TEXT_CHUNK:  # a word of its own would settle the swap
+                yield event
+
+    _first, retried = await chat(act)
     assert retried.endswith(_CONN_RECOVER_MSG)
 
 
@@ -309,7 +334,7 @@ async def test_the_last_of_several_deaths_still_tells_of_the_first_ones_command(
     then = bare.get(second) or _cut(start, second, "call-2")
     prompts = await chat(_cut(run_command, "ended with it"), then)
     assert len(prompts) == 3
-    assert prompts[-1].endswith(_CONN_RECOVER_MSG + told)
+    assert prompts[-1].endswith(_retry(told))
 
 
 @linux_only
@@ -317,7 +342,7 @@ async def test_the_last_of_several_deaths_still_tells_of_the_first_ones_command(
 async def test_a_neighbours_command_is_not_taken_for_the_chats(chat, run_command):
     """Chats of one engine share one record: each command names its own."""
     _first, retried = await chat(_cut(lambda engine: run_command(engine, "sid-b"), "ended with it"))
-    assert retried.endswith(_CONN_RECOVER_MSG + cut_commands_fabric.UNSURE_TEXT)
+    assert retried.endswith(_retry(cut_commands_fabric.UNSURE_TEXT))
 
 
 @linux_only
@@ -325,7 +350,7 @@ async def test_a_neighbours_command_is_not_taken_for_the_chats(chat, run_command
 async def test_a_job_from_before_the_call_is_not_taken_for_its_command(chat, run_command):
     later = platform_compat.boottime_now() + 3600
     _first, retried = await chat(_cut(run_command, "ended with it", dispatched=later))
-    assert retried.endswith(_CONN_RECOVER_MSG + cut_commands_fabric.UNSURE_TEXT)
+    assert retried.endswith(_retry(cut_commands_fabric.UNSURE_TEXT))
 
 
 @pytest.mark.asyncio
@@ -337,7 +362,7 @@ async def test_the_retry_itself_keeps_mains_words(chat, monkeypatch):
     asked = AsyncMock()
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._probe_fallback_restore_for_slot", asked)
     prompts = await chat(_cut(None, "unknown"))
-    assert prompts[-1].endswith(_CONN_RECOVER_MSG + cut_commands_fabric.UNSURE_TEXT)
+    assert prompts[-1].endswith(_retry(cut_commands_fabric.UNSURE_TEXT))
     [row] = [m for m in slot.messages if m["role"] == "inject"]
     assert row["content"] == _CONN_RECOVER_MSG
     assert len(prompts) == 2 and asked.await_count == 1  # for the person's own message
@@ -377,7 +402,7 @@ async def test_a_turn_a_restart_cut_says_its_command_may_still_run(chat, text, t
     for row in restored.messages:
         if row["role"] == "tool":
             row["meta"]["done"] = True
-    assert (await chat(text=text, resumed=True))[-1].endswith(text)
+    assert "A command without a result" not in (await chat(text=text, resumed=True))[-1]
 
 
 @pytest.mark.asyncio
@@ -454,7 +479,7 @@ async def test_a_card_that_waits_hides_no_command_beside_it(chat, run_command):
             yield event
 
     _first, retried = await chat(act)
-    assert retried.endswith(_CONN_RECOVER_MSG + cut_commands_fabric.CUT_TEXT)
+    assert retried.endswith(_retry(cut_commands_fabric.CUT_TEXT))
 
 
 @pytest.mark.asyncio

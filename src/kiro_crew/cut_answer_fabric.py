@@ -17,16 +17,16 @@ _NOTE_ROOM = 50
 #: "If": whether the answer was complete is not known, as an engine says nothing between an
 #: answer's last words and the end of its turn. And "nothing is left to do": the words before
 #: a cut command can be a whole sentence.
-_ALREADY_SHOWN = (
-    "The response below is already on the user's screen, including any part left out here. "
-    "Do not write any of it again: continue from where it ends. If it is complete and nothing "
-    "is left to do, say only that, in one short line."
+ALREADY_SHOWN = (
+    " The partial response above is already on the user's screen, including any part left out "
+    "there. Do not write any of it again: continue from where it ends. If it is complete and "
+    "nothing is left to do, say only that, in one short line."
 )
 
 
-def already_shown(rows: list[dict]) -> list[str]:
-    """The lines before the answer in *rows* that say who has it; none when it has no words."""
-    return ["", _ALREADY_SHOWN] if any(map(_own_text, rows)) else []
+def already_shown(rows: list[dict]) -> str:
+    """What the prompt adds on the answer in *rows*; nothing when it has no words."""
+    return ALREADY_SHOWN if any(map(_own_text, rows)) else ""
 
 
 def keep_end(text: str, cap: int) -> str:

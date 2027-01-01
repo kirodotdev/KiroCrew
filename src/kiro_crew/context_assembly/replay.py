@@ -337,12 +337,6 @@ def build_interrupted_turn_preamble(
         "",
         f"{heading}:\n{user_text}",
     ]
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if runtime_fabric_on():
-        from kiro_crew import cut_answer_fabric  # noqa: PLC0415 -- on only
-
-        lines += cut_answer_fabric.already_shown(messages[opener_idx + 1 : end])
     if assistant_text:
         lines += ["", f"Partial response before the interruption:\n{assistant_text}"]
     lines.append("[END INTERRUPTED TURN]")
