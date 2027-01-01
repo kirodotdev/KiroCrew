@@ -829,7 +829,11 @@ async def _delete_crew_member(
 
                     # Strict, and an unreadable store is a failure, not "no jobs": the
                     # same two rules as the listing in :func:`_remove_goal_check_ins`.
-                    every = asyncio.run(page_refresh.strict_jobs(crons))
+                    loop = asyncio.new_event_loop()
+                    try:
+                        every = loop.run_until_complete(page_refresh.strict_jobs(crons))
+                    finally:
+                        loop.close()
                     crons.raise_if_store_unreadable()
                     job_ids_at_removal = frozenset(j.id for j in every)
                     check_ins = {goal_reminder.managed_key(slug, c) for c in member_goals.CADENCES}
