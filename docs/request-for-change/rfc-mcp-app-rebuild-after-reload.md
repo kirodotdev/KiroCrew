@@ -1,5 +1,6 @@
 ---
 title: Rebuild an MCP App frame after a reload, a reopened chat or an unattended turn
+summary: "Nothing built; it changes no code. Answers [#47477](https://github.com/kirodotdev/KiroCrew/issues/47477): proposes a `meta.mcp_app_ref` spool id on the lead row and an owner-only `POST /api/mcp-apps/rebuild` that rebuilds an MCP App frame after a reload, a reopened chat or an unattended turn, with the render-once gate, 24 h lifetime, caps, sandbox and CSP unchanged."
 status: draft
 author: chenmingwei23
 created: 2026-12-24
