@@ -11,9 +11,11 @@
  * server's `/src/` modules) keeps the plain import; Reload page is the way back
  * there.
  *
- * shortcut: the fresh URL loads only the chunk itself; a chunk it imports that
- * also failed stays failed until a page reload. Upgrade if a part's own imports
- * turn out to fail on their own.
+ * The fresh URL loads only the chunk itself: a chunk it imports that also
+ * failed stays failed in the module map. So when the fresh URL fails too, the
+ * failure goes to main.tsx's `vite:preloadError` handler, as a failed Vite
+ * import does, and takes its budgeted stale-chunk reload, which loads every
+ * chunk again (lib/preloadReloadBudget.ts keeps that from looping).
  */
 
 import { failedChunkUrl } from './preloadReloadBudget'
@@ -47,6 +49,8 @@ export function freshChunkImport<M>(
     if (url) fresh = load
     return load.catch((e: unknown) => {
       fresh = null
+      // A retry that failed too: a chunk the part imports is still failed.
+      if (url) window.dispatchEvent(Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload: e }))
       failedUrl = failedJsChunk(e) ?? failedUrl
       throw e
     })

@@ -64,6 +64,24 @@ describe('freshChunkImport', () => {
     expect(importUrl).toHaveBeenCalledWith(`${url}?retry=1`)
   })
 
+  it("hands a failed retry to main.tsx's stale-chunk reload, and only a retry", async () => {
+    // A chunk the part imports is still failed in the module map: only a reload clears it.
+    const url = `${origin}/assets/ErrorCard-AbC1.js`
+    const seen: unknown[] = []
+    const onPreloadError = (event: Event) => { seen.push((event as Event & { payload?: unknown }).payload) }
+    window.addEventListener('vite:preloadError', onPreloadError)
+    try {
+      const retryFailed = fetchFailed(`${url}?retry=1`)
+      const load = freshChunkImport(() => Promise.reject(fetchFailed(url)), vi.fn(() => Promise.reject(retryFailed)))
+      await expect(load()).rejects.toThrow(url)
+      expect(seen).toEqual([])
+      await expect(load()).rejects.toBe(retryFailed)
+      expect(seen).toEqual([retryFailed])
+    } finally {
+      window.removeEventListener('vite:preloadError', onPreloadError)
+    }
+  })
+
   it('refetches a speculative load whose first import resolves undefined, as a production build does', async () => {
     // Production: the failed chunk fires vite:preloadError, main.tsx asks
     // isSpeculativeChunkError and cancels it, and Vite's preload helper then
