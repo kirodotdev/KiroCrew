@@ -488,12 +488,15 @@ class TestFlushFileChanges:
         slot = _make_slot_with_assistant_message()
         slot._file_changes = [captured]
         _flush_file_changes(slot)
-        assert slot.messages[-1]["meta"]["file_changes"][0] == {
+        change = slot.messages[-1]["meta"]["file_changes"][0]
+        assert change == {
             "path": str(target),
             "before": "before",
             "after": "after",
             "before_fragment": False,
             "after_read": True,
+            # Which file it is: test_regenerate_file_identity.py judges the value.
+            "file_key": change["file_key"],
         }
 
     def test_dedup_keeps_first_before(self, short_tmp_dir: Path):

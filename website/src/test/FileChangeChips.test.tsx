@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import FileChangeChips, { countLines, headerClickAction, type FileChangeEntry } from '../components/FileChangeChips'
+import { RowDisclosureProvider } from '../pages/chat/rowDisclosure'
 import enManual from '../i18n/locales/en.manual.json'
 import pluralKeys from '../i18n/pluralKeys.json'
 import { CATALOGS } from '../i18n/catalogs'
@@ -120,6 +121,33 @@ describe('FileChangeChips', () => {
     expect(container.querySelector('[data-testid="fcc-row-/b.py"]')).toBeInTheDocument()
   })
 
+  it('keeps two files that carry one path apart', () => {
+    // Two files can carry one displayed path: a link retargeted between two
+    // runs, or two paths the redactor writes alike.
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const files = [change('/twice.ts', 'one', 'two'), change('/twice.ts', 'three', 'four')]
+    for (const style of ['expanded', 'minimal'] as const) {
+      const { unmount } = render(<FileChangeChips fileChanges={files} style={style} />)
+      unmount()
+    }
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('same key'), expect.anything(), expect.anything())
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('same key'), expect.anything())
+    warn.mockRestore()
+    // Opening one row's diff leaves the other closed, also after the card is
+    // unmounted by a scroll and drawn again from the remembered state.
+    const card = (shown: boolean) => (
+      <RowDisclosureProvider>
+        {shown && <FileChangeChips fileChanges={files} disclosureKey="fcc-twice" />}
+      </RowDisclosureProvider>
+    )
+    const { rerender } = render(card(true))
+    fireEvent.click(screen.getAllByTestId('fcc-toggle-/twice.ts')[0])
+    rerender(card(false))
+    rerender(card(true))
+    const open = screen.getAllByTestId('fcc-toggle-/twice.ts').map(el => el.getAttribute('aria-expanded'))
+    expect(open).toEqual(['true', 'false'])
+  })
+
   it('keys rows by path (no duplicate-key warnings)', () => {
     const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { container } = render(
@@ -151,6 +179,15 @@ describe('FileChangeChips', () => {
     expect(screen.queryByText('no changes')).not.toBeInTheDocument()
     expect(screen.queryByText(/addition|removal/)).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Show or hide the diff for /large.ts')).not.toBeInTheDocument()
+  })
+
+  it.each(['expanded', 'minimal'] as const)('says a change kept only in the snapshot store is too large, not unchanged (%s)', (style) => {
+    // Two runs' changes joined by their stored sides carry no text at all.
+    const file = { ...change('/large.ts', '', ''), truncated: true, snapshot_limit_chars: 200_000, before_blob: 'b-first', after_blob: 'b-last' }
+    render(<FileChangeChips fileChanges={[file]} style={style} />)
+    expect(screen.getByText('Diff unavailable: file is too large to compare (over 200,000 characters).')).toBeInTheDocument()
+    expect(screen.queryByText('no changes')).not.toBeInTheDocument()
+    expect(screen.queryByText(/addition|removal/)).not.toBeInTheDocument()
   })
 
   const TURN_SENTENCE = "This turn's changes were too large to keep every file's diff (over 400,000 characters total)."

@@ -645,6 +645,227 @@ def _apply_turn_snapshot_budget(
     return ordered, demoted, len(dropped)
 
 
+#: What a ``file_key`` is made under (:func:`_file_key`).
+_FILE_KEY_LABEL = b"kiro-crew/file-change-identity"
+
+
+def _file_key(canonical: str) -> str | None:
+    """The identity a change carries for the file capture found at *canonical*.
+
+    ``<which signing key>.<keyed hash of the path>``: equal values are one file, and
+    the path can be neither read nor guessed back without the gateway's signing key.
+    None when that key cannot be read. The first read opens a file: worker threads only.
+    """
+    # Imported here: this function runs on the runner's names, which hold no hmac.
+    import hmac
+
+    from kiro_crew.dashboard import token_secret
+
+    try:
+        key = hmac.new(token_secret._get_secret(), _FILE_KEY_LABEL, hashlib.sha256).digest()
+    except Exception:
+        logger.debug("No signing key: a file change carries no identity", exc_info=True)
+        return None
+    which = hmac.new(key, b"which key", hashlib.sha256).hexdigest()[:8]
+    named = os.path.normcase(canonical).encode("utf-8", "surrogatepass")
+    return f"{which}.{hmac.new(key, named, hashlib.sha256).hexdigest()}"
+
+
+def _whole_sides(change: dict[str, Any]) -> tuple[str, str, str] | None:
+    """``(kind, before, after)``: what proves *change*'s two whole sides, or None.
+
+    Their ids when it names both in the snapshot store, else its own texts when those
+    are the whole file: not cut, not left out, no windows, and no replaced span. Two
+    changes can be compared only by one kind.
+    """
+    from kiro_crew.dashboard.session_files import change_blobs, pair_is_excerpt
+
+    stored = change_blobs(change)
+    if stored is not None:
+        return "stored", *stored
+    partial = change.get("truncated") or change.get("content_omitted") or pair_is_excerpt(change)
+    if partial or change.get("before_fragment") is not False:
+        return None
+    return "text", change["before"], change["after"]
+
+
+def _is_empty_side(kind: str, side: str) -> bool:
+    """Whether *side*, of a :func:`_whole_sides` pair of this *kind*, is nothing at all."""
+    from kiro_crew.dashboard.file_diff.blob_store import captured_text_id
+
+    if kind == "text":
+        return side == ""
+    # An id made by this process can be compared.
+    return side in {captured_text_id("", raw=r) for r in (False, True)}
+
+
+def _ended_empty(change: dict[str, Any]) -> bool:
+    """Whether *change* proves its run left the file there and empty."""
+    from kiro_crew.dashboard.session_files import change_blobs
+
+    # A before beside the empty after: two empty texts also stand for "no change".
+    if change.get("after_read") is True and change.get("after") == "" and change.get("before"):
+        return True
+    # A budget notice keeps no text, but names its stored sides.
+    blobs = change_blobs(change)
+    return blobs is not None and _is_empty_side("stored", blobs[1])
+
+
+def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
+    """Two runs' changes to one file as one entry, by what their whole sides prove.
+
+    A last write that failed, or that is proven to have changed nothing, leaves the
+    first run's change standing. Two changes proven to touch, the last starting where
+    the first ended, are one: the first before, the last after. Otherwise the last
+    stands alone: what someone else wrote between the runs is not the agent's change,
+    and a side that is not known whole proves nothing. A file not read at the end of
+    a run is recorded with an empty after, which is no proof that nothing changed;
+    nor are two empty sides when the file was gone before the rerun and is there after
+    it. Two equal sides that hold something are: somebody put the file back, and the
+    rerun left it alone. What the entry says about the file itself is not decided here
+    (:func:`_about_the_file`).
+    """
+    failed = "unverified_write"
+    one, two = _whole_sides(first), _whole_sides(last)
+    unread = last.get("after_read") is False
+    back = (
+        first.get("after_read") is False
+        and last.get("after_read") is True
+        and two is not None
+        and _is_empty_side(two[0], two[2])
+    )
+    idle = two is not None and two[1] == two[2] and not unread and not back
+    if first.get("omitted_reason") != failed:
+        if idle or last.get("omitted_reason") == failed:
+            return first
+        if unread and two == ("text", "", ""):  # the rerun found nothing to read
+            if first.get("after_read") is False:
+                return first
+            if _ended_empty(first):
+                return {**first, "after_read": False}
+    if one is None or two is None or (one[0], one[2]) != (two[0], two[1]):
+        return last
+    if one[0] == "text":
+        return {**last, "before": first["before"]}
+    # The ids alone: each entry's text is a cut, or the lines around its own run's edit,
+    # so one run's before and the other's after are no pair to show.
+    joined = {"after_read": last["after_read"]} if "after_read" in last else {}
+    joined.update(before="", after="", before_fragment=False)
+    joined.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
+    return {**joined, "before_blob": one[1], "after_blob": two[2]}
+
+
+def _about_the_file(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
+    """What the joined entry of two runs says about the file itself: its path and identity.
+
+    The later run's, whichever run's sides the entry shows: an earlier path can be gone
+    by then. The earlier identity stays where the later run has none (a relative path).
+    Every other field of an entry describes its two sides (:func:`_joined_change`).
+    """
+    from kiro_crew.dashboard.session_files import file_key_of
+
+    key = file_key_of(last) or file_key_of(first)
+    return {"path": last["path"], **({"file_key": key} if key else {})}
+
+
+def _file_named(path: str, project: str) -> str:
+    """The file a recorded *path* spells, for records that carry no identity.
+
+    ``session_files._resolve`` against the chat's *project*, without letter case on
+    Windows; *path* itself when it has no absolute form, or has a ``..`` part, which a
+    link before it could lead elsewhere. Lexical, so it may run on the event loop: a
+    link is not followed, and ``~user`` is left as it is, since expanding it is an
+    account lookup.
+    """
+    from kiro_crew.dashboard.session_files import _resolve, climbs
+
+    if (path.startswith("~") and path[1:2] not in ("", "/", "\\")) or climbs(path):
+        return path
+    resolved = _resolve(path, project)
+    return path if resolved is None else os.path.normcase(resolved)
+
+
+#: The redactor's word. Two paths can both carry it, so a spelling with it names no file.
+_REDACTED_WORD = "[REDACTED"
+
+
+def _same_file_at(
+    kept: list[tuple[str, str | None, dict]], spelling: str, entry: dict
+) -> int | None:
+    """Where in *kept* the entry for *entry*'s file stands, or None.
+
+    Two identities made with one signing key answer alone: equal is one file.
+    Otherwise the spelling decides, and only when it can: one kept entry has it, and
+    it carries nothing the redactor replaced.
+    """
+    from kiro_crew.dashboard.session_files import file_key_of
+
+    key = file_key_of(entry)
+    for at, (_, held_key, _) in enumerate(kept):
+        if key and held_key == key:
+            return at
+    if _REDACTED_WORD in entry["path"]:
+        return None
+    spelled = [at for at, (held_spelling, _, _) in enumerate(kept) if held_spelling == spelling]
+    if len(spelled) != 1:
+        return None
+    other = kept[spelled[0]][1]
+    return None if key and other and key[:8] == other[:8] else spelled[0]
+
+
+def carried_file_changes(
+    replaced: list[dict[str, Any]], reply: dict[str, Any], project: str = ""
+) -> dict[str, Any]:
+    """The file fields for a *reply* that takes the place of the *replaced* rows.
+
+    A Regenerate retires those rows, not the edits they record: the files stay
+    changed on disk. So the row that keeps the old reply as a version lists the files
+    of every run, whichever version it shows. Empty when no replaced row has any.
+    Two runs' entries for one file (:func:`_same_file_at`) are one, under the
+    spelling and identity of the later run's change.
+    A side read back from a transcript line meets the per-file cap here; the turn
+    budget is then spent once over all, on the newest run's files first.
+    """
+    from kiro_crew.dashboard.session_files import file_key_of
+
+    # (spelling, identity, entry), newest last. The identity is read once per entry:
+    # this runs on the event loop, and a row holds up to 200 entries.
+    kept_by_file: list[tuple[str, str | None, dict[str, Any]]] = []
+    omitted = 0
+    for row in (*replaced, reply):
+        if row is reply and not kept_by_file:
+            return {}
+        meta = row.get("meta") if row.get("role") == "assistant" else None
+        fields = meta if isinstance(meta, dict) else {}
+        count, changes = fields.get("file_changes_omitted_files"), fields.get("file_changes")
+        omitted += count if isinstance(count, int) and count > 0 else 0
+        for change in changes if isinstance(changes, list) else ():
+            path = change.get("path") if isinstance(change, dict) else None
+            if not isinstance(path, str) or not path or len(path) > _MAX_SNAPSHOT_PATH_CHARS:
+                omitted += 1
+                continue
+            entry = dict(change)
+            for side in ("before", "after"):
+                text = entry.get(side)
+                entry[side], cut = _cap_redacted(
+                    text if isinstance(text, str) else "",
+                    _MAX_SNAPSHOT,
+                    _SNAPSHOT_TRUNCATION_MARKER,
+                )
+                if cut:
+                    entry.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
+            spelling = _file_named(path, project)
+            at = _same_file_at(kept_by_file, spelling, entry)
+            if at is not None:
+                earlier = kept_by_file.pop(at)[2]
+                entry = {**_joined_change(earlier, entry), **_about_the_file(earlier, entry)}
+            kept_by_file.append((spelling, file_key_of(entry), entry))
+    merged = [entry for _, _, entry in kept_by_file]
+    kept, _demoted, dropped = _apply_turn_snapshot_budget(merged)
+    omitted += dropped
+    return {"file_changes": kept, **({"file_changes_omitted_files": omitted} if omitted else {})}
+
+
 # Appended to a redacted path cut at its bound.
 _PATH_TRUNCATION_MARKER = "..."
 
@@ -972,8 +1193,9 @@ def _note_reply_row(slot: "_ChatSlot", row: dict[str, Any]) -> None:
         if len(mids) >= _MAX_SLOT_MESSAGES:
             del mids[0]
         mids.append(mid)
-    # A Regenerate turn replaces the previous reply with its last reply row at
-    # the turn's end; this is how that step learns which row it is.
+    # A Regenerate turn's end picks which of these rows takes the previous
+    # reply's versions (``regenerate_swap._versions_row``); this is how that
+    # step learns the turn's reply rows.
     note_regenerate_reply(slot, row)
 
 
@@ -1145,6 +1367,13 @@ def _prepare_file_changes(
                 "_fragment": bool(fc.get("fragment_before")),
                 **_entry_blobs(fc),
             }
+            # A relative path was resolved against the gateway's folder, which need not
+            # be the chat's: what capture found there is no identity for it.
+            canonical = fc.get("canonical_path")
+            if canonical and os.path.isabs(os.path.expanduser(p)):
+                file_key = _file_key(canonical)
+                if file_key:
+                    deduped[key]["file_key"] = file_key
             if fc.get("pending_str_replace"):
                 pending_by_path[key] = fc["pending_str_replace"]
         if fc.get("unverified_write"):

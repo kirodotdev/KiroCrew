@@ -676,6 +676,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const rewindGate = useRef({ connected, running, actionPending })
   rewindGate.current = { connected, running, actionPending }
   const regenerateRow = !running && !slotQ.data?.interrupted && connected && !actionPending && lastTurn?.role === 'assistant' ? lastTurn : null
+  const regenerateMid = typeof regenerateRow?.meta?.mid === 'string' && regenerateRow.meta.mid
+    ? regenerateRow.meta.mid
+    : undefined
   const renderers = useMemo(() => createCrewWindowRenderers({
     instanceId,
     key,
@@ -715,8 +718,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       return true
     },
     regenerateRow,
-    onRegenerate: () => mutate({ path: slotPath + '/regenerate' }),
-  }), [instanceId, key, name, running, actionPending, connected, slotPath, mutate, regenerateRow, recoverIntoDraft, speakSent])
+    onRegenerate: (version) => mutate({ path: slotPath + '/regenerate', body: regenerateMid ? { mid: regenerateMid, variant_idx: version } : undefined }),
+  }), [instanceId, key, name, running, actionPending, connected, slotPath, mutate, regenerateRow, regenerateMid, recoverIntoDraft, speakSent])
   const picker = useCrewWindowModelPicker({
     instanceId, slotKey: crewWindowSlot(instanceId, key), slotPath, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle,
   })

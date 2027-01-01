@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../types'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
-import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
+import { isHiddenInvisibleAssistantRow, isRetractedSteerRow } from '../utils/invisibleText'
 import { perMessage } from '../utils/perMessage'
 
 /** Mirrors `chat_utils.HOST_DECLINE_CAUSE_META_KEY` (Python); the value is the decline's cause. */
@@ -37,13 +37,15 @@ const HOST_DECLINE_CAUSE_META_KEY = 'host_decline_cause'
  *
  * A turn that ALSO carries a steer the person sent keeps its chip: their steer
  * deserves its acknowledgement, and suppressing on the presence of a policy
- * notice alone would silently swallow it.
+ * notice alone would silently swallow it. A steer they took back before the
+ * turn read it (`isRetractedSteerRow`) is passed over: the turn never read it,
+ * so there is nothing of theirs to acknowledge.
  */
 export function turnHadPolicyBlock(messages: readonly ChatMessage[], index: number): boolean {
   let blocked = false
   for (let i = Math.min(index, messages.length - 1); i >= 0; i--) {
     const m = messages[i]
-    if (!m) continue
+    if (!m || isRetractedSteerRow(m)) continue
     // Turn head: a real user message. A steer is also role `user`, so it must
     // NOT end the scan — it lives INSIDE the turn it was injected into.
     if (m.role === 'user') {

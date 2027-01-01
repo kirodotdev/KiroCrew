@@ -39,7 +39,13 @@ from kiro_crew.dashboard.chat_utils_injected_rows import card_answer_rewrite_ref
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.deny_override import is_teammate_session
+from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 from kiro_crew.dashboard.handlers import source_providers
+from kiro_crew.dashboard.hidden_reply import (
+    is_hidden_reply_at,
+    reply_turn_stats,
+    turn_stats_row,
+)
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -55,8 +61,14 @@ from kiro_crew.dashboard.slot_ownership import (
     deny_app_slot_session_access,
     slot_not_found,
 )
-from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
+from kiro_crew.dashboard.state import (
+    TURN_OPENING_INJECT_KINDS,
+    DashboardState,
+    _ChatSlot,
+    row_mid,
+)
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.wire_rows import WireRows
 from kiro_crew.history_schema import (
     CHANNEL_ORIGIN_META_KEY,
     HUMAN_TURN_META_KEY,
@@ -75,7 +87,9 @@ logger = logging.getLogger(__name__)
 _MAX_VARIANTS = 20
 
 
-def _cap_keeping_shown(variants: list[dict], shown: str, shown_idx: object) -> list[dict]:
+def _cap_keeping_shown(
+    variants: list[dict], shown: str, shown_idx: object, pressed_idx: int | None = None
+) -> list[dict]:
     """The newest ``_MAX_VARIANTS`` versions, keeping the one on screen.
 
     The version on screen when Regenerate is pressed is the reply being
@@ -83,6 +97,8 @@ def _cap_keeping_shown(variants: list[dict], shown: str, shown_idx: object) -> l
     must still find it among the versions afterwards, so the cap drops the
     oldest OTHER versions. *shown_idx* is the row's ``variant_idx``; when it
     does not point at the shown text, the newest entry holding it is kept.
+    *pressed_idx* is the version the pressing page showed, kept as well: another
+    tab can have switched the row since that page drew it.
     """
     if isinstance(shown_idx, int) and 0 <= shown_idx < len(variants):
         keep = shown_idx if variants[shown_idx].get("content") == shown else None
@@ -96,7 +112,7 @@ def _cap_keeping_shown(variants: list[dict], shown: str, shown_idx: object) -> l
     excess = len(variants) - _MAX_VARIANTS
     kept: list[dict] = []
     for i, entry in enumerate(variants):
-        if excess > 0 and i != keep:
+        if excess > 0 and i not in (keep, pressed_idx):
             excess -= 1
             continue
         kept.append(entry)
@@ -188,6 +204,13 @@ _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthes
 }
 
 
+def _no_assistant_message() -> web.Response:
+    return web.json_response(
+        {"error": "no assistant message to regenerate", "code": "no_assistant_message"},
+        status=400,
+    )
+
+
 def _turn_opening_inject_kind(row: dict) -> str | None:
     """The ``injectKind`` of an ``inject`` row that opened a turn of its own
     (``TURN_OPENING_INJECT_KINDS``: a cron notification, an app message, an
@@ -218,10 +241,10 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
     The previous reply is replaced only when the new turn produced one; see
     ``chat_turn.regenerate_swap``.
     """
-    # The readiness latch is honored before the turn is dispatched, as for the
-    # other history actions, when that turn signs in via kiro-cli.
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
+    # The readiness latch is honored before the turn is dispatched, as for the
+    # other history actions, when that turn signs in via kiro-cli.
     if await rerun_signs_in_via_kiro_cli(state.sessions, state._slots.get(name)):
         # The session the rerun's turn will run on names its harness; the slot
         # is looked up again after the await, so this read only feeds the gate.
@@ -236,10 +259,27 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         )
         if blocked is not None:
             return blocked
+    # Read the optional pressed row's id and version before the slot is looked up
+    # (the gate above only looks at the slot's session). A slow body then cannot let
+    # a same-name replacement be selected before the request is known.
+    pressed_mid, pressed_idx = "", None
+    if request.can_read_body:
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+        if not isinstance(payload, dict):
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+        candidate = payload.get("mid")
+        if isinstance(candidate, str):
+            pressed_mid = candidate
+        version = payload.get("variant_idx")
+        if isinstance(version, int) and not isinstance(version, bool):
+            pressed_idx = version
     slot = state._slots.get(name)
     # The app claim, recorded on the audit row below. Ownership itself is decided
     # before this handler runs, by the per-slot checkpoint (slot_ownership.py),
-    # on the slot that was live then. The readiness await above can outlast a
+    # on the slot that was live then. The awaits above can outlast a
     # close and a same-name create, so the slot looked up now must be that one.
     request_app = request.get("app", "")
     if not slot or checkpoint_slot_replaced(request, slot):
@@ -270,8 +310,14 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return _crew_paused_response(slot)
 
         msgs = slot.messages
+        # Rows as the dashboard receives them, projected only where the scan reads.
+        wire = WireRows(msgs)
         ai_idx = -1
         echo_idx = -1
+        # The newest reply the dashboard draws as nothing. With no drawn reply in
+        # the turn it stands in for the target until the refusals below have run,
+        # so each answers exactly as it did before this skip existed.
+        hidden_idx = -1
         for i in range(len(msgs) - 1, -1, -1):
             role = msgs[i].get("role")
             # A taken-back steer keeps its row, text cleared, inside the turn it
@@ -294,20 +340,28 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 continue
             # A stored alternation placeholder is the target only when its turn has
             # no other reply, so that turn re-runs (the dashboard offers no press there).
+            # Checked before the hidden skip: the wire sends it as the say-nothing reply.
             if is_stored_echo_row(msgs[i]):
                 echo_idx = i if echo_idx < 0 else echo_idx
+                continue
+            # A row the dashboard draws as nothing (``isHiddenReplyAt``: an
+            # invisible-only reply, or a [STEERING …] note in a policy-block turn)
+            # does not carry the Regenerate button; the row above it does. Taking
+            # it as the target would keep it as the variant and drop the reply on
+            # screen.
+            if is_hidden_reply_at(wire, i):
+                if hidden_idx < 0:
+                    hidden_idx = i
                 continue
             ai_idx = i
             break
         if ai_idx < 0:
             ai_idx = echo_idx
-        if ai_idx < 0:
-            return web.json_response(
-                {"error": "no assistant message to regenerate", "code": "no_assistant_message"},
-                status=400,
-            )
+        anchor = ai_idx if ai_idx >= 0 else hidden_idx
+        if anchor < 0:
+            return _no_assistant_message()
         u_idx = -1
-        for i in range(ai_idx - 1, -1, -1):
+        for i in range(anchor - 1, -1, -1):
             if (
                 msgs[i].get("role") == "user" and not is_retracted_steer_row(msgs[i])
             ) or _turn_opening_inject_kind(msgs[i]):
@@ -372,7 +426,6 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
             )
-
         # The rewind route's Kiro Workflows guard, on this sibling door: the re-run
         # retires every row after the request, and the request can start a second
         # run, so a live run launched from it on is refused. After the refusals
@@ -387,24 +440,74 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if ai_idx < 0:
+            # The turn holds replies, but none the dashboard shows.
+            return _no_assistant_message()
+        # A paged dashboard can put its button on a different row from the one
+        # this full window finds. Refuse before arming or changing anything.
+        if pressed_mid and row_mid(msgs[ai_idx]) != pressed_mid:
+            return web.json_response(
+                {
+                    "error": (
+                        "The chat and this page disagree about which reply is the newest. "
+                        "Check for a new reply or load earlier messages, then press "
+                        "Regenerate again."
+                    ),
+                    "code": "reply_moved",
+                },
+                status=409,
+            )
 
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
-        current_entry = variant_from_row(ai_msg)
+        # The kept version carries the stats the page showed under it: its own, or
+        # those of the hidden steering note after it, which the swap removes. That
+        # note's engine sub-agent record goes with its stats.
+        stats_idx = turn_stats_row(wire, ai_idx)
+        shown_meta = msgs[stats_idx].get("meta") if stats_idx is not None else None
+        current_entry = variant_from_row(
+            ai_msg,
+            shown_turn_stats=reply_turn_stats(wire, ai_idx),
+            shown_subagents=(
+                shown_meta.get(RECORD_META_KEY) if isinstance(shown_meta, dict) else None
+            ),
+        )
         # The placeholder is not a reply, so it is not kept as a variant.
         if not is_stored_echo_row(ai_msg) and not any(
             v.get("content") == current_entry["content"] for v in variants
         ):
             variants.append(current_entry)
+        # Stats the page drew from a later row (the hidden note a re-run blocked
+        # again stamps) belong to the newest run, and the swap retires that row.
+        # So a newest version with no stats of its own takes them, and that
+        # row's sub-agent record with them, whichever version is shown. A
+        # version that has its own stats is another run's: it takes neither,
+        # so its stats and record never come from two runs. A copy: the stored
+        # row is untouched until the pinned rewrite.
+        if variants and stats_idx is not None and stats_idx != ai_idx:
+            newest = variants[-1]
+            stats = current_entry.get("turn_stats")
+            if (
+                isinstance(newest, dict)
+                and not isinstance(newest.get("turn_stats"), dict)
+                and isinstance(stats, dict)
+            ):
+                filled = dict(newest)
+                filled["turn_stats"] = stats
+                record = shown_meta.get(RECORD_META_KEY) if isinstance(shown_meta, dict) else None
+                if not isinstance(newest.get(RECORD_META_KEY), dict) and isinstance(record, dict):
+                    filled[RECORD_META_KEY] = record
+                variants[-1] = filled
         if len(variants) > _MAX_VARIANTS:
             variants = _cap_keeping_shown(
-                variants, current_entry["content"], ai_msg.get("variant_idx")
+                variants, current_entry["content"], ai_msg.get("variant_idx"), pressed_idx
             )
 
         # Nothing is deleted or written here. The previous reply stays in the
         # window and on disk while the new turn runs; the turn's end replaces it
-        # only if the turn produced a reply (``regenerate_swap.settle_regenerate``).
+        # only if the turn produced a reply the page draws
+        # (``regenerate_swap.settle_regenerate``).
         # A turn that ends empty -- refused, cancelled before output, failed --
         # leaves it where it is.
         slot._pending_variants = variants

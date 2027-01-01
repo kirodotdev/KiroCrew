@@ -375,7 +375,9 @@ export function useRegenerate({
   // Reads `messagesRef`, not `messages`: the array is new on every streamed
   // frame, and this callback feeds the transcript renderers memo, so a
   // `messages` dep re-rendered every mounted row on every frame.
-  const handleRegenerate = useCallback(() => {
+  // *pressed* is the row the button was drawn on and *version* the one it showed:
+  // `messages` can already hold a newer reply than the one the person pressed.
+  const handleRegenerate = useCallback((pressed?: ChatMessage, version?: number) => {
     if (!activeSlot || regenerating || slotRunning || activeSlotRemoteBound) return
     const messages = messagesRef.current
     // Mirror the server's scan exactly (chat_regenerate.py): only a slot whose
@@ -419,7 +421,11 @@ export function useRegenerate({
       setReplacingMids(mids)
     }
     setRegenerating(true)
-    api.regenerateSlot(activeSlot).catch((e: unknown) => {
+    const mid = pressed?.meta?.mid
+    const regenerate = typeof mid === 'string' && mid
+      ? api.regenerateSlot(activeSlot, { mid, variant_idx: version })
+      : api.regenerateSlot(activeSlot)
+    regenerate.catch((e: unknown) => {
       showRefusedPress('regenerate', e)
       setReplacingMids(NO_MIDS)
       setRegenerating(false)

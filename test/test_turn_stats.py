@@ -473,6 +473,9 @@ _TURN_STATS_KEY_BUILDERS_OK = frozenset(
 # variant carries stats, which is the row its turn stamped. One entry per write:
 # a second write in either function is a new write and fails the scan.
 _TURN_STATS_VARIANT_MOVES = (
+    # The Regenerate press fills the newest version's stats from the hidden note
+    # the page lifted them from, which the swap retires; a variant, not a row.
+    ("dashboard/chat_regenerate.py", "api_chat_slot_regenerate"),
     ("dashboard/chat_utils_display.py", "adopt_variant_text"),
     ("dashboard/chat_utils_display.py", "variant_from_row"),
 )
@@ -574,7 +577,11 @@ def test_turn_stats_lands_only_on_the_row_the_two_selectors_chose() -> None:
 
 def test_a_second_write_in_a_variant_move_is_not_covered_by_its_entry() -> None:
     rel = "dashboard/chat_utils_display.py"
-    writes = [(rel, "variant_from_row", 104, None), (rel, "adopt_variant_text", 207, None)]
+    writes = [
+        ("dashboard/chat_regenerate.py", "api_chat_slot_regenerate", 423, None),
+        (rel, "variant_from_row", 104, None),
+        (rel, "adopt_variant_text", 207, None),
+    ]
 
     assert _unselected_writes(writes) == list(_TURN_STATS_VARIANT_MOVES)
     assert _unselected_writes([*writes, (rel, "adopt_variant_text", 210, None)]) != list(

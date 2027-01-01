@@ -123,6 +123,18 @@ describe('turnHadPolicyBlock', () => {
     expect(turnHadPolicyBlock(rows, 3)).toBe(false)
   })
 
+  it('steps past a steer the person took back before the turn read it', () => {
+    // The turn never read it, so there is no steer of theirs to acknowledge. The
+    // scan meets it before the notice, so ending the scan there would keep the chip.
+    const rows = [
+      msg('user', 'do it'),
+      msg('inject', `${PREFIX}\n${BODY}`),
+      msg('user', '', { steer: true, steerState: 'retracted' }),
+      msg('assistant', '[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]'),
+    ]
+    expect(turnHadPolicyBlock(rows, 3)).toBe(true)
+  })
+
   it('is false for a turn with no block', () => {
     expect(turnHadPolicyBlock([msg('user', 'hi'), msg('assistant', 'yo')], 1)).toBe(false)
   })

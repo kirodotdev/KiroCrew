@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../../types'
 import { isHiddenReplyAt } from '../../app-sdk/turnPolicyBlock'
-import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
+import { isHiddenInvisibleAssistantRow, isRetractedSteerRow } from '../../utils/invisibleText'
 import type { TurnStats } from './AssistantMessage'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { opensTurn } from './RecoveryCard'
@@ -77,18 +77,22 @@ export function latestFooterReply(messages: readonly ChatMessage[], running: boo
  * the turn's last reply, so when that row draws nothing the turn's elapsed time
  * and cost would show nowhere; they move up with the footer instead. An
  * invisible-only row keeps its stats to itself, as before. A turn whose only
- * reply is the hidden note has no drawn row to carry them.
+ * reply is the hidden note has no drawn row to carry them. The walk steps past
+ * a steer taken back before the turn read it, as `turnHadPolicyBlock` does, and
+ * ends at any other user row.
  */
 export function replyTurnStats(m: ChatMessage, messages: readonly ChatMessage[], index: number): TurnStats | undefined {
   const own = m.meta?.turn_stats as TurnStats | undefined
   if (own || m.role === 'streaming') return own
   for (let j = index + 1; j < messages.length; j++) {
     const later = messages[j]
+    if (isRetractedSteerRow(later)) continue
     if (later.role === 'user' || opensTurn(later)) return undefined
     if (isSystemNoticeRow(later)) continue
     if (later.role === 'assistant' && isHiddenReplyAt(later, messages, j)) {
       const stats = later.meta?.turn_stats as TurnStats | undefined
-      if (stats && !isHiddenInvisibleAssistantRow(later)) return stats
+      // A stamp ends the attempt that wrote it: stats further on are another run's.
+      if (stats) return isHiddenInvisibleAssistantRow(later) ? undefined : stats
       continue
     }
     if (later.role === 'assistant' || later.role === 'streaming') return undefined

@@ -7,8 +7,11 @@ the window and on disk while the new turn runs, and arms a
 appending its reply after the old one. At the turn's end (``_end_turn_tail``,
 before the queue hands off to a successor) :func:`settle_regenerate` decides:
 
-* the turn appended a reply -> the old rows are removed and the new reply keeps
-  the old one as a variant, through one pinned rewrite of the transcript;
+* the turn appended a reply the page draws -> the old rows are removed and that
+  reply keeps the old one as a variant, through one pinned rewrite of the
+  transcript (``_versions_row`` says which reply row that is);
+* the turn appended only rows the page hides (a re-run that wrote nothing but a
+  steering note after a blocked tool) -> the previous reply stays, as below;
 * the turn appended nothing (refused, cancelled before output, failed) -> the
   target is dropped and the previous reply stays where it was.
 
@@ -40,6 +43,7 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         variant_from_row,
     )
+    from kiro_crew.dashboard.chat_turn.file_changes import carried_file_changes
     from kiro_crew.dashboard.chat_turn.segment_flush import _adopt_pending_variants
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot, row_mid
 
@@ -54,9 +58,10 @@ class RegenerateTarget:
     matched by identity. ``history_key`` and ``slot_name`` pin the rewrite.
     ``reply_mids`` holds the ids of the reply rows this turn appends: model
     segments and partial replies (``_note_reply_row``) and command replies
-    (``_append_command_reply``). Only the last surviving one is ever used, so
-    the list is bounded at ``_MAX_SLOT_MESSAGES`` like ``_turn_reply_mids``,
-    dropping its oldest id first.
+    (``_append_command_reply``). Settle uses at most one: the last one the page
+    draws once the swap has run (``_versions_row``). So the list is bounded at
+    ``_MAX_SLOT_MESSAGES`` like ``_turn_reply_mids``, dropping its oldest id
+    first.
 
     ``recovery_qid`` is set when the turn queued a recovery before it had any
     reply (a session-not-found replay, a refusal fallback, a continuation): that
@@ -222,17 +227,33 @@ def regenerate_replaced_rows(slot: "_ChatSlot") -> list[dict[str, Any]]:
     return list(target.rows) if target is not None else []
 
 
-def _last_reply(slot: "_ChatSlot", target: RegenerateTarget) -> dict[str, Any] | None:
-    """The last reply row the Regenerate turn left in the window, or ``None``.
+def _versions_row(slot: "_ChatSlot", target: RegenerateTarget) -> dict[str, Any] | None:
+    """The reply row that takes the previous reply's versions, or ``None`` to keep it.
 
-    A turn that called a tool between two texts leaves one row per text. The
-    versions go on its last one: that is the row the next Regenerate stashes
-    them from, the version switch finds and the turn's footer sits on.
+    A turn that called a tool between two texts leaves one row per text, and a
+    re-run blocked again leaves a ``[STEERING …]`` note the page draws as
+    nothing (``hidden_reply.is_hidden_reply_at``). The versions must go on a row
+    the page draws: that row carries the pager, Regenerate and the footer. So it
+    is the turn's last reply row the page draws once the swap has removed the
+    target's rows. With none, the previous reply stays, and with it the newest
+    drawn reply of the window.
+
+    The rows are judged on that window, not on the window as it stands: an old
+    tool-blocked inject there would hide a new note the page will draw. The other
+    way round cannot happen. The press stops at every ``user`` row but a steer
+    taken back before the turn read it, so the old rows hold no other, and the
+    walks step past those. A row hidden once the swap has run is hidden now too.
     """
+    from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at
+    from kiro_crew.dashboard.wire_rows import WireRows
+
     mids = set(target.reply_mids)
-    for row in reversed(slot.messages):
-        if row_mid(row) in mids:
-            return row
+    old = {id(r) for r in target.rows}
+    post = [r for r in slot.messages if id(r) not in old]
+    post_wire = WireRows(post)
+    for i in range(len(post) - 1, -1, -1):
+        if row_mid(post[i]) in mids and not is_hidden_reply_at(post_wire, i):
+            return post[i]
     return None
 
 
@@ -248,7 +269,7 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
     if target is None:
         return
     slot._regenerate_target = None
-    reply = _last_reply(slot, target)
+    reply = _versions_row(slot, target)
     if reply is None:
         if target.recovery_qid and _queued(slot, target.recovery_qid):
             # The turn queued a replay of its own message: that replay is this
@@ -258,8 +279,9 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
             slot._pending_variants = []
             slot._regenerate_target = target
             return
-        # Empty turn: the previous reply was never removed, so there is nothing
-        # to restore. The stashed variants belong to no reply.
+        # Empty turn, or one whose new rows the page hides: the previous reply
+        # was never removed, so there is nothing to restore. The stashed
+        # variants belong to no reply.
         target.recovery_qid = None
         slot._pending_variants = []
         return
@@ -284,11 +306,14 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
     if isinstance(variants, list):
         swapped["variants"] = variants
         swapped["variant_idx"] = len(variants) - 1
+    files = carried_file_changes(target.rows, reply, slot.project or "")
+    if files:
+        swapped["meta"] = {**(reply.get("meta") or {}), **files}
     # No front trim from here until memory shows the swap: a trim would credit a
     # retired row to the frozen prefix after the write removed it from disk.
     slot._swap_in_flight = True
     try:
-        await _replace_previous_reply(state, slot, target, reply, swapped, variants, old)
+        await _replace_previous_reply(state, slot, target, reply, swapped, variants, files, old)
     finally:
         slot._swap_in_flight = False
 
@@ -300,6 +325,7 @@ async def _replace_previous_reply(
     reply: dict[str, Any],
     swapped: dict[str, Any],
     variants: Any,
+    files: dict[str, Any],
     old: set[int],
 ) -> None:
     """The pinned replace write and, once it commits, the same swap in memory."""
@@ -342,6 +368,8 @@ async def _replace_previous_reply(
     if isinstance(variants, list):
         reply["variants"] = variants
         reply["variant_idx"] = len(variants) - 1
+    if files:
+        reply.setdefault("meta", {}).update(files)
     # Memory now shows the swap, so a window copied from here on needs no fix.
     finish_swap(slot)
     slot._resumed_count = 0

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
@@ -213,8 +214,9 @@ def latest_change(
     *,
     same: Callable[[str], bool] | None = None,
     change_id: str | None = None,
+    now: Callable[[], str | None] | None = None,
 ) -> Mapping[str, Any] | None:
-    """The newest recorded change to the file *target* names, or None. Pure.
+    """The newest recorded change to the file *target* names, or None. Pure but for *now*.
 
     *target* is an absolute, normalized path; a row's recorded path is resolved
     against *project* the way the list resolves it, so the two name one file.
@@ -228,11 +230,15 @@ def latest_change(
     edit lookup, so its ``ts`` may come from a list one poll older); only a change
     with no stored side is named by its row time. A view opened on one edit never
     reads another edit of the same file. None when that change is not on record.
+
+    *now*, when given, says which file *target* leads to at this moment
+    (:func:`file_key_now`). It is asked only when an older spelling would leave a
+    change out: a link in that spelling can have been switched since.
     """
     want_ts, want_blobs = _parse_change_id(change_id)
     if want_blobs not in (None, ("", "")):
         want_ts = None  # the sides pin the edit; a stale row time must not unpin it
-    found: Mapping[str, Any] | None = None
+    matches: list[Mapping[str, Any]] = []
     for row in rows:
         if not isinstance(row, Mapping) or row.get("role") != "assistant":
             continue
@@ -262,8 +268,27 @@ def latest_change(
                 != want_blobs
             ):
                 continue
-            found = change
-    return found
+            matches.append(change)
+    # A ".." spelling folds to this path by its text alone. When a plainly spelled
+    # match names another file under the same signing key, that one is this path.
+    plain = [k for c in matches if not climbs(c["path"]) and (k := file_key_of(c))]
+
+    def another_file(change: Mapping[str, Any]) -> bool:
+        key = file_key_of(change)
+        if key is None or not climbs(change["path"]):
+            return False
+        same_signer = {other for other in plain if other[:8] == key[:8]}
+        return bool(same_signer) and key not in same_signer
+
+    ours = [change for change in matches if not another_file(change)]
+    if len(ours) != len(matches):
+        # An id that names no stored side pins only the row time. Where two files share
+        # it, which one was asked for is not known.
+        if want_blobs == ("", ""):
+            return None
+        today = now() if now is not None else None
+        ours = [c for c in matches if not another_file(c) or file_key_of(c) == today]
+    return ours[-1] if ours else None
 
 
 def _parse_change_id(
@@ -299,6 +324,43 @@ class ExistingEmptyText(str):
 
 
 EXISTING_EMPTY = ExistingEmptyText("")
+
+#: A ``file_key``: which signing key made it, then the keyed name of the file.
+_FILE_KEY_SHAPE = re.compile(r"[0-9a-f]{8}\.[0-9a-f]{64}")
+
+
+def file_key_of(change: Mapping[str, Any]) -> str | None:
+    """The identity *change* carries for its file, or None. Pure.
+
+    Only its own shape counts: anything else is none. A value a redactor replaced
+    would be alike for two files and make them one. The first eight digits name
+    the signing key, so two values compare only when those agree.
+    """
+    key = change.get("file_key")
+    return key if isinstance(key, str) and _FILE_KEY_SHAPE.fullmatch(key) else None
+
+
+def file_key_now(path: str) -> str | None:
+    """The identity of the file *path* leads to at this moment, made as capture makes it.
+
+    None when it leads to none that can be told: the file is gone, may not be looked
+    at or is a sensitive one, or its links run in a circle. Worker threads only.
+    """
+    # The runner's names, which capture itself runs on.
+    from kiro_crew.dashboard.chat_runner import _file_key, _share_as_drive, validate_file_path
+
+    canonical = validate_file_path(_share_as_drive(path))
+    if canonical is None or not os.path.exists(_share_as_drive(canonical)):
+        return None
+    return _file_key(canonical)
+
+
+def climbs(path: str) -> bool:
+    """Whether *path* has a ``..`` part, which its text alone cannot fold. Pure.
+
+    A link before the ``..`` makes it lead elsewhere than the folded text says.
+    """
+    return ".." in Path(path).parts
 
 
 def change_pair(change: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -458,7 +520,7 @@ def snapshot_sides(
     clog = getattr(state, "conversation_log", None)
     if change is None:
         rows = _read_rows(clog, slot_history_key(slot), whole=True) if clog is not None else []
-        change = latest_change(rows, target, project)
+        change = latest_change(rows, target, project, now=lambda: file_key_now(target))
     if change is None:
         return None, None, "not_edited"
     # The stored whole sides first. A large edit's inline pair can be windows
@@ -470,7 +532,8 @@ def snapshot_sides(
         sides, storing = _open_blob_pair(blobs)
         if sides is None:
             return None, None, "snapshot_storing" if storing else "snapshot_expired"
-        return sides[0], sides[1], "ok"
+        # Regenerate can keep a run's stored pair for a file the rerun removed.
+        return sides[0], "" if change.get("after_read") is False else sides[1], "ok"
     pair = change_pair(change)
     if pair is None or pair_is_excerpt(change):
         return None, None, "no_snapshot"
@@ -604,7 +667,7 @@ async def api_project_session_file_diff(request: web.Request) -> web.Response:
         if any(_resolve(p, project) == target for p in pending):
             return True, None, None, None, False
         rows = _read_rows(clog, history_key, whole=True) if clog is not None else []
-        change = latest_change(rows, target, project)
+        change = latest_change(rows, target, project, now=lambda: file_key_now(target))
         # Stored whole sides win over the inline pair, as in ``snapshot_sides``:
         # a large edit's inline pair can be excerpt windows that read as whole.
         blobs = change_blobs(change) if change is not None else None
