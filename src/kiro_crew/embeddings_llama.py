@@ -78,6 +78,7 @@ from kiro_crew.embeddings_settings import (
     embedding_idle_evict_secs,
     embedding_weight_repack,
     embedding_work,
+    queue_seat_freed,
 )
 from kiro_crew.metrics.provider import get_recorder
 
@@ -972,6 +973,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
         while True:
             self._jobs_changed.clear()
             delay = None
+            taken = None
             with self._dispatch_lock:
                 # Peek under PriorityQueue's mutex; only this owned worker removes
                 # jobs, and dispatch/close serialize every producer with this lock.
@@ -981,7 +983,10 @@ class LlamaCppEmbedder(EmbeddingBackend):
                     if head[2] is not None and head[0] >= PRIORITY_BULK:
                         delay = max(0.0, self._bulk_ready_at - time.monotonic())
                     if not delay:
-                        return jobs.get_nowait()
+                        taken = jobs.get_nowait()
+            if taken is not None:
+                queue_seat_freed()
+                return taken
             # A later interactive call or the shutdown sentinel wakes the worker
             # immediately. Bulk loops cannot bypass the shared cooldown by each
             # sleeping independently on another store's thread.
@@ -1194,6 +1199,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 if head is None or head[2] is None or head[0] >= PRIORITY_BULK:
                     return
                 prio, _seq, waiting = jobs.get_nowait()
+            queue_seat_freed()
             if waiting is not None:
                 self._run_job(prio, waiting)
 
@@ -1331,6 +1337,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
                             job.done.set()
                             self._jobs_changed.set()
                             break
+                if job.error is not None:
+                    queue_seat_freed()
                 # A claimed native call is not interruptible. Keep this worker
                 # and its admission slot until the native owner finishes it.
         return job
@@ -1690,6 +1698,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
                     # rather than leaving a caller waiting on job.done.
                     jobs.put((_PRIORITY_SENTINEL, self._next_seq(), None))
                     self._jobs_changed.set()
+        # The live queue is a new empty one now: a caller waiting for a place tries again.
+        queue_seat_freed()
         # Join OUTSIDE _lock. The WORKER now holds _lock around inference, so
         # joining while holding it would deadlock against a job that was dequeued
         # just before the sentinel until the timeout expired.

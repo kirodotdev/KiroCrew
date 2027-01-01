@@ -133,6 +133,26 @@ def watch_queue_refusal() -> Iterator[Callable[[], bool]]:
         embed_queue_refused.reset(token)
 
 
+#: Called with no argument each time a job leaves the shared model's queue, so a
+#: caller the queue refused (:class:`EmbeddingQueueBusy`) can try again at once.
+_seat_listeners: list[Callable[[], None]] = []
+
+
+def on_queue_seat_freed(listener: Callable[[], None]) -> None:
+    """Call *listener* whenever a place in the model's queue frees. Kept for good."""
+    if listener not in _seat_listeners:
+        _seat_listeners.append(listener)
+
+
+def queue_seat_freed() -> None:
+    """Tell every listener a place in the model's queue freed. Runs on any thread."""
+    for listener in list(_seat_listeners):
+        try:
+            listener()
+        except Exception:  # noqa: BLE001 - a listener must not stop the model's worker
+            logger.debug("queue seat listener failed", exc_info=True)
+
+
 _EMBED_WAIT_SECS = 30.0
 
 

@@ -20,7 +20,6 @@ from unittest.mock import patch
 
 import pytest
 from knowledge_agent_search_helpers import gateway_post
-from local_asyncio_helpers import asyncio_with_sleep
 
 from kiro_crew import executors
 from kiro_crew.embeddings import PRIORITY_NORMAL
@@ -29,7 +28,7 @@ from kiro_crew.knowledge.audience import EVERYTHING
 from kiro_crew.knowledge.embedder import embedder_signature, floats_to_bytes
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 from kiro_crew.knowledge.store import KnowledgeStore
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until
 
 _DIM = 16
 _WORDS = (
@@ -470,13 +469,13 @@ def test_a_model_that_cannot_embed_answers_at_once(store, quick_retry):
 
 
 def test_a_waiting_search_holds_no_embed_pool_slot(store, quick_retry, monkeypatch):
-    """Between tries the search sleeps on the loop, outside the pool."""
+    """Between tries the search waits on the loop, outside the pool."""
     emb = _Busy(busy=3)
     _fill(store, emb, 30)
     inside = 0
-    seen_while_sleeping: list[int] = []
+    seen_while_waiting: list[int] = []
     real_pool = agent_search.run_in_embed_pool
-    real_sleep = asyncio.sleep
+    real_wait = agent_search._wait_in_line
 
     async def pool(func, *args, **kwargs):
         nonlocal inside
@@ -486,40 +485,33 @@ def test_a_waiting_search_holds_no_embed_pool_slot(store, quick_retry, monkeypat
         finally:
             inside -= 1
 
-    async def sleep(delay, *args, **kwargs):
-        seen_while_sleeping.append(inside)
-        return await real_sleep(delay, *args, **kwargs)
+    async def wait(*args, **kwargs):
+        seen_while_waiting.append(inside)
+        return await real_wait(*args, **kwargs)
 
     monkeypatch.setattr(agent_search, "run_in_embed_pool", pool)
-    monkeypatch.setattr(agent_search, "asyncio", asyncio_with_sleep(sleep))
+    monkeypatch.setattr(agent_search, "_wait_in_line", wait)
     assert _answer(store, emb, "quorum lease")["available"] is True
-    assert seen_while_sleeping == [0, 0, 0]
+    assert seen_while_waiting == [0, 0, 0]
 
 
-def test_a_cancelled_search_stops_waiting(store, quick_retry, monkeypatch):
-    """Cancelled while it waits for a place, the search tries no more."""
+def test_a_cancelled_search_stops_waiting(store, monkeypatch):
+    """Cancelled while it waits for a place, the search tries no more and leaves the line."""
+    monkeypatch.setattr(agent_search, "QUEUE_RETRY_SECS", 3600.0)  # no safety-net try
     emb = _Busy(busy=10**6)
     _fill(store, emb, 30)
 
     async def run() -> int:
-        loop = asyncio.get_running_loop()
-        waiting = loop.create_future()
-
-        async def sleep(delay, *args, **kwargs):
-            # Waits until cancelled, so the search cannot try again on a slow host.
-            waiting.set_result(None)
-            await loop.create_future()
-
-        monkeypatch.setattr(agent_search, "asyncio", asyncio_with_sleep(sleep))
         task = asyncio.create_task(
             agent_search.answer(
                 store, emb, "quorum lease", 3, source_id=None, namespace=None, scope=EVERYTHING
             )
         )
-        await await_until(waiting, what="the search waits for a place")
+        await async_wait_until(agent_search._line.busy)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert not agent_search._line.busy()
         return len(emb.calls)
 
     assert asyncio.run(run()) == 1

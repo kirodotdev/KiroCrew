@@ -13,10 +13,12 @@ redacts the text it renders.
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
+import threading
 from typing import Any
 
-from kiro_crew.embeddings import EmbeddingQueueBusy, watch_queue_refusal
+from kiro_crew.embeddings import EmbeddingQueueBusy, on_queue_seat_freed, watch_queue_refusal
 from kiro_crew.executors import EmbedAdmissionTimeout, run_in_embed_pool
 from kiro_crew.knowledge.audience import Scope
 from kiro_crew.knowledge.embedder import embedder_signature
@@ -39,8 +41,76 @@ EMBED_ADMISSION_SECS = 30.0
 #: after this answers from keyword and graph matches, with the tool's note.
 QUEUE_WAIT_SECS = 5.0
 
-#: The pause between tries while the queue stays full: about one short embed.
-QUEUE_RETRY_SECS = 0.1
+#: A safety net only: the first search in the line tries again after this even when
+#: no wake came (a backend that refuses without telling when a place frees).
+QUEUE_RETRY_SECS = 1.0
+
+
+class _Line:
+    """Searches the model's queue turned away, first come first served.
+
+    A waiter is a future on its search's event loop: it holds no thread and no
+    embed-pool slot, and any number can wait, each for at most QUEUE_WAIT_SECS.
+    The model's worker calls :meth:`seat_freed` (``queue_seat_freed``) each time
+    a job leaves its queue; that wakes the first waiter, which tries again. Other
+    callers (recall, saves, the fill loop) never join the line: they meet the full
+    queue as before.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiters: collections.deque[asyncio.Future] = collections.deque()
+        #: Counts freed places, so a place freed between a refusal and the join
+        #: is not missed: the join sees the count moved and tries again at once.
+        self.freed = 0
+
+    def busy(self) -> bool:
+        with self._lock:
+            return bool(self._waiters)
+
+    def join(self, waiter: asyncio.Future, freed_before: int, *, front: bool) -> bool:
+        """Queue *waiter*; False (not queued) when a place freed since *freed_before*."""
+        with self._lock:
+            if self.freed != freed_before:
+                return False
+            if front:
+                self._waiters.appendleft(waiter)
+            else:
+                self._waiters.append(waiter)
+            return True
+
+    def leave(self, waiter: asyncio.Future) -> None:
+        """Take *waiter* out; a wake it was given and did not use goes to the next."""
+        with self._lock:
+            try:
+                self._waiters.remove(waiter)
+                return
+            except ValueError:
+                pass
+        if waiter.done() and not waiter.cancelled():
+            self.seat_freed()
+
+    def first(self, waiter: asyncio.Future) -> bool:
+        with self._lock:
+            return bool(self._waiters) and self._waiters[0] is waiter
+
+    def seat_freed(self) -> None:
+        """Wake the first waiter. Runs on any thread."""
+        with self._lock:
+            self.freed += 1
+            waiter = self._waiters.popleft() if self._waiters else None
+        if waiter is not None:
+            waiter.get_loop().call_soon_threadsafe(self._wake, waiter)
+
+    def _wake(self, waiter: asyncio.Future) -> None:
+        if waiter.done():
+            self.seat_freed()  # its search left meanwhile: the place goes to the next
+        else:
+            waiter.set_result(None)
+
+
+_line = _Line()
+on_queue_seat_freed(lambda: _line.seat_freed())
 
 
 async def answer(
@@ -101,31 +171,68 @@ async def answer(
 
 
 async def _embed_query(embedder: Any, query: str, embed_sig: str | None) -> tuple[bool, Any]:
-    """``(available, vector)``: :func:`embed_in_space` in one embed-pool slot, tried
-    again while the model's queue is full, for :data:`QUEUE_WAIT_SECS` in all.
+    """``(available, vector)``: :func:`embed_in_space` in one embed-pool slot; while
+    the model's queue is full, the search waits in :class:`_Line` and tries again
+    when a place frees, for :data:`QUEUE_WAIT_SECS` in all.
 
-    Between tries the search holds no pool slot and no thread: it sleeps on the
-    event loop, so the embeds ahead of it can run, and a cancelled search stops
-    here. A pool still busy past its admission wait, and a model that is missing,
-    failed or switched, answer at once without the vector leg, as before.
+    A new search goes behind any search already waiting. While it waits it holds
+    no pool slot and no thread, only a future on the event loop, and a cancelled
+    search leaves the line. A pool still busy past its admission wait, and a model
+    that is missing, failed or switched, answer at once without the vector leg.
     """
     loop = asyncio.get_running_loop()
     give_up = loop.time() + QUEUE_WAIT_SECS
     admission = EMBED_ADMISSION_SECS
+    # Behind the searches already waiting, so a newcomer cannot take their place.
+    wait_first = _line.busy()
+    front = False
     while True:
-        try:
-            return await run_in_embed_pool(
-                embed_in_space, embedder, query, embed_sig, _admission_timeout=admission
-            )
-        except EmbedAdmissionTimeout:
+        freed_before = _line.freed
+        if not wait_first:
+            try:
+                return await run_in_embed_pool(
+                    embed_in_space, embedder, query, embed_sig, _admission_timeout=admission
+                )
+            except EmbedAdmissionTimeout:
+                return False, None
+            except EmbeddingQueueBusy:
+                front = True  # it keeps its place at the head of the line
+        wait_first = False
+        if not await _wait_in_line(loop, give_up, freed_before, front=front):
             return False, None
-        except EmbeddingQueueBusy:
+        # A retry's admission wait stays inside the queue wait's bound.
+        admission = max(give_up - loop.time(), 0.001)
+
+
+async def _wait_in_line(
+    loop: asyncio.AbstractEventLoop, give_up: float, freed_before: int, *, front: bool
+) -> bool:
+    """Wait for a place; False when the queue wait ran out first."""
+    waiter = loop.create_future()
+    if not _line.join(waiter, freed_before, front=front):
+        return loop.time() < give_up  # a place freed meanwhile: try again now
+
+    def leave() -> None:
+        # Cancelled first, so a wake already on its way finds it done and moves on.
+        waiter.cancel()
+        _line.leave(waiter)
+
+    try:
+        while True:
             left = give_up - loop.time()
             if left <= 0:
-                return False, None
-        await asyncio.sleep(min(QUEUE_RETRY_SECS, left))
-        # A retry's admission wait stays inside the queue wait's bound.
-        admission = max(give_up - loop.time(), QUEUE_RETRY_SECS)
+                leave()
+                return False
+            try:
+                await asyncio.wait_for(asyncio.shield(waiter), min(left, QUEUE_RETRY_SECS))
+                return True
+            except TimeoutError:
+                if _line.first(waiter):
+                    leave()  # the safety net: the first tries again anyway
+                    return True
+    except BaseException:
+        leave()
+        raise
 
 
 def embed_in_space(embedder: Any, query: str, embed_sig: str) -> tuple[bool, Any]:
