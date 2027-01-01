@@ -51,6 +51,7 @@ from kiro_crew.browser_harness.governance import HOST_KEY, browse_denied_async
 from kiro_crew.browser_harness.supervisor import CONNECTED, HarnessSupervisor, get_supervisor
 from kiro_crew.config.paths import config_dir, data_home
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -459,6 +460,11 @@ def _warm_wanted(sup: HarnessSupervisor) -> bool:
     exists to avoid. A headed Kiro Chromium would open a window unasked. Both stay
     lazy: the first ``browser`` tool call or Settings' Test connects them.
     """
+    if runtime_fabric_on():
+        from kiro_crew.embeddings_settings import small_memory_host  # noqa: PLC0415 -- on only
+
+        if small_memory_host():
+            return False  # the first use starts it
     status = sup.status()
     browser = status.get("browser") or {}
     chromium = status.get("chromium") or {}

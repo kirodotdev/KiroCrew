@@ -28,6 +28,7 @@ from kiro_crew.browser_harness.budgets import LOCK_WAIT_S, OP_TIMEOUT_S
 from kiro_crew.browser_harness.live_hub import get_live_hub
 from kiro_crew.browser_harness.op_classes import puts_in
 from kiro_crew.browser_harness.supervisor import BrowserRestarted
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,10 @@ def window_call(
         context = hub.context_of(key) if hub is not None else ""
         url = str(kwargs.get("url") or "about:blank")
         own = hub.tab_claimer(key) if hub is not None else None
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.handlers import browser_idle_fabric  # noqa: PLC0415 -- on only
+
+            await browser_idle_fabric.hear_downloads(relay)
         return await windows.open_tab(_pinned, relay, context, url, tag, own)
 
     return _call

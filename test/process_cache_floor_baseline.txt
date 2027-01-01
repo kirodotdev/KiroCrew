@@ -389,7 +389,6 @@ embeddings_download.py::_download_manager
 embeddings_download.py::_download_task
 embeddings_model.py::_model_verification_thread
 embeddings_settings.py::_backlog_boost
-embeddings_settings.py::_small_host_cache
 embeddings_shared.py::_backend_factory
 embeddings_shared.py::_shared_embedder
 embeddings_shared.py::_sync_embed_cache

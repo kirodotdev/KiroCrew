@@ -639,6 +639,7 @@ from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E4
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytest and importers
     _agent_memory_total_unreadable,
+    _machine_is_not_small,
 )
 from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
 from conftest_resets_memos import _fresh_fabric_caches, _fresh_keyed_memos  # noqa: E402,F401
