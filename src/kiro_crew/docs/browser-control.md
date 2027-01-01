@@ -225,6 +225,10 @@ for this chat: read, click, type, upload and run scripts" on the upload card
 **Trust** menu of an approval card when your agent asks before each step (see
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
+The field can also be inside a frame that the page shows from another site, such as
+an upload box from a file service. The files then go to that other site, so the card
+names it ("To files.example.com, in a frame of the page") and offers to trust it.
+Trusting the page around the frame does not cover the frame.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks, on Trust and YOLO too; in a run with nobody to ask, the step is
 refused. The field must be shown and enabled, and each
@@ -250,7 +254,8 @@ the button and fills the picker, which you never see) or drop the files on a
 drop zone (`via: drop`), naming either by its ref or, for a zone the outline
 gives no ref, by its position on the page. A folder goes into a field that
 picks a folder or onto a drop zone, never into a plain file field or through
-a file picker a button opens.
+a file picker a button opens. Inside a frame from another site only a plain file
+field works, not a folder, a file picker or a drop zone.
 
 **Dark mode and screen size.** To check how a page looks, the agent can show
 its tab as if your computer were in dark or light mode (`set_appearance`), or
