@@ -1,5 +1,6 @@
 # Cloud doctor also reports the plugin folder a gateway started without it on its PATH leaves off
 
+Summary: When `kirocrew cloud doctor` finds the Session Manager plugin through its own PATH in an install folder and a gateway started without those folders on its PATH would leave that folder off its aws and ssh children's PATH, doctor warns with the folder and why and says a gateway started from this terminal finds it; the exit code, connect, launch and what is accepted are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-12
 

@@ -82,7 +82,7 @@ def test_the_note_repeats_no_value(sent: list) -> None:
 
 
 def test_a_refused_page_inside_args_keeps_its_reason(sent: list) -> None:
-    url = "http://10.0.0.1/"
+    url = "http://169.254.169.254/"
     assert _call(op="navigate", args={"url": url}) == browser_tool._url_refusal_text(url)
     assert _call(op="navigate", args={"url": url}, wait=1).startswith(
         browser_tool._url_refusal_text(url)

@@ -277,6 +277,10 @@ class TaskRunner:
         # The operator's taskrunner.test_command argv; never inferred from the project.
         self._test_cmd: list[str] | None = list(test_cmd) if test_cmd else None
         self._require_verification = require_verification
+        # What the constructor was handed, which a run adopts while the config
+        # value of either field stays at its baseline (see _refresh_from_config).
+        self._ctor_test_cmd = self._test_cmd
+        self._ctor_require_verification = require_verification
         self._conversation_log = conversation_log
         self._consolidator = consolidator
         self._lesson_store = lesson_store
@@ -305,8 +309,13 @@ class TaskRunner:
         # the config never changed keeps the constructor's argument -- so a test
         # or embedder passing explicit values is not overridden by a config.json
         # that never mentioned them. See ``_refresh_from_config``.
-        self._config_baseline: tuple[int, str] | None = (
-            (int(cfg.taskrunner.max_parallel_steps), str(cfg.taskrunner.workspace_dir))
+        self._config_baseline: tuple[int, str, tuple[str, ...], bool] | None = (
+            (
+                int(cfg.taskrunner.max_parallel_steps),
+                str(cfg.taskrunner.workspace_dir),
+                tuple(cfg.taskrunner.test_command or ()),
+                bool(cfg.taskrunner.require_verification),
+            )
             if cfg is not None
             else None
         )

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_hook_fork_offer_meta
     from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
 def _redact_display_text(text: str) -> str:
@@ -286,6 +287,22 @@ async def _reject_attributed(
     takes one (``AcpEvent.takes_rejection_reason``): no other provider accepts it.
     """
     await client.reject_tool(request_id, **({"reason": reason} if reason else {}))
+
+
+async def _reject_after_cancel(turn: _ChatTurn, request_id: str | int) -> None:
+    """Mirror ACP's late permission answer for a provider that still yields the request."""
+    sel().log_tool_invocation(
+        session_key=turn.session_key,
+        agent=turn.slot.agent or "kirocrew",
+        source="dashboard",
+        tool_name="approval_cancel",
+        tool_kind="permission",
+        outcome="rejected_on_cancel",
+        request_id=request_id,
+    )
+    await _reject_attributed(
+        turn.client, request_id, attribution="exempt: prompt already cancelled"
+    )
 
 
 async def _reject_hook_blocked(

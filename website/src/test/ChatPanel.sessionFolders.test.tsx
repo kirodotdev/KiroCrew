@@ -150,10 +150,9 @@ describe('ChatPanel settings -- new session folders', () => {
     expect(input.value).toBe('/home/me/chats')
   })
 
-  it('shows an example path and says that empty turns it off', async () => {
+  it('shows an example path', async () => {
     renderSessions()
     const input = await field()
     expect(input.placeholder).toBe('For example, ~/chats')
-    expect(screen.getByTitle(/Leave empty to turn this off/)).toBeInTheDocument()
   })
 })

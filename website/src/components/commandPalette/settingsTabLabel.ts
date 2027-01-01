@@ -30,6 +30,13 @@ export function settingsTabLabelKey(tab: string): string {
   return IRREGULAR_TAB_LABEL_KEYS[tab] ?? `settings.tabs.${tab}.label`
 }
 
+/** Rows with one name on one tab and no help text to tell them apart: the catalog key of
+ *  the section each stands in. */
+const SECTION_LABEL_KEYS: Record<string, string> = {
+  'voice.provider': 'pages.settings.voicePanel.speech_to_text',
+  'voice.provider-2': 'pages.settings.voicePanel.text_to_speech',
+}
+
 /** Localized display name for a settings tab key. */
 export function settingsTabLabel(tab: string): string {
   return i18nT(settingsTabLabelKey(tab))
@@ -39,17 +46,17 @@ export function settingsTabLabel(tab: string): string {
  * Subtitle for a settings row: what tells two rows apart.
  *
  * The tab name alone is not enough. The registry holds entries with the SAME label
- * in the SAME tab -- two `Speed` selects under Voice -- distinguished only by their
- * help text (tip and on-row description), so a tab-only subtitle leaves those
- * rows identical. The composition
+ * in the SAME tab -- two `Provider` selects under Voice -- distinguished only by their
+ * help text (tip and on-row description) or by the section they stand in, so a tab-only
+ * subtitle leaves those rows identical. The composition
  * is a catalog entry, so a locale can reorder the parts or change the separator.
  * `description` itself is not in the catalog, so that detail stays English until the
  * registry carries a key for it -- still better than two rows a user cannot choose
  * between.
  */
-export function settingsSubtitle(entry: { tab: string; description?: string; hint?: string }): string {
+export function settingsSubtitle(entry: { id: string; tab: string; description?: string; hint?: string }): string {
   const tab = settingsTabLabel(entry.tab)
-  const detail = settingHelpText(entry)
+  const detail = SECTION_LABEL_KEYS[entry.id] ? i18nT(SECTION_LABEL_KEYS[entry.id]) : settingHelpText(entry)
   if (!detail) return tab
   return i18nT('components.commandPalette.settings_subtitle', {
     tab,

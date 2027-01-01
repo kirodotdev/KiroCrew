@@ -14,6 +14,7 @@ import functools
 import io
 import json
 import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -22,10 +23,16 @@ botocore = pytest.importorskip("botocore")
 boto3 = pytest.importorskip("boto3")
 
 from botocore.exceptions import (  # noqa: E402
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
     NoCredentialsError,
     ParamValidationError,
+    ProxyConnectionError,
     ReadTimeoutError,
     ResponseStreamingError,
+    SSLError,
     TokenRetrievalError,
     UnauthorizedSSOTokenError,
 )
@@ -39,8 +46,10 @@ from kiro_crew.decisions.impl_sagemaker import (  # noqa: E402
     IMAGES_ATTRIBUTE,
     MAX_ATTEMPTS,
     BoxAnswer,
+    SageMakerClientNotBuilt,
     SageMakerConfigError,
     SageMakerCredentialsError,
+    SageMakerCredentialsNotLoaded,
     SageMakerEndpointNotFound,
     SageMakerError,
     SageMakerModelError,
@@ -72,6 +81,8 @@ from kiro_crew.decisions.types import (  # noqa: E402
 ENDPOINT = "sagemaker://argus-9b?region=us-west-2"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 TARGET = SageMakerTarget("argus-9b", "us-west-2")
+RUNTIME_URL = f"{impl_sagemaker.runtime_url(TARGET)}/endpoints/argus-9b/invocations"
+STS_URL = "https://sts.us-west-2.amazonaws.com/"
 STATE_MARK = "STATEMARK-do-not-log"
 QUESTION = [Noul(id="q", prompt="Is this risky?")]
 ANSWER = {"answers": {"q": {"type": "noul", "noul": 0.25}}}
@@ -463,6 +474,7 @@ def test_a_request_over_the_sagemaker_limit_is_refused_clearly_and_not_sent(monk
         )
     # A config-class error, and the message names sizes only, never the body.
     assert isinstance(err.value, SageMakerConfigError)
+    assert err.value.sent is False
     assert "AAAA" not in str(err.value)
 
 
@@ -765,23 +777,57 @@ class _RaisingClient:
 
 
 @pytest.mark.parametrize(
-    ("exc", "expected"),
+    ("exc", "expected", "sent"),
     [
-        (ReadTimeoutError(endpoint_url="https://runtime.sagemaker"), SageMakerTimeout),
-        (NoCredentialsError(), SageMakerCredentialsError),
+        (ReadTimeoutError(endpoint_url=RUNTIME_URL), SageMakerTimeout, True),
+        (ConnectTimeoutError(endpoint_url=RUNTIME_URL), SageMakerTimeout, True),
+        (EndpointConnectionError(endpoint_url=RUNTIME_URL), SageMakerUnavailable, True),
+        (ReadTimeoutError(endpoint_url=STS_URL), SageMakerCredentialsNotLoaded, False),
+        (ConnectTimeoutError(endpoint_url=STS_URL), SageMakerCredentialsNotLoaded, False),
+        (EndpointConnectionError(endpoint_url=STS_URL), SageMakerCredentialsNotLoaded, False),
+        (SSLError(endpoint_url=STS_URL, error="x"), SageMakerCredentialsNotLoaded, False),
+        (ConnectionClosedError(endpoint_url=STS_URL), SageMakerCredentialsNotLoaded, False),
+        (SSLError(endpoint_url=RUNTIME_URL, error="x"), SageMakerError, True),
+        (ConnectionClosedError(endpoint_url=RUNTIME_URL), SageMakerError, True),
+        (ReadTimeoutError(endpoint_url="sts.us-west-2.amazonaws.com"), SageMakerTimeout, True),
+        (ReadTimeoutError(endpoint_url="https://[sts"), SageMakerTimeout, True),
+        (ProxyConnectionError(proxy_url="http://proxy.example"), SageMakerError, True),
+        (NoCredentialsError(), SageMakerCredentialsNotLoaded, False),
         # botocore loads SSO and assume-role credentials only when it signs, so an
         # expired login surfaces from invoke_endpoint.
-        (UnauthorizedSSOTokenError(), SageMakerCredentialsError),
-        (TokenRetrievalError(provider="sso", error_msg="token expired"), SageMakerCredentialsError),
-        (ParamValidationError(report="bad"), SageMakerError),
+        (UnauthorizedSSOTokenError(), SageMakerCredentialsNotLoaded, False),
+        (
+            TokenRetrievalError(provider="sso", error_msg="token expired"),
+            SageMakerCredentialsNotLoaded,
+            False,
+        ),
+        (ParamValidationError(report="bad"), SageMakerError, True),
+        (
+            ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "AssumeRole"),
+            SageMakerCredentialsNotLoaded,
+            False,
+        ),
+        (
+            ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, None),
+            SageMakerCredentialsError,
+            True,
+        ),
+        (
+            ClientError(
+                {"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "InvokeEndpoint"
+            ),
+            SageMakerCredentialsError,
+            True,
+        ),
     ],
 )
-def test_transport_errors_map_to_clear_errors(monkeypatch, exc, expected):
+def test_transport_errors_map_to_clear_errors(monkeypatch, exc, expected, sent):
     monkeypatch.setattr(impl_sagemaker, "_make_client", lambda *_a: _RaisingClient(exc))
     with pytest.raises(expected) as raised:
         _ask()
     # Only the class name of botocore's error travels, never its text.
     assert type(raised.value) is expected
+    assert raised.value.sent is sent
     assert str(exc) not in str(raised.value)
 
 
@@ -824,6 +870,112 @@ def test_missing_boto3_is_a_clear_error(monkeypatch, _no_aws):
     monkeypatch.setattr(builtins, "__import__", no_boto3)
     with pytest.raises(SageMakerUnavailable, match="boto3 is not installed"):
         _no_aws(TARGET, 1.0)
+
+
+@pytest.fixture
+def steer_or_queue(_no_aws, tmp_path, monkeypatch):
+    from kiro_crew.decisions.points import message_steer
+
+    keystone = tmp_path / "decisions_consent.json"
+    monkeypatch.setattr("kiro_crew.config.loader.decisions_consent_path", lambda: keystone)
+    monkeypatch.setattr("kiro_crew.decisions.history_budget_chars", lambda: 0)
+    monkeypatch.setattr(capability, "is_decisions_denied", lambda *a, **k: False)
+    monkeypatch.setattr(capability, "targets_denied", lambda *a, **k: False)
+
+    def run(endpoint=ENDPOINT):
+        keystone.write_text(json.dumps({"enabled": True, "endpoint": endpoint}))
+        config = SimpleNamespace(
+            decisions=DecisionsConfig(bucket=100, provider=_provider(endpoint))
+        )
+        monkeypatch.setattr(gate, "_snapshot", lambda: config)
+        return asyncio.run(message_steer.steer_or_queue("and afterwards, also do X", config=config))
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("cause", "expected"),
+    [
+        ("unknown-profile", SageMakerCredentialsNotLoaded),
+        ("no-boto3", SageMakerClientNotBuilt),
+        ("no-aws-sdk", SageMakerClientNotBuilt),
+        ("no-credentials", SageMakerCredentialsNotLoaded),
+        ("assume-role-denied", SageMakerCredentialsNotLoaded),
+        ("sts-unreachable", SageMakerCredentialsNotLoaded),
+    ],
+)
+def test_through_the_gate_a_call_that_sent_nothing_steers(
+    steer_or_queue, monkeypatch, cause, expected
+):
+    raised: list[type] = []
+    real_invoke = impl_sagemaker.invoke_sync
+
+    def recording(*args, **kwargs):
+        try:
+            return real_invoke(*args, **kwargs)
+        except SageMakerError as exc:
+            raised.append(type(exc))
+            raise
+
+    monkeypatch.setattr(impl_sagemaker, "invoke_sync", recording)
+    endpoint = ENDPOINT
+    if cause == "unknown-profile":
+        endpoint = f"{ENDPOINT}&profile=nobody-here"
+    if cause == "no-boto3":
+        monkeypatch.setitem(sys.modules, "boto3", None)
+    if cause == "no-aws-sdk":
+        for name in list(sys.modules):
+            if name.split(".")[0] in ("boto3", "botocore"):
+                monkeypatch.setitem(sys.modules, name, None)
+    if cause == "assume-role-denied":
+        denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "AssumeRole")
+        monkeypatch.setattr(impl_sagemaker, "_make_client", lambda *_a: _RaisingClient(denied))
+    if cause == "sts-unreachable":
+        down = EndpointConnectionError(endpoint_url=STS_URL)
+        monkeypatch.setattr(impl_sagemaker, "_make_client", lambda *_a: _RaisingClient(down))
+    assert steer_or_queue(endpoint) is None
+    assert raised == [expected]
+
+
+def test_through_the_gate_credentials_aws_refused_queue(steer_or_queue, stubbed):
+    from kiro_crew.decisions.points import message_steer
+
+    stubber, _ = stubbed
+    stubber.add_client_error(
+        "invoke_endpoint",
+        service_error_code="UnrecognizedClientException",
+        service_message="bad token",
+        http_status_code=403,
+    )
+    assert steer_or_queue() == {"choice": message_steer.CHOICE_QUEUE, "error": "provider"}
+
+
+def test_a_call_that_sent_nothing_is_not_retried(monkeypatch):
+    clock = _Clock()
+    calls: list[float] = []
+
+    def fake_once(_target, _payload, read_timeout, _images=False):
+        calls.append(read_timeout)
+        raise SageMakerClientNotBuilt("b")
+
+    monkeypatch.setattr(impl_sagemaker, "_invoke_once", fake_once)
+    with pytest.raises(SageMakerClientNotBuilt):
+        invoke_sync(TARGET, {"state": "s"}, 1000, clock=clock, sleep=clock.sleep)
+    assert calls == [1.0]
+
+
+@pytest.mark.parametrize("unsent", [SageMakerCredentialsNotLoaded, SageMakerClientNotBuilt])
+def test_a_retry_that_sends_nothing_raises_the_attempt_that_was_sent(monkeypatch, unsent):
+    clock = _Clock()
+    responses = iter([SageMakerThrottled("t"), unsent("c")])
+
+    def fake_once(_target, _payload, _read_timeout, _images=False):
+        raise next(responses)
+
+    monkeypatch.setattr(impl_sagemaker, "_invoke_once", fake_once)
+    with pytest.raises(SageMakerThrottled) as raised:
+        invoke_sync(TARGET, {"state": "s"}, 1000, clock=clock, sleep=clock.sleep)
+    assert raised.value.sent is True
 
 
 def test_oversized_or_non_json_answers_are_refused(stubbed):

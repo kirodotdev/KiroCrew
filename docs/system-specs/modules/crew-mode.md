@@ -1727,16 +1727,22 @@ so it compares the immutable `member_id` the card's own create returned against 
 crew's own, re-read inside the config deletion lock before the row is removed: an owner
 who deleted and recreated the same name between apply and Undo leaves a different Bot
 wearing it, so the Undo answers `409 changed_since_apply` and keeps the replacement and
-its crew log rather than erasing it. The remaining destructive reverses get no Undo at
-all: an `mcp.install` or `mcp.add_custom` (uninstall), a `connection.connect`
-(disconnect), a `trust.app` (revoke) and a `denied_command` add (rule delete) all delete
-through stores that take no revision or fingerprint, so an Undo could not tell the entry
-the card wrote from one the owner put back under the same name. Those cards still apply;
-their preview and result carry `undo_unavailable_reason: no_identity_check`
-(`change_card_catalog.offers_no_undo`), and the change is reversed from its settings page.
-A `denied_command` toggle keeps its Undo, which is a `PATCH` rather than a delete.
-A `schedule.update` also offers no Undo (`no_identity_check`): its inverse is a cron
-`PATCH`, which writes unconditionally and could overwrite an edit another tab saved. A
+its crew log rather than erasing it. A `trust.app` (revoke), a `denied_command` add (rule
+delete), a `workflow.save` (remove) and a `hook.create` (delete) Undo is a delete guarded
+by the fingerprint the post-apply read recorded (`change_card_undo_plans`,
+`dashboard/guarded_undo_readers.py`): the route recomputes it under the lock it deletes
+under and answers `409 changed_since_apply`, deleting nothing, when the grant, rule,
+workflow or hook changed since the apply, and a step with no recorded fingerprint fails
+closed. A `schedule.update` Undo is a cron `PATCH` of the old fields pinned to the
+`after.revision` its apply read, compared under the cron store's lock, so another tab's
+edit since is kept. The remaining destructive reverses get no Undo at all: an
+`mcp.install` or `mcp.add_custom` (uninstall) and a `connection.connect` (disconnect)
+delete by name through writes that check no revision under their lock, so an Undo could
+not tell the entry the card wrote from one the owner put back under the same name. Those
+cards still apply; their preview and result carry `undo_unavailable_reason:
+no_identity_check` (`change_card_catalog.offers_no_undo`), and the change is reversed
+from its settings page. A `denied_command` toggle keeps its Undo, which is a `PATCH`
+rather than a delete. A
 `crewmate.update` Undo is a `PUT` of the old fields armed with the `member_id` its apply
 snapshot recorded; the update route compares it with the live crew's under its config lock
 and answers `409 changed_since_apply` when the name now belongs to a different mate.
@@ -2046,7 +2052,12 @@ Until that turn is handed back, whatever starts or queues without a person (a lo
 finished terminal command, another chat's or an app's message, a job's or a sub-agent's
 report) waits behind it and then runs once, in order. All of them ask one question,
 `crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
-and carry the thread on in place of a Continue. The pause also cancels a retry the stopped
+and carry the thread on in place of a Continue. A session
+whose turn or job the pause stopped is then told so in that message's prompt: one line says
+the pause cut its last turn and background commands, and to answer and then carry on unless
+the message changes that (`dashboard/pause_cut_note.py`). The line is added only when the
+message starts a turn, stays owed while the model has not read it, and a person's Stop takes
+it back. The pause also cancels a retry the stopped
 turn had queued for itself, so the turn is continued in its place, by Resume all and by the
 member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
 queued without a person, as Resume all does. A person's Stop ends what is owed, before,
@@ -4517,7 +4528,7 @@ view: a stage opened for another of its sessions closes the older one.
   `member_goals.HEARTBEAT_INTERVALS` (10, 30, 60, 120, 240 minutes; anything
   else is refused `invalid_interval`, and a stored value outside the list reads
   as 60), and its one schedule (`goal-heartbeat:<slug>`, removed with the
-  Bot by `crew_removal._remove_goal_check_ins` like the others) runs on the
+  Bot like the others) runs on the
   clock's marks (`goal_reminder.cron_expr_for`: `*/10 * * * *`, `*/30 * * * *`,
   `0 * * * *`, `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
   hours (`member_goals_hours.active_hours`), `active_from` (a whole hour, 0-23)
@@ -4698,9 +4709,15 @@ scrubs every reading the record holds. The goal
 and key-results compare-and-sets accept the scrubbed form the page was shown as
 `expected`, and a saved string that is exactly the scrubbed form of the stored one
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
-never replaces another's real text with redaction placeholders. Deleting a Bot removes its check-in schedules
-(`crew_removal._remove_goal_check_ins`) unless another live crew still derives
-the slug; the goal record stays, like the rules file. The other schedules that wake the
+never replaces another's real text with redaction placeholders. With a cron store, when each step works
+and no other live crew derives the slug, deleting a Bot removes those of its check-in schedules
+that the delete's listing of the store holds
+(`crew_removal._remove_goal_check_ins`, or for the route's delete the step inside
+`crew_removal._delete_crew_member` described below). A check-in or another schedule of the
+deleted Bot can stay after a delete, for one when the cron store is busy for the whole delete; see
+`_remove_slug_things` inside `crew_removal._delete_crew_member`, `crew_removal._remove_goal_check_ins`
+and `member_schedules.pause_member_schedules`. The goal record stays,
+like the rules file. The other schedules that wake the
 Bot (`bot_pause.runs_as_bot_alone`, so a Crew API schedule that stores only its name too) are
 paused and kept (`member_schedules.pause_member_schedules`, by the same rule about the
 slug): every run would fail. One that selects no Bot and whose name is also an agent the
@@ -4708,12 +4725,26 @@ person or its project has installed, readable now and no Bot's private copy, run
 stays on (`member_schedules._runs_without_the_bot`), as a schedule made for a Bot of the older
 agent sync does; a Crew API schedule must also pass the judgement each of its runs starts
 with. The deleted Bot's own file, which stays in `mates/agents`, never counts. A reminder, a
-script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
-runs both through `crew_removal._remove_member_leftovers`: the route,
-`kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
-whose spec is gone, the startup prune of never-chatted generated mates, and an
-app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own
-delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`.
+script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Which code runs
+the two steps depends on who removes the Bot. `kirocrew agent delete`, the
+`POST /api/agents/sync` prune of a package Bot whose spec is gone and the startup prune of
+never-chatted generated mates run both through `crew_removal._remove_member_leftovers`.
+The route (`DELETE /api/agents/{name}`) and an app retiring a Bot of its own
+(`ctx.members.retire`, which runs the route's own delete armed with the Bot's `member_id`)
+run both in `crew_removal._delete_crew_member`. With a cron store, when each step works and
+no other live crew derives the slug, the worker that removes the record lists the store and
+removes the Bot's check-in schedules that listing holds
+before it gives `memory_store_namespace_lock` back: a `kirocrew agent create` in another process
+commits its record under that lock (`memory_stores.persist_member_config`), so it cannot
+land between the record's removal and the removal of the schedules. With a cron store, when
+that listing worked, the route's delete hands the ids the listing held (`only=`) to a
+`pause_member_schedules` call it makes after the lock is given back, so that pause turns off no
+schedule whose id is not among them: one made later may belong to
+a Bot made since on the same slug. With a cron store, the route's delete hands no ids
+(`only=None`) to a pause call it makes when that listing was not made or did not work,
+so that pause leaves no schedule out by its id. The route's delete hands no cron store to a
+`_remove_member_leftovers` call it makes, so that teardown runs neither the check-in removal nor
+the pause. With no cron store, no delete runs either step.
 
 Since such a Bot has a goal and no description, the Profile card's About
 shows its first goal, marked **From the goal**, while the description is
@@ -7715,8 +7746,10 @@ An apply that copies a gateway-routed server (the rewriter's own rule over
 `mcp_gateway.stub_servers`) writes the file inside the gateway's overlay refresh,
 as the capabilities change card's save does
 ([mcp](../../architecture/mcp.md#bot-overlays)), and reloads the workers the same
-way; when the refresh does not publish that server's stub, it answers
-`gateway_restart_required: true`.
+way; when the refresh does not publish that server's stub, it restarts the MCP
+broker alone on the saved settings (a Share press's restart: open chats keep their
+conversations), and it answers `gateway_restart_required: true` only when that
+restart does not bring the server up either.
 Other refusals: `not_a_mate_file`,
 `template_unreadable`, `template_required`, `revision_required`,
 `invalid_spec`, `413 spec_too_large` when the file would grow past what the
@@ -8432,7 +8465,7 @@ reads `worker_spec` for that case) say which of those decided it. The panel's Bo
 shows each Bot's own pick (`pins`, `crewmate_harness.crewmate_pins`: owner only, and an
 unknown spelling leaves as `unknown`) and offers `harnesses`
 (`crewmate_harness.crewmate_harnesses`), less the ones known not to start here;
-`inherits_kas` says which Bots "Use default" keeps on KAS, pinned ones too; a pick there is the same
+`inherits_kas` says which Bots "Default" keeps on KAS, pinned ones too; a pick there is the same
 `PUT /api/agents/{name}` the Bot's own Settings page sends, with the harness alone: the
 gateway judges the stored `model` and `worker_model` on the new harness, on evidence it
 reads first, and the panel clears one only on `invalid_model` or `invalid_worker_model`.
@@ -8996,10 +9029,10 @@ route answers 404 `guidance_off_in_lts`, the chat and Board chips are not drawn
 |---|---|---|
 | Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. Decoded as UTF-8 with one leading byte-order mark dropped, as the steering listing does; a conductor rules file is read the same way. |
 | Offered files | `worker_guidance.offered` | Every usable file of both layers, by name, for every conductor chat: there is no per-chat list and no default. A child conductor is offered its own workspace's files. A `ConductorRecord.worker_guidance` (`{allowed, default}`) an older build stored is kept as stored (a header write and a rebuild keep it) and read by nothing. |
-| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_unresolved` (no usable file has the name). Omitted: the item runs with none. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
-| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` or a Bot's `kirocrew-mate-worker` with `agent_kind` omitted or `template`, `worker_guidance.WORKER_AGENTS`), `guidance_unresolved` (no usable file has the name). Omitted: the item runs with none. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
+| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker` and `kirocrew-mate-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
 | Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
-| Conductor note | `context_assembly/turn.interactive_guidance` | One `- <name>: <description>` row per offered file (at most 50 per layer, as listed), after how to pick: one file per stock worker item whose description fits its work, none when nothing fits. No note when no file is usable. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | One `- <name>: <description>` row per offered file (at most 50 per layer, as listed), after how to pick: one file per stock worker item whose description fits its work, none when nothing fits. No note when no file is usable. A Bot's chat (`kirocrew-mate-conductor`) gets the same note, worded for `kirocrew-mate-worker` items, only while it is taught one-call `work_dispatch` (`member.dispatches_in_one_call`): its four pre-approved calls carry no guidance. It gets no conductor rules. |
 | Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat: a read-only list of every file with its layer, name and description as the note shows them, a line on how the conductor picks, which workspace file hides a global one, and each broken file with its error; and each Board item's guidance name with its path on hover. Its Conductor rules section always lists both `conductor.md` places from `rules_layers` (the route's `rule_layers`), each with who it reaches (global: every chat on a built-in conductor, `CONDUCTOR_TEMPLATES`; workspace: those of that workspace) and its state: `found` (read), `unusable` (there but not read), `missing`, or `no_workspace`. |
 
 A guidance or rules file is text only. It never grants a tool, an MCP server, a

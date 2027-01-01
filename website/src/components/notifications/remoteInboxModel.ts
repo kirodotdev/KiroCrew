@@ -34,6 +34,7 @@ export interface RemoteApproval {
   tool_input: string
   tool_purpose: string
   session_allow?: string
+  safety_flagged?: string
 }
 
 export interface RemoteWait {
@@ -136,6 +137,7 @@ export function remoteItem(crew: RemoteCrew, raw: unknown): RemoteInboxItem | nu
     // A wait that names no request is only its chat's to show.
     if (Object.keys(a).length) wait.approval = {
       tool: text(a.tool), tool_purpose: text(a.tool_purpose), ...(text(a.session_allow) ? { session_allow: text(a.session_allow) } : {}),
+      ...(text(a.safety_flagged) ? { safety_flagged: text(a.safety_flagged) } : {}),
       tool_input: typeof input === 'string' ? input : input === undefined || input === null ? '' : JSON.stringify(input, null, 2),
     }
     if (answerable && payload.origin === 'native' && chat && text(item.request_id) && text(item.request_mid)) {

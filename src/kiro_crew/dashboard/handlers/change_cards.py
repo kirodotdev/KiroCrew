@@ -43,6 +43,7 @@ from aiohttp import web
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.change_card_restart import RESTART_ROUTE, agent_view
+from kiro_crew.dashboard import change_card_channel
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard import chat_cards, full_chat_waits, memory_send_notice
 from kiro_crew.dashboard.change_cards import CardError, CardStore, card_store_for
@@ -170,6 +171,7 @@ async def _broadcast(state: Any, card: dict[str, Any]) -> int:
     full_chat_waits.push_slot_list(state)
     # A finished import card has no use for the file it was raised from.
     await _release_staged_copy(state, card)
+    change_card_channel.card_changed(state, card)
     return await send_card_update(state, card)
 
 
@@ -456,8 +458,8 @@ async def api_cards_agent_diagnose(request: web.Request) -> web.Response:
 async def api_cards_agent_propose(request: web.Request) -> web.Response:
     """POST /api/cards/agent/propose — ``{kind, params, reason?}`` → Card.
 
-    The card lands in the CALLER's own slot. ``delivered_clients`` 0 means no tab
-    is showing it yet; it waits for ``GET /api/cards/pending``.
+    The card lands in the CALLER's own slot. ``delivered_clients`` 0 means no tab or
+    channel is showing it yet; it waits for ``GET /api/cards/pending``.
     """
     try:
         slot_key, sk = await _resolve_agent_caller(request, "cards.propose")
@@ -505,6 +507,17 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
 
         try:
             params = await memory_send_params(request, slot_key, sk, params)
+        except CardError as exc:
+            _audit(sk, "cards.propose", "denied", exc.code)
+            return _refusal(exc)
+        return await propose_for_caller(
+            request, slot_key, sk, kind=kind, params=params, reason=body.get("reason")
+        )
+    if kind == catalog.KIND_PLUGIN_IMPORT:
+        from kiro_crew.dashboard.plugin_import_caller import plugin_import_params
+
+        try:
+            params = plugin_import_params(request, sk, params)
         except CardError as exc:
             _audit(sk, "cards.propose", "denied", exc.code)
             return _refusal(exc)

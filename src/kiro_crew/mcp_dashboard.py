@@ -524,8 +524,11 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     from kiro_crew.mcp_session_once import (  # noqa: F401
         CLOSE_MAY_STILL_LAND,
         _post_once,
+        call_deadline,
         lost_reply_error,
         possible_double,
+        refuse_if_spent,
+        wait_left,
     )
     from kiro_crew.mcp_session_read_fit import fit_read_reply  # noqa: F401
     from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError  # noqa: F401

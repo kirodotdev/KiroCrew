@@ -190,6 +190,11 @@ def _spawn_in_flight(self: SessionManager, key: str) -> str | None:
     return self._allocation_boundary().spawn_in_flight(key)
 
 
+def past_spawn_door(self: SessionManager, key: str) -> bool:
+    """Whether a start for *key* is under way, its session not registered yet."""
+    return self._allocation_boundary().past_spawn_door(key)
+
+
 async def try_acquire(self: SessionManager, key: str) -> bool:
     """Try to acquire an exact-key idle session.
 

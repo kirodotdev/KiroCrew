@@ -142,6 +142,8 @@ export interface BotChannelsRead {
   preview: boolean
   /** A channel host runs: a save, a remove and a connection restart apply at once. */
   live?: boolean
+  /** The host can ask a channel server to prove a message live. */
+  proves_live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
   /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */

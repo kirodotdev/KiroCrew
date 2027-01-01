@@ -1,5 +1,6 @@
 # The worker grill and worker guidance graduate from Feature previews and are on by default
 
+Summary: The worker grill and worker guidance for conductor chats leave Feature previews and are on by default wherever conductor mode is offered, with no switch (a stored switch is ignored); the pinned `conductor_worker_guidance_desc` copy and the doc link move unchanged to the worker guidance popover.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

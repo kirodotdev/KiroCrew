@@ -749,7 +749,6 @@ export function DecisionsCard() {
           is asserted against. `settingsCoverage.test.ts` fails when that happens. */}
       <SettingsToggle
         label={i18nT('pages.developer.featurePreviewsTab.decisions')}
-        hint={i18nT('pages.developer.featurePreviewsTab.decisions_desc')}
         descriptionBadge={heldBy && <span className="font-medium text-warn" data-testid="decisions-held-by">{heldBy}</span>}
         checked={view.enabled}
         onChange={value => consentMut.mutate({ value, endpoint: view.configuredEndpoint })}

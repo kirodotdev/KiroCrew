@@ -1,5 +1,6 @@
 # Settings > Kiro account shows only the account signed in to Kiro Crew
 
+Summary: On any harness but Kiro CLI, Settings > Kiro account is about the account signed in to Kiro Crew only: with none stored it shows the plain "Sign in to Kiro" chooser, with no Kiro CLI account in the header, no "Using your Kiro CLI sign-in" note and no Credits card; a `KIRO_API_KEY` the built-in engine signs in with counts as Kiro Crew's sign-in (supersedes the Settings sentence of the 2026-11-25 Kiro account tab entry).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-11
 Supersedes: 2026-11-25-the-kiro-account-tab-says-when-a-sign-in-moves-new-chats-to-the-built-in-engine.md (the Settings sentence, which the 2026-12-02 chat sign-in card entry left standing: the "Using your Kiro CLI sign-in" line, its "You don't need to sign in here" and its sentence that a sign-in moves new chats to the built-in engine)

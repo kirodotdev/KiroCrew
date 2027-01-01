@@ -1,5 +1,6 @@
 # Do Not Disturb pauses notification alerts for the whole install, for a time or until turned off
 
+Summary: Settings > Notifications > Desktop alerts has one Do Not Disturb for the whole install (For 1 hour, For 2 hours, Until 8:00, Until I turn it off): new notifications still wait in the bell, under Show muted, but add no unread count and raise no sound, banner, Web Push or chat app message, and nothing is replayed; critical alerts, approvals and a chat that stops to ask you something or fails still interrupt, a scheduled job's own posts still go out, and a badge beside the bell shows it is on and until when; on a Shared Crew it applies to everyone and anyone admitted can change it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-07
 

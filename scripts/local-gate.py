@@ -299,13 +299,13 @@ class Selection:
             tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
             self.tier, self.tier_note = tier_for(paths, self.related)
 
-    def seconds(self) -> float:
+    def seconds(self, workers: int) -> float:
         targets = [*self.related, *self.tier]
-        return sum(seconds_of(self.surface, targets, gate_workers()).values())
+        return sum(seconds_of(self.surface, targets, workers).values())
 
-    def fit(self, minutes: float) -> None:
+    def fit(self, minutes: float, workers: int) -> None:
         """Keep what fits *minutes*, most likely to fail first."""
-        choice = fit(self.surface, self.paths, self.related, self.tier, minutes)
+        choice = fit(self.surface, self.paths, self.related, self.tier, minutes, workers=workers)
         related, tier = set(self.related), set(self.tier)
         self.related = [rel for rel in choice.run if rel in related]
         self.tier = [rel for rel in choice.run if rel in tier]
@@ -623,14 +623,17 @@ def build_plan(args: argparse.Namespace) -> Plan:
         raise GateCannotSee(f"{exc} -- running nothing (exit 2)") from exc
     try:
         chosen = {s: Selection(s, paths, args.tree_scans) for s in ("backend", "frontend")}
-        seconds = {surface: one.seconds() for surface, one in chosen.items()}
+        # One reading of free memory for the whole plan: it moves between reads, and a split
+        # sized on one worker count and cut on another can leave out tests it made room for.
+        workers = gate_workers()
+        seconds = {surface: one.seconds(workers) for surface, one in chosen.items()}
         if not frontend and not _frontend_can_run():
             seconds["frontend"] = 0.0  # it will not run, so its share is the backend's
         shares = split_minutes(
             minutes, frontend_only=frontend and not (backend or meta), seconds=seconds
         )
         for surface, one in chosen.items():
-            one.fit(shares[surface])
+            one.fit(shares[surface], workers)
             _add_selection(plan, one, frontend if surface == "frontend" else backend)
     except SelectionUntrustworthy as exc:
         raise GateCannotSee(f"cannot select related tests -- running nothing (exit 2): {exc}") from exc

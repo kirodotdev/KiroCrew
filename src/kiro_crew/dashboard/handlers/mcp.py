@@ -155,9 +155,9 @@ from kiro_crew.mcp_gateway.rewriter import records_dir
 from kiro_crew.mcp_gateway.shareability import ShareEvidence, ShareVerdict, Strength, assess
 from kiro_crew.mcp_gateway.verdict_cache import load_cache
 from kiro_crew.mcp_hot_reload import (  # noqa: F401 - live_sessions_hot_reload is a public name of this facade
-    live_sessions_apply_mcp_live,
     live_sessions_hot_reload,
     mark_sessions_for_mcp_change,
+    sessions_apply_mcp_live,
 )
 from kiro_crew.mcp_provenance import ABSENT, COPIED_KEY, WITHHELD_KEY, resolve_write, stamp
 from kiro_crew.mcp_utils import (

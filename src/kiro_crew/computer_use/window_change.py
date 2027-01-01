@@ -95,8 +95,11 @@ class WindowChange:
 NO_CHANGE = WindowChange()
 
 
-def read(svc: "ComputerUseService", app: AppRef) -> "tuple[AppRef, ...] | None":
-    """*app*'s windows on screen, front to back, or ``None`` when they cannot be read.
+def read(
+    svc: "ComputerUseService", app: AppRef, *, max_secs: "float | None" = None
+) -> "tuple[AppRef, ...] | None":
+    """*app*'s windows on screen, front to back, or ``None`` when they cannot be read, in
+    *max_secs* when that is given.
 
     ``None`` for a window with no id, since nothing could then be compared. Never raises:
     the read after an action runs once the action has landed, and an exception there
@@ -105,7 +108,7 @@ def read(svc: "ComputerUseService", app: AppRef) -> "tuple[AppRef, ...] | None":
     if app.window_id <= 0:
         return None
     try:
-        return svc.app_windows(app)
+        return svc.app_windows(app, max_secs=max_secs)
     except Exception:
         logger.warning("computer-use window list read failed", exc_info=True)
         return None

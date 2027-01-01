@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { MemoryRouter } from 'react-router-dom'
 import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { copyToClipboard } from '../utils/clipboard'
@@ -158,6 +161,7 @@ beforeEach(() => {
   // selected provisioner is known to be the built-in one). The stock single-row
   // answer is the default; a test that cares overrides it.
   vi.mocked(api.cloudProvisioners).mockResolvedValue({ provisioners: [AWS_EC2_ROW] })
+  vi.mocked(api.cloudIdentity).mockReset() // a queued one-shot answer would reach the next test
   vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: { account_type: "BuilderId" }, suggested_target: { license: "", start_url: "", region: "" } })
 })
 
@@ -888,7 +892,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     renderWithProviders(<RemoteCrewPanel />)
     expect(await screen.findByText('Remote Crew is off')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Enable remote crew management/i })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: /Use Remote Crew/i })).toBeInTheDocument()
   })
 
   it('does not flash the tabbed UI before showing the disabled state', async () => {
@@ -906,7 +910,7 @@ describe('RemoteCrewPanel', () => {
     expect(screen.getByText(/Loading/i)).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'My Crews' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add Crew' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Enable remote crew management/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /Use Remote Crew/i })).not.toBeInTheDocument()
 
     // After the 403 resolves: transitions directly to the disabled card.
     rejectInstances(new ApiError(403, 'instances feature is disabled', JSON.stringify({ error: 'instances feature is disabled', code: 'instances_disabled' })))
@@ -1291,6 +1295,89 @@ describe('RemoteCrewPanel', () => {
     await u.click(screen.getByRole('radio', { name: /Company SSO/i }))
     expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked()
     expect(screen.getByRole('textbox', { name: /start URL/i })).toBeInTheDocument()
+  })
+
+  it('says a new Crew cannot use this computer\'s Work account, until the user picks', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'ExternalIdP' }, suggested_target: null, discovery: 'unknown',
+    })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    expect(await screen.findByText("A new Crew can't use a Work account. Choose Company SSO (IAM Identity Center) or Builder ID (personal account).")).toBeInTheDocument()
+    expect(screen.queryByText(/did not answer/i)).toBeNull()
+    expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    await u.click(screen.getByRole('radio', { name: /^Builder ID$/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+    // The sign-in was read, so no "could not be read" line follows the pick.
+    expect(screen.queryByText(/Work account|could not be read/i)).toBeNull()
+  })
+
+  it('asks again when the form is opened again, so an account change is not missed', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudIdentity).mockResolvedValueOnce({
+      identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' }, discovery: 'read',
+    }).mockResolvedValue({
+      identity: { account_type: 'ExternalIdP' }, suggested_target: null, discovery: 'unknown',
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const u = userEvent.setup()
+    const open = async () => {
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Provider store={createConnectedTestStore()}><MemoryRouter><RemoteCrewPanel /></MemoryRouter></Provider>
+        </QueryClientProvider>,
+      )
+      await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+      return view
+    }
+    const first = await open()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+    first.unmount()
+    await open()
+    expect(await screen.findByText(/can't use a Work account/i)).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+  })
+
+  it('switches an untouched Company SSO suggestion to Builder ID after a personal-account refetch', async () => {
+    localStorage.setItem('mc-company-sign-in-url', 'https://example.awsapps.com/start')
+    localStorage.setItem('mc-company-sign-in-region', 'us-west-2')
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'IamIdentityCenter', start_url: 'https://example.awsapps.com/start' },
+      suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' }, discovery: 'read',
+    })
+    const u = userEvent.setup()
+    const { queryClient } = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
+    expect(screen.getByRole('textbox', { name: /Identity Center start URL/i })).toHaveValue('https://example.awsapps.com/start')
+    expect(screen.getByRole('textbox', { name: /Identity Center region/i })).toHaveValue('us-west-2')
+    const launch = screen.getByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).toBeEnabled())
+
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' }, discovery: 'read',
+    })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['cloud-identity'] }) })
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Builder ID$/i })).toBeChecked())
+    expect(screen.getByRole('radio', { name: /Company SSO/i })).not.toBeChecked()
+    await waitFor(() => expect(launch).toBeEnabled())
+    await u.click(launch)
+    await waitFor(() =>
+      expect(api.cloudLaunch).toHaveBeenCalledWith({ provider_id: 'aws_ec2', profile: '', region: 'us-east-1', size_key: 'balanced' }),
+    )
   })
 
   describe('the chained-crew announce and a crew with no dashboard', () => {

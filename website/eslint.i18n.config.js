@@ -63,6 +63,12 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // A failed chunk's retry: its only string is Vite's `vite:preloadError` event
+      // name, dispatched so main.tsx takes its stale-chunk reload. Same named-boundary
+      // idiom as `folderColorPaint.ts` above. Verified copy-free: no render path and
+      // no user-visible text; its callers' notices stay covered. False-negative
+      // class, stated: copy added here would not be reported.
+      'src/lib/freshChunkImport.ts',
       // The memory graph's topic-name glow: one CSS `text-shadow` template of
       // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
       // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
@@ -1554,6 +1560,18 @@ export default [
   // centralizing suppression here exists to prevent.
   {
     files: ['src/components/commandBar/sessionFolder.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
+  // DURABLE SERVER-SIDE NAMES ONLY, same category as `sessionFolder.ts` above: the
+  // KAS workflows chat-folder name (the key `ensureChatFolder` looks the folder up
+  // by, so a translation would fork a second folder per language) and the
+  // `Workflow: ` chat-title prefix the backend itself writes for workflow chats
+  // (`dashboard/workflow_inject.py`). Scoped to this one copy-free module.
+  {
+    files: ['src/components/workflows/kas/wireNames.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },

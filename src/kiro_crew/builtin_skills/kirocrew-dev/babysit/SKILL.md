@@ -167,7 +167,9 @@ Follow the execution steps below.
 
 The legacy timer binds to THIS session. Slot-less subagents, cron, webhook and
 task-runner turns cannot arm it; use bounded in-turn wait/poll instead.
-Loops persist in the data home's `autonudge.json`. User turns defer a due fire
+Loops persist in the data home: a plain dashboard loop as a loop job of the quiet-time
+schedule (`channel-host/scheduling-store/`), every other one in `autonudge.json`;
+`monitor_inspect` and `monitor_armed.py` read both. User turns defer a due fire
 until their end but do not restart its countdown. Each delivered cycle's next
 countdown starts after its own work, so cadence includes turn time. Busy cycles
 can be skipped, not queued, and skips do not spend `max_cycles`. Gateway restarts

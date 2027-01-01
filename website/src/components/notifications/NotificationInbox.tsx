@@ -496,8 +496,9 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
       {face}
       <div className="flex-1 min-w-0 flex flex-col">
         {senderLine}
-        {/* A long title scrolls in place: the answer controls below it stay on a phone's screen. */}
-        <h3 id={headingId} ref={headingRef} tabIndex={-1} className="m-0 max-h-[30vh] overflow-y-auto text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none">{title}</h3>
+        {/* A long title scrolls in place: the answer controls below it stay on a phone's screen.
+            A step's call is whole in its own box below, so here its start is enough. */}
+        <h3 id={headingId} ref={headingRef} tabIndex={-1} className={`m-0 ${question?.questions.some(q => q.choicesOnly) ? 'line-clamp-2' : 'max-h-[30vh] overflow-y-auto'} text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none`}>{title}</h3>
         {meta && <span className="text-[12px] text-muted mt-0.5">{meta}</span>}
       </div>
       </div>

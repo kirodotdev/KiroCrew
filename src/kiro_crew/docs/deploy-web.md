@@ -148,8 +148,9 @@ and then re-read at the moment of commitment. Note that the dashboard's default 
 not installed.
 
 The reaper is installed once per account by an operator, with
-`scripts/install-reaper.sh --profile <P> --region <R>` from
-`~/.kiro/crew/skills/artifact-deploy/`. It is an operator step by design: the stack creates an IAM
+`scripts/install-reaper.sh --profile <P> --region <R>` from the
+`artifact-deploy` skill folder inside the installed package (`kiro_crew/deploy/skills/`), not the
+copy under `~/.kiro/crew/skills/`, which agents can write. It is an operator step by design: the stack creates an IAM
 role, and Kiro Crew never writes IAM. It needs the shared base stack (`kirocrew-deploy-base`) to
 exist first and exits when it does not. Dashboard deploys never create that stack, so on a fresh
 account create it with the same `aws cloudformation deploy` of `templates/base-stack.yaml` that
@@ -185,14 +186,17 @@ refused rather than emptied under a stale dialog.
 - **Live preview.** The card renders your app in a browser-framed preview, preferring the **local
   copy** so it works before you deploy at all and does not depend on the remote site, the CDN, or
   the network. The local channel is served only to a directly connected local browser, and only on
-  macOS and Linux. A deployed site is iframed instead when its headers permit framing from
-  localhost; otherwise the card shows a status panel with a plain link.
+  macOS and Linux. A deployed site is iframed instead when the dashboard connection is direct
+  and local, the site is a CloudFront host this install has recorded (by deploying it or by listing
+  your profiles' deployments) and its headers permit framing from localhost (never on native
+  Windows); otherwise the card shows a status panel with a plain link.
 - **States.** Not deployed (Deploy button plus profile picker), Deploying, Live (URL, TTL
   countdown, architecture rows, cost, Cancel / Tear down), Expired (tombstone plus **Redeploy**).
 - **Cost.** What-if traffic scenarios, for example `1,000 views - $0.05`, built from live AWS
   Pricing API rates for the profile's region (cached for a day, with a fallback price table so an
-  estimate never blocks on a pricing lookup). These are **estimates, not a bill**; you pay only
-  for actual usage.
+  estimate never blocks on a pricing lookup). When any lookup fails, for example because the
+  profile's SSO session expired, the prices are kept for five minutes instead of a day.
+  These are **estimates, not a bill**; you pay only for actual usage.
 
 ---
 
@@ -324,7 +328,7 @@ nothing running in the box can re-open a route.
 | Verify shows `s3_reachable: false` with a correct-looking policy | The policy needs `s3:ListAllMyBuckets` in its `DiscoveryAndIdentity` statement. |
 | First deploy returns `AccessDenied` | The error names the exact missing IAM statement. Add it to your policy and re-run; deploys are idempotent. |
 | Profile saved but nothing works | The profile has to exist on the **gateway host**, not on your laptop (see 1.1). |
-| Blank or missing remote preview on an app card | The deployed site's headers do not allow framing from localhost. The card falls back to a status panel with a plain link; re-deploying a base-stack site applies the current template. |
+| Blank or missing remote preview on an app card | The dashboard is reached through a tunnel, this install has no record of that host, or the site's headers do not allow framing from localhost. The card falls back to a status panel with a plain link. Open the dashboard on a direct local connection; re-deploying a base-stack site applies the current template. |
 | App card still says "Not deployed" after a deploy | A dashboard deploy of an artifact writes the public URL, distribution, profile, region and lifecycle back to the card itself. Only a raw script deploy from a terminal, or a deploy of a local directory, leaves the card alone; ask the agent to record the public URL and lifecycle status on the artifact. |
 | A deploy is refused with a message and a **Details** toggle | The message says what failed; **Details** holds the field and stack names, and a runnable fix command when there is one. `reaper_required` offers **Deploy as permanent** (a new acknowledgment at no TTL) or the install command; `webapp_root_unavailable` turns the card's button into **Deploy via agent**. |
 | "The deploy stopped partway" (`deploy_interrupted`) | The deploy may have published something. Check the Deployments list first; the entry is back in Pending confirmations to retry. |

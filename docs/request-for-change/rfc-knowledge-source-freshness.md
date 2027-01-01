@@ -1,5 +1,6 @@
 ---
 title: Knowledge source freshness against indexed snapshots
+summary: "Nothing built; it changes no code. Answers [#51626](https://github.com/kirodotdev/KiroCrew/issues/51626) (`tier:T3`, parked); design sign-off requested from a maintainer. Verified at `dd85578910`: `sources` carries `sync_status` and `last_synced`, while `folder_file_state` already holds per-file content hashes and terminal ingestion states (`_init_schema` in `src/kiro_crew/knowledge/store_parts/schema_migrations.py`), but no source or search result carries an indexed revision or a coverage count. Proposes a separate freshness record for local-folder and vault sources, manifest-based observed and indexed revisions, stale/partial warnings in the existing source row and `local_knowledge_search`, and `unknown` on bundle import."
 status: draft
 author: Kenta-Matsuda
 created: 2026-12-14

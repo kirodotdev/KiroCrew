@@ -404,6 +404,7 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    _queued_recovery: "tuple[dict[str, Any], _TurnDiedNote | None] | None"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
     # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
@@ -481,6 +482,8 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    _held_quiet_calls: "dict[str, list[LLMEvent]]"
+    _quiet_repeat: "bool"
     # The text chunks since the turn read a background job's notice after its quiet end,
     # None when it read none. A reply or a tool call takes the quiet end back
     # (``leave_quiet_end``).
@@ -585,6 +588,8 @@ class _ChatTurn:
     owner_app: "str"
     private_member: "str"
     prompt_expanded: "bool"
+    #: A `$skill` in the message put a skill's text in this prompt.
+    skill_expanded: "bool"
     provider_name: "str"
     registered_slot: "_ChatSlot | None"
     resumed: "bool"
@@ -723,6 +728,8 @@ class _ChatTurn:
         self._current_message = _current_message
         self._agent_started = _agent_started
         self._event_stream = None
+        self._held_quiet_calls = {}
+        self._quiet_repeat = False
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False

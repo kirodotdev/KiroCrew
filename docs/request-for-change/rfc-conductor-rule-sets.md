@@ -1,5 +1,6 @@
 ---
 title: Named conductor rule sets, chosen per chat, on the shipped conductor
+summary: "Nothing built; it changes no code. Answers [#49102](https://github.com/kirodotdev/KiroCrew/issues/49102); acceptance requested from a maintainer. Verified at `df746b9bf5`: `conductor.md` is one file per layer that every conductor mode chat in a workspace reads (`rules_files` and `conductor_rules_section` in `worker_guidance.py`), and an edit of `agent.crew_mode_agent` moves every open conductor mode chat (`_apply_crew_mode_agent` in `dashboard/server_runtime/config_watch.py`). Proposes named rule sets in `<layer>/conductors/<name>.md`, one or none picked per chat on the guidance chip and added after the shipped conductor's prompt as text only, building on `rfc-conductor-worker-profiles.md` v0; and, separately, that an edit of `agent.crew_mode_agent` applies to new chats only."
 status: draft
 author: jeeshofone
 created: 2026-12-08

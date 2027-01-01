@@ -20,6 +20,7 @@ _CLASSES = {
     "_SETTING_ORDER": set(catalog._SETTING_ORDER),
     "_CODE_EXEC_SETTINGS": set(catalog._CODE_EXEC_SETTINGS),
     "_CANNOT_WIDEN_SETTINGS": set(catalog._CANNOT_WIDEN_SETTINGS),
+    "_EITHER_WAY_WIDENS_SETTINGS": set(catalog._EITHER_WAY_WIDENS_SETTINGS),
 }
 
 
@@ -29,7 +30,7 @@ def test_every_editable_path_is_classified():
     assert not missing, (
         "classify each new editable config path in change_card_catalog: "
         "_SETTING_ORDER (with its tightest-to-widest order), _CODE_EXEC_SETTINGS, "
-        f"or _CANNOT_WIDEN_SETTINGS: {missing}"
+        f"_EITHER_WAY_WIDENS_SETTINGS or _CANNOT_WIDEN_SETTINGS: {missing}"
     )
 
 

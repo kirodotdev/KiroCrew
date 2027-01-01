@@ -867,7 +867,7 @@ async def test_the_route_acts_on_the_copy_it_checked(key: None) -> None:
             self.made: list[str] = []
 
         async def schedule(
-            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any
+            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any, agents_of: Any
         ) -> dict:
             self.made.append(text)
             return {"id": "j", "next": time.time() + 60}

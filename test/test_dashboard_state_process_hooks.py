@@ -19,6 +19,7 @@ from chat_runner_coverage_helpers import _state
 
 from kiro_crew import subagent
 from kiro_crew.acp import chat_runtime_sharing
+from kiro_crew.dashboard import browser_continue
 from kiro_crew.decisions import impl_llm
 from kiro_crew.eventlog import service as eventlog_service
 from kiro_crew.messaging import turn_ceiling
@@ -59,6 +60,14 @@ def test_the_hooks_answer_through_a_live_state(tmp_path) -> None:
     assert chat_runtime_sharing.share_tree_root_of("dashboard:chat-x") == "dashboard:chat-x"
     assert subagent._parent_project_resolver is not None
     assert impl_llm._runner_factory is not None
+
+
+def test_a_persons_channel_message_reaches_the_chat_that_would_go_on_by_itself(tmp_path) -> None:
+    """The start-up sets the listener: without it such a message would silently call nothing
+    off (``turn_ceiling.set_person_message_sink``)."""
+    assert turn_ceiling._person_message_sink is None
+    _wired(tmp_path)
+    assert turn_ceiling._person_message_sink is browser_continue.channel_message
 
 
 def test_a_dropped_state_is_collected_and_the_hooks_answer_unwired(tmp_path) -> None:

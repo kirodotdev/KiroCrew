@@ -248,6 +248,35 @@ async def test_a_card_the_turn_went_on_without_is_work_of_the_run(desk, rounds) 
 
 
 @pytest.mark.asyncio
+async def test_a_run_set_aside_at_its_card_ends_once_nothing_of_it_is_left(desk, rounds) -> None:
+    desk.slot._deferred_approvals["r1"] = object()  # type: ignore[assignment]
+    await desktop_run_end.turn_over(desk.state, desk.slot)
+    mine = desk.hold.snapshot().run_id
+    other = desk.hold.start_run("dashboard:desk-2", past=mine)
+    await _watched(desk)
+    assert desk.hold.is_aside(desk.key)
+    desk.slot._deferred_approvals.clear()  # a plain no, which starts no turn
+    await async_wait_until(lambda: not desk.hold.is_open(mine), describe=lambda: "its end")
+    assert desk.hold.snapshot() == other, "and the other one goes on"
+    await async_wait_until(lambda: not desk.state._background_tasks, describe=lambda: "no watch")
+
+
+@pytest.mark.asyncio
+async def test_another_may_go_before_a_running_run_at_its_card_alone(desk) -> None:
+    agent = SimpleNamespace(state=desk.state, hold=desk.hold, run_slot=lambda _run: desk.slot)
+    assert await desktop_run_end.run_at_card(agent) == 0
+    desk.slot._deferred_approvals["r1"] = SimpleNamespace(future=asyncio.Future())
+    waits = desk.hold.turn_left_helpers(desk.hold.snapshot().run_id).run_id
+    assert await desktop_run_end.run_at_card(agent) == waits
+    desk.hold.pause()
+    assert await desktop_run_end.run_at_card(agent) == 0
+    desk.hold.resume()
+    assert await desktop_run_end.run_at_card(agent) == waits
+    desk.hold.stop(ending=True)
+    assert await desktop_run_end.run_at_card(agent) == 0
+
+
+@pytest.mark.asyncio
 async def test_a_stop_on_the_chat_page_ends_the_run_with_a_card_open(desk) -> None:
     desk.slot._deferred_approvals["r1"] = object()  # type: ignore[assignment]
     await desktop_run_end.turn_over(desk.state, desk.slot)
@@ -278,6 +307,14 @@ async def test_helpers_nobody_can_read_end_the_run_and_it_says_so(desk, when: st
     desk.tree.broken = True
     await _over(desk, REASON_UNREADABLE)
     assert desk.hold.refusal_for("computer_click", desk.key) == hold_mod.REFUSAL_NOT_RUNNING
+
+
+def test_only_the_last_runs_that_lost_their_helpers_are_told_apart() -> None:
+    hold, ids = hold_mod.Hold(), []
+    for _ in range(hold_mod.LOST_KEPT + 1):
+        ids.append(hold.start_run("dashboard:desk").run_id)
+        hold.turn_ended("dashboard:desk", reason=REASON_UNREADABLE, run_id=ids[-1])
+    assert [hold.was_lost(run_id) for run_id in ids] == [False] + [True] * hold_mod.LOST_KEPT
 
 
 @pytest.mark.asyncio

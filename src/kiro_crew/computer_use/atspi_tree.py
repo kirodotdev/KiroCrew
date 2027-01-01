@@ -46,7 +46,7 @@ from typing import Any, ClassVar
 from kiro_crew import dbus_wire
 from kiro_crew.computer_use import atspi_text
 from kiro_crew.computer_use.atspi_text import clean_text
-from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError
+from kiro_crew.computer_use.types import ComputerUseError
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
     BUS_NAME,
@@ -124,8 +124,6 @@ MAX_APPLICATIONS = 512
 #: shorter, and a ref keeps its path as long as a window id or a remembered walk
 #: names it, so a longer one is left out the way a malformed one is.
 MAX_REF_PATH_CHARS = 1024
-#: The longest name kept: as far past the largest text limit as a text is read.
-NAME_LIMIT = MAX_TEXT_LIMIT + atspi_text.READ_PAST_LIMIT
 #: How much of the union of a frame's extents and its window both must cover for the
 #: frame to be the window's. A dialog over its own main window covers much less of
 #: the main frame, and a shadow or a title bar costs well under half.
@@ -459,6 +457,7 @@ class Node:
     value: float | None = None
     action_names: tuple[str, ...] = ()
     secure_reason: str = ""
+    text_unread: bool = False  # it did not answer, or a field's name changed meanwhile
 
     @property
     def secure(self) -> bool:
@@ -640,10 +639,6 @@ def _extents(result: Any) -> tuple[int, int, int, int] | None:
     return (x, y, width, height)
 
 
-def _action_name(name: Any) -> str:
-    return name.strip().lower()[:TOOLKIT_FIELD_LIMIT] if isinstance(name, str) else ""
-
-
 def _timed_out(results: Sequence[Any]) -> bool:
     return bool(results) and all(isinstance(r, DBusTimeout) for r in results)
 
@@ -767,6 +762,12 @@ def secure_verdict(
 # ---------------------------------------------------------------------------
 
 
+def takes_typing(node: "Node | _Draft") -> bool:
+    """Whether *node* is a field: what is typed into it is its text."""
+    typed = TEXT_INPUT_ROLES | CONDITIONAL_TEXT_ROLES
+    return node.role in typed or IFACE_EDITABLE_TEXT in node.interfaces
+
+
 @dataclass
 class _Draft:
     """A node while the walk reads it. ``kids`` index kept children in the draft list."""
@@ -790,8 +791,8 @@ class _Draft:
     value: float | None = None
     action_names: tuple[str, ...] = ()
     secure_reason: str = ""
-    #: How many characters its text has.
-    length: int = 0
+    length: int = 0  # how many characters its text has
+    text_unread: bool = False
 
     def freeze(self, parent: int) -> Node:
         return Node(
@@ -809,6 +810,7 @@ class _Draft:
             value=self.value,
             action_names=self.action_names,
             secure_reason=self.secure_reason,
+            text_unread=self.text_unread or not self.complete,
         )
 
 
@@ -1170,7 +1172,7 @@ class AtspiClient:
         draft.complete = states is not None and interfaces is not None
         draft.states = states or frozenset()
         draft.interfaces = frozenset(name for name in interfaces or () if name in KNOWN_INTERFACES)
-        draft.name = atspi_text.both_ends(clean_text(_prop(name_r, str) or ""), NAME_LIMIT)
+        draft.name = atspi_text.name(_prop(name_r, str))
         count = _prop(count_r, int)
         draft.count_known = isinstance(count, int) and count >= 0
         draft.child_count = count if isinstance(count, int) and count >= 0 else 0
@@ -1360,7 +1362,8 @@ class AtspiClient:
         # with DoAction and no position shifts onto another action.
         names: dict[int, list[str]] = {}
         for (at, i), result in zip(positions, names_r):
-            names.setdefault(at, []).append(_action_name(_first_str(result)) or f"action{i}")
+            name = (_first_str(result) or "").strip().lower()[:TOOLKIT_FIELD_LIMIT]
+            names.setdefault(at, []).append(name or f"action{i}")
         for at, current in names.items():
             drafts[at].action_names = tuple(current)
 
@@ -1373,6 +1376,7 @@ class AtspiClient:
         for at, draft in enumerate(drafts):
             if draft.secure_reason:
                 continue
+            draft.text_unread = IFACE_TEXT in draft.interfaces or draft.role in TEXT_INPUT_ROLES
             if IFACE_TEXT in draft.interfaces and text_limit > 0:
                 plan.append((at, "count"))
                 calls.append(_get(draft.ref, IFACE_TEXT, "CharacterCount"))
@@ -1385,25 +1389,21 @@ class AtspiClient:
         for (at, kind), result in zip(plan, results):
             if kind == "count":
                 count = _prop(result, int)
-                if count is not None and count > 0:
-                    # Never past the length: LibreOffice answers an end past the text
-                    # with an empty string, and an end of -1 would pull a whole document.
-                    drafts[at].length = count
-                    reads += [(at, *part) for part in atspi_text.ranges(count, text_limit)]
+                drafts[at].text_unread = count is None
+                drafts[at].length = max(count or 0, 0)
+                reads += [(at, *part) for part in atspi_text.ranges(drafts[at].length, text_limit)]
             else:
                 drafts[at].value = _prop(result, float)
-        if not reads:
-            return
-        texts = self._walk_batch(
-            [_call(drafts[at].ref, IFACE_TEXT, "GetText", "ii", (s, e)) for at, s, e in reads],
-            deadline,
-            app_label,
-        )
-        for (at, start, end), result in zip(reads, texts):
-            text = _first_str(result)
-            if text is not None:
-                text = clean_text(text)[: end - start]
-                drafts[at].text = atspi_text.joined(drafts[at].text, start, text, text_limit)
+        fields = [d for d in drafts if d.name and not d.secure_reason and takes_typing(d)]
+        calls = [_call(drafts[at].ref, IFACE_TEXT, "GetText", "ii", (s, e)) for at, s, e in reads]
+        calls += [_get(d.ref, IFACE_ACCESSIBLE, "Name") for d in fields]  # some give their text
+        results = self._walk_batch(calls, deadline, app_label) if calls else []
+        for draft, result in zip(fields, results[len(reads) :]):
+            draft.text_unread |= atspi_text.name(_prop(result, str)) != draft.name
+        for (at, start, end), result in zip(reads, results):
+            text = clean_text(_first_str(result) or "")[: end - start]
+            drafts[at].text_unread |= not text  # it failed, or was cleared since the count
+            drafts[at].text = atspi_text.joined(drafts[at].text, start, text, text_limit)
 
     def _selected_text(
         self, drafts: Sequence[_Draft], text_limit: int, deadline: float

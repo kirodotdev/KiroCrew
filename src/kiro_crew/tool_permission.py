@@ -134,7 +134,7 @@ class Evidence(Enum):
     server/tool pair (the gate's identity-keyed grant, as
     ``hooks.identity_grant_covers_child`` judges it); ``NAME`` reads the title or the program
     name (the gate's plain auto-approve); ``CLASSIFIER`` reads the call's content
-    (the gate's read-only classification).
+    (the gate's read-only classification, Kiro Agent's own verdict).
     """
 
     NONE = "none"
@@ -592,6 +592,9 @@ async def _settle(ask: Ask, policy: Policy) -> Settled:
     if mode:
         phrases = person_ask.held_past_trust(phrases)
     person_ask.answered_by_mode(ask.event, mode)
+    if policy.late is not None and not mode:
+        if policy.late.flagged_card_waits(ask.event, getattr(ask.wire, "client", None)):
+            raise ApprovalDeferred
     bot_held = await _limits_on(ask, policy, mode) + phrases
     if not _soft_asks(ask, policy, low):
         # A cloud command that cannot be undone that this surface does not hold
@@ -627,6 +630,7 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
     from contextlib import nullcontext
 
     from kiro_crew import mate_held_rules
+    from kiro_crew.person_ask import FLAG_HELD_PHRASE
 
     if _stopping(policy):
         return await bail(ask, policy, "stopped")
@@ -638,7 +642,9 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
         answer = await _ask_late(
             ask,
             policy,
-            asked_for("card", *sorted(held)),
+            # The flag is on the card itself (``LateApprovals.ask``): a yes there also
+            # answers the same call unflagged.
+            asked_for("card", *sorted(one for one in held if one != FLAG_HELD_PHRASE)),
             lambda: responder.ask(ask),
             lambda said: said.approved and not said.by_host,
         )
@@ -664,8 +670,11 @@ async def _ask_late(
     """*start*'s answer, by way of the run's open cards when it keeps any."""
     if policy.late is None or ask.low_fidelity:
         return await start()
+    from kiro_crew.person_ask import flagged
+
     client = getattr(ask.wire, "client", None)
-    return await policy.late.ask(ask.event, client, kind, start, persons_yes)
+    said = bool(flagged(ask.event))
+    return await policy.late.ask(ask.event, client, kind, start, persons_yes, said)
 
 
 @dataclass(frozen=True)
@@ -1133,6 +1142,23 @@ class ParentPolicyAuto:
         return Hit("parent_policy_auto", Evidence.NONE) if permitted else None
 
 
+class ApproveForMe:
+    """Kiro Agent's own verdict that it would run the call, where *allows* says the chat's
+    approve-for-me reaches the run (asked per request).
+
+    The verdict judges the call's content, so it is no grant for a request whose content
+    cannot be read: never list it in :attr:`ChildRule.grants`.
+    """
+
+    def __init__(self, allows: Callable[[Any], Awaitable[bool]]) -> None:
+        self._allows = allows
+
+    async def offer(self, ask: Ask) -> Hit | None:
+        if not getattr(ask.event, "kas_auto_approval", "") or not await self._allows(ask.event):
+            return None
+        return Hit("approve_for_me", Evidence.CLASSIFIER)
+
+
 class ContextOverflow:
     """Tears the request down once the session's context passes *threshold* percent."""
 
@@ -1307,6 +1333,7 @@ _SUBAGENT_APPROVALS: Mapping[str, str] = MappingProxyType(
     {
         "parent_policy_auto": "parent_policy_auto",
         "hook_auto_approve": "hook_auto_approve",
+        "approve_for_me": "approve_for_me",
         # The pass of an unlocked deny rule (``_deny_rule_pass``).
         "deny_override": "deny_override",
         "child": "child_interactive_approved",
@@ -1360,6 +1387,9 @@ class SubagentRows:
             metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_pass_keys)))
             if settled.by != "person":
                 metadata["answered_by"] = " ".join(sorted(ask.deny_answered_by))
+        if settled.rung == "approve_for_me":
+            # As the chat's own row says it: whose verdict, and that Crew's gate ran first.
+            metadata.update(by=ask.event.kas_auto_approval, decided_by="kas", crew_gate="ran")
         if child_grant:
             event = ask.event
             if ask.grant_eligible:

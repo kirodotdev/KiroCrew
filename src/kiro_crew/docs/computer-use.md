@@ -26,7 +26,7 @@ setup dialog walks you through what this computer needs, one step at a time:
    checks only a window it may use and keeps no picture (see
    [The built-in Linux driver](#the-built-in-linux-driver) and
    [The desktop check on macOS](#the-desktop-check-on-macos)). On macOS its two
-   privacy permissions show on the Setup card (see [macOS](#macos)).
+   privacy permissions show on the Settings page, under **More** (see [macOS](#macos)).
 3. **Ready.** On Linux and macOS the dialog says Ready only after the check
    passed. On Windows, Ready means Computer Use is on and Kiro Crew runs in a
    desktop session it supports. No desktop check runs there yet.
@@ -36,13 +36,31 @@ pick up where you left off. If an agent's computer-use call was refused because
 setup is not finished, the chat shows a **Set up Computer Use** button under that
 call, which opens the same dialog.
 
-The **Setup** card on the same Settings page shows the state at a glance: whether
-Computer Use is on, the driver, each permission (on macOS until the desktop check
-passed) and the desktop session. It offers one button for whatever is missing,
-**Run check** once Computer Use is ready or after a failed check (on Linux and
-macOS), and a folded **Diagnostics**
-list to include when you report a problem, which also lists anything that works
-differently on this computer.
+The **Setup** row on the same Settings page shows the state in a word, and what is
+wrong with one button for whatever is missing. **More** on that page has the rest:
+each permission (on macOS until the desktop check passed), **Run check** once
+Computer Use is ready or after a failed check (on Linux and macOS), and a folded
+**Diagnostics** list to include when you report a problem. That list has the driver,
+the desktop session, what the agent can do on this computer, and anything that works
+differently here.
+
+An agent can move your real pointer when a target needs it, on every system. On
+Windows and Linux its typing also takes your keyboard focus. The line under the
+switch says so.
+
+The page itself says little on purpose. What its other rows do:
+
+- **Automatic screenshots in chats**: Kiro Crew also takes a picture of the window the agent
+  works in and gives the agent the file, so the picture can go to the AI model. The
+  agent reads the window's controls first. A picture shows only that window, and a
+  window with a password field is never captured. With this off, no picture comes by
+  itself, but the agent can still ask for one. **Screenshots in Ask Kiro Crew** is the
+  switch for the [desktop agent](#the-desktop-agent-mac): while it is off, that
+  agent gets none.
+- Under **More**, **Controls read per window** is the most controls the agent gets
+  from one window (raise it for crowded apps), and **Screenshot width** is the longest
+  edge of a picture in pixels (raise it when small text is unreadable). Higher numbers
+  use more tokens.
 
 To turn Computer Use off again, use the **Enable Computer Use** switch at the top
 of the page. Nothing else turns it on or off, and an agent cannot.
@@ -112,8 +130,8 @@ macOS asks for two permissions in **System Settings → Privacy & Security**:
 
 The grant belongs to the app that started Kiro Crew (for example the Kiro Crew
 app, or Terminal when you started it from a shell), so that is the entry to turn
-on. The Setup card shows what Kiro Crew can read about both permissions. While
-one reads as missing, the card says under that permission's row what to do, in
+on. **More** shows what Kiro Crew can read about both permissions. While
+one reads as missing, it says under that permission's row what to do, in
 the setup dialog's words: turn it on for the app macOS records, with an icon for
 what kind of app it is: the Kiro Crew app, a terminal, another app, or a program
 that is not an app. For any of these but the Kiro Crew app, the info icon beside
@@ -192,7 +210,11 @@ left out. A picture that shows nothing, all one colour or fully transparent, is
 left out too, and the agent is told so.
 
 macOS delivers a click to the target application alone, so your own pointer does
-not move while the agent drives another window. Such a click or drag must stay
+not move while the agent drives another window. A click at a point presses the button, link, check
+box or menu item there when the agent last read one at that point, and says which one. Where there is
+none, as on a drawing, many apps ignore a click sent to them, so the agent uses a way of macOS that
+Apple does not document: the app has the keyboard for about a third of a second, and the result says
+which way was used. Such a click or drag must stay
 inside the window the agent read: a point outside it is refused, because the app
 would get the click somewhere the agent has not seen, and so is a point under a
 popup or another window the app opened over it, such as a browser's address-bar
@@ -222,14 +244,20 @@ says your focus may have moved.
 
 When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
-front as they finish starting.
+front as they finish starting. When you ask to open an app that is open already, or to see it or go back to it, the
+agent can bring its window to the front, also from the Dock, out of hiding or from another
+desktop. Your next keystrokes go to that app then, and the result says so.
+
+The agent sees whether a switch, a check box or a radio button is on, in apps and on web
+pages. After each action it is told what is different in the window, or that nothing is. What
+you typed in a field is not repeated there.
 
 A Cmd shortcut that belongs to one of an app's menus, such as Cmd+S for File > Save, works
 while the app is in the background: it goes to the window the agent works in, and the app
 you have in front stays in front. Shortcuts that quit the app or close, hide or minimize its
 window are refused there. Browsers, Electron apps and the app you have in front still get
 the shortcut. Some apps, Finder and TextEdit for example, do not name what their menu items
-do: there only the usual editing shortcuts are sent, such as Save, Undo, Copy and Paste. If
+do: there only the usual editing shortcuts are sent, such as New, Save, Undo, Copy and Paste. If
 you gave Close one of exactly those shortcuts in such an app, the agent cannot tell, and
 sending it closes the window; the app still asks about unsaved changes as it does when you
 press it. A shortcut the agent does send to an app in the background goes as a key press
@@ -328,7 +356,7 @@ check says what the check needs: a window of another app open for the check to
 read. While a permission reads as missing, setup asks for that permission instead,
 because the check cannot pass without it. When the check found no window at all, setup
 says so there too, because a permission can read as missing and still work. The check's own reason, which names the window
-and what it found, is in the Setup card's **Diagnostics** list. The check runs
+and what it found, is in the **Diagnostics** list under **More**. The check runs
 only when you choose **Run check**, so these questions appear only after your
 click.
 
@@ -351,7 +379,7 @@ hand.
 
 - **Accessibility:** a Privacy Preferences Policy Control payload
   (`com.apple.TCC.configuration-profile-policy`) with an `Accessibility` entry
-  for the app macOS holds responsible for the permissions, which the Setup card
+  for the app macOS holds responsible for the permissions, which the Settings page
   names. For the Kiro Crew desktop app, `Identifier` is the app's bundle id,
   the `identifier` in what `codesign --display -r -` prints for the installed
   app, for example `/Applications/KiroCrew.app`; `IdentifierType` is
@@ -410,7 +438,7 @@ Windows shortcuts that act on your whole desktop instead of in its app (show the
 desktop, switch apps or virtual desktops, start a taskbar app, open Start, Search,
 Run, Task Manager, File Explorer, Settings or another system panel, or lock the
 screen): they are refused before anything is sent. Because a key press takes
-your keyboard focus, the Setup card's Diagnostics list shows clicking and typing
+your keyboard focus, the **Diagnostics** list under **More** shows clicking and typing
 without taking focus as No.
 
 When the agent opens an app, Windows is asked to show the
@@ -444,11 +472,11 @@ addressing the control. Clicking a text field gives it keyboard focus, which can
 bring its window to the front, and the result says so. A click or drag at a
 point, a middle click, a right click on a control that has no menu, a key press
 and typing outside a text field are refused, and a requested screenshot is
-answered with a note that the tree is complete. The Setup card shows reading the
+answered with a note that the tree is complete. **Diagnostics** shows reading the
 window as the one capability.
 
 - With no `DISPLAY` set, it reads native Wayland windows through the
-  accessibility bus alone, and the Setup card says to log in with an X11 session
+  accessibility bus alone, and **Diagnostics** says to log in with an X11 session
   for keystrokes, clicks at a point and window capture. The desktop's own shell,
   such as the GNOME top bar or the Plasma panels, is not listed, as on X11.
 - With `DISPLAY` set, or on XWayland, it lists the apps that run under XWayland
@@ -816,8 +844,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
 - On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
-  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
-  port to the network.
+  (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`, with `-C` on a slow link). Do not open the
+  port to the network. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 ## Keep the screen awake while it drives
 
@@ -863,7 +891,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **The panel.** It is one round icon with the Kiro ghost, at the top
   of the screen under the middle of the menu bar, and shows nothing else until you
   point at it, click it or press your shortcut. Then the field and the ways to type and speak come beside
-  it, and go again as you leave. The icon stays where it is and keeps its size. While a request runs, one line
+  it, and go again as you leave. You can type at once: if you press Return before the field shows, your words go
+  as soon as it does. The icon stays where it is.
+  To make it larger or smaller, point at it and drag the small grip at its lower right edge; double-click the grip for the usual size.
+  With the keyboard, press Tab after the icon and use the arrow keys, Home or End. While a request runs, one line
   beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it. Clicks beside the icon and the line go to the app behind.
   The icon tells you what goes on:
 
@@ -883,7 +914,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   you reach it with Tab. While it listens, the **x** ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
   app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
-  closes it at once, on the icon, which opens it, and in the field, where you can type at once. Escape closes the panel too while it has the
+  closes it at once, on the icon, which opens it, and in the field, where you can type at once. It
+  also counts on a request for your OK or a question that was there, unchanged, for more than a second, if
+  you moved the pointer onto it once it was open. While a request runs, the panel hands
+  the keyboard back to the app you were in after each message you send and each card you answer with a click, so what you type goes there. If you did nothing
+  elsewhere since, your next click on the panel counts at once. Escape closes the panel too while it has the
   keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
   panel back; it does not come back by itself.
   You can hide it while a request or a routine runs, when your shortcut or the menu bar icon is on. The work goes on. Your
@@ -901,7 +936,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      Stop in it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
      Submit stay in view under it. A choice that says more shows it under its name.
-     Dismiss lets the agent go on without your answers.
+     Dismiss lets the agent go on without your answers. A step in the browser has no Dismiss: pick **Allow** or
+     **Deny**, then **Submit**.
      A cloud command that cannot be undone says so in red over the buttons, with the reason,
      and its button reads **Allow once** and is not filled in.
      A card with more to read fades at the edge where the rest is; scroll to see it.
@@ -922,6 +958,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   With the keyboard, the focus stays in the panel when a button you press goes
   away: Pause passes it to Resume, and a card's buttons pass it to
   the icon once the card goes, never to Allow or Submit.
+  If you use only the keyboard, answer the first card after a message in the chat in the Kiro Crew window: the panel has given the keyboard back by then.
   With reduced motion on, it changes at once and nothing on the icon moves; its ring,
   its pose and its mark still say the state.
   When the panel closes, the app you came from is in front again and has the keyboard, also
@@ -932,12 +969,21 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   History, so you can read it there, follow up, or approve a tool call. What you
   type while it works goes into the run it is doing. When the agent asks you a
   question or needs a permission, you answer it in the panel, as in the chat.
-  Reading a window or the list of apps never asks you. In the Normal approval mode a
+  Reading a window or the list of apps never asks you. A card that asks names the button or field as the app
+  does (**Click "Send" in Messages**), and an Allow is for that one only: when the window was read again meanwhile, nothing is
+  pressed and the agent looks again. That holds for a click at a point too, and on a Mac and on Windows its card names the button, the link
+  or the like that is found there. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
-  What it finds safe runs without a card, what it is unsure of asks you, and what it finds
-  unsafe is refused. That also holds for what you say in hands-free voice, and for what
+  What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
+  message to somebody else, asks you first, and the card of a flagged step says why.
+  A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
+  ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
+  none, can run without asking. So can Return next to a **Send** that was still switched off when the
+  window was last read. Of several clicks or keys in a row, each is looked at again in the
+  window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
+  agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
   a file, and before a command that does more than look something up, open the chat in the
   dashboard and pick **Normal** under the message box; the model and the effort are there too.
@@ -945,6 +991,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   which show no permission card in any mode: they are off until you turn them on, and turning
   off their switch ends them.
   Your pick stays with that chat, and a chat you already have keeps what it had.
+  When you quit the app and open it again, a panel chat on **Approve for me** goes on in it, also
+  when you picked it yourself. One on another mode starts again on Normal, as other chats do.
   To start every new panel chat on Normal or Reads, choose it under **Approval mode for new
   chats** in Settings > Computer Use > **Ask Kiro Crew**.
   To start every new panel chat on another model, run
@@ -957,7 +1005,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Normal. It also does when **Apply to open chats** put all chats on Normal, and it starts on
   Reads, unless you chose Normal here, when that is your Default Approval Mode.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
-  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  comes sooner. **New** starts the next chat's agent at once, for the same reason. If you do
+  not use that chat for ten minutes, it goes again, and no list shows it before you use it.
+  Nothing is sent until you send it. When a request opens a new chat, the
   chat you leave frees its memory sooner: its idle timeout is the shorter of
   `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
   It stays in the list, and a message wakes it. If
@@ -1000,7 +1050,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   to the Trash. These are instructions to the agent, not locks: your approval mode
   decides what asks you first. **Pause** holds what it does in your apps, not a file change or a
   command; **Stop** ends those too.
-- **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
+- **Hands-free voice.** With voice chosen, **Show words while I speak** on in Settings > Voice and
   Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
   also while it reads a reply aloud. The microphone stays on until listening ends.
   Talk over a reply to stop it. Everything you say while it listens is for the agent and goes to it
@@ -1013,13 +1063,20 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  With the local speech-to-text you can correct a sentence in its own words ("Don't close the back door") while you
+  hear it or after it. Say it aloud: when you talk for half a second after the voice stopped, it is usually sent.
+  The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
+  it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
+  it misheard one of them, such as a short item of a numbered list, and you said nothing after it, it is still not
+  sent, if it got the first word almost right. Otherwise, or when it wrote no full stops (Chinese), that text can
+  still be sent. A Live conversation was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while
   the agent works guides it, as typed words do. While it asks for an approval, what you say does not
   answer the request: the panel says **Sending…** and sends it once you chose, or the request ran out. If listening ends before a request
   has gone to the agent, nothing is sent and your words come back into the
-  field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
+  field. While it listens, the ring follows your voice and the panel shows the words it hears as you point at it. Until then the icon shows a microphone, and so does
   the menu bar icon.
   During a run the ring turns and the panel says what it does; a pause and a
   Stop say Paused and Stopping. As you point at it, the run's **Stop** (a
@@ -1030,9 +1087,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   in a circle and its name; while it reads a reply aloud it is
   **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open), the **x** (which also closes the panel),
   your shortcut (which sends what you are saying, after any text you can see in the field; text a card or a reply covers stays there), switching to typing, typing in
-  the field, Computer Use or **Streaming** turned off, the panel going away
+  the field, Computer Use or **Show words while I speak** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides
-  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), or 5 minutes without speech. Typing in the field keeps what the field
+  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), or 5 minutes without speech. With **Talk and hand out work** (below) it keeps listening while a task works,
+  for an hour at most. Typing in the field keeps what the field
   holds and sends nothing, and so does a microphone or connection error; every other end but the
   shortcut takes what you were saying out of the field. When typing ends listening,
   the recognizer's last correction of your words still replaces them, next to what
@@ -1044,55 +1102,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Retry**, which listens again, and **Type instead** beside it, and the error on the
   line under it. When no speech model is downloaded yet, **Open settings** takes the
   place of **Retry** and opens the page that downloads it. You can also just type.
-  With Computer Use or **Streaming** off, the microphone records one request at a
+  With Computer Use or **Show words while I speak** off, the microphone records one request at a
   time.
-- **Live conversation.** One service both listens and speaks in the hands-free session.
-  Kiro Crew comes with **Amazon Nova Sonic** (next point), and your edition may add others.
-  None is on until you turn it on. Under **Live conversation** on the Computer Use page, press **Use** with its
-  name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
-  from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
-  listening** or listening ends in another way above, also during replies, and other people
-  near the microphone too. It speaks the replies.
-  The sentence under that is the service's own: where the sound goes and what it keeps,
-  with **Learn more** to its page when it has one.
-  With **Speak replies** off, it only listens, and you read the replies. The service reads plain
-  sentences; one with an amount, a time, a path or brackets, for example, is read by the
-  voice in Settings > Voice. If the service fails or stops, the listening ends, your words stay
-  in the field, and the panel says so; start listening again, and the speech-to-text in
-  Settings > Voice listens until you change the service or load the page again. With
-  Computer Use or voice input turned off, the listening ends too. **Turn
-  off** ends it at once, also in a session, and **Use** of another service switches. A change
-  that a policy or an edited file makes ends it within about 2 seconds, or up to about 7 while
-  your disk does not answer. A
-  service that is gone shows as **Not available** and hears nothing; it turns back on if it
-  returns. **Turn off** takes it off the list.
-- **Amazon Nova Sonic.** It runs in your own AWS account. You need an AWS profile on this
-  Mac, the AWS CLI, and the voice libraries, which the desktop app has already (otherwise
-  the row shows how to install them). The profile needs the permission `bedrock:InvokeModel`
-  for the model `amazon.nova-2-sonic-v1:0`; [here is how to get one](#an-aws-profile-for-amazon-nova-sonic).
-  If the profile gets its keys from a program (`credential_process`), give the program's
-  full path there. Each conversation runs it once as it starts, so a slow program makes the start
-  slow, and one that takes more than about 7 seconds stops it.
-  1. Under **Live conversation**, type the name of the profile and pick a region. The model
-     is in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
-  2. The row shows which AWS account that is. If your sign-in ran out, sign in again and press
-     **Retry**.
-  3. Press **Confirm and enable**. That confirms the account and turns it on.
-
-  AWS bills your account for it: about one cent for a minute with a lot of talk, and next to
-  nothing while nobody speaks (prices of December 28, 2026, in us-east-1). Amazon lists
-  English, French, German, Hindi, Italian, Portuguese and Spanish. Chinese worked in our
-  tests, but Amazon does not promise it. In English, begin with "Hey Kiro": the service often
-  writes "Kiro" alone at the start as another word, such as "hero", and in Chinese it did so every
-  time in our tests. With some voices it does so after "Hey" too. The panel then does not take the sentence by itself: the icon pulses, and for
-  8 seconds you can move the pointer onto it and press **Send**. The recognizer on your Mac has the same trouble with the name. When you change from Chinese to English before a reply
-  came, it can miss that sentence: say it again. If it does not understand your language, press
-  **Turn off**: the speech-to-text and the voice in Settings > Voice take over again.
-  **Turn off** also ends an open conversation; **Use Amazon Nova Sonic** turns it on again. To have
-  Kiro Crew forget the AWS account too, press **Withdraw confirmation** after **Turn off**. If it
-  could not start, the panel says why, with **Open settings** when a step is missing, and your next
-  conversation tries it again. A profile that gets its keys from a program of its own may ask you
-  to sign in there: finish that first.
+- **Live conversation.** A voice that listens and speaks in turns: see
+  [Live conversation](#live-conversation).
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the
@@ -1139,7 +1152,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **What it sees.** By default the agent reads the app's on-screen text only, through
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an
-  agent cannot. It is **Screenshots from Ask Kiro Crew requests** in the setup card.
+  agent cannot. It is **Screenshots in Ask Kiro Crew** in the setup card.
 - **Permissions.** The setup card's Permissions card has a row for Accessibility and
   one for Screen Recording, each with **Allow** or reading Allowed; the info icon
   beside each name says what it lets the app do. The panel shows a smaller copy
@@ -1172,9 +1185,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Use card's own steps stay.
 - **You stay in charge.** **Pause** and **Stop** take effect on the agent's next
   action; Stop also ends its turn and every sub-agent it started, and the panel says
-  Stopping until it has; until then it takes no new request, and a
-  message you send from the chat page waits. A request from the panel never waits: when
-  its chat cannot take it at once, the panel says why and your words are back in the
+  Stopping until it has. What you ask in the panel until then waits its turn and starts by
+  itself; the panel says how many wait, and another Stop ends those too. After a Pause none of them
+  starts until you press **Resume**. A
+  message you send from the chat page waits as well. When
+  the chat cannot take a request for another reason, the panel says why and your words are back in the
   field. Words you send to guide a request that finishes before it reads them become an
   ordinary message of the chat, which cannot use the desktop once the request is over. Stop does not end a workflow, a monitoring loop or a scheduled
   job that the request started: those go on until you stop them where they are listed. Your
@@ -1200,17 +1215,24 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
   write my summary in Notes." The agent makes it as it makes any scheduled job, with no extra
   card, and tells you its name, its time and the app it works in. Only your own request in the
-  panel can make one, for once a day at most. When it is due it runs in a new chat of the panel,
+  panel can make one, as often as you like, such as every hour. When it is due it runs in a chat of its own in the panel, the same one each time,
   with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
-  click and keystroke asks you first, so somebody must be there; a step that nobody
-  allows within two minutes ends that run, and you are told so. To let it work alone, open it on the Schedule page and set its **Approval** to
+  click and keystroke asks you first, and waits ten minutes for you. With no answer that run ends, and the Schedule page
+  says so. A question about a command or a file edit stays open instead, and the routine goes on when you press **Allow**.
+  The Schedule page shows that run as failed while it waits for you, and how it went once it is over. One that is done after
+  all counts as done: a routine for one time is over then, and one that was paused after failures runs again at its times.
+  With Claude Code as the harness, one about a command waits ten minutes too. An open question holds back only the same routine:
+  others run when they are due, and the panel then shows the question again. A routine that is paused at its question holds the others back until you press **Resume** or **Stop**. After you stop such a routine, answer the question on the chat page.
+  If you press **Allow** while another routine works, the command runs, but clicks and typing have to wait until that one is over.
+  To let it work alone, open it on the Schedule page and set its **Approval** to
   **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
-  one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
-  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
-  going, while the Mac is locked and while Kiro Crew is closed. The panel comes up by itself
-  when the routine starts, also when it was hidden, and stays there. Before you start one yourself, open the panel once after you
-  start Kiro Crew. The Schedule page lists it, says why it did not run, and is where you pause or
-  remove it; Stop ends one run and not the schedule. If you change its words or its time there,
+  one app. For the run that is going it also ends as soon as
+  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. While a request of yours or another routine is going, or the Mac is
+  locked or asleep, it waits, and runs once when that is over. It waits up to four hours; after that, and while Kiro Crew is
+  closed, that run is left out. One with an interval, such as every two days, runs as soon as the Mac is awake, however late. The panel comes up by itself
+  when the routine starts, also when it was hidden or you started it yourself, and stays there. The Schedule page lists it, says why it did not run, and is where you pause or
+  remove it; Stop, in the panel or on the chat page, ends one run and not the schedule, and a routine that waits starts a minute later at the earliest. You can change its words and its times there; new times leave out a run that waits. If an
+  agent, an import or somebody else changes them,
   it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
   with nothing on screen to stop it.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel
@@ -1228,6 +1250,83 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   it instead. Stop, the shortcut, the switch to voice and talking over it end the
   reading.
 
+### Live conversation
+
+One service both listens and speaks in the hands-free session. Kiro Crew comes with **Amazon Nova
+Sonic**, and your edition may add others. Turn on **Live conversation** on the Computer Use page; it
+is off until you do. The line under the switch says who bills you and about how much. With more
+than one service, the **Service** menu under the switch picks one.
+
+- **What it hears.** From the moment you start a voice conversation with Ask Kiro Crew until you
+  press **Stop listening** or listening ends in another way above, also during replies, and other
+  people near the microphone too. No sentence needs a name. It speaks the replies. The service
+  reads plain sentences; one with an amount, a time, a path or brackets, for example, is read by
+  the voice in Settings > Voice. With **Dictate to the agent** (below) and **Speak replies** off,
+  it only listens, and you read the replies. **Talk and hand out work** always speaks its answers.
+- **When it stops.** If the service fails or stops, the listening ends and the panel says so. With
+  **Dictate to the agent** your words stay in the field; start listening again, and the
+  speech-to-text in Settings > Voice listens until you change the choice or load the page again.
+  With **Talk and hand out work** your words are under **Transcript**, and **Retry** calls the
+  same service again. With Computer Use or voice input
+  turned off, the listening ends too. Turning the switch off ends it at once, also in a session. A
+  change that a policy or an edited file makes ends it within about 2 seconds, or up to about 7
+  while your disk does not answer. A service that is gone hears nothing; the line under the switch
+  says that it turns back on if it returns, and turning the switch off takes it away.
+- **Amazon Nova Sonic.** It runs in your own AWS account. You need an AWS profile on this Mac, the
+  AWS CLI, and the voice libraries, which the desktop app has already (otherwise the row shows how
+  to install them). The profile needs the permission `bedrock:InvokeModel` for the model
+  `amazon.nova-2-sonic-v1:0`; [here is how to get one](#an-aws-profile-for-amazon-nova-sonic). If
+  the profile gets its keys from a program (`credential_process`), give the program's full path
+  there. A conversation runs it as it starts, and again only when its keys may run out soon: the
+  panel says **Connecting** until it answers, and one that takes more than about 50 seconds stops
+  the start.
+  1. Turn on **Live conversation**, type the name of the profile and pick a region. The model is
+     in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
+  2. The row says that your voice and the replies go to Amazon Bedrock in your AWS account, and
+     shows which account that is. If your sign-in ran out, sign in again and press **Retry**.
+  3. Press **Confirm and enable**. That confirms the account and turns it on. It is asked once:
+     after that the row says **AWS account Ready**, and shows the account again only when
+     something is to be repaired, such as a sign-in that ran out.
+
+  AWS bills your account for it: about 1 to 2 US cents a minute while someone talks, and next to
+  nothing in silence (prices of December 30, 2026, in us-east-1). What AWS does with the sound:
+  [data protection in Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html).
+  Kiro Crew keeps no sound. Amazon lists English, French, German, Hindi, Italian, Portuguese and
+  Spanish. Chinese worked in our tests, but Amazon does not promise it. When you change from Chinese to English before a reply came, it can miss that sentence: say it
+  again. If it does not understand your language, turn the switch off: the speech-to-text and the
+  voice in Settings > Voice take over again. Turning it off also ends an open conversation, and
+  turning it on again asks nothing. To have Kiro Crew forget the AWS account too, press
+  **Forget the confirmed AWS account** while it is off; the last four digits beside it say which account. If it could not start, the panel says why,
+  with **Open settings** when a step is missing, and your next conversation tries it again. A profile that gets its keys
+  from a program of its own may ask you to sign in there: finish that first.
+- **Two ways.** Once Amazon Nova Sonic is on, two names stand under the switch. **Dictate to the
+  agent** is the one it starts with: Kiro Crew's agent answers you, and the voice takes down what
+  you say and reads the replies. **Talk and hand out work** answers you itself and hands work to
+  Kiro Crew's agents: it starts tasks in chats of their own, tells you how they go and stops them.
+  Each chat keeps its own rules and approval cards. When a task needs your OK the card is on the
+  panel. The voice reads an ordinary one out to you: the tests, a build, or a change of one text or
+  program file. Say "go ahead" or "no" within 15 seconds; a yes counts in English and Chinese only.
+  Anyone near the microphone can answer it, since the voice does not know who speaks. What
+  installs, deletes, sends, pays or pushes, what changes a file that Kiro Crew itself follows (its
+  memory, steering, prompts, skills or scheduled jobs), or what the safety check flagged, waits for
+  your click.
+  - **What it is sent.** With **Dictate to the agent**, your speech and, with **Speak replies**
+    on, the text of the replies it reads. With **Talk and hand out work**, your speech, what was
+    said, the names and states of your sessions and the ends of their replies; the profile also
+    needs `bedrock:InvokeModel` for `amazon.nova-2-5-sonic`. Both go to Amazon Bedrock in your AWS
+    account, at the same price as above.
+  - **Talking.** Start and end it as before: your shortcut, or the microphone. Typing in the field
+    ends it too, and keeps what you type; so does the X, which also hides the panel. Speak over the voice to stop it, or press **Stop
+    talking**; the work goes on. "Stop everything" or "cancel all"
+    pauses all of it and ends nothing: say "go on" to continue.
+  - **Reading.** Point at the icon: the tasks are there, a click opens one, and **Transcript**
+    shows what was said. Kiro Crew keeps that in memory for 10 minutes after the conversation,
+    never on disk, and the next one goes on from it. Turning this voice off forgets it at once.
+  - **Chinese.** This voice has no sound for Chinese, so a second connection reads it. A sentence
+    that one does not read as written is read by your computer's own voice.
+  - **If it stops**, the panel says so in a few words, with **Retry**. A lost connection does not
+    stop your tasks.
+
 ### An AWS profile for Amazon Nova Sonic
 
 A profile is the name under which the AWS CLI keeps an AWS sign-in on your Mac. You need an AWS account.
@@ -1236,7 +1335,8 @@ A profile is the name under which the AWS CLI keeps an AWS sign-in on your Mac. 
    `aws configure sso` if you sign in to AWS through your company, or `aws configure` if you
    have an access key. The second one makes a profile with the name `default`.
 2. Its user or role needs the permission `bedrock:InvokeModel`. Add this policy to it in the IAM
-   console, or send it to the person who manages your AWS account:
+   console, or send it to the person who manages your AWS account. The second model is for **Talk
+   and hand out work**; leave its line out if you only dictate:
 
    ```json
    {
@@ -1244,11 +1344,14 @@ A profile is the name under which the AWS CLI keeps an AWS sign-in on your Mac. 
      "Statement": [{
        "Effect": "Allow",
        "Action": "bedrock:InvokeModel",
-       "Resource": "arn:aws:bedrock:*::foundation-model/amazon.nova-2-sonic-v1:0"
+       "Resource": [
+         "arn:aws:bedrock:*::foundation-model/amazon.nova-2-sonic-v1:0",
+         "arn:aws:bedrock:*::foundation-model/amazon.nova-2-5-sonic"
+       ]
      }]
    }
    ```
-3. Type the name of the profile into **AWS profile** under **Live conversation**.
+3. Turn on **Live conversation** and type the name of the profile into **AWS profile**.
 
 ## Troubleshooting
 
@@ -1524,7 +1627,7 @@ last outline of it is more than 90 seconds old, comes with the window's outline 
 is now, so the agent can act on its next call without reading the window again. An
 agent that stops without ending its turn does not keep its outlines and screenshots
 in memory: half a minute or so after they are 90 seconds old they are let go, and the
-age of each outline is kept for 15 minutes more so a late action still gets the
+age of each outline is kept for two hours more so a late action still gets the
 window read again. When the agent asks to open an app that already has a window, no
 second copy starts, and the reply carries that window's outline the same way. On
 Windows this holds too when the app's window is minimized or on another virtual

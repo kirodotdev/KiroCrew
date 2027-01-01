@@ -962,6 +962,7 @@ async def test_a_turn_runs_and_is_the_credentials_alone(client) -> None:
     assert ran["kwargs"]["_directive_user_origin"] is False
     assert ran["kwargs"]["_directive_owner_origin"] is False
     meta = ran["slot"].messages[0]["meta"]
+    assert (ran["slot"].workspace, ran["slot"]._workspace_from_bot) == ("default", False)
     for mark in (TEXT_INJECTED_META_KEY, COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY):
         assert meta[mark] is True
     path = f"/v1/responses/{body['id']}"

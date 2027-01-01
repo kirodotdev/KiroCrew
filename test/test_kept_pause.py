@@ -237,6 +237,8 @@ async def test_nothing_is_kept_and_nothing_is_said(world, why: str) -> None:
 async def _removed() -> None:
     while kept_pause._tasks:  # one of them can start the next
         await asyncio.wait_for(asyncio.gather(*kept_pause._tasks), default_timeout())
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 def _said(wakes: ChatWakes) -> list[list[str]]:

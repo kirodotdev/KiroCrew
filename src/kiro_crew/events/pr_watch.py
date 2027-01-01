@@ -61,6 +61,12 @@ FLIGHT = "flight"
 #: value ran in a process that is gone, so a start told under this one takes it over
 #: (:func:`turn_reowned`).
 PROCESS = uuid.uuid4().hex
+#: The row state's key for its arming in this process, ``[PROCESS, created_ts, spent,
+#: awake time]``: the budget's anchor is taken there, as ``runtime_elapsed`` takes it at
+#: a first read, so a host suspend before the first poll spends none of it. A
+#: stamp from another process is ignored: the first read takes the anchor from the wall
+#: clock then, as a loop's is taken after a load.
+ARMED = "armed"
 
 
 @dataclass
@@ -74,11 +80,30 @@ class Step:
     decision: MonitorDecision | None = None
     #: Lines for the chat's transcript, written once the step is stored.
     notices: list[str] = field(default_factory=list)
+    #: The loop's tick outcomes this step decided (``metrics.monitor_loops``), counted
+    #: once the step is stored.
+    ticks: list[str] = field(default_factory=list)
 
 
 def new_state(monitor: MonitorState) -> dict[str, Any]:
-    """The state a new watch row starts with."""
-    return {STATE: _dumped(monitor)}
+    """The state a new watch row starts with, its budget anchored now (:data:`ARMED`)."""
+    from kiro_crew.autonudge_service.model import keep_monitor_budget_awake
+
+    keep_monitor_budget_awake(monitor)  # Takes the anchor, as a first read does.
+    return {STATE: _dumped(monitor), ARMED: armed_stamp(monitor.__dict__.get(_ANCHOR_KEY))}
+
+
+def armed_stamp(anchor: Any) -> list[Any] | None:
+    """The :data:`ARMED` value for a budget *anchor* ``runtime_elapsed`` just took."""
+    return [PROCESS, *anchor] if isinstance(anchor, tuple) and len(anchor) == 3 else None
+
+
+def armed_anchor(state: Mapping[str, Any], created_ts: float) -> tuple[float, float, float] | None:
+    """The budget anchor *state*'s arming took in this process for *created_ts*, else None."""
+    stamp = state.get(ARMED)
+    if not isinstance(stamp, list) or len(stamp) != 4 or stamp[:2] != [PROCESS, created_ts]:
+        return None
+    return (created_ts, float(stamp[2]), float(stamp[3]))
 
 
 #: What an arming chooses; the same arming again with other values is refused.
@@ -121,7 +146,7 @@ _ANCHORS: dict[float, Any] = {}
 _ANCHOR_KEY = "_runtime_anchor"
 
 
-def _awake(monitor: MonitorState) -> None:
+def _awake(monitor: MonitorState, state: Mapping[str, Any]) -> None:
     """Move *monitor*'s ``created_ts`` so its runtime budget reads awake time, as the
     monitor loop does before a tick and a completion (``keep_monitor_budget_awake``)."""
     from kiro_crew.autonudge_service.model import keep_monitor_budget_awake
@@ -130,7 +155,7 @@ def _awake(monitor: MonitorState) -> None:
         _ANCHORS.pop(monitor.created_ts, None)
         return
     before = monitor.created_ts
-    anchor = _ANCHORS.pop(before, None)
+    anchor = _ANCHORS.pop(before, None) or armed_anchor(state, before)
     if anchor is not None:
         monitor.__dict__[_ANCHOR_KEY] = anchor
     keep_monitor_budget_awake(monitor)
@@ -208,6 +233,8 @@ def on_provider_error(state: Mapping[str, Any], kind: str, reason: str = "", *, 
     monitor = watch_of(kept)
     if monitor is None or monitor.outcome is not None:
         return Step(kept)
+    if expired := _expire_wake(kept, monitor, now=now):
+        return expired
     try:
         error = ProviderErrorKind(kind)
     except ValueError:
@@ -349,7 +376,7 @@ def turn_ended(
     ):
         return Step(kept)
     kept.pop(FLIGHT, None)
-    _awake(monitor)
+    _awake(monitor, kept)
     found = flight.get("billed")
     before: list[Any] = found if isinstance(found, list) and len(found) == 2 else [None, None]
     used_in, used_out = _used(before[0], input_tokens), _used(before[1], output_tokens)
@@ -391,24 +418,27 @@ def flight_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     return flight if isinstance(flight, dict) else None
 
 
+def _expire_wake(state: dict[str, Any], monitor: MonitorState, *, now: float) -> Step | None:
+    if monitor.wake_in_flight and 0 < monitor.completion_evidence_deadline <= now:
+        state.pop(FLIGHT, None)
+        transitions.completion_unavailable(monitor, now=now)
+        state[STATE] = _dumped(monitor)
+        return Step(state, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
+    return None
+
+
 def _tick(state: dict[str, Any], *, now: float) -> Step:
     monitor = watch_of(state)
     if monitor is None or monitor.outcome is not None:
         return Step(state)
+    if expired := _expire_wake(state, monitor, now=now):
+        return expired
     if monitor.wake_in_flight:
-        deadline = monitor.completion_evidence_deadline
-        if deadline > 0 and now >= deadline:
-            # The turn the wake started never reported: fail closed, as a monitor
-            # loop's wake with no completion evidence does.
-            state.pop(FLIGHT, None)
-            transitions.completion_unavailable(monitor, now=now)
-            state[STATE] = _dumped(monitor)
-            return Step(state, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
         return Step(state)
     observed = state.get(OBSERVED)
     if not isinstance(observed, dict):
         # Nothing read yet (the first poll keeps failing): the runtime budget still runs.
-        _awake(monitor)
+        _awake(monitor, state)
         reason = monitor_budget_reason(monitor, now=now)
         if reason:
             transitions.stop_on_budget(monitor, reason, stopped_at=now)
@@ -449,7 +479,7 @@ def _decided(
     reading recorded is empty; the wake text reads the event's facts instead."""
     windows = dict(monitor.coalesce_windows)
     alerted = dict(monitor.coalesce_alerted)
-    _awake(monitor)
+    _awake(monitor, state)
     result = MonitorProbeResult(canonical={}, observation=observation)
     decision = transitions.record_probe(monitor, result, now=now).decision
     if not complete:

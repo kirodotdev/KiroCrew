@@ -692,9 +692,27 @@ describe('AssistantMessage', () => {
     expect(screen.queryByText('Stopped at phase 4 as requested')).not.toBeInTheDocument()
   })
 
+  it('draws the words of a note a Stop cut on the chip, so the reply is no empty bubble', () => {
+    const { rerender } = render(<AssistantMessage content="[STEERING steer-abc: I did not repeat" isStreaming={false} slotRunning={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Steered/ }))
+    expect(screen.getByText('I did not repeat')).toBeInTheDocument()
+    rerender(<AssistantMessage content="[STEERING steer-abc" isStreaming={false} slotRunning={false} />)
+    expect(screen.getByText('Steered')).toBeInTheDocument()
+  })
+
+  it.each([true, false])('covers a credential that a steering note stood inside, streaming: %s', isStreaming => {
+    render(<AssistantMessage content="Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE." isStreaming={isStreaming} slotRunning={isStreaming} />)
+    expect(screen.getByTestId('md').textContent?.trim()).toBe('Use [REDACTED].')
+  })
+
   it('strips the raw [STEERING] marker from the streamed prose', () => {
-    render(<AssistantMessage content={'Doing X [STEERING steer-abc: did Y]'} isStreaming={true} slotRunning={true} />)
+    const row = render(<AssistantMessage content={'Doing X [STEERING steer-abc: did Y]'} isStreaming={true} slotRunning={true} />)
     expect(screen.getByTestId('md')).not.toHaveTextContent('[STEERING')
+    // Nor any part of one that is still arriving, or that a Stop cut.
+    for (const [part, isStreaming] of [['[ST', true], ['[STEERING steer-abc: did', true], ['[STEERING steer-abc: did', false]] as const) {
+      row.rerender(<AssistantMessage content={`Doing X ${part}`} isStreaming={isStreaming} slotRunning={isStreaming} />)
+      expect(screen.getByTestId('md')).toHaveTextContent(/^Doing X$/)
+    }
   })
 
   it('spins and disables the Fork action while its fork is in flight', async () => {

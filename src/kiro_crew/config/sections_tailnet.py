@@ -24,6 +24,17 @@ TAILNET_OPENING_PATHS = (
 )
 
 
+#: Set on a loaded :class:`TailscaleConfig` whose ``allowed_logins`` was written but did
+#: not read whole (not a list, or an entry that is not a non-empty string), whatever
+#: ``trust_identity`` says. An attribute, never a field, so it is never written back.
+ALLOWLIST_NOT_READ_WHOLE_ATTR = "_allowed_logins_not_read_whole"
+
+
+def allowlist_read_whole(tailscale: object) -> bool:
+    """Whether *tailscale*'s ``allowed_logins`` is the list as written (or was left out)."""
+    return not getattr(tailscale, ALLOWLIST_NOT_READ_WHOLE_ATTR, False)
+
+
 @dataclass
 class TailscaleConfig:
     """Tailnet access for the dashboard (RFC: rfc-tailnet-dashboard-access)."""
@@ -34,11 +45,11 @@ class TailscaleConfig:
             "Tailnet Access",
             "Accept this machine's own MagicDNS name as a dashboard origin, so "
             "`tailscale serve` works without hand-writing dashboard.url. Reads "
-            "the local Tailscale daemon once at startup; contributes nothing if "
-            "Tailscale is absent, stopped, or MagicDNS is off. Does NOT widen the "
+            "the local Tailscale daemon at startup and when this is turned on; "
+            "contributes nothing if Tailscale is absent, stopped, or MagicDNS is "
+            "off. Turning it off withdraws the origin at once. Does NOT widen the "
             "network bind and does NOT change authentication — every request "
             "still needs a dashboard session.",
-            restart=True,
         ),
     )
     trust_identity: bool = field(
@@ -52,9 +63,8 @@ class TailscaleConfig:
             "allowed_logins — enabling it with an empty allowlist forces it off "
             "at load and logs an error (the rest of the config still loads). "
             "Every failure to verify a peer falls back to the ordinary "
-            "token path. Takes effect on the next gateway start (the trust "
-            "settings are read once at startup).",
-            restart=True,
+            "token path. Applies to every request that starts after the change; "
+            "an open connection the new setting refuses is closed.",
         ),
     )
     allowed_logins: list[str] = field(
@@ -68,8 +78,9 @@ class TailscaleConfig:
             "Crew preview (requires KIROCREW_SHARED_CREW_PREVIEW=1) this list only "
             "seeds, at the first start, who may get in alongside you and accepted "
             "Crew invites; after that adding a login admits nobody, and removing "
-            "one removes that person at the next start.",
-            restart=True,
+            "one removes that person at the next start. Without the preview a "
+            "change applies to every request that starts after it, and an open "
+            "connection from a login it removes is closed.",
         ),
     )
     pin_scope: str = field(
@@ -80,9 +91,8 @@ class TailscaleConfig:
             "leaked cookie is usable only from the original device) or 'login' "
             "(usable from any device carrying that Tailscale identity). An "
             "unrecognised value falls back to 'node'. An ACL-tagged node is "
-            "always pinned at node scope regardless of this setting. Takes "
-            "effect on the next gateway start.",
-            restart=True,
+            "always pinned at node scope regardless of this setting. Applies to "
+            "every request that starts after the change.",
         ),
     )
     bind_refresh_chains: bool = field(
@@ -97,8 +107,7 @@ class TailscaleConfig:
             "device, so roaming already works. Turning it off means a stolen "
             "refresh cookie renews from any allowed node. Existing chains keep "
             "the binding they were opened with; the change applies to sessions "
-            "started after the next gateway start.",
-            restart=True,
+            "started after it.",
         ),
     )
     https_port: int = field(
@@ -108,9 +117,8 @@ class TailscaleConfig:
             "The HTTPS port `tailscale serve` fronts the dashboard on. The trusted "
             "tailnet origin carries it when it is not 443 (https://<name>:<port>). "
             "Run `kirocrew tailnet down` before changing it: Kiro Crew manages only "
-            "the port it is set to. A value outside 1-65535 reads as 443. Takes "
-            "effect at the next gateway start.",
-            restart=True,
+            "the port it is set to. A value outside 1-65535 reads as 443. The "
+            "trusted origin moves to the new port as soon as it is saved.",
         ),
     )
     keep_awake: bool = field(
@@ -186,8 +194,9 @@ def _tailscale_config_from(
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
         _warn_agent_field_once(
             "config: 'dashboard.tailscale' is not a JSON object (got %s) — the "
-            "tailnet login allowlist is unknown, so tailnet peers are DENIED "
-            "until the file is fixed and the gateway restarted",
+            "tailnet login allowlist is unknown, so a gateway that starts from this "
+            "file DENIES tailnet peers and a running one keeps the allowlist in "
+            "force, until the file is fixed",
             type(raw).__name__,
         )
     data = _safe_dict(raw)
@@ -215,7 +224,7 @@ def _tailscale_config_from(
             "config: 'dashboard.tailscale.trust_identity' is not a boolean (got "
             "%s) — it is the switch for the tailnet login allowlist, so the "
             "allowlist is enforced as written and every peer it does not name "
-            "is DENIED until the file is fixed and the gateway restarted",
+            "is DENIED until the file is fixed",
             type(data.get("trust_identity")).__name__,
         )
     raw_logins = data.get("allowed_logins")
@@ -245,7 +254,7 @@ def _tailscale_config_from(
         _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' is not a list (got "
             "%s) — the tailnet login allowlist is unknown, so tailnet peers "
-            "are DENIED until the file is fixed and the gateway restarted",
+            "are DENIED until the file is fixed",
             type(raw_logins).__name__,
         )
     elif (
@@ -277,7 +286,7 @@ def _tailscale_config_from(
             "config: 'dashboard.tailscale.allowed_logins' carries entr(y/ies) "
             "that are not non-empty strings — the tailnet login allowlist is "
             "not what was written, so any peer it does not name is DENIED "
-            "until the file is fixed and the gateway restarted",
+            "until the file is fixed",
         )
     allowed_logins = (
         [entry.strip() for entry in raw_logins if isinstance(entry, str) and entry.strip()]
@@ -308,7 +317,7 @@ def _tailscale_config_from(
             log=logger.error,
         )
         trust_identity = False
-    return TailscaleConfig(
+    tailscale = TailscaleConfig(
         enabled=enabled,
         trust_identity=trust_identity,
         allowed_logins=allowed_logins,
@@ -321,3 +330,9 @@ def _tailscale_config_from(
         https_port=https_port,
         keep_awake=section.read("keep_awake", _safe_bool),
     )
+    if "allowed_logins" in data and not (
+        isinstance(raw_logins, list)
+        and all(isinstance(entry, str) and entry.strip() for entry in raw_logins)
+    ):
+        setattr(tailscale, ALLOWLIST_NOT_READ_WHOLE_ATTR, True)
+    return tailscale

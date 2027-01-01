@@ -1,5 +1,6 @@
 ---
 title: The Knowledge graph is drawn with the Memory graph's parts
+summary: "Answers [#53259](https://github.com/kirodotdev/KiroCrew/issues/53259). Acceptance is recorded by a maintainer's approval of the PR that sets this row; section 11 records what [#53343](https://github.com/kirodotdev/KiroCrew/pull/53343), not merged yet, shows. Verified at `c97315ecdd`: the Knowledge page's Graph View (`pages/knowledge/KnowledgeGraph.tsx`) draws with sigma, names inside the canvas and its own Physics and Recenter controls. Proposes drawing it with the Memory graph's parts (cosmos.gl, `placeLabels`, `GraphViewControls`, `GraphPeek`, the side panel) on the Knowledge data, and naming each document of a tapped entity by its file. Built in one implementation pull request at the same time."
 status: accepted
 author: kirocrew agent session, directed by the repository owner
 created: 2026-12-15

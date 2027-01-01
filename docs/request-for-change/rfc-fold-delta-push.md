@@ -1,5 +1,6 @@
 ---
 title: Fold advances push deltas, not whole values -- the work board ships changed items, every receiver applies by base revision
+summary: "No maintainer acceptance is recorded, so the status stays `draft`, but most of it is on main (re-audited 2026-11-20 at `cdb601611f`): [#24749](https://github.com/kirodotdev/KiroCrew/pull/24749) ships the `work` fold as deltas on a base revision (`crew_log/fold_delta.py`, applied by every receiver) and [#25218](https://github.com/kirodotdev/KiroCrew/pull/25218) drops the whole value from the `work` advance; the change-mark delta base of section 2.1 is not built. The baseline, verified at `908099fc26`: `FoldAdvanced` carries the whole rendered `value` (`crew_log/bus.py`), `_publish_fold` and `_advance_session` in `crew_log/eager.py` render before they publish, and `_push_fold` in `dashboard/handlers/crew_log.py` broadcasts that whole value to every owner socket; no frame carries a delta or a base revision."
 status: draft
 author: kirocrew agent session
 created: 2026-10-26

@@ -281,8 +281,11 @@ async def api_browser_input_claim(request: web.Request) -> web.Response:
     """POST /api/browser/input/claim: the person takes mouse and keyboard."""
 
     async def act(hub: LiveHub, key: str, body: dict[str, Any]) -> dict[str, Any] | web.Response:
+        held_already = hub.in_control(key)
         if not await hub.claim(key):
             return _error("input_held", "input is held by another controller", 409)
+        if not held_already:
+            await browser_ask.taken_over(hub, key)
         return {"in_control": True}
 
     return await _run(request, "browser_input_claim", act, takeover=True)

@@ -280,6 +280,16 @@ async def save_widening(
     return True
 
 
+async def undo_saved(state: Any, pick: Pick) -> None:
+    """Undo the refused *pick* that :func:`save_widening` saved, and write the record without it."""
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+
+    # Off the loop: a release that narrows the record unlinks it.
+    await drained_to_thread(pick.release)
+    pick()
+    await record_or_notify(state)
+
+
 def begin_pick(state: Any, slot: Any, *, own: bool = False, order: int | None = None) -> Pick:
     """Mark that a mode pick for *slot*'s session started, before its first write.
 
@@ -412,9 +422,21 @@ def note_own_pick(state: DashboardState, slot: Any, own: bool) -> None:
     (:func:`begin_pick`) takes it back afterwards.
     """
     _provisional_picks(state).pop(_session_of(slot), None)
+    if not own:
+        note_panel_pick(state, slot, "")
     _set_own_pick(state, slot, own)
     if own:
         chat_yolo.unlinked(_session_of(slot))
+
+
+def note_panel_pick(state: Any, slot: Any, mode: str) -> None:
+    """Note on *slot*'s chat, where the Ask Kiro Crew panel made it, what goes on after the app's
+    Quit (``chat_trust_restart``): Approve for me picked in it, ``""`` for one set for All chats.
+    Any other mode ends that one, so it has nothing to note."""
+    for other in list(state._slots.values()):
+        ours = getattr(other, "_panel_mode", None) is not None
+        if ours and _session_of(other) == _session_of(slot):
+            other._panel_mode = mode
 
 
 def keep_own_mode(state: Any, slot: Any, mode: str) -> None:
@@ -451,13 +473,16 @@ def all_chats_targets(
     owner's (cron, channel, Slack-linked, unattended: ``slot_is_owners``).
     *own_picks* False also leaves every chat with its own pick (the old-YOLO move
     at boot, which no press asked for). *pressed* (the chat the pill was pressed
-    in) is one of them like any other.
+    in) is one of them like any other. A chat no list has yet (``ready_worker.unlisted``)
+    is not open: the panel's next chat is dropped by the press, not switched.
     """
     from kiro_crew.dashboard.deny_override import slot_is_owners
+    from kiro_crew.dashboard.ready_worker import unlisted
 
     out = []
-    for slot in list(state._slots.values()):
-        if not slot_is_owners(slot):
+    unlisted_keys = unlisted(state)
+    for key, slot in list(state._slots.items()):
+        if key in unlisted_keys or not slot_is_owners(slot):
             continue
         if (
             getattr(slot, "_posture_inherited", False)
@@ -1182,7 +1207,10 @@ async def _press_all_chats(
             # goes on over it.
             late_press.forget(state)
         if answer is None or answer.status != 200:
+            # Its saved entries are released by now. The chats still to come get theirs back,
+            # and only then is the record written, before the refusal is answered.
             late_press.refused(state, late)
+            await record_or_notify(state)
 
 
 async def _save_plan(
@@ -1246,8 +1274,6 @@ async def _press_saved(
     expected: str | None = None,
     press: _Press | None = None,
 ) -> web.Response:
-    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
-
     press = press or _Press()
     try:
         # False: the mode is in force but its directory sync was refused.
@@ -1258,14 +1284,10 @@ async def _press_saved(
             audit=press.audit(f"all_chats_mode:{mode}", "enabled", pressed),
         )
         if wrote is None and press.ended():
-            await drained_to_thread(saved.release)
-            await record_or_notify(state)
             return _access_ended()
         if wrote is None and expected is not None:
             # A Settings save changed All chats after the press read it: no chat
-            # takes this press, and the record drops the entries it saved now.
-            await drained_to_thread(saved.release)
-            await record_or_notify(state)
+            # takes this press.
             return await _changed_response()
         written = bool(wrote)
         if not written:
@@ -1280,6 +1302,7 @@ async def _press_saved(
             {"ok": False, "error": "could not save", "code": "all_chats_write_failed"},
             status=500,
         )
+    await late_press.in_force(state, late)
     yolo_saved = chat_yolo.Saved()
     await asyncio.to_thread(late_press.end_own_yolo, state, late, yolo_saved)
     if not yolo_saved.ok:
@@ -1329,8 +1352,13 @@ async def cancel_old_yolo_move(state: Any) -> None:
 _YOLO_SCOPE_LOCK_ATTR = "_yolo_scope_lock"
 
 
-async def set_yolo_scope(state: DashboardState, scope: str, *, source: str = "dashboard") -> str:
+async def set_yolo_scope(
+    state: DashboardState, scope: str, *, source: str = "dashboard", off_fence: int | None = None
+) -> str:
     """Move YOLO to *scope*. Returns ``""`` or an error code. MAY BLOCK briefly.
+
+    *off_fence* is ``SafetyOverride.off_epoch`` as read when the request arrived: a
+    move to the whole gateway is refused after an off-switch that ran since.
 
     Moves run one at a time, in the order they arrive, so an older move never
     finishes over a newer one (an older Whole gateway arming after a newer Off).
@@ -1340,10 +1368,12 @@ async def set_yolo_scope(state: DashboardState, scope: str, *, source: str = "da
         lock = asyncio.Lock()
         setattr(state, _YOLO_SCOPE_LOCK_ATTR, lock)
     async with lock:
-        return await _set_yolo_scope(state, scope, source=source)
+        return await _set_yolo_scope(state, scope, source=source, off_fence=off_fence)
 
 
-async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> str:
+async def _set_yolo_scope(
+    state: DashboardState, scope: str, *, source: str, off_fence: int | None
+) -> str:
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode, finish_approval_change
     from kiro_crew.safety_override import safety_override, yolo_policy_permits
 
@@ -1363,8 +1393,12 @@ async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> 
             cron_creator="",
             audit_caller=lambda _label: f"{source}:yolo_scope",
             owner_set=True,
+            off_fence=off_fence,
         )
         if answer.status != 200:
+            # 409 is the arm an off-switch overtook (``off_fence``).
+            if answer.status == 409:
+                return chat_yolo.YOLO_OFF_CODE
             return "mode_disabled_by_policy" if answer.status == 403 else "activation_refused"
         await asyncio.to_thread(chat_yolo.set_available, False, reason="scope_gateway", saved=saved)
         # Approve for me ended in every chat: on disk before the answer, with what the others
@@ -1402,6 +1436,10 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
+    from kiro_crew.safety_override import safety_override
+
+    # Before any wait: an off-switch that lands first wins over this move.
+    off_fence = safety_override().off_epoch
     body, err = await read_bounded_json(request)
     if err is not None:
         return err
@@ -1411,11 +1449,11 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": "unknown scope", "code": "unknown_yolo_scope"}, status=400
         )
-    code = await set_yolo_scope(state, scope)
+    code = await set_yolo_scope(state, scope, off_fence=off_fence)
     if code:
         return web.json_response(
             {"ok": False, "error": code, "code": code},
-            status=403 if code == "mode_disabled_by_policy" else 503,
+            status={"mode_disabled_by_policy": 403, chat_yolo.YOLO_OFF_CODE: 409}.get(code, 503),
         )
     return web.json_response({"ok": True, "scope": chat_yolo.scope()})
 

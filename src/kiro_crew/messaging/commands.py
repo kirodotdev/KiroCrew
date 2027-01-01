@@ -158,7 +158,7 @@ async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
     from kiro_crew.cron_service import run_mode
 
     # A chat this conversation resumed: a Stop ends what a routine lent it, as any Stop does.
-    run_mode.take_back(session_key)
+    run_mode.take_back(session_key, words=False)
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)
@@ -382,7 +382,7 @@ async def run_yolo_command(
     caller: str,
     caller_is_owner: bool,
     phrasing: YoloPhrasing,
-    settings_refusal: Callable[[str, str], str],
+    settings_refusal: Callable[..., str],
 ) -> str:
     """Report or change the process-wide auto-approve grant; return the reply.
 
@@ -408,12 +408,15 @@ async def run_yolo_command(
     *settings_refusal* (the dashboard's ``chat_yolo.chat_app_refusal``, passed in because
     this package imports nothing from there) refuses the owner's ``on`` while YOLO is off in
     Settings > Security: called off-loop with *caller* and *source*, it records the refusal
-    and returns the reply, or "" when nothing refuses.
+    and returns the reply, or "" when nothing refuses. A ``renew`` that finds no grant asks it
+    too, with the resource ``yolo_renew``, so its reply never points at a refused ``on``.
 
     The SEL row is written HERE so its shape cannot drift per channel. A caller
     that wants the outcome should read the reply rather than re-audit.
     """
     so = safety_override()
+    # Before any wait: an ``on`` sent before an off-switch never outlives it.
+    off_fence = so.off_epoch
     action = parse_yolo_action(arg)
 
     if action not in YOLO_ACTIONS:
@@ -437,7 +440,7 @@ async def run_yolo_command(
             reply = f"🟢 YOLO is already ON ({describe_grant_lifetime()})."
         elif refusal := await asyncio.to_thread(settings_refusal, caller, source):
             return refusal
-        elif (await asyncio.to_thread(so.activate, source)).active:
+        elif (await asyncio.to_thread(so.activate, source, off_fence=off_fence)).active:
             reply = (
                 f"🟢 YOLO ON ({describe_grant_lifetime()}) — every tool auto-approves. "
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."
@@ -457,12 +460,17 @@ async def run_yolo_command(
         if not await kept_grants.settle():  # the answer waits for the disk
             reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
     else:
-        renewed = (await asyncio.to_thread(so.renew, source)).renewed
-        reply = (
-            f"🟢 YOLO renewed ({describe_grant_lifetime()})."
-            if renewed
-            else f"🔴 YOLO is not active — use {phrasing.on_command} first."
-        )
+        if (await asyncio.to_thread(so.renew, source)).renewed:
+            reply = f"🟢 YOLO renewed ({describe_grant_lifetime()})."
+        # Read on the loop first: a lapsed grant expires in this read, and its notices
+        # are sent from the loop.
+        elif so.is_active() and (lifetime := describe_grant_lifetime()) != "off":
+            reply = f"⚠ YOLO was not renewed. It is still ON ({lifetime})."
+            outcome = "denied"
+        elif refusal := await asyncio.to_thread(settings_refusal, caller, source, "yolo_renew"):
+            return refusal
+        else:
+            reply = f"🔴 YOLO is not active — use {phrasing.on_command} first."
     sel().log_api_access(
         caller=caller,
         operation=f"{source}.yolo_mode",

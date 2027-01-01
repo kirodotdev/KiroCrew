@@ -1,12 +1,16 @@
-"""The ``browser`` tool's URL gate: public http(s), or a local origin the operator listed.
+"""The ``browser`` tool's URL gate: public http(s), or a local origin the operator listed
+or named.
 
 A listed origin is exact ``host:port``: a loopback spelling, a dev name, or a
-private-network IPv4 address (a router's admin page). Nothing a page or the agent
+private-network IPv4 address (a router's admin page). A named one is the first or the
+last of these, written by the owner in their own message of the chat that opens it
+(:func:`named_origins`), and counts for that chat alone. Nothing a page or the agent
 writes can add one.
 
 One module, two callers. The ``browser`` MCP tool (``mcp_tools/browser.py``, the
 stdio shim) applies :func:`url_allowed` to the URL an op is ASKED to open, before
-the op leaves the shim. The gateway (``browser_harness/ops.py``, through
+the op leaves the shim, but leaves an address that naming could open to the gateway,
+which alone hears the person (:func:`may_be_named`). The gateway (``browser_harness/ops.py``, through
 ``OpContext.url_allowed``) applies the same predicate to the URL the navigation
 actually COMMITTED on, after every redirect: a public page that answers 302 to
 ``http://127.0.0.1:<port>/`` or a link-local address would otherwise be read back
@@ -24,6 +28,7 @@ without pulling the gateway in; the gateway's own port and origins are parameter
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import unquote_to_bytes, urlsplit
@@ -288,6 +293,143 @@ def local_refusal_reason(url: str, gateway_port: int | None) -> str | None:
     return "gateway_port" if origin[1] == gateway_port else None
 
 
+def _is_nameable(host: str) -> bool:
+    """Whether naming *host* in a chat can open it: a loopback spelling or an RFC 1918 address.
+
+    Never a name: what it answers with is not in what the person wrote, and one that answers
+    an ordinary private address needs no naming (``host_vet``). Link-local and every other
+    metadata address is none of the two.
+    """
+    from kiro_crew.config.sections_dashboard_hosts import is_private_ipv4_origin_host
+
+    return host in _LISTABLE_HOSTS or is_private_ipv4_origin_host(host)
+
+
+def may_be_named(url: str, gateway_port: int | None) -> bool:
+    """Whether *url* opens once the person names it: the gateway, which hears them, decides.
+
+    Never on the gateway's own port, or while that is not known.
+    """
+    try:
+        origin = _origin_as_listed(url)
+    except ValueError:  # brackets that hold no address
+        return False
+    return origin is not None and gateway_port not in (None, origin[1]) and _is_nameable(origin[0])
+
+
+#: What can stand between a host and its port when it is said: "localhost port 5173".
+_PORT_WORDS = ("port", "端口", "ポート", "포트")
+#: One of them right after a host, as a word of its own: not "portal", "ポートレート" or
+#: "포트폴리오". A Korean one can carry its particle.
+_SAYS_PORT = re.compile(
+    r"\s*(?:port(?![a-z])|端口|ポート(?![ァ-ヺー])|포트(?![가-힣])|포트(?=는|가|를|번호))",
+    re.IGNORECASE,
+)
+#: The marks a sentence can put right before an address, and right after one. A comma or a full
+#: stop before one is not among them: "dev。localhost" is a longer host.
+_OPENS = "\"'`(<“‘（「『《【"
+_CLOSES = ".,;!?)>\"'`，。；！？）、”’」』》】"
+#: Those of them that end a sentence: what follows is not about that address.
+_ENDS = ".;!?。；！？"
+
+
+def named_origins(text: str) -> tuple[str, ...]:
+    """The local origins (``host:port``) *text* names, last mentioned last, written as listed.
+
+    One mention is one of three forms, on one line, and anything else names nothing:
+    ``localhost:5173`` with or without a path, a whole ``http(s)`` URL, and a host with a port
+    after it, as speech is written down (``localhost 5173`` with 4 or 5 digits, ``localhost port
+    80`` with 2 to 5). After a URL that ends at its host without a port, the number needs a
+    port word in the same sentence. The colon can be the full-width one of a Chinese keyboard.
+
+    Host and port are read whole, from one space to the next, by the parser that the listed ones
+    go through: a part of either is none. Only a letter of a script written without spaces ends an
+    address as a space does. What follows a ``/`` is that address's, whatever it holds.
+    """
+    found: dict[str, None] = {}  # a set in the order of the last mentions
+    for line in text.replace("\uff1a", ":").splitlines():
+        end = 0
+        for word in line.split():
+            at = line.index(word, end)
+            end = at + len(word)
+            if "@" in _address_parts(word)[1]:
+                continue  # what stands before it is no host
+            for piece in "".join(" " if _is_spaceless(c) else c for c in word).split():
+                at = line.index(piece, at) + len(piece)
+                origin = _named_in(piece, line[at:])
+                if origin:
+                    found.pop(origin, None)
+                    found[origin] = None
+                scheme, _authority, path = _address_parts(piece)
+                if path or (scheme or piece[-1] in ".-_") and not origin:
+                    break  # the rest is still this address: its path, or a host in other letters
+    return tuple(found)
+
+
+def _is_spaceless(char: str) -> bool:
+    """Whether *char* is a Chinese, Japanese or Korean letter, which can touch an address."""
+    return char.isalpha() and 0x3040 <= ord(char) < 0xFE00
+
+
+def _address_parts(piece: str) -> tuple[str, str, str]:
+    """*piece* as the start of an address with its ``://``, if it has one, host and port, and
+    the path, query or fragment."""
+    start, mark, rest = piece.partition("://")
+    if not mark or any(c in start for c in "/?#"):
+        start, mark, rest = "", "", piece
+    end = min((at for at in map(rest.find, "/?#") if at >= 0), default=len(rest))
+    return start + mark, rest[:end], rest[end:]
+
+
+def _named_in(piece: str, after: str) -> str:
+    """The origin that *piece* names, with *after* behind it on its line, or ``""``."""
+    piece = piece.lstrip(_OPENS)
+    marks = piece[len(piece.rstrip(_CLOSES + "]")) :]
+    if piece.startswith("[") and not piece.startswith("[:"):  # around it, not an IPv6 host's own
+        piece = piece[1:].rstrip(_CLOSES + "]")
+    if _is_nameable(piece.lower()):
+        port = _said_port(after)
+        return f"{piece.lower()}:{port}" if port else ""
+    scheme, authority, path = _address_parts(piece)
+    if not path:
+        authority = authority.rstrip(_CLOSES)
+    # Without a closing mark or space, text touching the root slash belongs to the path.
+    ends = not path or (path.rstrip(_CLOSES) == "/" and (path != "/" or after[:1].isspace()))
+    open_end = scheme and ends and not set(marks) & set(_ENDS)
+    _host, colon, port = authority.rpartition("]")[2].partition(":")
+    if colon:
+        whole = port.isascii() and port.isdigit()
+    elif open_end and _SAYS_PORT.match(after):
+        said = _said_port(after)
+        whole = bool(said)
+        authority = f"{authority}:{said}"
+    else:  # a URL's own default, unless its host goes on in other letters
+        whole = bool(scheme) and (bool(path) or not after or after[0].isspace())
+    try:
+        origin = _origin_as_listed(f"{scheme or 'http://'}{authority}") if whole else None
+    except ValueError:  # brackets that hold no address
+        return ""
+    if origin is None or not _is_nameable(origin[0]) or not origin[1]:
+        return ""
+    return f"{origin[0]}:{origin[1]}"
+
+
+def _said_port(after: str) -> str:
+    """The port that *after*, the text right after a host, starts with, or ``""``."""
+    rest = after.lstrip()
+    said = next((word for word in _PORT_WORDS if rest.lower().startswith(word)), "")
+    if rest == after and not said:
+        return ""
+    rest = rest[len(said) :].lstrip()
+    digits = rest[: len(rest) - len(rest.lstrip("0123456789"))]
+    # Two or three digits with no word for a port are a status or a count: "localhost 404".
+    if not (2 if said else 4) <= len(digits) <= 5 or not 0 < int(digits) < 65536:
+        return ""
+    # The number ends there, or it is no port: "8080/x", "517*", "80%" and "10.0.0.1" are not.
+    closed = rest[len(digits) :].lstrip(_CLOSES)[:1]
+    return str(int(digits)) if not closed or closed.isspace() or _is_spaceless(closed) else ""
+
+
 def _browser_origin(url: str) -> str:
     """``scheme://host[:port]`` of *url* as the browser reads it, or ``""``.
 
@@ -329,6 +471,13 @@ class NeverLocal(str):
     (:func:`_is_loopback_host`), its port is refused under every listed loopback
     spelling, as the gateway's own port is.
     """
+
+    __slots__ = ()
+
+
+class Named(str):
+    """A local origin (``host:port``) the owner named in the chat that asks. It comes with the
+    gateway's own origins (``named_addresses.chat_origins``) and is as good as a listed one."""
 
     __slots__ = ()
 
@@ -382,13 +531,16 @@ def url_allowed(
     *own_origins* are the origins the gateway trusts as itself (its live
     ``allowed_origins``). A public URL, or a listed host NAME, on one of them is this
     dashboard under another name, refused like its loopback port; only the gateway
-    knows them. A :class:`NeverLocal` one is refused under a listed loopback
+    knows them. A :class:`Named` one is no such origin: it opens as if it were listed.
+    A :class:`NeverLocal` one is refused under a listed loopback
     spelling as well.
     """
     if not isinstance(url, str):
         return False
-    own = tuple(own_origins)
-    if target_is_allowed_local(url, allowed_local, gateway_port):
+    given = tuple(own_origins)
+    named = frozenset(entry for entry in given if isinstance(entry, Named))
+    own = tuple(entry for entry in given if not isinstance(entry, Named))
+    if target_is_allowed_local(url, allowed_local | named, gateway_port):
         if (urlsplit(url.strip()).hostname or "").lower() in _LISTED_LOOPBACK_HOSTS:
             # A loopback spelling: judged by the gateway port above, and by the port
             # of each loopback origin no preview may stand for.
@@ -401,8 +553,11 @@ def url_allowed(
 
 
 __all__ = [
+    "Named",
     "NeverLocal",
     "literal_address",
+    "may_be_named",
+    "named_origins",
     "public_dns_name",
     "target_is_allowed_local",
     "target_is_public",

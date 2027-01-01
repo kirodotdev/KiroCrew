@@ -40,6 +40,7 @@ from kiro_crew.agent_switch_command import (
     LiveDefaultAgent,
     handle_channel_agent_command,
 )
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -216,6 +217,8 @@ class TeamsDispatcher:
     construction.
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -224,7 +227,7 @@ class TeamsDispatcher:
         cfg: "KiroCrewConfig",
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
         allowed_emails: "set[str] | None" = None,
     ) -> None:
         self.sessions = sessions

@@ -244,6 +244,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     plant_day_link,
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
+    sessions_hold_their_runtimes,
     short_sock_dir,
     umask_022,
 )
@@ -361,6 +362,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
     _no_request_limit_gate,
+    _reset_given_up_engines,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
@@ -402,6 +404,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _reset_app_event_runs,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
+from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
@@ -410,10 +413,12 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
     _no_browser_host_lookups,
 )
 from conftest_resets_browser_windows import _fresh_browser_windows  # noqa: E402,F401
+from conftest_resets_bundled_audit_vet import _forget_kept_bundled_audit_allows  # noqa: E402,F401
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_chat_workflow_launch import _fresh_workflow_launch_picks  # noqa: E402,F401
 from conftest_resets_child_watcher import _forget_attached_child_watcher  # noqa: E402,F401
 from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
@@ -490,6 +495,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
+    _no_live_voice_memory,
     _reset_creator_titles,
     _reset_crew_workers_cache,
 )
@@ -516,6 +522,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )
@@ -536,6 +543,7 @@ from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
+from conftest_resets_held_text import _reset_held_texts  # noqa: E402,F401
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
@@ -653,6 +661,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _reset_restart_pending_holds,
 )
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
+from conftest_resets_run_dirs import _reset_deferred_work_dir_reclaims  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,
@@ -700,6 +709,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
     _forget_shared_crew_access_set,
     _forget_unadmitted_turns,
     _reset_ssm_invite_store,
+    _restore_tailnet_access_answer,
 )
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_skill_walks,
@@ -770,6 +780,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _enterprise_bypass,
     _no_board_host_name_lookup,
     _reset_board_short_home_memo,
+    _reset_change_card_channel,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
@@ -945,6 +956,8 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
     if module is not None and hasattr(module, "_spawned_children"):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
+        _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
+        _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
 
 
@@ -1177,7 +1190,10 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it. The module
+    global (``_refresher``, with the broker restart beside it in ``_restarter`` and
+    its target map in ``_targets``, which the same call clears); left set, a later
+    test's app registration would
+    call into it. The module
     is read through ``sys.modules``: one never imported holds no hook, and an import
     here would run while the test's own ``sys.modules`` patches still hold.
     """

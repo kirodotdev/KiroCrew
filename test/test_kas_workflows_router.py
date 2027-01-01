@@ -13,6 +13,7 @@ from kas_workflow_helpers import AnswersByFuture, framed_identity
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.kas_workflows.chat_sessions import ChatSessions
 from kiro_crew.kas_workflows.router import (
+    DashboardHooks,
     KasWorkflowError,
     KasWorkflowRouter,
     StepNotStarted,
@@ -154,6 +155,28 @@ async def test_start_in_session_creates_and_invokes_the_run_with_the_chat_as_par
     assert new_params["runLabel"] == "nightly"
     assert chat_rt.calls[1][1] == {"workflowId": "w9"}
     assert row["workflowId"] == "w9"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_start_is_refused_still_reaches_the_dashboard(tmp_path):
+    # Given: a chat process that creates the run and then refuses its start
+    def refuse(_params):
+        raise RuntimeError("refused")
+
+    router, _ = _router()
+    shown: list[list[str]] = []
+    router.set_dashboard_hooks(
+        DashboardHooks(changed=lambda _rev: shown.append([r["workflowId"] for r in router.rows()]))
+    )
+    chat_rt = FakeRuntime()
+    chat_rt.answers[wire.METHOD_NEW] = {"workflowId": "w9", "initialState": {"status": "running"}}
+    chat_rt.answers[wire.METHOD_INVOKE] = refuse
+    launch = router.launch_request(str(tmp_path), "bundled://x", {})
+    # When: the launch fails
+    with pytest.raises(KasWorkflowError):
+        await router.start_in_session(chat_rt, "acp-parent", launch)
+    # Then: the dashboard was told while the run was in the list it reads
+    assert shown and shown[-1] == ["w9"]
 
 
 def test_session_binding_reads_only_a_kas_provider():
@@ -339,13 +362,31 @@ def test_note_chat_session_ignores_a_non_kas_provider_and_stays_bounded(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_held_file_request_names_its_file_on_the_card(tmp_path):
+    # Given: a step's Read File request as Kiro Agent sends it, whose title and
+    # rawInput do not name the file (fixtures/acp_frames/kas/side-read-only-live.jsonl)
+    router, _, sink, _ = await _started(tmp_path)
+    ask = _perm(None)
+    ask["toolCall"] = {"title": "Read File"}
+    consent = {"capability": "fs_read", "resource": "docs/no\u202ete.txt", "askType": "implicit"}
+    ask["_meta"] = {"kiro": {"toolId": "read_file", "consent": consent}}
+    # When: the request is held for a person
+    sink.on_step_request(11, "step-1", PERM, ask)
+    await async_wait_until(lambda: router.approvals())
+    # Then: its card carries the file, with the text-direction control taken out
+    [approval] = router.approvals("w1")
+    assert (approval["title"], approval["command"]) == ("Read File", None)
+    assert approval["path"] == "docs/no te.txt"
+
+
+@pytest.mark.asyncio
 async def test_step_permission_is_held_and_answered_on_its_own_process(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path)
     sink.on_step_request(11, "step-1", PERM, _perm())
     await async_wait_until(lambda: router.approvals())
     [approval] = router.approvals("w1")
     assert approval["nodeId"] == "a"
-    assert approval["command"] == "ls"
+    assert approval["command"] == "ls" and approval["path"] is None
     assert chat_rt.responses == [], "nothing is answered before a person decides"
     with pytest.raises(KasWorkflowError):
         await router.answer(approval["key"], "not-offered")

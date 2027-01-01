@@ -111,6 +111,7 @@ from kiro_crew.agent_sdk.tool_search import (
     job_tool_ids,
     kas_client_meta_settings,
     loaderless_never_defer_ids,
+    session_server_job_ids,
     spec_grants_tool_search,
     with_client_meta_settings,
 )
@@ -183,9 +184,6 @@ _INITIALIZE_TIMEOUT = INITIALIZE_TIMEOUT_SECS
 # admission. The two together fit the window, within one admission poll
 # interval, so the watchdog ordering above holds unchanged.
 _SCOPE_ADMISSION_RESERVE = 30.0
-#: How long the one connection-view read may take. It runs beside the start, not
-#: in it, so a slow answer only delays the chat picker's hiding.
-_SHARED_PICKER_READ_TIMEOUT = 10.0
 _SCOPE_ADMISSION_TIMEOUT = _INITIALIZE_TIMEOUT - _SCOPE_ADMISSION_RESERVE
 
 
@@ -1596,6 +1594,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             never_defer = await asyncio.to_thread(
                 loaderless_never_defer_ids, spec, _known_server_tool_names
             )
+            never_defer = sorted({*never_defer, *session_server_job_ids(self._agent, spec)})
     elif operator_mandatory_mcps() is None:
         never_defer = job_tool_ids(self._agent, spec, custom=bool(added))
     if operator_mandatory_mcps() is None and is_desktop_chat_key(self._founder_session_key):
@@ -1861,7 +1860,7 @@ def _start_shared_model_picker_read(runtime: AcpRuntime) -> None:
     """
     if not kas_shared_model_picker.serves_shared_picker(runtime._agent_capabilities):
         return
-    runtime._account_read_hung = asyncio.Event()
+    runtime._account_read_hung = kas_hung_start.AccountRead()
     task = asyncio.ensure_future(_read_shared_model_picker(runtime))
     runtime._answer_tasks.add(task)
     task.add_done_callback(runtime._answer_tasks.discard)
@@ -1883,22 +1882,20 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
     identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
-    hung = runtime._account_read_hung or asyncio.Event()
-    late = asyncio.get_running_loop().call_later(kas_hung_start.HUNG_AFTER_SECS, hung.set)
+    read = runtime._account_read_hung or kas_hung_start.AccountRead()
+    read.asked()
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,
             kas_shared_model_picker.request_params(),
-            timeout=_SHARED_PICKER_READ_TIMEOUT,
+            timeout=kas_hung_start.LAST_HUNG_AFTER_SECS,  # beside the start, not in it
         )
     except Exception as exc:  # noqa: BLE001 - the picker then hides nothing from the account
         logger.info("KAS shared model picker: the connection view could not be read (%s)", exc)
         if not isinstance(exc, AcpRequestTimeout):
-            hung.clear()  # an answer; with none, a start still in the queue sees it later
+            read.refused()
         return
-    finally:
-        late.cancel()
-    hung.clear()
+    read.known = True
     settings = response.get("settings") if isinstance(response, dict) else None
     hidden = kas_shared_model_picker.hidden_models_from_settings(settings)
     if hidden is None:

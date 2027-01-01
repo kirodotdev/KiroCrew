@@ -647,7 +647,7 @@ pane's frame, and arms its load watchdog, only once its forward has been tried
 (`lib/paneForward.ts`); a forward that is refused or never comes up within
 `PANE_FORWARD_WAIT_MS` (20s) loads anyway, so the watchdog and the port probe explain
 it as before. A browser over a hand-run `ssh -L` gets no such help: the pane's
-unreachable-port panel names the ports to forward.
+unreachable-port panel names the port to forward, its own alone.
 
 **The pane's credential names the page's port.** A crew's CSP admits as frame
 ancestor only the port its token's `embed_parent_port` claim names (§17.3), and the
@@ -984,7 +984,7 @@ an embedded pane's credential without tearing the tunnel down: proactively at
 ~80% of the TTL for a non-active pane, and reactively when an embedded dashboard
 posts `mc-auth-expired` for the active pane (rate-limited client-side to one
 re-mint per instance per 10s so a persistently-rejecting remote cannot spin a
-reload storm). `embed-token` exists because a hub chaining through us has no key of
+reload storm). A pane whose own silent refresh was refused for good words an auth denial for a pane (`api.client.pane_sign_in_refused`, or `api.client.pane_stale_owner_sign_in_again` for a stale owner; no banner or paste step) and asks for a silent refresh again after 30 s, so a pane whose cause was repaired recovers without a reload. `embed-token` exists because a hub chaining through us has no key of
 its own for the crew behind us, so we mint with the hub's embed-parent port and hand
 the result back (§17.3), and because our own page served through a forward on another
 port needs a token naming that port (§4). The invariant is the same on all three: the
@@ -1414,7 +1414,12 @@ modal:
   Where the page has no **My Crews** section (management off, owner or not),
   `SharedCrewsCards` draws the `PERSONAL` entries itself in a **My Crews**
   section above it, only when there is one.
-- **Settings** — **Auto-connect crews** and the default destination crew.
+- **Settings** — the **Use Remote Crew** switch (owner-only
+  under `config.access`, drawn only while the instances list read succeeds;
+  turning it off writes `instances.enabled` false and the page then shows the
+  off card with its restart note, and the same switch, off, alone in a
+  Settings section below `SharedCrewsCards`), **Auto-connect crews** and the
+  default destination crew.
   The personal **Remote Control** card (Turn off) sits below it, at the foot
   of the page: Settings > Advanced is not routed, so it cannot move there.
 
@@ -1948,7 +1953,10 @@ install`, or, on an AppImage launch, the bundled CLI by absolute path (plain
 `kirocrew` when that path cannot be found) running `sandbox install-profile
 --path <the AppImage>`, shell-quoted. The `error` and the setup alert name that
 command instead of `kirocrew doctor`, and the alert offers it to copy, saying it
-asks for a sudo password and needs a restart after it. When the
+asks for a sudo password and needs a restart after it. For
+`container_apparmor_userns` the fix is on the host of the container, so
+`fix_command` is null: the `error` links the Docker guide, and the alert shows the
+setup screen's two steps (`agentHarness/ContainerHostProfile.tsx`). When the
 preflight fails for any reason, its no-result line says the check did not run
 instead of "check your credentials".
 
@@ -2439,10 +2447,9 @@ a failed withdrawal, so the guard ends that listener's life instead of serving o
 host's listener names that literal instead: the startup link and the auto-open,
 `kirocrew token`, the `kirocrew restart` banner, the Slack DM link and the
 channel `/dashboard` links without a `dashboard.url`. The startup lines of an SSH
-or SSM session keep `http://localhost` for the laptop's end of the forward, and
-their `ssh -NL` forward target, which this host resolves, names the literal, as
-does `kirocrew doctor`'s remote-access hint (`urls.ssh_forward_spec`, which
-double-quotes the spec when it names `[::1]` so the user's shell never globs it). A
+or SSM session name the laptop's end of the forward (cli.md, Startup lines), and
+their `ssh -N` forward target, which this host resolves, names the literal, as
+does `kirocrew doctor`'s remote-access hint (`urls.ssh_forward_args`). A
 configured `dashboard.url` or host is printed as configured. Every other outcome
 removes the record at boot, as `clear_marker()` does at shutdown, so links are
 `localhost` whenever both families are held or the other one does not exist on

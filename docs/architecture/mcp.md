@@ -751,11 +751,16 @@ sandbox. Deny tiers are unchanged, and a session in Trust or YOLO mode
 still approves what the user told it to.
 
 The gate side follows the live `hooks` section. The spec side is decided when a
-writer runs, so a grant already in `kirocrew.json` is withdrawn at the next
-rebuild (a gateway restart) or the next dashboard enable of that server. The
-schema declares `hooks.confirm_tools` with `restart=True`, so a saved change
-reports that a restart is needed rather than claiming it applied. With the key
-unset, both the spec and the gate behave as before.
+writer runs, so a saved change to `hooks.confirm_tools` (or to
+`mcp.honour_auto_approve`) rebuilds the specs at once
+(`dashboard/server_runtime/config_watch.py::_apply_tool_grants`, retried by the
+watcher when the rebuild did not write). Then it asks the gate the MCP writers ask
+(`mcp_hot_reload.sessions_apply_mcp_live`): when every open and pre-warmed chat
+applies an MCP change at its next turn, each is marked and keeps its conversation;
+otherwise every chat is reset (`reset_sessions`, off the applier, a busy one when
+its turn ends). Either way a withdrawn grant is gone from every chat at its next
+message with no restart. With the key unset, both the spec and the gate behave as
+before.
 
 When the load could not read the settings (a read that raises, a load that
 stood in defaults for an unparseable `config.json` or `config.local.json`, a
@@ -2825,7 +2830,17 @@ frame is under "Changing one server in place" in
 Calls on every other server go on, a server switched off takes no new call and one
 running on it has `DRAIN_DEADLINE_SECS` to end, and only the chats that need the change are reset, a
 busy one when its turn ends. The declaration watch applies a server added to, edited
-in or removed from `mcp.json` the same way.
+in or removed from `mcp.json` the same way. A Bot's save whose new routed server the
+running broker does not serve yet hands those names to the same in-place change
+(`overlay_refresh.restart_broker_after_agent_change` → `_apply_mcp_stub(servers=...)`).
+Only a launch the daemon cannot take in place, a second launch of a server it already
+serves (`target_replace.launches_not_taken_in_place`), restarts the broker alone, never
+the gateway, and only when an owner saw that restart in the preview: the capabilities,
+worker-kit and **Add abilities** previews return the `mcp_broker` part rows and a
+`restart_scope` row (`agent_capabilities.broker_restart_rows`). A save no owner
+previewed, an app's `members.create`, passes `may_restart_broker=False` and stays in
+place; a launch it cannot take is answered `gateway_restart_required` and waits for the
+next broker start.
 
 When the running broker cannot take the change, it is stopped and started with the
 configured set: for the first server and the last, for a changed setting that is
@@ -2862,10 +2877,10 @@ Review dialog's **Share across chats** still applies once per press.
 `response_spill_threshold_bytes` is read in the BROKER process
 (`gatewayd`), which runs no config watcher — `config.live.snapshot()` is always
 `None` there — so a per-use read of the live snapshot would be inert and the
-field stays boot-only (`RESPONSE_SPILL_THRESHOLD_BYTES`, resolved once at import:
-env pin `KIROCREW_MCP_SPILL_THRESHOLD` → config key → built-in 256 KiB), marked
-`restart=True` like the rest of the section. `read_buffer_limit_bytes` is boot-only
-for a second reason as well: it is handed to asyncio readers as `limit=` when they
+field is read once per broker process (`RESPONSE_SPILL_THRESHOLD_BYTES`, resolved
+once at import: env pin `KIROCREW_MCP_SPILL_THRESHOLD` → config key → built-in
+256 KiB), and a change restarts the broker like the rest of the section.
+`read_buffer_limit_bytes` needs a new broker for a second reason as well: it is handed to asyncio readers as `limit=` when they
 are CONSTRUCTED and cannot be changed afterwards. The stub reads no config: the
 rewriter resolves the config value (ignoring the environment) and stamps it onto
 each stub's argv as `--read-limit`, and the stub resolves its ceiling as
@@ -2873,7 +2888,14 @@ each stub's argv as `--read-limit`, and the stub resolves its ceiling as
 default. Because the value rides the overlay, `read_buffer_limit` is an input to the
 rewrite fingerprint, so changing the key regenerates the overlays.
 `test_mcp_gateway_stub_import_budget.py` pins the module set a running stub holds,
-which is what keeps the config package out of it. The Connections page's stdio
+which is what keeps the config package out of it. It also keeps out the Security
+Event Log and the module-level imports of `atomic_write`: a stub verifies its session
+token's signed mapping with the key path `session_pid_sig` builds from the
+`trust_root_path` names, and only the gateway side writes a mapping, a pipe salt or a
+cleaned `mcp.json`, so each of those writers imports `atomic_write` where it writes. The
+probes set `KIROCREW_HOME`. A stub on the default home still imports `atomic_write` when
+`config_dir()` rewrites `~/.kirocrew.breadcrumb`: on Linux and macOS only when it is
+missing or stale, on Windows on every start. The Connections page's stdio
 discovery probe calls `read_limits.resolve_read_buffer_limit()` each time it spawns
 a server, so a server whose `tools/list` the gateway reads does not probe as an
 error. `socket_path`, `overlay_dir`,
@@ -2883,8 +2905,17 @@ error. `socket_path`, `overlay_dir`,
 `spawn_concurrency_max`, `spawn_queue_wait_secs`, `initialize_timeout_secs`,
 `host_budget_max_procs`, `host_budget_max_rss_mb` and `host_budget_max_fds` ride
 the daemon's command line or size structures built once at spawn, so they too
-are marked `restart=True` in the config schema and apply to a broker started
-after the change.
+are fields of the `mcp_broker` part
+([config](../system-specs/modules/config.md#a-field-that-restarts-one-part-alone)),
+with `cwd_use`, `cwd_use_launch`, `keep_alive_servers`, the two buffer sizes and
+`mcp.extra_path_dirs`: a change restarts the broker alone, through the
+stop-then-start a Share press runs (`_apply_mcp_stub(restart=True)`), and the new
+daemon is spawned with it. A change to only what MCP Management writes and
+applies itself (`stub_servers`, `poolable_servers`, `stub_overrides`, `cwd_use`,
+`cwd_use_launch`) is the Share press's apply itself, so the running daemon takes
+the changed servers in place and a press is never followed by a second broker restart. A daemon this gateway
+adopted rather than spawned (one an operator runs) is not stopped: it keeps its
+settings until it is restarted, as it does across a full restart.
 
 ### What partitions the pool, and what deliberately does not
 
@@ -3573,8 +3604,11 @@ same hardened reader, the same `_rewrite_single_spec`, the same launch approvals
 and the same fingerprint and cache (the files sign as the `mate_sources` input,
 which an app overlay refresh, or the refresh a change card or Add abilities runs
 when it adds or changes a gateway-routed server on a Bot, may see change; a new
-target still makes the refresh wait for a restart, and the card or pane then
-says so). It differs
+target is routed in the running daemon when the pass only adds targets, by the
+same admission a share uses, and a target it cannot admit there restarts the
+broker alone on the saved settings, as a Share press does; only when that restart
+does not bring the server up either does the card or pane say a gateway restart is
+needed). It differs
 in five places. An enabled app's server the file names takes the launch line the
 gateway registers for it now, as the Bot's worker session does
 (`mate_worker._use_registered_app_launch_lines`), so the stub wraps the line that
@@ -4672,7 +4706,8 @@ names one REGISTERED kind (`change_card_catalog.KINDS`: `setting.change`,
 `crewmate.goal`/`.key_results`/`.check_ins`,
 `template.update`, `mcp.install`/`.add_custom`/`.toggle`, `connection.connect`,
 `secret.save`, `trust.app`, `denied_command`, `folder.steering`,
-`workflow.save`/`.update`); trust-root files have no kind.
+`workflow.save`/`.update`, `app.install`/`.update`/`.uninstall`/`.enable`/`.disable`,
+`skill.install`/`.remove`, `plugin.import`); trust-root files have no kind.
 `crewmate.import` is the owner's own (`APP_ONLY_KINDS`, refused `app_only`) and
 `crewmate.dashboard_page` the Bot's own `offer_dashboard_page` ask
 (`SELF_ONLY_KINDS`, refused `self_only`).
@@ -4846,16 +4881,27 @@ Undo's first inverse step deletes the schedule the create made, as a
 fingerprint compare the `schedule.create` Undo uses (below); a cron DELETE in an
 Undo that recorded no fingerprint fails closed on an impossible sentinel rather
 than deleting unconditionally. This identity re-read guards the two name-scoped
-deletes above (the Bot's `member_id`, the schedule's fingerprint). Every
-other card whose inverse is a delete offers no Undo: an MCP add or install
-(uninstall), a connection connect (disconnect), a trusted app (revoke) and a
-denied-command addition (rule delete) reach stores that take no revision or
-fingerprint, so an Undo could not tell the entry the card wrote from one put back
-under the same name since. `change_card_catalog.offers_no_undo` names them; their
-preview and result carry `undo_unavailable_reason: no_identity_check`, Apply is
-unaffected, and the change is reversed from its settings page. A `schedule.update`
-offers no Undo for the same reason: its inverse is a cron `PATCH` that writes
-unconditionally, so it could overwrite an edit another tab saved. A
+deletes above (the Bot's `member_id`, the schedule's fingerprint). A trusted app
+(revoke), a denied-command addition (rule delete), a saved workflow (remove) and a
+script hook (delete) are reversed the same way, by fingerprint
+(`change_card_undo_plans`): the post-apply read records `after.fingerprint` of what
+the card made (`dashboard/guarded_undo_readers.py`: the grant with its repository or
+local binding; the rule's id, pattern, note and on/off; the workflow's id, revision
+and content hash; the hook's fields the Hooks tab edits, never its run record), the
+Undo step arms it (`undo_identity_guard.REQ_CARD_UNDO_FINGERPRINT`), and the route
+recomputes it under the lock it deletes under (the app's lifecycle lock, the
+denied-commands file lock, the workflow library lock, the hook store's mutex),
+answering `409 changed_since_apply` and deleting nothing when it differs; an Undo
+with no recorded fingerprint fails closed. A `schedule.update` Undo writes the old
+fields back with a cron `PATCH` pinned to the `after.revision` its apply read, which
+the cron store compares under its file lock (`expect_revision`), so an edit another
+tab saved since is kept. The remaining deletes offer no Undo: an MCP add or install
+(uninstall) and a connection connect (disconnect) reach their entries by name
+through writes that check no revision under the lock they write under, so an Undo
+could not tell the entry the card wrote from one put back under the same name since.
+`change_card_catalog.offers_no_undo` names them; their preview and result carry
+`undo_unavailable_reason: no_identity_check`, Apply is unaffected, and the change
+is reversed from its settings page. A
 `crewmate.update` Undo writes the old fields back with a `PUT /api/agents/<name>`
 armed with the `member_id` its apply snapshot recorded; the update route compares
 it with the live crew's under the config lock it saves under and answers
@@ -4994,10 +5040,12 @@ accept button.
 `kiro_crew/change_card_catalog.py` keeps the evidence, undo and result code
 (`extract_evidence`, `build_undo`, `result_summary`) and the manual-change memory
 lines (`describe_manual_change`, `HOOKED_ROUTES`, `MEMORY_ROUTES`), and is a mirror
-facade (`kiro_crew._facade_mirror`) over two sibling owners, so every other name
+facade (`kiro_crew._facade_mirror`) over three sibling owners, so every other name
 still reads and patches as `change_card_catalog.<name>`. New work goes to the owner
 of its responsibility: `change_card_catalog_kinds.py` (the kind ids, the `KINDS`
-table, the risk and limit constants and the parameter validation) and
+table, the risk and limit constants and the per-field cleaners),
+`change_card_catalog_params.py` (the checks a proposal's parameters pass:
+`validate_params`, `check_editable` and the workflow-source and import checks) and
 `change_card_catalog_plans.py` (the plan steps and fills, the stores and dashboard
 setting tables, the display helpers and `build_preview`).
 
@@ -5189,7 +5237,14 @@ answers `tools/list` from):
   `identity`; a session subscribes, lists and removes its own, and another
   session's id answers `not_found`.
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
-  when it is off. Contract:
+  when it is off. The switch starts and stops the holder service while Kiro Crew
+  runs: on the broker, or, with no broker up and `remote_enabled` on, for remote
+  (url) subscriptions alone until a ready broker's service replaces it
+  (`mcp_broker._start_remote_only_subscriptions`). A new `wake_window_secs` or
+  `wakes_per_day` reaches the running service in place, and a new `event_service` or
+  `remote_enabled` restarts the service alone, on the same broker or with none, its
+  store kept (`dashboard/mcp_subscription_switches.py`, the `mcp_subscriptions`
+  part). Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
 - **Resource wakes through the Event service:** with
   `mcp_gateway.resource_subscriptions.event_service` on (default off) and
@@ -5287,7 +5342,8 @@ answers `tools/list` from):
   server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
   sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
   (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
-  is on and `channel_servers.wakes` names a store. An event type whose `delivery`
+  is on and `channel_servers.wakes` names a store; the switch starts and stops the
+  holders with the broker while Kiro Crew runs (`dashboard/mcp_subscription_switches.py`). An event type whose `delivery`
   names `push` is read by `events/stream` on the holder's one connection, one stream
   per row side by side (`mcp_gateway/event_stream.py`; frames and the cursor rule are
   `channel_host/stream_frames.py`, shared with the channel host): each event is stored
@@ -6292,7 +6348,8 @@ operation through the gateway's Browser Harness supervisor to the agent's own
 browser, and re-checks `capabilities.browse` governance on every call: a denial
 refuses outright and never falls back to another driver. It accepts public
 HTTP(S) navigation only, plus the operator-listed
-`dashboard.browser_local_origins`; `type` refuses a password field; while the
+`dashboard.browser_local_origins` and a local `host:port` the owner named in that
+chat; `type` refuses a password field; while the
 person has taken the live card over, an op is held until they hand the browser
 back and then runs, and returns `user_in_control` only after
 `browser_harness.budgets.HOLD_TIMEOUT_S` (10 minutes) with the person still in
@@ -7552,9 +7609,9 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | Agents | Job tools | Budget (schema tokens per request, as the engine counts them) |
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,650 |
-| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
-| `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
-| `kirocrew-mate-conductor` (a Bot's own chat) | `nothing_to_do`, the call a heartbeat wake ends on | 300 |
+| `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
+| a Bot's conducting worker (`BOT_CONDUCTING_WORKER_JOB_TOOLS`: a `kirocrew-mate-worker` spec holding any grant only the conducting kit adds) | the `kirocrew-mate-conductor` row below, plus `work_brief`, `work_report` and `spawn_run`. Its `kirocrew-dashboard` arrives at session level too, and counts as mounted | 9,500 (`BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET`) |
+| `kirocrew-mate-conductor` (a Bot's own chat) | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `resource_status`, `mcp_server_wait`, and `nothing_to_do`, the call a heartbeat wake ends on. Its `kirocrew-dashboard` arrives at session level, not in its spec file, and counts as mounted | 6,350 |
 | `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,000 |
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |

@@ -1,5 +1,6 @@
 # A Codex chat's Sessions tab row names the MCP servers Codex starts from its own config
 
+Summary: On the Sessions tab a Codex runtime's session row names, under the session's name, the MCP servers Codex starts from its own `config.toml` layers (and the `CODEX_CONFIG` the runtime gets) beside Kiro Crew's; past 32 names it says how many more, a runtime that starts none shows no line, and the row's memory and process figures already count them.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-11
 

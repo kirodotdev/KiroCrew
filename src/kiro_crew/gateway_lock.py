@@ -1521,7 +1521,11 @@ def _is_same_file(fd: int, path: Path) -> bool:
         named = os.lstat(path)
     except OSError:
         return False
-    return (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino)
+    if (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino):
+        return True
+    # On Windows a by-name lookup can report another file id than a handle to the
+    # same file (an FSLogix profile disk), so the handles' native ids decide there.
+    return platform_compat.opened_path_identity_matches(fd, path)
 
 
 def _directory_locks_supported(

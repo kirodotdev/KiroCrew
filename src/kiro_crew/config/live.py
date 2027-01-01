@@ -73,7 +73,14 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG, NOT_UTF8_NOTICE, ConfigNotUtf8Error
+from kiro_crew.config.resolution import (
+    DEGRADED_WHOLE_CONFIG,
+    NOT_UTF8_NOTICE,
+    ConfigNotUtf8Error,
+    degraded_now,
+    held_as_defaults,
+    tailnet_identity_unknown,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
     from kiro_crew.config.loader import KiroCrewConfig
@@ -151,6 +158,15 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     stored pick or the floor (``config.loader_builders.KIRO_CLI_PICK_STORED_ATTR``).
     No load answers Kiro CLI any more (a stored ``"kiro"`` reads as KAS), so this
     marks only a document a caller built by hand.
+
+    ``dashboard.tailscale.allowed_logins`` also says whether the read left the tailnet
+    identity policy unknown (``resolution.tailnet_identity_unknown``: the file, the
+    ``dashboard`` section or a part of the tailnet section), or else whether the list
+    did not read whole (``sections_tailnet.allowlist_read_whole``). The trust is resolved
+    with the first flag (the list is enforced as written) and Shared Crew writes its seed
+    only from a list that read whole, so either flag coming or going is a change of the
+    list for its applier, the values aside: a repair that leaves the same logins must
+    still rebuild the trust and the seed.
     """
     from kiro_crew.acp_backends import STORED_BACKEND_KIRO
     from kiro_crew.config.loader_builders import (
@@ -171,6 +187,19 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     kiro_cli = isinstance(agent, dict) and agent.get("acp_backend") == STORED_BACKEND_KIRO
     if kiro_cli and picked is not None:
         agent["acp_backend"] = [STORED_BACKEND_KIRO, "pick" if picked else "floor"]
+    dashboard = doc.get("dashboard")
+    tailscale = dashboard.get("tailscale") if isinstance(dashboard, dict) else None
+    if isinstance(tailscale, dict):
+        from kiro_crew.config.sections_tailnet import allowlist_read_whole
+
+        if tailnet_identity_unknown(degraded_now(cfg)):
+            mark = "identity unknown"
+        elif not allowlist_read_whole(cfg.dashboard.tailscale):
+            mark = "not read whole"
+        else:
+            mark = ""
+        if mark:
+            tailscale["allowed_logins"] = [tailscale.get("allowed_logins"), mark]
     return doc
 
 
@@ -202,8 +231,8 @@ def _refuse_restart_marked(prefixes: "Iterable[str]") -> None:
     ``restart=True`` is the admission that no applier exists for a field. An
     applier registered there would make the field hot while the UI still
     promises a restart, or hot for one consumer and boot-only for the others
-    (``agent.approval_mode``: every channel dispatcher resolves it once at
-    start). A section-wide registration (``"whatsapp"``) stays allowed -- its
+    (``agent.jail``: an agent-bearing command reads it once when it
+    starts). A section-wide registration (``"whatsapp"``) stays allowed -- its
     applier adopts the section's live fields and ignores the marked leaf. The
     check runs at construction, so the owner's own tests trip it.
     """
@@ -329,15 +358,14 @@ def _section_applier(
             # The reconfigurable is not up yet (a transport before connect): the
             # section it boots from is read fresh at that point, so nothing is lost.
             return None
-        if fail_closed and section in change.new.degraded_sections:
+        if fail_closed and section in degraded_now(change.new):
             # Authorization state must never be rebuilt from a section the loader
             # discarded: the previous values stay in force, and the skipped paths
-            # are retried once the document validates. A document that is torn as
-            # a whole never reaches an applier -- the watcher keeps the previous
-            # snapshot while the file does not parse -- so the whole-config flag,
-            # which the loader keeps for the life of the process, is not consulted
-            # here: on a dispatched change it can only be the memory of a tear
-            # that has since been repaired.
+            # are retried once the document validates. Only what the snapshot
+            # holds counts: the loader also remembers every section and tear it has
+            # seen for the life of the process, and on a dispatched change that
+            # memory can only name a section repaired since (the watcher keeps the
+            # last section a read parsed, and the whole snapshot over a torn file).
             raise ConfigDeferred(change.under(section))
         return getattr(holder, method)(getattr(change.new, section))
 
@@ -350,7 +378,7 @@ def _object_applier(
     sections = frozenset(p.split(".", 1)[0] for p in prefixes)
 
     def apply(owner: Any, change: ConfigChange) -> Any:
-        if sections & change.new.degraded_sections:
+        if sections & degraded_now(change.new):
             # Same rule as the section applier: a section the loader discarded
             # holds DEFAULTS, and handing those to ``reconfigure`` would reset an
             # approval mode or a limit to its default. The owner keeps what it
@@ -377,9 +405,12 @@ def _keep_last_valid(
     directly -- ``bind``, ``current()``, every per-turn point-of-use read -- so
     adopting that load would widen a gate for the length of the tear (a forum
     activation of ``always``, an empty allow-list). While the file does not
-    parse, the previous snapshot stays the snapshot; only the degradation flag
-    is taken from the new load, because the consumers that fail closed on it
-    (the tailnet gate, the session-control bypass) must still see it.
+    parse, the previous snapshot stays the snapshot, with the per-read flags of
+    the read its values came from: a section it held as defaults stays named, so
+    an applier deferred on it stays deferred. Only the sticky degradation set and
+    the unreadable marks are taken from the new load, because the consumers that
+    fail closed on them (the tailnet gate, the session-control bypass) must still
+    see them.
 
     *torn_now* is decided from the file itself, not from ``degraded_sections``:
     the loader remembers a degradation for the life of the process by design, so
@@ -393,7 +424,6 @@ def _keep_last_valid(
     return replace(
         prev,
         _degraded_sections=cfg.degraded_sections,
-        _read_degraded_sections=cfg._read_degraded_sections,
         _base_unreadable=cfg._base_unreadable,
         _overlay_unreadable=cfg._overlay_unreadable,
         _host_shortage=cfg._host_shortage,
@@ -411,11 +441,17 @@ def load_last_valid(prev: "KiroCrewConfig | None") -> "KiroCrewConfig":
 
     The load's own per-read flags count as torn too: a save that lands between
     the load and the probe leaves the probe reading a whole file while the load
-    holds the defaults it answered for the torn one.
+    holds the defaults it answered for the torn one. A whole file with a section
+    it could not read keeps *prev*'s section
+    (:func:`~kiro_crew.config.live_last_good.keep_last_good_sections`).
     """
     cfg = ConfigWatch._load()
     torn = cfg._base_unreadable or cfg._overlay_unreadable or ConfigWatch._document_is_torn()
-    return _keep_last_valid(prev, cfg, torn_now=torn)
+    if torn:
+        return _keep_last_valid(prev, cfg, torn_now=True)
+    from kiro_crew.config.live_last_good import keep_last_good_sections
+
+    return keep_last_good_sections(prev, cfg)
 
 
 class ConfigWatch:
@@ -664,7 +700,7 @@ class ConfigWatch:
             fn = held() if isinstance(held, weakref.WeakMethod) else held
             if fn is None:
                 return None
-            if section in change.new.degraded_sections:
+            if section in degraded_now(change.new):
                 raise ConfigDeferred((path,))
             return fn(_value_at(change.new, path))
 
@@ -693,6 +729,19 @@ class ConfigWatch:
 
     def subscriptions(self) -> Iterator[Subscription]:
         return iter(self._live_subscriptions())
+
+    def redeliver(self, name: str, paths: Iterable[str]) -> bool:
+        """Have the next tick deliver *paths* again to the subscription called *name*.
+
+        For an applier whose work runs in a task the watcher does not await: when that
+        task fails, the document is the one adopted, so it diffs empty and without
+        this the change waits for the next edit. False when no subscription has *name*.
+        """
+        for sub in self._live_subscriptions():
+            if sub.name == name:
+                self._mark_stale(sub, frozenset(paths))
+                return True
+        return False
 
     # ── state ─────────────────────────────────────────────────────────
 
@@ -1051,6 +1100,14 @@ class ConfigWatch:
                 ):
                     kept = self._cfg  # held again: the snapshot keeps its identity
                 cfg, doc = kept, watch_document(kept)
+            else:
+                # A section this read could not read keeps the one in force, the
+                # last a read parsed; its diff is then empty until a read parses it.
+                from kiro_crew.config.live_last_good import keep_last_good_sections
+
+                kept = keep_last_good_sections(self._cfg, cfg)
+                if kept is not cfg:
+                    cfg, doc = kept, watch_document(kept)
             if self._hold_depth > 0 or self._hold_gen != hold_gen:
                 # A transaction began while the file was being read, so this
                 # document may be its uncommitted intermediate state (a widened
@@ -1168,6 +1225,10 @@ class ConfigWatch:
         if cb is None:
             self._stale.pop(id(sub), None)
             return
+        # *change* carries what was stale. Consume it before the callback runs, so a
+        # retry the callback registers itself (``redeliver`` from a task it started)
+        # outlives a callback that then returns.
+        prior = self._stale.pop(id(sub), None)
         try:
             result = cb(change)
             if inspect.isawaitable(result):
@@ -1178,6 +1239,8 @@ class ConfigWatch:
                 # stall, not protection from every misbehaving applier.
                 await asyncio.wait_for(result, timeout=APPLIER_TIMEOUT_SECS)
         except asyncio.CancelledError:
+            if prior is not None:
+                self._mark_stale(sub, prior[1])
             raise
         except ConfigDeferred as deferred:
             # The applier declined for now -- a fail-closed one refusing a torn
@@ -1185,7 +1248,6 @@ class ConfigWatch:
             # success either: the paths stay stale so the applier runs again on
             # later ticks, even when a repaired document diffs empty against the
             # snapshot.
-            prior = self._stale.get(id(sub))
             missed = deferred.paths or (
                 frozenset(p for pre in sub.prefixes for p in change.under(pre))
                 if sub.prefixes
@@ -1204,9 +1266,8 @@ class ConfigWatch:
                 len(missed),
                 reason,
             )
-            self._stale[id(sub)] = (sub, missed | (prior[1] if prior else frozenset()))
+            self._mark_stale(sub, missed | (prior[1] if prior else frozenset()))
         except asyncio.TimeoutError:
-            prior = self._stale.get(id(sub))
             level = logging.DEBUG if prior else logging.ERROR
             logger.log(
                 level,
@@ -1219,9 +1280,8 @@ class ConfigWatch:
                 if sub.prefixes
                 else change.changed
             )
-            self._stale[id(sub)] = (sub, missed | (prior[1] if prior else frozenset()))
+            self._mark_stale(sub, missed | (prior[1] if prior else frozenset()))
         except Exception:
-            prior = self._stale.get(id(sub))
             level = logging.DEBUG if prior else logging.ERROR
             logger.log(
                 level,
@@ -1234,9 +1294,7 @@ class ConfigWatch:
                 if sub.prefixes
                 else change.changed
             )
-            self._stale[id(sub)] = (sub, missed | (prior[1] if prior else frozenset()))
-        else:
-            self._stale.pop(id(sub), None)
+            self._mark_stale(sub, missed | (prior[1] if prior else frozenset()))
 
     async def _retry_stale(self, cfg: "KiroCrewConfig") -> None:
         """Re-run every applier that failed, against the current snapshot."""
@@ -1628,10 +1686,33 @@ def hold() -> "contextlib.AbstractContextManager[None]":
     return watch().hold()
 
 
+def redeliver(name: str, paths: Iterable[str]) -> bool:
+    """Module-level :meth:`ConfigWatch.redeliver` on the process watcher."""
+    w = _WATCH
+    return w.redeliver(name, paths) if w is not None else False
+
+
 def snapshot() -> "KiroCrewConfig | None":
     """The last applied config on the process watcher, or ``None`` if unstarted."""
     w = _WATCH
     return w.snapshot() if w is not None else None
+
+
+def section_in_force(name: str, fallback: Any) -> Any:
+    """Section *name* of the config in force, for a live point-of-use read.
+
+    The watcher's snapshot section once it has adopted a config, which is the last
+    section a read parsed (the watcher keeps it while a later read discards it), else
+    *fallback*: before then, and while the snapshot holds that section as defaults no
+    read has replaced (:func:`~kiro_crew.config.resolution.held_as_defaults`:
+    discarded whole on the watcher's baseline and on every read since), which are not
+    what the owner saved. Never what the loader remembers for the life of the process,
+    so a repaired section applies.
+    """
+    snap = snapshot()
+    if snap is None or name in held_as_defaults(snap):
+        return fallback
+    return getattr(snap, name)
 
 
 def current(fallback: "KiroCrewConfig", *, log_prefix: str) -> "KiroCrewConfig":

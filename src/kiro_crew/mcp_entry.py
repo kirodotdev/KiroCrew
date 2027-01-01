@@ -28,6 +28,7 @@ import gc
 import importlib
 import logging
 import os
+import sys
 from collections.abc import Sequence
 from typing import Any, Callable
 
@@ -315,6 +316,12 @@ def _boot(argv: list[str], relayed: Any) -> Callable[[], None] | None:
 
 def _boot_steps(argv: list[str], relayed: Any) -> Callable[[], None] | None:
     """Configuration, platform, early answers, handlers."""
+    # Before the imports below: under the opt-2 launch their dataclass methods and
+    # patterns come compiled from its cache, about a fifth of this boot.
+    if sys.pycache_prefix:
+        from kiro_crew import helper_codegen
+
+        helper_codegen.install()
     # The configuration loader, which the relay above must not wait for.
     from kiro_crew.config import config_dir, ensure_data_home
 

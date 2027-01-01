@@ -342,10 +342,11 @@ def _native_item(key: str, root: str, ts: float, info: Mapping[str, Any]) -> dic
         "ts": ts,
         "title": _short(info.get("tool")),
         "summary": _short(info.get("tool_purpose") or info.get("tool_input")),
-        # Its own request only: each of the others has an item of its own.
+        # Its own request only: each of the others has an item of its own. ``card`` is for the
+        # chat's own page: it can hold what only the chat shows (``person_ask.flag_card_mark``).
         "payload": {
             "origin": "native",
-            "approval": {name: value for name, value in info.items() if name != "more"},
+            "approval": {k: v for k, v in info.items() if k not in ("more", "card")},
         },
         "answer": answer,
         "open": root or key,
@@ -441,6 +442,7 @@ def _slot_items(
 def _question_items(state: Any) -> list[dict[str, Any]]:
     """One item per question card, from the listing ``GET /api/ask-question/pending`` serves."""
     from kiro_crew.dashboard.handlers.ask_question import pending_question_cards
+    from kiro_crew.dashboard.handlers.browser_card_ask import CHOICES_ONLY
     from kiro_crew.notifications.bridge_question_note import answerable_options
 
     items: list[dict[str, Any]] = []
@@ -449,6 +451,11 @@ def _question_items(state: Any) -> list[dict[str, Any]]:
         questions = card.get("questions") or []
         first = questions[0] if isinstance(questions, list) and questions else {}
         one_tap = answerable_options(questions)
+        if one_tap is not None and first.get(CHOICES_ONLY):
+            # A browser step is allowed only where all of it is read, as it runs: here
+            # when the title below is the whole call, with no line joined or cut.
+            if _short(one_tap[0]) != one_tap[0] or not one_tap[0].isprintable():
+                one_tap = None
         answer: list[dict] | None = None
         if card.get("ask_id"):
             path = f"/api/ask-question/{quote(str(card['ask_id']), safe='')}/answer"

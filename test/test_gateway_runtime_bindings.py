@@ -46,8 +46,10 @@ _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "LOAD_NAME"})
 
 #: Class constants an owner defines and the class binds, with that owner.
 _BOUND_CLASS_CONSTANTS = {
+    "_CHANNEL_SERVERS_SUBSCRIPTION": "channel_boot",
     "_DEP_INSTALL_TIMEOUT_SECS": "install_repair",
     "_KIRO_CLI_VERSION_TIMEOUT_SECS": "install_repair",
+    "_MCP_SUBSCRIPTIONS_SUBSCRIPTION": "channel_boot",
     "_SLACK_APPLIER_PREFIXES": "channel_boot",
     "_STARTUP_CHILD_REAP_SECS": "install_repair",
     "_UPDATE_BUSY_RETRY_SECS": "update_schedule",

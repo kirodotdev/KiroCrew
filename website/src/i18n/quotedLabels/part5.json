@@ -4,16 +4,16 @@
     "label": "pages.settings.remoteCrewPanel.identity_builder_id"
   },
   {
+    "message": "pages.settings.remoteCrewPanel.identity_work_account",
+    "label": "pages.settings.remoteCrewPanel.identity_builder_id"
+  },
+  {
     "message": "pages.settings.securityPanel.configPending.invalid_json",
     "label": "pages.settings.securityPanel.configPending.discard"
   },
   {
     "message": "pages.settings.slackPanel.connect_error_owner_id_missing",
     "label": "pages.settings.slackPanel.reconnect"
-  },
-  {
-    "message": "pages.settings.slackPanel.show_in_session_list_desc",
-    "label": "pages.settings.slackPanel.slack"
   },
   {
     "message": "pages.settings.sttSettings.transcribe_vocabulary_language_mismatch",

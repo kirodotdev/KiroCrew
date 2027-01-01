@@ -1938,10 +1938,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
-          # Worker count as in Backend Tests: one per 2.5 GiB after 2 GiB for
+          # Worker count as in Backend Tests: one per 3 GiB after 2 GiB for
           # the host, capped at the core count.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2560 ))
+          by_mem=$(( (mem_mib - 2048) / 3072 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2240,15 +2240,15 @@ jobs:
           # An explicit worker count, like the macOS lane's `-n 2`, instead of the
           # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
           # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
-          # Sized from the shards' own measurement instead: at 6 workers the
-          # heaviest shard (6) peaked at 14,695-15,101 of 15,738 MiB on pull
-          # requests (~2.3 GiB a worker), and with that little left the host
-          # stalled every worker at once and killed one. So one worker
-          # per 2.5 GiB after 2 GiB for the host, capped at the core count: 5 on
-          # the 15 GiB fleet runner, 4 on a 4-core hosted runner.
+          # Sized from the shards' own measurement instead: at 5 workers the
+          # heaviest shard (3) peaked at 14,837-15,219 of 15,738 MiB on pull
+          # requests (~2.6 GiB a worker), and with that little left the host
+          # stalled, or a worker was killed. So one worker per 3 GiB after
+          # 2 GiB for the host, capped at the core count: 4 on the 15 GiB fleet
+          # runner and on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2560 ))
+          by_mem=$(( (mem_mib - 2048) / 3072 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -3775,6 +3775,7 @@ jobs:
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
+            test/test_channel_host_proof_real_sandbox.py \
             test/test_deployed_hosts_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
@@ -4409,7 +4410,7 @@ jobs:
       # the version range is the one setup.cfg declares and Coverage Gate
       # installs.
       - name: Install coverage
-        run: uv pip install --system coverage==7.10.6 'defusedxml>=0.7,<1'
+        run: uv pip install --system coverage==7.18.0 'defusedxml>=0.7,<1'
 
       - name: Download shard coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -5354,6 +5355,8 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # wedge-tree-kill.test.js ends a real gateway and its child through the quit
+  # stop; it needs only the stdlib.
   # pyspy-dump.test.js pins the Windows branch of the py-spy lookup (bare PATH
   # name, no folder probed); it needs only the stdlib.
   electron-test-windows:
@@ -5377,7 +5380,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/pyspy-dump.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/wedge-tree-kill.test.js test/pyspy-dump.test.js
 
   frontend-test:
     name: Frontend Tests

@@ -16,7 +16,8 @@ Four properties matter:
   Dropping it is a silent mis-delivery, so its presence is asserted directly;
 * **fail-closed degradation.** Every entry point must refuse in prose that names
   ``app_post`` when a symbol is missing, so a future macOS that drops
-  ``SLEventPostToPid`` costs the model one clear refusal rather than a crash;
+  one costs the model one clear refusal rather than a crash. Only
+  ``SLEventPostToPid`` has a public substitute;
 * **one file per private symbol.** Every private Apple symbol the computer-use
   package binds is pinned to the one file allowed to bind it, so the review boundary
   for a macOS release that breaks one is a single file.
@@ -306,6 +307,52 @@ class TestTheBorrowedKeyWindow:
         assert sky.apps_macos.is_frontmost(5) is False
         assert sky.apps_macos.borrowed_fronts == {}, "nothing is left once the app agrees"
 
+    @pytest.mark.parametrize(
+        "keys_of, refused, told",
+        [
+            (7, 0, ["release", "activate"]),
+            (7, 1, ["release", "activate", "activate"]),
+            (5, 0, []),
+            (0, 0, []),
+        ],
+        ids=["a panel", "a panel, refused once", "it", "?"],
+    )
+    def test_an_app_in_front_without_the_keyboard_hears_that_it_is_active(
+        self, spi, monkeypatch, keys_of, refused, told
+    ):
+        """Chrome in front drops the click while a panel that took no front has the keys."""
+        self.frontmost[0] = True
+        real, answers = spi.post_event_record, iter([0] + [1] * refused)
+        monkeypatch.setattr(
+            spi, "post_event_record", lambda psn, record: real(psn, record) or next(answers, 0)
+        )
+        monkeypatch.setattr(sky, "_built_recipe", lambda *a, **k: nullcontext([]))
+        monkeypatch.setattr(sky, "_post_recipe", lambda *a, **k: spi.sent.append("click"))
+        monkeypatch.setattr(sky.apps_macos, "window_changed", lambda *_: "")
+        asked: list[tuple[object, str]] = []
+
+        def focused(elem, name):
+            asked.append((elem, name))
+            return nullcontext((keys_of, 0))
+
+        monkeypatch.setattr(macos_ffi, "ax_system_wide", lambda: nullcontext("every app"))
+        monkeypatch.setattr(macos_ffi, "ax_owned_attr", focused)
+        monkeypatch.setattr(macos_ffi, "ax_pid", lambda app: app)
+        sky.sky_click(
+            pid=5,
+            window_id=9,
+            screen_x=10,
+            screen_y=10,
+            window_x=5,
+            window_y=5,
+            window_width=100,
+            window_height=100,
+            window_origin=(5.0, 5.0),
+        )
+        assert spi.sent == [*told, "click"], "it stays active, and nothing is taken from it"
+        assert asked == [("every app", "AXFocusedApplication")]
+        assert sky.apps_macos.borrowed_fronts == {}
+
     def test_a_borrow_that_fails_keeps_the_answer_of_the_one_before(self, spi, monkeypatch):
         """The app still calls itself in front from the first borrow."""
         monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/an/app")
@@ -347,7 +394,7 @@ class TestTheBorrowedKeyWindow:
         assert spi.sent == []
 
     def test_without_the_private_symbols_nothing_is_borrowed(self, spi):
-        spi.capability = sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+        spi.capability = sky.SkyLightCapability(missing_symbols=("SLPSPostEventRecordTo",))
         with sky.key_window(5, 9) as borrowed:
             assert borrowed is False
         assert spi.sent == []
@@ -406,13 +453,13 @@ class TestFailClosedWhenTheSPIIsAbsent:
     """A future macOS that drops a private symbol must cost one clear refusal."""
 
     @staticmethod
-    def _unavailable(reason: str = "missing private symbols: SLEventPostToPid"):
-        return sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+    def _unavailable(reason: str = "missing private symbols: SLPSPostEventRecordTo"):
+        return sky.SkyLightCapability(missing_symbols=("SLPSPostEventRecordTo",))
 
     def test_capability_reports_the_missing_symbol_by_name(self):
         cap = self._unavailable()
         assert cap.is_available is False
-        assert "SLEventPostToPid" in cap.reason
+        assert "SLPSPostEventRecordTo" in cap.reason
 
     def test_a_load_failure_is_reported_separately_from_a_missing_symbol(self):
         cap = sky.SkyLightCapability(
@@ -427,7 +474,7 @@ class TestFailClosedWhenTheSPIIsAbsent:
 
     def test_sky_click_refuses_and_names_app_post_when_unavailable(self):
         class _Spi:
-            capability = sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+            capability = sky.SkyLightCapability(missing_symbols=("SLPSPostEventRecordTo",))
 
         with patch.object(sky, "_get_spi", return_value=_Spi()):
             with pytest.raises(ComputerUseError) as exc:
@@ -444,7 +491,30 @@ class TestFailClosedWhenTheSPIIsAbsent:
                 )
         message = str(exc.value)
         assert "app_post" in message
-        assert "SLEventPostToPid" in message
+        assert "SLPSPostEventRecordTo" in message
+
+    @pytest.mark.parametrize(
+        ("absent", "refused"),
+        [
+            ("SLEventPostToPid", ()),
+            ("SLEventSetIntegerValueField", ("SLEventSetIntegerValueField",)),
+            ("SLPSPostEventRecordTo", ("SLPSPostEventRecordTo",)),
+        ],
+    )
+    def test_only_the_post_has_a_substitute(self, monkeypatch, absent, refused):
+        class _Library:
+            def __init__(self, path: str) -> None: ...
+
+            def __getattr__(self, symbol: str) -> SimpleNamespace:
+                if symbol == absent:
+                    raise AttributeError(symbol)
+                return SimpleNamespace()
+
+        monkeypatch.setattr(sky, "platform_compat", SimpleNamespace(IS_MACOS=True))
+        monkeypatch.setattr(sky, "_dlopen", _Library)
+        spi = sky._SkyLightSPI()
+        assert spi.capability.missing_symbols == refused
+        assert (spi.post_to_pid is None) is (absent == "SLEventPostToPid")
 
 
 class TestGeometryIsValidatedBeforeAnyEventIsPosted:

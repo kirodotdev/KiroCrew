@@ -188,6 +188,8 @@ describe('ChatPane follow-up options (issue #5870)', () => {
     const [wireText, slot] = (api.sendChat as ReturnType<typeof vi.fn>).mock.calls[0]
     expect(wireText).toBe('Beta')
     expect(slot).toBe('pane-3')
+    // A label is the agent's text, so nothing calls it the person's typing.
+    expect((api.sendChat as ReturnType<typeof vi.fn>).mock.calls[0][4]).not.toHaveProperty('typedOnly')
   })
 
   it('an option send never consumes the composer draft (clear-without-send guard)', async () => {

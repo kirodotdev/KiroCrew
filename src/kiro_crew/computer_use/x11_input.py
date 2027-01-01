@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     MOUSE_BUTTON_LEFT,
     MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
+    NEXT_CLICK_SETTLE_SECS,
     ComputerUseError,
 )
 from kiro_crew.computer_use.x11_windows import (
@@ -224,7 +225,7 @@ ERR_KEYBOARD_GRABBED = (
 )
 ERR_POINTER_GRABBED = (
     "a program holds the pointer right now (an open menu, which may be {app}'s own, a "
-    "drag or a password prompt), so a click could go to it instead of {app}, and none was "
+    "drag or a password prompt), so a click could go to it instead of {app} and was not "
     "sent. Use an element_index or click_method 'app_post', or try again once the pointer "
     "is let go"
 )
@@ -791,29 +792,45 @@ def xtest_click(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     moved: Callable[[], None] | None = None,
+    went_out: Callable[[], None] = lambda: None,
+    elsewhere: Callable[[], str | None] = lambda: None,
 ) -> None:
     """Move the real pointer to root (*x*, *y*) and click *count* times.
 
     The checks of :func:`_aim` run first, so a point the server keeps the
     pointer from refuses before any button goes down. Then the motion is sent
-    again with the first press right behind it, with no read between them, so a
+    again with each press right behind it, with no read between them, so a
     move during the aim's read back is undone before the press. See :func:`_aim`
     for what this cannot see.
 
+    *elsewhere* says why the next click would not reach the app any more, or ``None``. It
+    is asked before each click after the first, once the app had ``NEXT_CLICK_SETTLE_SECS``
+    for the one before, which can close the window over another app's. Another program can
+    take the pointer meanwhile. With a reason no further click is sent.
+
     *moved* runs once the motion is out. Whatever this raises after that comes
-    after the real pointer moved, so the caller can say so.
+    after the real pointer moved, so the caller can say so. *went_out* runs after each
+    click, for the same.
     """
     b, n = _button(button), _count(count)
     gesture = f"{_BUTTON_LABELS[b]}-click"
     label = _button_label(b)
     before = _state(conn)
+    why = None
     _aim(conn, opcode, x, y, moved)
     with _holding(conn, opcode, gesture=gesture) as pressed:
-        _move(conn, opcode, x, y)
-        for _ in range(n):
+        for sent in range(n):
+            if sent:
+                sleep(NEXT_CLICK_SETTLE_SECS)
+                if why := elsewhere():
+                    break
+            _move(conn, opcode, x, y)
             pressed.press(xw.BUTTON_PRESS, b, label)
             pressed.release_last()
+            went_out()
     _check_released(conn, before, [(BUTTON_MASKS[b], label)], gesture, clock=clock, sleep=sleep)
+    if why:
+        raise InputRefused(why)
 
 
 def _is_at(where: xw.PointerReply, x: int, y: int) -> bool:
@@ -864,13 +881,15 @@ def xtest_drag(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     moved: Callable[[], None] | None = None,
+    went_out: Callable[[], None] = lambda: None,
 ) -> int:
     """Drag the real pointer through *points* with *button* held. Returns the count.
 
     Aimed as :func:`xtest_click` is: :func:`_aim` first, then the first motion
     again with the press right behind it.
 
-    *moved* runs once the first motion is out, as in :func:`xtest_click`.
+    *moved* runs once the first motion is out, as in :func:`xtest_click`, and *went_out*
+    once the press is.
     """
     b = _button(button)
     if len(points) < 2:
@@ -882,6 +901,7 @@ def xtest_drag(
     with _holding(conn, opcode, gesture="drag") as pressed:
         _move(conn, opcode, x0, y0)
         pressed.press(xw.BUTTON_PRESS, b, label)
+        went_out()
         for px, py in points[1:]:
             _move(conn, opcode, px, py)
         pressed.release_last()
@@ -1060,9 +1080,19 @@ def _post_release(
 
 
 def post_click(
-    conn: X11Connection, win: X11Window, x: int, y: int, *, button: int, count: int
+    conn: X11Connection,
+    win: X11Window,
+    x: int,
+    y: int,
+    *,
+    button: int,
+    count: int,
+    went_out: Callable[[], None] = lambda: None,
 ) -> None:
-    """Post a click at root (*x*, *y*) to *win*'s app. The real pointer does not move."""
+    """Post a click at root (*x*, *y*) to *win*'s app. The real pointer does not move.
+
+    *went_out* runs after each click, as in :func:`xtest_click`.
+    """
     b, n = _button(button), _count(count)
     gesture = f"{_BUTTON_LABELS[b]}-click"
     target, lx, ly = post_target(conn, win, x, y)
@@ -1084,16 +1114,23 @@ def post_click(
         _post_release(
             conn, target, event(xw.BUTTON_RELEASE, BUTTON_MASKS[b]), button=b, gesture=gesture
         )
+        went_out()
     conn.sync()
 
 
 def post_drag(
-    conn: X11Connection, win: X11Window, points: Sequence[tuple[int, int]], *, button: int
+    conn: X11Connection,
+    win: X11Window,
+    points: Sequence[tuple[int, int]],
+    *,
+    button: int,
+    went_out: Callable[[], None] = lambda: None,
 ) -> int:
     """Post a drag through *points* to *win*'s app. Returns the number of points sent.
 
     Every event goes to the window under the first point, as a real drag keeps
-    its implicit grab there, with coordinates relative to that window.
+    its implicit grab there, with coordinates relative to that window. *went_out* runs
+    once the press is out.
     """
     b = _button(button)
     if len(points) < 2:
@@ -1119,6 +1156,7 @@ def post_drag(
     motions = [event(xw.MOTION_NOTIFY, p, mask) for p in points[1:]]
     releases = [event(xw.BUTTON_RELEASE, p, mask) for p in points]
     _post(conn, target, press)
+    went_out()
     reached = 0
     try:
         for motion in motions:

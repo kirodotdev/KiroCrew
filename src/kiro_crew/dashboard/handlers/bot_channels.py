@@ -114,6 +114,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         host_running,
         server_listening,
     )
+    from kiro_crew.channel_host.proof_channel import proves_live
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.slack_shared_access import bot_sender_views
 
@@ -140,6 +141,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         # Whether a host runs: a save and a connection restart apply at once then.
         # Without one only a restart of Kiro Crew starts a connection.
         "live": host_running(),
+        "proves_live": proves_live(),
         # Only the chat apps whose own preview is on.
         "channel_types": sorted(k for k in bot_channels.CHANNEL_TYPES if _preview_on(cfg, k)),
         "connections": connections,

@@ -482,6 +482,21 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(receipt.querySelector('.font-mono')!.className).toContain(COMMAND_WRAP)
   })
 
+  it('draws a command past the limit as one text, however short its lines are', () => {
+    const drawn = (command: string) => {
+      const shell = stateWithApproval()
+      Object.assign(shell.chat!.messages[1].meta!, { full_command: command })
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(shell) })
+      const box = screen.getByTestId('approval-command')
+      const found = { text: box.textContent, elements: box.querySelectorAll('*').length }
+      cleanup()
+      return found
+    }
+    const long = `cat > f <<EOF\n${'a b\n'.repeat(5_100)}EOF`
+    expect(drawn(long)).toEqual({ text: long, elements: 0 })
+    expect(drawn('cat a\ncat b').elements).toBeGreaterThan(0)
+  })
+
   it('wraps the card\'s command and tool name at spaces, never mid-word', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     expect(screen.getByTestId('approval-command').className).toContain(COMMAND_WRAP)

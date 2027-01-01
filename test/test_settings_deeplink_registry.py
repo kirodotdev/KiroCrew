@@ -41,8 +41,9 @@ _MIN_ENTRIES = 40
 
 _REQUIRED_FIELDS = ("id", "label", "tab", "route")
 #: ``guidable``: whether a guide link may open the entry (pinned to the gateway's
-#: own rule by ``test_guide_link_routes.py``).
-_OPTIONAL_FIELDS = ("description", "hint", "configKey", "guidable")
+#: own rule by ``test_guide_link_routes.py``). ``searchWords``: what people call the
+#: setting, which ``find_setting`` and an agent that reads the file find it by.
+_OPTIONAL_FIELDS = ("description", "hint", "configKey", "searchWords", "guidable")
 
 
 def _load_registry() -> list[dict[str, str]]:

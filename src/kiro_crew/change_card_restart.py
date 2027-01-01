@@ -78,12 +78,8 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     ``asked_by[i]`` names the asking chat that asked for ``changes[i]``, and
     ``reasons`` (kept only when one is given) holds each asking chat's own reason.
     """
-    from kiro_crew.change_card_catalog_kinds import (
-        KIND_SETTING_CHANGE,
-        _fail,
-        _only,
-        validate_params,
-    )
+    from kiro_crew.change_card_catalog_kinds import KIND_SETTING_CHANGE, _fail, _only
+    from kiro_crew.change_card_catalog_params import validate_params
 
     _only(p, {"changes", "asked_by", "asking", "reasons"})
     changes, asked_by, asking = p.get("changes"), p.get("asked_by"), p.get("asking")

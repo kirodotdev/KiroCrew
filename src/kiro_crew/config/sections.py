@@ -286,6 +286,7 @@ from kiro_crew.config.sections_browser import (  # noqa: F401
     BrowserRecordingConfig,
     BrowserRunConfig,
     BrowserWindowsConfig,
+    _idle_minutes,
     _spelled_int,
     _validated_choice,
     _validated_isolation,
@@ -662,9 +663,11 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401
+    ALLOWLIST_NOT_READ_WHOLE_ATTR,
     TAILNET_OPENING_PATHS,
     TailscaleConfig,
     _tailscale_config_from,
+    allowlist_read_whole,
     effective_pin_scope,
 )
 from kiro_crew.config.sections_telegram import (  # noqa: F401

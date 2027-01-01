@@ -174,7 +174,7 @@ describe('DeveloperPanel', () => {
       installBridge({ get: () => Promise.resolve(true), set: vi.fn(() => Promise.resolve(false)) })
       renderPanel()
       await screen.findByRole('switch', { name: 'Run a local gateway' })
-      // The visible line names the prerequisite and the cost of skipping it. A
+      // The line names the prerequisite. A
       // Remote Crew connection is "a crew on another machine" too, so a line
       // that only says that reads as permission to turn this off.
       expect(
@@ -183,13 +183,6 @@ describe('DeveloperPanel', () => {
         ),
       ).toBeInTheDocument()
       expect(screen.queryByText(/connects to a crew on another machine/)).not.toBeInTheDocument()
-      expect(screen.getByTitle(/^Starts a gateway on this machine when the app opens\./)).toBeInTheDocument()
-      // A hand-run tunnel alone is refused as a foreign holder (#3810 review),
-      // so the copy must say the crew is saved for the port AND name where
-      // the app-held tunnel is switched on.
-      expect(screen.getByTitle(/“Set Remote Host…” in the Connection menu/)).toBeInTheDocument()
-      expect(screen.getByTitle(/Keep an SSH tunnel to this crew open/)).toBeInTheDocument()
-      expect(screen.getByTitle(/Settings → Remote Crew connections stop when this is off/)).toBeInTheDocument()
       const link = screen.getByRole('link', { name: /How to set up an SSH tunnel/ })
       expect(link).toHaveAttribute(
         'href',

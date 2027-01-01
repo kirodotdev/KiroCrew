@@ -331,6 +331,11 @@ async def _run_uninstall(
     # A gateway still starting the app holds this lock, and gives it up here. A refusal
     # below leaves the app installed and on, so it then gets its start.
     async with boot_start.given_up(name), app_lifecycle_lock(name):
+        # A change card's step goes only while the app is as the card read it.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import app_card_refusal
+
+        if (card_refusal := await app_card_refusal(request, name)) is not None:
+            return card_refusal
         # Capture before teardown: the revoke may remove this lookup, or fail to write.
         from kiro_crew.apps.crew_api_grant import installed_grant_id
 

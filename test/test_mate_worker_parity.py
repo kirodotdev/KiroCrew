@@ -196,3 +196,75 @@ def test_both_workers_end_their_turn_instead_of_waiting_for_a_reply() -> None:
     assert "The reply arrives as your next message." in rule
     assert agent._LEDGER_WORKER_RULES["reply_ends_turn"] in agent._WORKER_SYSTEM_PROMPT
     assert "Never `wait`, `sleep` or poll a file" in " ".join(_mate_worker_prompt().split())
+
+
+# ── the tool surface ─────────────────────────────────────────────────────
+
+#: Every way the two workers' tool surface may differ, keyed ``row:<tool id>`` (the
+#: ``JOB_TOOLS`` row, what stays out of Tool Search deferral), ``grant:<ref>`` (a
+#: ``@kirocrew-work`` grant on the installed spec) or ``guidance`` (a
+#: ``work_dispatch(guidance=)`` target), with the reason. A Bot's conducting worker
+#: takes its own row (``BOT_CONDUCTING_WORKER_JOB_TOOLS``) and kit on top of this
+#: surface; the plain surface is what both workers share.
+SURFACE_ALLOWLIST: dict[str, str] = {}
+
+
+def _work_grants(spec: dict) -> set[str]:
+    return {
+        ref
+        for ref in spec.get("allowedTools") or []
+        if isinstance(ref, str) and ref.startswith("@kirocrew-work")
+    }
+
+
+def _guidance_refused(worker_agent: str) -> bool:
+    """Whether a ``work_dispatch(guidance=)`` for *worker_agent* is refused for its agent."""
+    from kiro_crew import worker_guidance
+
+    try:
+        worker_guidance.resolve_for_dispatch(
+            None, requested="any", agent=worker_agent, agent_kind="template"
+        )
+    except worker_guidance.GuidanceRefused as exc:
+        return exc.code == worker_guidance.CODE_WRONG_AGENT
+    return False
+
+
+def _surface_differences(tmp_path, monkeypatch) -> set[str]:
+    import json
+
+    from kiro_crew.agent_files import MATE_WORKER_AGENT_FILENAME
+    from kiro_crew.agent_materialization import service_agents
+    from kiro_crew.agent_sdk.tool_search import JOB_TOOLS
+    from kiro_crew.config import paths as paths_mod
+
+    monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
+    agent._install_worker_agent()
+    service_agents._install_mate_worker_agent()
+    worker = json.loads((tmp_path / "kirocrew-worker.json").read_text(encoding="utf-8"))
+    mate_path = paths_mod.mate_agents_dir() / MATE_WORKER_AGENT_FILENAME
+    mate = json.loads(mate_path.read_text(encoding="utf-8"))
+    rows = set(JOB_TOOLS["kirocrew-worker"]) ^ set(JOB_TOOLS["kirocrew-mate-worker"])
+    grants = _work_grants(worker) ^ _work_grants(mate)
+    guidance = [a for a in ("kirocrew-worker", "kirocrew-mate-worker") if _guidance_refused(a)]
+    return (
+        {f"row:{t}" for t in rows}
+        | {f"grant:{g}" for g in grants}
+        | ({"guidance"} if guidance else set())
+    )
+
+
+def test_both_workers_share_one_tool_surface(tmp_path, monkeypatch) -> None:
+    """The two workers' job-tool rows, work grants and guidance target differ only by
+    :data:`SURFACE_ALLOWLIST`, so a surface change that lands on one lands on both or
+    says why not."""
+    unlisted = sorted(_surface_differences(tmp_path, monkeypatch) - set(SURFACE_ALLOWLIST))
+    assert unlisted == [], (
+        f"surface only one worker has: {unlisted}. Give it to both, or add it to "
+        "SURFACE_ALLOWLIST in test/test_mate_worker_parity.py with a one-line reason."
+    )
+
+
+def test_the_surface_allowlist_names_only_real_differences(tmp_path, monkeypatch) -> None:
+    stale = sorted(set(SURFACE_ALLOWLIST) - _surface_differences(tmp_path, monkeypatch))
+    assert stale == [], f"SURFACE_ALLOWLIST names differences that are gone: {stale}"

@@ -391,7 +391,7 @@ async def test_a_queued_message_that_ran_is_not_sent_after_a_restart(world, monk
         world.answer = Delivery(status="queued", queue_id=entry)
         await _check(world, _item(found))
     world.queue.pop(0)
-    await async_wait_until(lambda: _waiting(world) == ["q2"])
+    await async_wait_until(lambda: _waiting(world) == ["q2"], off_loop=True)
     _restart(world)
     world.answer = Delivery(status="started")
     await _check(world, _item("c"))
@@ -471,7 +471,7 @@ async def test_a_left_message_that_runs_at_once_is_not_sent_again(world, monkeyp
 
     monkeypatch.setattr(world.service, "_change", ran_first)
     await world.service._send_left()
-    await async_wait_until(lambda: _waiting(world) == [])
+    await async_wait_until(lambda: _waiting(world) == [], off_loop=True)
 
 
 @pytest.mark.asyncio

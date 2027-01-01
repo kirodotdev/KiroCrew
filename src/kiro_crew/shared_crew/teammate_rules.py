@@ -241,6 +241,12 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "dashboard.sso_login_flags",
             "dashboard.terminal.shell",
             "skills.approval_required",
+            # Which engine new loops arm on, and so which rights their wakes run with.
+            "channel_servers.loops_on_schedule",
+            # When a schedule's wake is judged against policy.
+            "channel_servers.wake_policy_at_claim",
+            # Whether other programs' messages wait on disk and run unattended later.
+            "channel_servers.webhook_wake_inbox",
         ),
     ),
     OwnerRule(
@@ -363,6 +369,10 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/portability/export", "/api/portability/import"),
         methods=ANY,
     ),
+    # A note the gateway pushes is posted to the rows in the Web Push store, and a row
+    # names no subscriber, so a revoke has nothing to find a teammate's row by. Reading
+    # the public key and taking a subscription out stay open.
+    OwnerRule("web_push.subscribe", Reason.SECURITY, ("/api/notifications/push/subscribe",)),
     OwnerRule(
         "api_access.manage",
         Reason.SECURITY,

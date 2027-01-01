@@ -1,5 +1,6 @@
 ---
 title: Orchestrator Chat Sessions — an engineered pipeline with a decision-only agent
+summary: "Crew Mode shipped in [#1295](https://github.com/kirodotdev/KiroCrew/pull/1295), diverging from the RFC in three places (no snapshot-generation CAS, no `release` decision action, immediate per-result delivery instead of burst coalescing), and has since been retired in favour of the Crew Members page. The record of what shipped and how existing sessions are treated is `system-specs/modules/crew-mode.md` § \"Retired: Crew Mode\""
 status: superseded
 revision: v5
 author: kirocrew agent session, directed by zezhexu

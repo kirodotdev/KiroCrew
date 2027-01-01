@@ -53,10 +53,10 @@ SHIPPED_PINS = [
     {
         "name": "file-explorer",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-        "commit": "db199492805521724093e93cac05d237356d8d78",
-        "version": "1.1.1",
-        "treeSha256": "2a2aa14298d6f72c8af3fa165cb387da6dec111ff9c27f3d75297de8d8965948",
-        "archiveSha256": "97fbaff5f2b447895e931c1029ac03e22fb86ce5b9d737cc68ba1e7284489abc",
+        "commit": "e3808a843518d0aeb2857e7a37ad294c6339adc7",
+        "version": "1.1.2",
+        "treeSha256": "837058ec089099f6d857187e7974908b13ae1bab5fd881c218cd618af6ff42a2",
+        "archiveSha256": "0476196232ea13f5fceef6c4e7d6a9287ae4d98676d251b568fd6ec0e53662ac",
         "minAppSdkLevel": 46,
         "legacyNav": {"route": "/file-explorer", "icon": "FolderTree"},
         # ``adoption_pin.py freeze file-explorer``: the copy at the parent of the commit
@@ -522,10 +522,10 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "581242f236115790fd22d6549ce49b3f72a7fb57",
-        "version": "1.0.23",
-        "treeSha256": "0170a00a1decab2100e462050ee074c755d784ce903b46604acbcf84a75f6653",
-        "archiveSha256": "a99cbb8dd48191c77a928a7f895298a69e012bdf90e08581ae54398c3a731588",
+        "commit": "d3b98b434624142079ad706c9d0c300978040d14",
+        "version": "1.0.25",
+        "treeSha256": "089e8d7ce4858c2c96dab1e4819f1e112c1be9b0fb4f6f99171770d761b64727",
+        "archiveSha256": "cc68d175801a72a9e7bd94956d4950b54434c61711bedb3f131f7071872a6272",
         "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
         # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the
@@ -705,10 +705,10 @@ SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "fad4c2c6e65d15e0927a0bdce9f1b48498e00ccf",
-        "version": "0.1.5",
-        "treeSha256": "d47f242a1611ecd5b31616f0a48091eff952fcebc291022a1efacdd35f70737b",
-        "archiveSha256": "ed801e07e844d96e5459f8bb773e9eec33663e3c6f41552e34b1ea3ac15e9a7e",
+        "commit": "368b619d197dbc4f1a504a2ebf1eb72f82953bbf",
+        "version": "0.1.6",
+        "treeSha256": "5a3c6c939825fc46b40f8d5ff76303f560684a9fbed8ffbb8528faa797033d81",
+        "archiveSha256": "70b1be358811463be6d570add5513fba2f1f6c06cfe14fdbff2de428a0eb21c6",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
         # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
@@ -1264,10 +1264,10 @@ SHIPPED_PINS = [
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "5d2549f53c53d22ba49952523d5515566bb27fce",
-        "version": "0.9.10",
-        "treeSha256": "a8ab7af910fa8183568cd22e69ad1b4fcc1ab77fba8660d3d00317f80a95d3ed",
-        "archiveSha256": "8d31f1185b0490c89c207bf69167542c8225bbdb3883a90eef3bc65158952077",
+        "commit": "9137d2397a4c80032136e630b4b31bd613942f85",
+        "version": "0.9.11",
+        "treeSha256": "a8a85ec6021e619bef9c8d0d41f0244eafaf2999031f92c4dc0b0bb00a547807",
+        "archiveSha256": "487b99a666e4d5651170f07f759b78c9bca8697981e087436a52edda1443af12",
         "minAppSdkLevel": 44,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
         # ``adoption_pin.py freeze code-review-sage``: the copy at the parent of the

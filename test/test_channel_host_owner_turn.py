@@ -736,7 +736,7 @@ async def test_a_heard_message_marks_where_its_text_reply_may_go(
 async def test_a_wecom_one_to_one_message_marks_its_chat_for_a_text_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str, marked: bool
 ) -> None:
-    # The same grant for a WeCom entry: a listed sender's chat ``u:<id>``, never Trust.
+    # The same grant for a WeCom entry: a listed sender's chat ``u:<id>``.
     seen: list[Any] = []
     real = deliver.deliver_to_session
 
@@ -1105,13 +1105,13 @@ def test_the_bot_turn_limit_is_the_built_in_slack_s_own_and_never_under_one(
         {"allow_senders": ("*",)},
         # A loopback stand-in for Slack: whatever answers on its port is heard.
         {"env": {}},
-        # Another chat app: the recorded rule is Slack's own (boot.TRUSTED_LIVE_MEMBERS).
+        # A chat app with no recorded decision of its own (boot.TRUSTED_LIVE_MEMBERS).
         {"channel_type": "chat"},
     ],
     ids=[
         "the id heard only through the wildcard",
         "an entry that does not talk to real Slack",
-        "a chat app other than Slack",
+        "a chat app with no decision of its own",
     ],
 )
 async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_real_slack(
@@ -1253,6 +1253,100 @@ class TestQueuedBehindWaitingWork:
     ) -> None:
         meta = await self._queued_meta(monkeypatch, trusted=False)
         assert meta[CARD_ORIGIN_META_KEY] is True
+
+
+#: A WeCom user id (letters, digits and ``. _ @ -``).
+WECOM_USER = "zhang.san"
+_WECOM: dict[str, Any] = {"channel_type": "wecom", "allow_senders": (WECOM_USER,)}
+
+
+def _wecom(user: str = WECOM_USER, **data: str) -> dict[str, Any]:
+    """A one-to-one WeCom message as the WeCom server queues it."""
+    return _message(
+        user, **{"channel_type": "wecom", "conversation_id": f"u:{user}", "workspace": "", **data}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+async def test_a_listed_wecom_sender_s_live_message_runs_as_a_listed_slack_sender_s_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
+) -> None:
+    """No card for an ordinary tool; a wake-up it sets may do the same; and it does not
+    follow the chat's mode, so no override card or confirm-only ask is answered on it."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import deny_override, grant_answers
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    seen: list[tuple[object, ...]] = []
+
+    async def approved(_request_id: str) -> None:
+        turn = SimpleNamespace(
+            _card_origin=False, _no_auto_approve=False, _directive_channel_origin=False
+        )
+        seen.append(
+            (
+                wake_rights.setter_follows(slot),
+                deny_override.turn_follows_chat_mode(slot),
+                grant_answers.grant_answering(state, slot, turn),
+                grant_answers.grant_answering(state, slot, turn, per_request=False),
+            )
+        )
+
+    client.approve_tool.side_effect = approved
+    async with _host_delivery(monkeypatch, tmp_path, state, slot, **_WECOM) as host_deliver:
+        assert await host_deliver(_wecom()) is True
+        await _turn_ended(slot)
+
+    assert _ran_with_no_card(slot, client)
+    assert _header(slot) == "[Channel message, allowed sender]"
+    assert seen == [(wake_rights.LISTED, False, "", "")]
+
+
+_WECOM_STILL_ASKS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "a sender who is not listed": ({}, _wecom("li.si")),
+    "a listed id in other letters": ({}, _wecom("Zhang.San")),
+    "read back from the server's state file": ({}, _wecom(live="false")),
+    "a page no running server vouched for": ({}, {**_wecom(), "vouched": lambda: False}),
+    "an event that is not a message": ({}, _wecom(kind="interactive")),
+    "a one-to-one chat under *": ({"allow_senders": ("*",)}, _wecom()),
+    "an entry that does not talk to real WeCom": ({"env": {}}, _wecom()),
+    "an entry bound to a session key by hand": ({"by_session_key": True}, _wecom()),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("connection", "event"), _WECOM_STILL_ASKS.values(), ids=_WECOM_STILL_ASKS.keys()
+)
+async def test_any_other_wecom_message_still_asks_under_trust(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    connection: dict[str, Any],
+    event: dict[str, Any],
+) -> None:
+    slot, client = await _delivered(tmp_path, monkeypatch, event, **{**_WECOM, **connection})
+    assert _asked(slot, client)
+    assert _header(slot) == "[Channel message, untrusted]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["normal", "launch grant"])
+async def test_a_listed_wecom_sender_s_live_message_asks_on_normal_and_under_the_launch_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    state, client = _runner_state(tmp_path)
+    slot = _slot() if why == "normal" else _granting(state, "yolo", monkeypatch)
+    slot._empty_response_retries = 2
+    if why == "launch grant":
+        monkeypatch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: True))
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    async with _host_delivery(monkeypatch, tmp_path, state, slot, **_WECOM) as host_deliver:
+        assert await host_deliver(_wecom()) is True
+        await _turn_ended(slot)
+    assert _asked(slot, client)
 
 
 async def _wake(state: Any, slot: Any) -> None:

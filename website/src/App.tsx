@@ -94,6 +94,7 @@ import { mainStackingClass } from './utils/terminalFullscreen'
 import MigrationCheck from './components/MigrationCheck'
 import CrashReportNotice from './components/CrashReportNotice'
 import DataHomeNotSavingNotice from './components/DataHomeNotSavingNotice'
+import HiddenProfilesNotice from './components/HiddenProfilesNotice'
 import { relayPaneBridge } from './lib/relayCrewPanes'
 // Only in a desktop shell with the relay pane calls, so its code stays out of the first load elsewhere.
 const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
@@ -160,6 +161,8 @@ const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
+// The one-field page a channel's change card links to for a secret's value.
+const CardSecretPage = lazyPage(() => import('./pages/CardSecretPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
 const ChannelPage = lazyPage(() => import('./pages/ChannelPage'))
@@ -218,6 +221,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
       <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
+      <Route path="/cards/:cardId/secret" element={<ErrorBoundary><CardSecretPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
       <Route path="/sessions" element={<ErrorBoundary><Suspense fallback={null}><SessionsPage /></Suspense></ErrorBoundary>} />
@@ -581,7 +585,8 @@ export default function App() {
         <Route path="/popout/chat/:slug?" element={<ErrorBoundary><PopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/artifact/:slug" element={<ErrorBoundary><ArtifactPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
-        <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
+        {/* A file's window keeps its frame at every address: mounting it anew would lose an unsaved edit. */}
+        <Route path={initialPopoutPath.startsWith('/popout/file') ? '*' : '/popout/file'} element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
         <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentRoute /></ErrorBoundary>} />
         {/* The guide's hard-exit sink sits above its route boundary, so its
@@ -603,6 +608,7 @@ export default function App() {
         <EmbedTabStrip />
         {/* In the column, so the chat below shrinks rather than pushing its composer off screen. */}
         <DataHomeNotSavingNotice />
+        <HiddenProfilesNotice />
         <div className="flex-1 min-h-0">
           <Routes>
             <Route path="/embed/chat/:slug?" element={<ErrorBoundary><ChatPage embedded embedMode="chat" /></ErrorBoundary>} />
@@ -880,6 +886,9 @@ export default function App() {
               <KasEngineNotice />
             </Suspense>
           </ErrorBoundary>
+          {/* Route-independent as well: a sign-in lands from any page, and its own
+              screen is gone by then. */}
+          <HiddenProfilesNotice />
           {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
           <ErrorBoundary
             scope="yolo-migration-notice"

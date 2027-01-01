@@ -1,5 +1,6 @@
 ---
 title: Agent self-rename — a core chat_rename directive for the calling session
+summary: "Shipped in [#33736](https://github.com/kirodotdev/KiroCrew/pull/33736): `chat_rename` in `mcp_tools/control_parts/directive.py`, applied by `_apply_chat_rename` in `dashboard/session_directive_apply_slot.py` and listed in `USER_SURFACE_DIRECTIVES`. A conductor session is still refused as `conductor_session` while Sign-off item 2 stays the owner's open decision. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: mohamed-youssef-bou
 created: 2026-11-04

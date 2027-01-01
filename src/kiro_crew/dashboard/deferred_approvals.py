@@ -41,7 +41,11 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
 from kiro_crew.dashboard.approval_opener import OpenerMarks, opened_key, opener_in, opener_of
 from kiro_crew.dashboard.deny_override import call_is_agents_own
-from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX, _mark_permission_resolved
+from kiro_crew.dashboard.state import (
+    APPROVAL_ANSWERED_RECOVERY_PREFIX,
+    _mark_permission_resolved,
+    parse_cls_meta,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -102,6 +106,8 @@ class DeferredApproval:
     turn: Any = None
     #: The files the call creates: not there when the card was drawn (:func:`files_it_creates`).
     creates: list[str] = field(default_factory=list)
+    #: The card said that Kiro Agent flagged the call (:func:`_covers`).
+    flagged: bool = False
 
     @property
     def saves_nothing(self) -> bool:
@@ -142,6 +148,8 @@ class LateAnswer:
 
     #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
     holds: YesHolds | None = None
+    #: The card said that Kiro Agent flagged the call (:func:`_covers`).
+    flagged: bool = False
 
 
 @dataclass(frozen=True)
@@ -528,14 +536,9 @@ def outlives_wait(slot: Any, turn: Any, event: Any, key: str = "") -> bool:
     Only the chat agent's own call, as the engine marks it (an engine that does not mark a
     sub-agent's call gets no key: the answer would go to the wrong agent), on a turn whose
     authority can be named (``approval_opener.opener_of``, which the key starts with). Not
-    in the chat of one API request, which is gone once its turn returned, nor in a
-    routine's run, which ends at a card nobody answers.
+    in the chat of one API request, which is gone once its turn returned.
     """
-    from kiro_crew.cron_service import run_mode
-
     if not call_is_agents_own(event) or getattr(slot, "_dashboard_card_exempt", False) is True:
-        return False
-    if run_mode.routine_runs(getattr(slot, "key", "")):
         return False
     opener = opener_of(slot, turn)
     return opener is not None and (not key or opener == opener_in(key))
@@ -562,20 +565,65 @@ def deferral_key(slot: Any, turn: Any, event: Any, rule: str = "") -> str:
     return "" if any(key == kept for kept, _ in had) else key
 
 
-def is_waiting(slot: Any, key: str) -> bool:
-    """Whether the call *key* names already has a card its turn went on from.
+def says_flagged(meta: Mapping[str, Any]) -> bool:
+    """Whether the card of *meta* said that the call is flagged (``person_ask.flag_card_mark``)."""
+    return meta.get("safety_flagged") == "1"
+
+
+def _covers(card: DeferredApproval | LateAnswer, flagged: bool) -> bool:
+    """Whether the call, *flagged* by Kiro Agent's safety check or not, is *card*'s to answer.
+
+    A yes counts for no more than its card said: a flagged call takes only one given on a
+    flagged card. An unflagged one takes that too: the turn that passes a yes on is none that
+    Approve for me judges, so the same call comes unflagged there.
+    """
+    return card.flagged or not flagged
+
+
+def _asked_with(entry: DeferredApproval, key: str) -> DeferredApproval | LateAnswer | None:
+    """What *entry* holds for the call *key* names: the card itself, or a yes it carries for an
+    earlier question of the same call. ``None`` when it is about another call."""
+    if entry.key == key:
+        return entry
+    return next((yes for had, yes in entry.earlier if had == key), None)
+
+
+def is_waiting(slot: Any, key: str, *, flagged: bool = False) -> bool:
+    """Whether the call *key* names already has a card its turn went on from, one that can
+    answer it (:func:`_covers`).
 
     A card just approved counts until its yes is kept for the call: closing it can wait on
     Slack, and the call made again meanwhile would find neither. So does one whose yes the
     agent may not use yet (:attr:`LateAnswer.unheard`).
     """
     kept = getattr(slot, "_late_answers", {}).get(key) if key else None
-    if kept is not None and kept.unheard and _is_on_its_way(slot, kept):
+    if kept and kept.unheard and _covers(kept, flagged) and _is_on_its_way(slot, kept):
         return True
     return bool(key) and any(
-        (entry.key == key or any(key == had for had, _ in entry.earlier))
+        (held := _asked_with(entry, key)) is not None
+        and _covers(held, flagged)
         and (not entry.future.done() or _yes_on_its_way(slot, entry))
         for entry in getattr(slot, "_deferred_approvals", {}).values()
+    )
+
+
+def _same_call(key: str, other: str) -> bool:
+    """Whether both keys name one call, whatever deny rule either goes on to name: the person
+    can turn a rule off while its card is open."""
+    return bool(key) and key.partition(":")[0] == other.partition(":")[0]
+
+
+def _keys_of_call(entry: DeferredApproval, key: str) -> list[str]:
+    """The keys *entry* holds for the call *key* names (:func:`_same_call`)."""
+    return [had for had in (entry.key, *(k for k, _ in entry.earlier)) if _same_call(key, had)]
+
+
+def flagged_card_open(slot: Any, key: str) -> bool:
+    """Whether a card that said that the call *key* names is flagged is still to be answered."""
+    return any(
+        is_waiting(slot, had, flagged=True)
+        for entry in getattr(slot, "_deferred_approvals", {}).values()
+        for had in _keys_of_call(entry, key)
     )
 
 
@@ -607,6 +655,20 @@ def work_waits_on_card(slot: Any) -> bool:
     answer already given reaches the agent. A yes the agent was told of and has not used
     does not count: it may never use it."""
     return bool(slot._deferred_approvals or slot._card_answers_out)
+
+
+def has_open_card(slot: Any) -> bool:
+    """Whether a card that *slot*'s turn went on from still waits for its answer."""
+    return any(not entry.future.done() for entry in slot._deferred_approvals.values())
+
+
+def let_go(slot: Any, entry: DeferredApproval) -> None:
+    """*entry*'s card is closed: it is no open one any more, and the chat counts one that got a
+    no or was closed with no answer (``_cards_refused``), for who looks only now and then."""
+    if slot._deferred_approvals.get(entry.request_id) is entry:
+        del slot._deferred_approvals[entry.request_id]
+    mark = (parse_cls_meta(entry.row.get("cls") or "") or {}).get("resolved")
+    slot._cards_refused += mark in ("rejected", "rejected_once", "stale")
 
 
 def retire(slot: Any, request_id: str) -> None:
@@ -713,7 +775,7 @@ def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:
     return slot._late_answers.get(key) is answer
 
 
-def take_warning(slot: Any, key: str) -> str:
+def take_warning(slot: Any, key: str, *, flagged: bool = False) -> str:
     """What the agent of *slot* never heard about the yes kept for the call *key* names, and
     cannot hear any more: its turn was cancelled in the queue, or ended before the model read
     it. The call is declined with it, once and with no card. From then on the yes counts as
@@ -721,24 +783,58 @@ def take_warning(slot: Any, key: str) -> str:
     kept = slot._late_answers.get(key) if key else None
     if kept is None or not kept.unheard or not kept.allowed or kept.by_mode:
         return ""
+    if not _covers(kept, flagged):
+        return ""
     if platform_compat.deadline_now() >= kept.expires_at or not holds_now(kept.holds):
         return ""
     kept.unheard = ""
     return kept.warning
 
 
-def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
+def take_late_answer(slot: Any, key: str, *, flagged: bool = False) -> LateAnswer | None:
     """The approval kept for the call *key* names, removed; ``None`` when no person's is in
     time, or what it holds on is gone (:func:`holds_now`). Await nothing before using it.
-    One the agent is still to hear something about answers nothing (:func:`take_warning`)."""
+    One the agent is still to hear something about answers nothing (:func:`take_warning`),
+    nor does one given on a card that did not say the call is *flagged* (:func:`_covers`)."""
     answer = slot._late_answers.get(key) if key else None
     if answer is None or not answer.allowed:
         return None
     del slot._late_answers[key]
     in_time = platform_compat.deadline_now() < answer.expires_at
-    if answer.unheard:
+    if answer.unheard or not _covers(answer, flagged):
         return None
     return answer if in_time and not answer.by_mode and holds_now(answer.holds) else None
+
+
+async def flagged_card_waits(turn: Any, event: Any) -> bool:
+    """Whether the person is still to answer a card that said *event*'s call is flagged.
+
+    The same call can come again unflagged, where a rule of the person's could say yes to it
+    meanwhile, or Approve for me could pass the deny rule that the card asks about. Neither
+    does. Trust or YOLO does: turned on, it answers the open card too.
+    """
+    if turn._grant or not getattr(turn.slot, "_deferred_approvals", None):
+        return False
+    from kiro_crew.dashboard import approval_opener
+
+    await approval_opener.ready_opener(turn)
+    return flagged_card_open(turn.slot, deferral_key(turn.slot, turn, event))
+
+
+def close_replaced_card(slot: Any, key: str) -> None:
+    """The call *key* names comes flagged, and its card is about to be drawn: close the open
+    card of the same call that did not say so (:func:`flagged_card_open` found no other), and
+    drop what is left of an earlier yes to it.
+
+    So a call has one open card, and the answer on that one is the person's last word.
+    """
+    for had in [had for had in slot._late_answers if _same_call(key, had)]:
+        del slot._late_answers[had]
+    for entry in list(slot._deferred_approvals.values()):
+        if _keys_of_call(entry, key):
+            # One just answered is past closing: its answer joins nothing.
+            entry.answers = {}
+            retire(slot, entry.request_id)
 
 
 def note_call_approved(slot: Any, event: Any, opener: str | None = "") -> None:

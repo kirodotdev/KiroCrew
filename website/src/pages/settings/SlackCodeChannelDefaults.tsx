@@ -286,7 +286,6 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
             <div className="mt-4 rounded-lg border border-border bg-bg-elevated p-4 flex flex-col gap-4" data-testid="slack-code-defaults">
               <div className="flex items-center gap-1.5">
                 <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.slackPanel.slackCode.defaults_title')}</div>
-                <InfoTip text={i18nT('pages.settings.slackPanel.slackCode.defaults_desc')} placement="top" />
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 {/* Full width: its default row names the folder AND the agent it
@@ -341,10 +340,10 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
                 </Field>
                 {/* ModelField has no slot under its picker, so the mark sits in one grid cell with it. */}
                 <div className="flex flex-col gap-1.5">
-                  <ModelField options={modelOptions} value={draft.model} onChange={v => onChange({ model: v })} disabled={readOnly} hint={i18nT('pages.settings.slackPanel.slackCode.model_hint')} />
+                  <ModelField options={modelOptions} value={draft.model} onChange={v => onChange({ model: v })} disabled={readOnly} />
                   {draft.model !== saved.model && <SlackUnsavedMark />}
                 </div>
-                <Field label={i18nT('pages.kiroCrewAgentsPage.reasoning_effort')} hint={i18nT('pages.settings.slackPanel.slackCode.effort_hint')}>
+                <Field label={i18nT('pages.kiroCrewAgentsPage.reasoning_effort')}>
                   <SimpleSelect
                     options={[...EFFORT_LEVELS]}
                     optionLabels={EFFORT_LEVELS.map(l => (l === '' ? i18nT('pages.kiroCrewAgentsPage.inherited') : effortLabel(l)))}

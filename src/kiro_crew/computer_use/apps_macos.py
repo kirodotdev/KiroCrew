@@ -59,6 +59,7 @@ from kiro_crew.computer_use import enable_state, floors, macos_ffi, other_space_
 # The real-pointer confinement verdict has its own module; this stays its import path.
 from kiro_crew.computer_use.point_guard_macos import (
     PointVerdict,
+    no_other_app_at,
     on_screen_windows,
     point_verdict,
     sharing_indicator_ids,
@@ -541,6 +542,28 @@ def is_launched(who: LaunchIdentity, name: str, bundle_id: str) -> bool:
     return bool(wanted) and wanted in (name.casefold(), bundle_id.casefold())
 
 
+def launched_is_front(who: LaunchIdentity) -> bool:
+    """Is *who* already the app in front? Asked before a launch, when there is no window.
+
+    The process is the system-wide ``AXFocusedApplication``, confirmed by
+    :func:`is_frontmost`. ``False`` also when either cannot be read, so that a launch
+    whose app then reads as in front is still reported.
+    """
+    try:
+        with (
+            macos_ffi.ax_system_wide() as everything,
+            macos_ffi.ax_owned_attr(everything, "AXFocusedApplication") as (app, _err),
+        ):
+            pid = macos_ffi.ax_pid(app)
+    except Exception:
+        logger.debug("the focused application could not be read", exc_info=True)
+        return False
+    if not pid:
+        return False
+    identity = resolve_identity(pid)
+    return is_launched(who, identity.display_name, identity.bundle_id) and is_frontmost(pid) is True
+
+
 def runs_unusable(who: LaunchIdentity) -> bool:
     """Does *who* run with a window on another Space, or with a hidden or minimized one? For a
     launch that found none to drive: that tells an app whose windows may not be driven from one
@@ -958,9 +981,11 @@ __all__ = [
     "is_launched",
     "is_modal_dialog",
     "is_modal_panel",
+    "launched_is_front",
     "list_apps",
     "listing",
     "may_be_asked",
+    "no_other_app_at",
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",

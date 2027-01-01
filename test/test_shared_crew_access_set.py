@@ -472,6 +472,40 @@ def test_the_listener_installs_the_set() -> None:
     assert tailnet_live_allowlist.snapshot() is not None
 
 
+@pytest.mark.parametrize("unread", ["list-not-read-whole", "identity-unknown"])
+def test_a_start_with_a_list_that_did_not_read_whole_admits_only_what_it_loaded(
+    unread: str,
+) -> None:
+    """It writes nothing, and the next change replaces the limit, as the same list live."""
+    from kiro_crew.config.resolution import DEGRADED_TAILSCALE
+    from kiro_crew.config.sections_tailnet import ALLOWLIST_NOT_READ_WHOLE_ATTR
+    from kiro_crew.dashboard import tailnet_direct_listener
+
+    _install(("alice@example.com", "bob@example.com", "tag:ci"))
+    tailscale = SimpleNamespace(allowed_logins=["alice@example.com"])
+    degraded = set()
+    if unread == "list-not-read-whole":
+        setattr(tailscale, ALLOWLIST_NOT_READ_WHOLE_ATTR, True)
+    else:
+        degraded.add(DEGRADED_TAILSCALE)
+    cfg = SimpleNamespace(
+        degraded_sections=degraded,
+        dashboard=SimpleNamespace(tailscale=tailscale, shared_crew=shared_crew_config_from({})),
+    )
+    tailnet_direct_listener._install_access_set(cfg)  # type: ignore[arg-type]
+
+    assert sorted(access_set.view()["seeded"]) == sorted(
+        ["alice@example.com", "bob@example.com", "tag:ci"]
+    ), "nothing written"
+    assert tailnet.login_allowed("alice@example.com", ()), "the list loaded it"
+    assert not tailnet.login_allowed("bob@example.com", ()), "the list dropped it"
+    assert tailnet_live_allowlist.snapshot().tags == frozenset(), "the list dropped the tag"
+
+    access_set.narrow_seed(("alice@example.com", "bob@example.com", "tag:ci"), readable=True)
+    assert tailnet.login_allowed("bob@example.com", ()), "the repair admits again"
+    assert tailnet_live_allowlist.snapshot().tags == frozenset({"tag:ci"})
+
+
 @pytest.mark.asyncio
 async def test_any_person_tailscale_names_is_admitted_on_the_direct_link() -> None:
     """Tailscale decides who reaches this machine; Crew approves nobody itself."""

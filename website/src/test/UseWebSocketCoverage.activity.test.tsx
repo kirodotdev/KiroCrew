@@ -8,10 +8,10 @@
  * UseWebSocketCoverageTestUtils.tsx.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { renderHook, act, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { Provider } from 'react-redux'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { api } from '../api/client'
@@ -21,6 +21,8 @@ import type { ChatSlot } from '../types'
 import { structuredMonitorLoop } from './monitorFixtures'
 import { normalizeAutomationRecord } from '../monitoring/automation'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../components/autoNudgeLoop'
+import { createAllAggregator } from '../components/commandPalette/providers/allAggregator'
+import { createSkillsProvider } from '../components/commandPalette/providers/skillsProvider'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio } from './UseWebSocketCoverageTestUtils'
 
 vi.mock('../api/client', () => ({
@@ -306,6 +308,7 @@ describe('useWebSocket frame router', () => {
     const states: unknown[] = []
     const listener = () => { changed += 1 }
     const onState = (e: Event) => { states.push((e as CustomEvent).detail) }
+    testQueryClient.setQueryData(['skills', ACTIVE], [])
     window.addEventListener('mc:apps-changed', listener)
     window.addEventListener('mc:app-state', onState)
     try {
@@ -313,9 +316,50 @@ describe('useWebSocket frame router', () => {
       expect(changed).toBe(1)
       // The typed event a mounted BrowserView follows (its page does not re-read the list).
       expect(states).toEqual([{ app: 'bvtest', enabled: false, seq: 7, boot: '42' }])
+      // An open chat's `$` list still holds the app's skills until it is read again.
+      expect(testQueryClient.getQueryState(['skills', ACTIVE])?.isInvalidated).toBe(true)
     } finally {
       window.removeEventListener('mc:apps-changed', listener)
       window.removeEventListener('mc:app-state', onState)
+    }
+  })
+
+  it('keeps an All-tab search whole when app_state frames overtake its first skills read, and reads the list again', async () => {
+    const { ws } = mount()
+    const queryKey = ['skills', ACTIVE]
+    let answer: (skills: { name: string }[]) => void = () => {}
+    const queryFn = vi.fn(async () => [{ name: 'own-skill' }])
+      .mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    const skills = createSkillsProvider({
+      fetchSkills: () => testQueryClient.fetchQuery({ queryKey, queryFn, staleTime: 300_000 }),
+      hasActiveChat: true, insertToken: vi.fn(), newSessionWithToken: vi.fn(), openSkillDoc: vi.fn(),
+    })
+    const all = createAllAggregator({ getProviders: () => [skills] })
+    const search = all.search('skill')
+    // Two apps switched within the one read.
+    for (const seq of [8, 9]) act(() => { ws.simulateMessage({ type: 'app_state', data: { app: `app-${seq}`, enabled: false, seq, boot: '42' } }) })
+    answer([{ name: 'app-skill' }])
+    expect((await search).map(row => row.title)).toEqual(['app-skill'])
+    // The overtaken answer is not taken for a fresh one: the next reader asks again.
+    expect(testQueryClient.getQueryState(queryKey)?.isInvalidated).toBe(true)
+    expect((await all.search('skill')).map(row => row.title)).toEqual(['own-skill'])
+    expect(queryFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads an open skill list again when an app_state frame overtakes its first read', async () => {
+    const { ws } = mount()
+    const queryKey = ['skills', ACTIVE]
+    let answer: (skills: string[]) => void = () => {}
+    const queryFn = vi.fn(async () => ['own-skill'])
+      .mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    const stop = new QueryObserver(testQueryClient, { queryKey, queryFn, staleTime: 300_000 }).subscribe(() => {})
+    try {
+      act(() => { ws.simulateMessage({ type: 'app_state', data: { app: 'bvtest', enabled: false, seq: 8, boot: '42' } }) })
+      answer(['app-skill'])
+      await waitFor(() => expect(testQueryClient.getQueryData(queryKey)).toEqual(['own-skill']))
+      expect(queryFn).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
     }
   })
 

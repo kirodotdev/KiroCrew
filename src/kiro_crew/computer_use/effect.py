@@ -10,6 +10,10 @@ pointer, focus and came-to-the-front notes, right before ``Refreshed state:``
   action. Advisory, never ``Error:``;
 * ``could not confirm (<reason>)``: everything else, with one reason from a closed set.
 
+An action that read nothing back is worded a second time once its window was walked again
+(:func:`seen`): ``the window changed: ...`` with what is different there, or ``no change
+seen in this window``. Neither says that the action did it, so it is no ``confirmed``.
+
 This module is the one owner of those words and of the rule that picks them. A driver
 never writes an Effect word: it reports an :class:`~kiro_crew.computer_use.types.EffectFact`
 (what it read back, through which handle, on which surface), or ``None`` when it read
@@ -29,7 +33,8 @@ was read back.
 
 A write that a trusted readback proves did not apply is not an Effect: it is the refusal
 :data:`ERR_WRITE_NOT_APPLIED`, which names the next route and, like every refusal,
-carries no Effect line. The line never quotes a value.
+carries no Effect line. The line never quotes a value of its own; :func:`seen` has the words of
+``what_changed``, which quotes no field.
 
 Platform-free and stdlib-only. :func:`reread` sleeps on this module's own ``time``
 binding, so a test drives it with a manual clock.
@@ -41,6 +46,7 @@ import time
 from typing import Callable, TypeVar
 
 from kiro_crew.computer_use.types import (
+    READBACK_INCONCLUSIVE,
     READBACK_MATCHED,
     READBACK_TIMED_OUT,
     READBACK_UNCHANGED,
@@ -56,6 +62,8 @@ _T = TypeVar("_T")
 CONFIRMED = "confirmed"
 NO_CHANGE_SEEN = "no change seen"
 COULD_NOT_CONFIRM = "could not confirm"
+#: What :func:`seen` says in place of a readback that was not made.
+WINDOW_CHANGED = "the window changed"
 VALUES: tuple[str, ...] = (CONFIRMED, NO_CHANGE_SEEN, COULD_NOT_CONFIRM)
 
 # ── The closed reasons a "could not confirm" carries ──
@@ -75,6 +83,9 @@ REASONS: tuple[str, ...] = (
 #: The fact an action reports when it got no answer before its timeout: nothing was read
 #: back, and the app may still have done it. One fact for every driver that times out.
 TIMED_OUT = EffectFact(readback=READBACK_TIMED_OUT, same_handle=False)
+
+#: The fact of a state that was written and reads back so through the same element.
+READ_BACK = EffectFact(readback=READBACK_MATCHED, same_handle=True)
 
 EFFECT_PREFIX = "Effect: "
 _LINE_CONFIRMED = EFFECT_PREFIX + CONFIRMED + " (read back from the element)."
@@ -147,6 +158,35 @@ def line(fact: "EffectFact | None") -> str:
     return _LINE_COULD_NOT_CONFIRM.format(reason=reason, next=_NEXT[reason])
 
 
+_LINE_WINDOW_CHANGED = EFFECT_PREFIX + WINDOW_CHANGED + ": {words}."
+# Both are said: a form that was sent off can look as before, and is not to be sent twice.
+_LINE_WINDOW_SAME = (
+    f"{EFFECT_PREFIX}{NO_CHANGE_SEEN} in {{what}}{{words}}: the action did nothing, or something "
+    "that does not show here."
+)
+_THIS_WINDOW = "this window"
+_READ_PART = "the part of this window that was read"
+
+
+def seen(said: str, changed: bool, words: str, *, whole: bool) -> str:
+    """*said*, an action's Effect line, once its window was walked again.
+
+    *changed* and *words* are ``what_changed.Watch.words``'s, and *whole* whether both walks
+    reached the end of the window. Only a line that rests on no readback is replaced. One of
+    an action that timed out, or whose readback failed, keeps its reason and gets a change
+    after it. A readback, also one of a page or a document, says more than the window.
+    """
+    if said == line(None):
+        if changed:
+            return _LINE_WINDOW_CHANGED.format(words=words)
+        what = _THIS_WINDOW if whole else _READ_PART
+        return _LINE_WINDOW_SAME.format(what=what, words=f" ({words})" if words else "")
+    unread = (EffectFact(READBACK_INCONCLUSIVE, same_handle=True), TIMED_OUT)
+    if changed and said in map(line, unread):
+        return f"{said} {WINDOW_CHANGED.capitalize()}: {words}."
+    return said
+
+
 def write_not_applied(fact: "EffectFact | None") -> bool:
     """True when *fact* proves a write did not apply, so the call must refuse.
 
@@ -185,6 +225,7 @@ __all__ = [
     "EFFECT_PREFIX",
     "ERR_WRITE_NOT_APPLIED",
     "NO_CHANGE_SEEN",
+    "READ_BACK",
     "REASONS",
     "REASON_DOCUMENT_EDIT",
     "REASON_NO_READBACK",
@@ -195,8 +236,10 @@ __all__ = [
     "REREAD_INTERVAL_SECS",
     "TIMED_OUT",
     "VALUES",
+    "WINDOW_CHANGED",
     "line",
     "resolve",
     "reread",
+    "seen",
     "write_not_applied",
 ]

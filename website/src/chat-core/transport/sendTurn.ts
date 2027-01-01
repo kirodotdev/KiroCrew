@@ -130,6 +130,20 @@ export interface SendWirePayload {
   /** See `SendTurnOptions.launchOrigin`. The dashboard wire and the app-sdk wire both
    *  forward it. */
   launchOrigin?: LaunchOrigin
+  /** See `SendTurnOptions.typed`. Dashboard wire only. */
+  typed?: string
+}
+
+/** How every local address begins that the gateway can read out of `typed`. A text with none of
+ *  these goes out once, not twice; what is an address, and what opens, the gateway decides. */
+const LOCAL_ADDRESS_STARTS = ['localhost', '127.0.0.1', '[::1]', '10.', '172.', '192.168.']
+/** A longer text names none (`named_addresses.MOST_CHARS`): it is a paste, not a request. */
+const MOST_TYPED_CHARS = 10_000
+
+function mayNameAnAddress(typed: string | undefined): boolean {
+  if (!typed || typed.length > MOST_TYPED_CHARS) return false
+  const text = typed.toLowerCase()
+  return LOCAL_ADDRESS_STARTS.some(start => text.includes(start))
 }
 
 /**
@@ -217,8 +231,8 @@ export function sideConversationWire(wire: SendWire): SendWire {
 
 /** The dashboard client's wire: `POST /api/chat?ws=1` with the session key. */
 const dashboardSendWire: SendWire = (payload, signal) =>
-  payload.launchOrigin
-    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race, undefined, payload.launchOrigin)
+  payload.launchOrigin || payload.typed
+    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race, undefined, payload.launchOrigin, payload.typed)
     : payload.race
       ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race)
       : api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, ...(payload.responsive ? [true] : []))
@@ -255,6 +269,11 @@ export interface SendTurnOptions {
    *  stays a path. A send the person typed leaves it unset. Every call site is
    *  classified in `launchOriginCallsites.test.ts`. */
   launchOrigin?: LaunchOrigin
+  /** The person's own text of this message: a composer's draft while every part of it is theirs
+   *  (`ownDraft`), or words they said. A local address in it is one the agent's browser may open
+   *  in this chat. Never an option, a card's answer or any other text of the page's. Sent with a
+   *  steer too: the gateway keeps what it names only when the message gets a turn of its own. */
+  typed?: string
   /** Which fetch seam carries the POST. Defaults to the dashboard client. */
   wire?: SendWire
   /** The `holdForStop` controller of a send that would start a turn on an
@@ -382,6 +401,7 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
         colorTheme: opts.colorTheme,
         ...(opts.race ? { race: opts.race } : {}),
         ...(opts.launchOrigin ? { launchOrigin: opts.launchOrigin } : {}),
+        ...(mayNameAnAddress(opts.typed) ? { typed: opts.typed } : {}),
       },
       controller.signal,
     )

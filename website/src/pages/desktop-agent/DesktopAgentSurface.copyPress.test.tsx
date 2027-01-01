@@ -27,14 +27,14 @@ const fn = vi.hoisted(() => ({
 
 type Over = Record<string, unknown>
 const panelOf = ({ handsFree, ...over }: Over = {}): DesktopAgentPanel => ({
-  ...fn, open: undefined, write: undefined, live: false, run: 'idle', stopping: false, sending: false, speaking: false, listening: false, text: '', mode: 'typing',
-  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
-  voice: { noteComposerValue: () => {}, noteUserInput: () => {} },
+  ...fn, open: undefined, write: undefined, live: false, stoppable: false, run: 'idle', stopping: false, sending: false, speaking: false, listening: false, text: '', mode: 'typing',
+  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, enter: () => {}, edited: () => {},
+  voice: { noteUserInput: () => {} },
   handsFree: { open: false, level: 0, pulse: 0, ...(handsFree as Over | undefined) }, ...over,
 }) as unknown as DesktopAgentPanel
 
-const RUNNING = { live: true, run: 'running' }
-const PAUSED = { live: true, run: 'paused' }
+const RUNNING = { live: true, stoppable: true, run: 'running' }
+const PAUSED = { live: true, stoppable: true, run: 'paused' }
 const label = <RunLabel words="Working in Notes" onOpen={fn.open} />
 const head = (over: Over) => <RunHead panel={panelOf(over)} answer={false} glyph="none" words="Working" said stopping={false} />
 const field = (over: Over, failed = false) => <FieldRow panel={panelOf(over)} failed={failed} />

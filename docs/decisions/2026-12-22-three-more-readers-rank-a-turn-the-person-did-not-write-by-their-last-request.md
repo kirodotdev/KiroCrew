@@ -1,5 +1,6 @@
 # Three more readers rank a turn the person did not write by their last request
 
+Summary: On a turn the person did not write that matches no skill, as in the 2026-12-18 entry (a runner continuation, a sub-agent report, an MCP resource wake), the session-start query (memory and lessons), the resume re-send and the per-message read rank by the last request a person sent in that session, or by nothing when none is kept, as the re-send after a compaction does; a turn that matches skills (a loop's wake, a cron job's turn, a trusted bot's post) still ranks by its own text as before (supersedes, in part, the 2026-12-18 entry's clause that these three readers keep the turn's own text).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 Supersedes: 2026-12-18-a-turn-the-person-did-not-write-re-sends-lessons-ranked-by-their-last-request.md (in part: "the per-message read, the session-start query and the resume re-send keep the turn's own text")

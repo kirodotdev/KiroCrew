@@ -277,7 +277,104 @@ async def test_a_call_too_long_to_show_whole_is_refused(monkeypatch: pytest.Monk
     state = _State()
     args = {"method": "Runtime.evaluate", "params": {"expression": "x" * card.SHOWN_MAX}}
     assert (await _run(state, args))["code"] == "too_long_for_card"
+    # Short enough to show, and too large for the browser: refused before anybody is asked.
+    wide = {"expression": "'" + "\u4e2d" * 12_000 + "'"}
+    answer, _ = await mod.run_browser_op(_SESSION, "js", wide, state=state)
+    assert answer["code"] == "too_long_for_card"
+    typed = {"method": "Input.insertText", "params": {"text": "\u4e2d" * 12_000}}
+    assert (await _run(state, typed))["code"] == "too_long_for_card"
+    answer, _ = await mod.run_browser_op(_SESSION, "js", {"expression": "x" * 20_001}, state=state)
+    assert answer["code"] == "too_long_for_card"
     assert state.opened == [] and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_long_script_is_shown_whole_and_its_card_can_be_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole script is on the card, and the answer, which names it, is taken."""
+    from kiro_crew.dashboard.handlers import ask_question, notification_inbox
+
+    _install(monkeypatch, _Supervisor())
+    _no_stream(monkeypatch)
+    state = _State()
+    script = "\n".join(f"line{i}()" for i in range(2400))[:20_000]
+    answer, _ = await mod.run_browser_op(_SESSION, "js", {"expression": script}, state=state)
+    assert answer["code"] == "needs_approval"
+    [question] = state.opened[0]
+    assert question["question"].endswith(script)
+    body = {"answers": {question["question"]: card.ALLOW}}
+    pending = {"slot": "chat-1", "ask_id": answer["ask_id"], "questions": [question]}
+    assert ask_question._parse_answer_body(body, pending) == (body["answers"], None)
+    # An agent's own question keeps its bound, and so do words for another card.
+    own = {"questions": [{**question, card.CHOICES_ONLY: False}]}
+    for other in (own, None, {"questions": [{**question, "question": "other"}]}):
+        assert ask_question._parse_answer_body(body, other).status == 400
+    # A phone is offered no Allow beside a title that shows the first words alone.
+    monkeypatch.setattr(ask_question, "pending_question_cards", lambda _state: [pending])
+    [item] = notification_inbox._question_items(state)
+    assert [a.get("label") for a in item["answer"] if a.get("label")] == []
+
+
+@pytest.mark.parametrize(
+    ("asked", "offered"),
+    [
+        ("The agent wants to run js: one()", True),
+        ("js: " + "a" * 276, True),
+        ("js: " + "a" * 277, False),
+        ("js: " + "a" * 396, False),
+        ("js: one()\ntwo()", False),
+        ("js: one()  two()", False),
+        ("js: one()\u202etwo()", False),
+        ("js: one()\u200btwo()", False),
+    ],
+)
+def test_the_inbox_offers_a_steps_choices_only_beside_the_whole_call(
+    monkeypatch: pytest.MonkeyPatch, asked: str, offered: bool
+) -> None:
+    """The title is one line of 280 characters: an Allow beside it is for what it shows."""
+    from kiro_crew.dashboard.handlers import ask_question, notification_inbox
+
+    question = {
+        "question": asked,
+        "header": "Browser js",
+        "options": [{"label": card.ALLOW}, {"label": card.DENY}],
+        "multiSelect": False,
+        card.CHOICES_ONLY: True,
+    }
+    pending = {"slot": "chat-1", "ask_id": "a1", "questions": [question]}
+    monkeypatch.setattr(ask_question, "pending_question_cards", lambda _state: [pending])
+    [item] = notification_inbox._question_items(_State())
+    labels = [a["label"] for a in item["answer"] if a.get("label")]
+    assert labels == ([card.ALLOW, card.DENY] if offered else [])
+    assert offered == (item["title"] == asked and asked.isprintable())
+    # An agent's own question is no step: its choices are offered as before.
+    question.pop(card.CHOICES_ONLY)
+    [item] = notification_inbox._question_items(_State())
+    assert [a["label"] for a in item["answer"] if a.get("label")] == [card.ALLOW, card.DENY]
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_ran_out_is_offered_again_and_one_a_fresh_card_replaced_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, _Supervisor())
+    _no_stream(monkeypatch)
+    state = _State()
+    hub = hub_mod.get_live_hub()
+    hub.turn_started("chat-1", "t1")
+    sess = hub.get("chat-1")
+    assert sess is not None
+    sess.goes_on = lambda: True
+    first = (await _run(state, _CDP))["ask_id"]
+    state._agent_asks[first]["deadline"] = time.monotonic() + 1  # too little left to join
+    hub.ask_ran_out("chat-1", "older", "otp")
+    second = (await _run(state, _CDP))["ask_id"]
+    await asyncio.sleep(0)
+    assert second != first and sess.ask_lapsed is None
+    state.resolve_question(second, None, reason="expired")
+    await asyncio.sleep(0)
+    assert sess.ask_lapsed == {"id": second, "kind": "cdp"}
 
 
 @pytest.mark.asyncio

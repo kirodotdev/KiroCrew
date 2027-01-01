@@ -1,5 +1,6 @@
 # A Conductor whose Dashboard tab shows the task board does not write a second board in the chat
 
+Summary: A Conductor whose Dashboard tab shows `goal-board` or `work-kanban` does not write a second task board in the chat; it leads with "Needs you" and one status line. Supersedes the 2026-10-02 Conductor entry.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-10-10
 Supersedes: 2026-10-02-conductor-introduces-itself-in-every-chat.md

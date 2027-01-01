@@ -1,5 +1,6 @@
 ---
 title: Ask Kiro Crew, a voice desktop agent in its own Mac app
+summary: "Proposed 2026-12-16; answers [#54835](https://github.com/kirodotdev/KiroCrew/issues/54835). Acceptance requested from a maintainer; the status moves to `partial` when one records it in that document. Built: Part A, the nested Ask app and its Settings row, in [#54957](https://github.com/kirodotdev/KiroCrew/pull/54957); Part B, the permissions card and the guide, in [#54855](https://github.com/kirodotdev/KiroCrew/pull/54855); and the hands-free voice session (D.5 to D.8) in [#54861](https://github.com/kirodotdev/KiroCrew/pull/54861), merged 2026-12-20. Verified at `acd5204086`: `useHandsFreeSession.ts` and `handsFree.ts` in `website/src/pages/desktop-agent/` run the session, `_VadEndpointer` (`dashboard/stt_stream_endpointer.py`) ends each utterance with no model, and the addressee check that `voice.addressed` made was removed by the owner on 2026-12-30. Not built: provider prewarm, stable partials and early planning, writing on the screen (Part C), and a duplex voice provider (D.10, a contract added 2026-12-23). Of the fast path (Part E), the declared speed of an edition's model (E.2), warming at summon (E.3), the shared thresholds (E.5) and a first cut of the runs are built. Part H, added 2026-12-21, is the RFC's one LLM-facing tool addition: three read-and-open tools for the desktop agent's own chat (`sessions_overview`, `sessions_find` and `open_in_app`). The pull request that adds Part H builds it. It amends `rfc-computer-use-desktop-agent`."
 status: draft
 author: bolichen97
 created: 2026-12-16
@@ -33,7 +34,7 @@ There are six parts:
 
 What this RFC does not add or change:
 
-- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with two exceptions, both for the desktop agent's own chat alone. Part H gives it three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. Part C gives it `screen_draw` and `screen_clear`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener;
+- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with two exceptions, both for the desktop agent's own chat alone. Part H gives it three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. Part C gives it `screen_draw` and `screen_clear`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener. A third since 2026-12-30: the voice model of D.11 has a few tools that start and steer chats. No agent and no chat sees them;
 - no `computer_use.*` scope, capability row or approval ordinal;
 - no prompt except from the person's click on a step;
 - no read or write of the TCC database, and no input event sent to System Settings;
@@ -48,6 +49,8 @@ Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{produ
 Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{productName}} leaves a place for a real duplex voice backend that is built elsewhere. {{productName}} builds the interface and no backend, and the agent stays the one that thinks and acts. D.10 holds the contract. This changes three earlier lines of this RFC: D.9's first choice, a Non-goal and a rejected alternative.
 
 Decided by the owner on 2026-12-28: the public edition may let the person set up a full-duplex voice of their own on AWS, and giving an AWS profile is enough. So {{productName}} builds one backend after all, Amazon Nova Sonic, on the contract of D.10, which does not change. This changes the decision of 2026-12-23 ("builds the interface and no backend"). Recorded in [`docs/decisions/2026-12-28-the-public-edition-lets-a-person-set-up-a-full-duplex-voice-in-their-own-aws-account.md`](../decisions/2026-12-28-the-public-edition-lets-a-person-set-up-a-full-duplex-voice-in-their-own-aws-account.md).
+
+Decided by the owner on 2026-12-30, not signed off on this page yet: a speech-to-speech model must not be used as speech to text. The live voice may be a foreground agent: it talks with the person by itself, and it hands work to {{productName}}'s agents, which report back. This changes the decisions of 2026-12-23 and 2026-12-28 for this mode alone ("the agent stays the one that thinks and acts", and the contract of D.10 "does not change"), one exception to "No new LLM-facing tool", a Non-goal and a rejected alternative. The mode is a second, clear choice of the owner beside the provider. Without it everything in D.10 stands. D.11 holds the change.
 
 Decided by the owner on 2026-12-25, not signed off on this page yet: "the Orb says it can not draw on the screen; I want it to write and draw on the whole screen". The agent draws in an ordinary turn, for D3, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen. This changes Part C, whose only way to draw was a move of a loop that is not built, and one Non-goal. C.0 holds the change.
 
@@ -150,7 +153,7 @@ Decided by the owner on 2026-12-30 ([record](https://github.com/kirodotdev/KiroC
 - Changing what an ordinary chat or a Plan turn may do. The recorded "What no longer refuses" behaviour (`computer-use.md`) stands.
 - Listening while no voice session is open, or a wake word detected on the device. A voice session opens only from the person's click or shortcut.
 - Telling people apart by enrolled voice prints.
-- A realtime audio socket to the model that thinks or acts, or a voice destination the person did not choose by name. D.10 leaves a place for a duplex voice provider that hears and speaks for the agent.
+- A realtime audio socket to the model that thinks or acts, or a voice destination the person did not choose by name. D.10 leaves a place for a duplex voice provider that hears and speaks for the agent. (Changed by the owner on 2026-12-30: a model that talks and hands work over, D.11.)
 - Windows, Linux and remote Macs.
 
 ## Design
@@ -605,7 +608,7 @@ class DuplexSession(Protocol):
 | `SpeechEnd` | `say_id`, `reason` | `done`, or `interrupted` when the backend stopped it by itself |
 | `Ended` | `code`, `message` | The session is over. `code` is `done`, or a short fixed word for a failure; `message` holds no transcript |
 
-An edition registers providers in `SpeechProviderRegistry` through an optional `duplex_providers()`, on the terms of the other two: only added, never replacing a built-in name, and never loaded from config. The names follow the live model seam proposed in [#58051](https://github.com/kirodotdev/KiroCrew/pull/58051) (`send_audio`, `events`, `Transcript`, `Speech`, `Ended`), so one adapter can serve both. That proposal lets its model act; this contract does not.
+An edition registers providers in `SpeechProviderRegistry` through an optional `duplex_providers()`, on the terms of the other two: only added, never replacing a built-in name, and never loaded from config. The names follow the live model seam proposed in [#58051](https://github.com/kirodotdev/KiroCrew/pull/58051) (`send_audio`, `events`, `Transcript`, `Speech`, `Ended`), so one adapter can serve both. That proposal lets its model act; this contract does not. D.11 adds one that does, beside it.
 
 **Two rules keep the agent the one that thinks.**
 1. **Core plays only speech it asked for.** A `Speech` with no `say_id`, an unknown one or a stopped one is dropped.
@@ -628,6 +631,22 @@ One contract then serves both kinds of backend. One kind reads text aloud. The o
 **The person's choice.** Only the owner picks a duplex provider, by name, in Settings. The choice is kept in a record that the agent cannot write, not in `config.json`: whoever writes it decides who hears the microphone. The line beside its button says that turning it on does not start listening, and that during a conversation with the panel it hears everything the microphone picks up, other people included, and speaks in place of the voice settings. The provider's own sentence stands under it. No session is open unless the person opened one (D.6). A conversation keeps the provider it opened with. A conversation has one recognizer from its start to its end. Without Computer Use, the preview or voice input it ends.
 
 The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **A duplex voice provider.**
+
+#### D.11 The live voice as a foreground agent
+
+By the owner's decision of 2026-12-30. In this mode the provider's model hears, thinks, speaks and calls a few tools. The work is done by {{productName}}'s agents in chats of their own. The two play rules of D.10 do not hold here, because the words are the model's own.
+
+**What stays ours.** (1) A tool call is worth a press in the panel of the browser that opened the socket: it goes through the page's own routes on that browser's request, so each chat keeps its agent, its mode, its rules and its cards. (2) Only a turn that the person's speech opened may start or change work. A turn that news opened may not. (3) The model has no tool for a card. As built since: the person's own yes answers an ordinary card, by code alone; what deletes, sends, pays or pushes needs a click. (4) Fixed words stop at once, without the model. (5) Text is redacted before it goes to the model, and text of agents and titles is marked as something to tell about. (6) What was said is kept in memory by core and given to the next session, since a service ends one after some minutes.
+
+- **Choice: the person's own transcript goes along with each instruction, and no rule compares the two.**
+  - Objection: a small model can write an instruction the person did not mean.
+  - Why it survives: a rule that asks for the person's words in the instruction refuses honest rewordings, other languages and "the other one". The agent and the chat show both, and the chat's rules and cards stand.
+- **Choice: a sentence that claims a finish is not held back.** It is counted, in numbers alone. The model gets the real states as the person begins to speak, and with each tool answer. Words of several languages cannot decide what may be said.
+- **Choice: a task that operates apps is a request of the panel, one at a time.** Any other task is a chat, and several run at once.
+
+**Phases.** As built: the backend, then the page (the choice in Settings, the voice and its transcript in the panel, Chinese read aloud, a task's card on the panel), then a spoken yes for ordinary cards. Then direct steps in apps.
+
+The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **The live voice as a foreground agent.**
 
 **The route.** One WebSocket on the gateway's existing listener, for the owner's own dashboard session on the Mac, with the origin check of `/api/ws/stt` and the gate of the desktop agent's other routes: no app token, no internal secret, and only while the `ask_kiro_crew` preview is on. `/api/ws/stt` alone would not do, because it also serves apps. Audio and transcripts are never stored or logged.
 
@@ -698,7 +717,7 @@ The parts not built yet (C.2, D.2 to D.4, and E) add and change these modules. T
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.
-- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 adds one owner-only record for the duplex provider the person picked, and its row on the setup card. As built, core's own provider adds the AWS confirmation of its profile, region and account, in that row.
+- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 adds one owner-only record for the duplex provider the person picked, and its row on the setup card. As built, core's own provider adds the AWS confirmation of its profile, region and account, in that row. D.11 adds one yes or no to that record.
 - **Line caps:** `agent.py` is untouched, because no MCP server is added. A phase that grows a file toward the line cap splits it first.
 
 ### G. Amendments to the desktop RFC
@@ -928,7 +947,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 - **An Electron or Ask-app drawing layer, or element marks on a full-display layer.** Rejected (C.10).
 - **Reading System Settings' accessibility tree, or using AppleScript, to place the guide.** Rejected: no AX grant exists yet during setup, it would be operating System Settings, and AppleScript raises an Automation prompt.
 - **`CGRequestScreenCaptureAccess` from the gateway, or a native addon in Electron.** Rejected: the gateway call is pinned refused and would prompt from a background process. The shell has no native addons.
-- **A realtime audio socket to a model that answers or acts by itself.** Rejected (D.10): the agent would no longer be the one that thinks. A duplex provider that hears and speaks for the agent has a place (D.10).
+- **A realtime audio socket to a model that answers or acts by itself.** Rejected (D.10): the agent would no longer be the one that thinks. (Reversed by the owner on 2026-12-30 for a mode of its own, D.11.) A duplex provider that hears and speaks for the agent has a place (D.10).
 - **Acting on a stable partial.** Rejected (D.9).
 - **Press-only interruption in v1.** Rejected: the owner asked for duplex (D10), and the self-echo guard falls back to the press per session (D.7).
 - **A session-LLM turn to judge every utterance.** Rejected (D.9).

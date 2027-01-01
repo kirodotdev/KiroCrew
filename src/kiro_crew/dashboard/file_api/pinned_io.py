@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         _UNC_PATH_REFUSED_ERROR,
         MEMORY_DB_FILE,
         SQLITE_SIDECAR_SUFFIXES,
+        AliasCheckUnavailable,
         _path_probe_stall_key,
         _PathProbeBusy,
         _probe_busy_response,
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
         atomic_write,
         bounded_read,
         config_dir,
+        credential_alias_refused,
+        is_picture_name,
         is_sensitive_path,
         logger,
         open_access_control_source,
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         require_owner_dashboard_request,
         sandbox_plan,
+        space_variant_sibling,
     )
 
 
@@ -160,7 +164,7 @@ class _TextRead(NamedTuple):
     lossy: bool = False
 
 
-def _read_request_path(raw: str, read_cap: int) -> _TextRead:
+def _read_request_path(raw: str, read_cap: int, *, space_variant: bool = False) -> _TextRead:
     """Validate, no-follow open and read a request path in ONE transaction.
 
     Blocking; callers run it on a worker thread. It exists because validating in
@@ -198,6 +202,13 @@ def _read_request_path(raw: str, read_cap: int) -> _TextRead:
         probe = _probe_request_path(raw)
         if not probe.path:
             return _TextRead("invalid", "", "")
+        if space_variant and not probe.is_file and not probe.is_dir:
+            # The narrow-space retry of file-raw, so a picture's chip names the
+            # file its thumbnail is served from. The probe opens nothing, so the
+            # candidate takes the refusals the GET's prefix makes before its open.
+            found = _space_variant_probe(probe.path, raw)
+            if found is not None:
+                return _TextRead("file", found, "")
         if probe.is_file:
             return _TextRead("file", probe.path, "")
         return _TextRead("dir" if probe.is_dir else "missing", probe.path, "")
@@ -287,8 +298,106 @@ def _open_checked_file(
     tool_name: str,
     fstat_cap: int | None = None,
     log_open_failure: bool = True,
+    space_variant: bool = False,
 ) -> _CheckedFile | _OpenDenied:
-    """The open-and-check half of the file-serving security prefix.
+    """The open-and-check half of the file-serving security prefix, with the narrow-space retry.
+
+    Runs :func:`_open_checked_file_once` on *raw_path*. When that answers
+    ``not_found`` and nothing at all is at the checked path, it asks
+    :func:`space_variant_sibling` for the one entry in the same folder whose name
+    matches once U+202F and U+00A0 read as a plain space (a macOS screenshot's
+    name, retyped), and runs that name through the whole check again, from
+    validation on, exactly as if it had been typed. The validated name must be
+    the listed entry itself, so an entry swapped for a link after the listing is
+    not followed out of the folder. Only a served file replaces
+    the first answer: a missing, refused or unreadable candidate leaves the typed
+    path's own ``not_found``, so the answer tells a caller nothing about what the
+    folder holds. A refused typed path is answered before any folder is listed.
+
+    The retry runs only with *space_variant*, which only ``/api/file-raw`` (a
+    picture's bytes) passes. Every other caller keeps the typed name, so an
+    editor buffer, a watch, a diff side or a save never binds to another file.
+    """
+    checked = _open_checked_file_once(
+        raw_path, tool_name=tool_name, fstat_cap=fstat_cap, log_open_failure=log_open_failure
+    )
+    if not space_variant or not isinstance(checked, _OpenDenied) or checked.code != "not_found":
+        return checked
+    candidate = _space_variant_candidate(checked.path, raw_path)
+    if candidate is None:
+        return checked
+    try:
+        found = _open_checked_file_once(
+            candidate, tool_name=tool_name, fstat_cap=fstat_cap, log_open_failure=log_open_failure
+        )
+    except _PathProbeBusy:
+        # The candidate's check could not finish: answered as the typed path, so a
+        # 503 never says that a sibling exists.
+        return checked
+    if not isinstance(found, _CheckedFile):
+        return checked
+    if not _same_checked_path(found.path, candidate):
+        # The entry became a link after it was listed: its target was judged away
+        # from the folder the typed path was checked in, so it is not served.
+        with contextlib.suppress(Exception):
+            found.file.close()
+        return checked
+    return found
+
+
+def _same_checked_path(checked: str, candidate: str) -> bool:
+    return os.path.normcase(checked) == os.path.normcase(candidate)
+
+
+def _space_variant_candidate(path: str, raw: str) -> str | None:
+    """The sibling :func:`_open_checked_file` and the probe retry, or ``None``.
+
+    *path* is the checked spelling of *raw*. Nothing may be at either: a dangling
+    link is a path that exists, answered as today. A candidate that is itself a
+    link is not taken, since its target would be judged away from the folder the
+    caller named (a ``resolve=1`` project bound included); a screenshot is a file.
+    """
+    if os.path.lexists(path) or os.path.lexists(os.path.expanduser(raw)):
+        return None
+    candidate = space_variant_sibling(path)
+    if candidate is None or os.path.islink(candidate):
+        return None
+    return candidate
+
+
+def _space_variant_probe(path: str, raw: str) -> str | None:
+    """The probe retry: the candidate's checked path when HEAD would serve it as a file.
+
+    Stat only, as the probe is: the candidate takes the probe's validation and then
+    the refusals :func:`_open_checked_file_once` makes before its open (the live
+    memory store, the sensitive-path recheck, a hard-link alias of a credential),
+    and must still be itself once validated (not a link).
+    Any refusal, or a check that cannot finish, answers ``None``: missing, as typed.
+    """
+    candidate = _space_variant_candidate(path, raw)
+    if candidate is None:
+        return None
+    try:
+        found = _probe_request_path(candidate)
+        if not found.path or not found.is_file or not _same_checked_path(found.path, candidate):
+            return None
+        if _is_live_memory_store_file(found.path) or is_sensitive_path(found.path):
+            return None
+        if credential_alias_refused(os.stat(found.path), found.path):
+            return None
+    except (_PathProbeBusy, AliasCheckUnavailable, OSError):
+        return None
+    return found.path
+
+
+def _open_checked_file_once(
+    raw_path: str,
+    *,
+    tool_name: str,
+    fstat_cap: int | None = None,
+    log_open_failure: bool = True,
+) -> _CheckedFile | _OpenDenied:
+    """The open-and-check half of the file-serving security prefix, for one name.
 
     validate -> sensitive-path check (the floor, and the live memory store files
     of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow``
@@ -347,6 +456,20 @@ def _open_checked_file(
         return _OpenDenied("sensitive_path", path)
     if not os.path.isfile(path):
         return _OpenDenied("not_found", path)
+    # A second name of a refused file is refused BEFORE the open as well: closing any
+    # descriptor of a file drops every record lock this process holds on it (see
+    # _is_live_memory_store_file), so a hard link to a database the gateway holds open
+    # must not be opened and closed here.
+    try:
+        before: os.stat_result | None = os.stat(path)
+    except OSError:
+        before = None  # the open below answers it
+    if before is not None:
+        try:
+            if credential_alias_refused(before, path):
+                return _OpenDenied("sensitive_path", path)
+        except AliasCheckUnavailable:
+            return _OpenDenied("file_busy", path)
     # Links refused: at every component through the pinned walk on POSIX, at the
     # final name by the lstat guard on Windows -- see _open_rb_nofollow.
     try:
@@ -377,13 +500,29 @@ def _open_checked_file(
     try:
         # fstat is authoritative for THIS fd; a file that grows afterwards
         # only extends past the size announced here, never past the cap.
-        size = os.fstat(fobj.fileno()).st_size
+        info = os.fstat(fobj.fileno())
     except OSError:
         with contextlib.suppress(Exception):
             fobj.close()
         if log_open_failure:
             logger.exception("%s fstat failed for %s", tool_name, path)
         return _OpenDenied("read_failed", path)
+    size = info.st_size
+    # A hard link gives a credential leaf an ordinary name the path check cannot see,
+    # so the opened file's identity is compared with every file the name check refuses.
+    # Judged again on the descriptor: a name can be added between the two, and the
+    # descriptor's verdict is the one that decides what is served. shortcut: a refusal
+    # here closes the descriptor, the residual of a race on the path; an open broker
+    # in a separate process would close that gap.
+    try:
+        aliased = credential_alias_refused(info, path)
+    except AliasCheckUnavailable:
+        # Retryable, as a file another program holds is: the check had no time to answer.
+        fobj.close()
+        return _OpenDenied("file_busy", path)
+    if aliased:
+        fobj.close()
+        return _OpenDenied("sensitive_path", path)
     if fstat_cap is not None and size > fstat_cap:
         fobj.close()
         return _OpenDenied("file_too_large", path)
@@ -469,6 +608,7 @@ def _open_checked(
     *,
     tool_name: str,
     max_bytes: int,
+    space_variant: bool = False,
 ) -> _OpenedFile | _OpenRefusal:
     """The dashboard file endpoints' shared WHOLE-READ envelope.
 
@@ -508,7 +648,7 @@ def _open_checked(
             **kw,
         )
 
-    checked = _open_checked_file(raw_path, tool_name=tool_name)
+    checked = _open_checked_file(raw_path, tool_name=tool_name, space_variant=space_variant)
     if isinstance(checked, _OpenDenied):
         return _open_refusal(checked, tool_name=tool_name)
 
@@ -588,7 +728,7 @@ def _batch_stall_path(raws: list[str]) -> str:
 
 
 def _classify_request_paths(raws: list[str]) -> list[tuple[str, str, str]]:
-    """Classify each request path exactly as ``HEAD /api/file-read?resolve=1`` would.
+    """Classify each request path as ``HEAD /api/file-read?resolve=1`` would, plus the picture retry.
 
     Blocking; one probe-pool hop answers the whole list. Returns one
     ``(kind, audit_outcome, audited_resource)`` triple per input, in order.
@@ -614,7 +754,7 @@ def _classify_request_paths(raws: list[str]) -> list[tuple[str, str, str]]:
             except ValidationError:
                 out.append(("missing", "denied", resolved))
                 continue
-            verdict = _read_request_path(resolved, 0)
+            verdict = _read_request_path(resolved, 0, space_variant=is_picture_name(resolved))
         except (OSError, ValueError):
             out.append(("missing", "denied", raw))
             continue

@@ -17,7 +17,7 @@
  *    setting was off, is never listed (`noteShown`).
  */
 import type { ChatSlot, Notification } from '../../types'
-import { decidedInItsChat, offeredReplyOptions, sameAsk, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
+import { addOnce, decidedInItsChat, offeredReplyOptions, sameAsk, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
 import { rowPhase } from '../../store/notificationsSlice'
 import { isLiveApprovalRow, isWaitingNote } from './notificationInboxCount'
 import { parseTs } from './notifMeta'
@@ -138,13 +138,12 @@ export function waitingItemCount(items: readonly InboxItem[]): number {
  *  (`decidedInItsChat`) becomes that chat's one Open chat item, the item the Command
  *  Center gives a deny-rule override. The Command Center itself keeps its buttons. */
 function bellAttention(attention: readonly AttentionItem[]): AttentionItem[] {
-  const seen = new Set<string>()
-  return attention
-    .map(item => item.kind === 'approval' && item.approval && decidedInItsChat(item.approval, item.slot)
-      // A Crew Mode worker's keeps its conductor (`crewCard`), whose chat holds the card.
-      ? { id: `session-approval:${item.slot}`, slot: item.slot, kind: item.kind, approvalMode: item.approvalMode, ...(item.crewCard ? { crewCard: item.crewCard } : {}) }
-      : item)
-    .filter(item => !seen.has(item.id) && !!seen.add(item.id))
+  const out: AttentionItem[] = []
+  for (const item of attention) addOnce(out, item.kind === 'approval' && item.approval && decidedInItsChat(item.approval, item.slot)
+    // A Crew Mode worker's keeps its conductor (`crewCard`), whose chat holds the card.
+    ? { id: `session-approval:${item.slot}`, slot: item.slot, kind: item.kind, approvalMode: item.approvalMode, safety_flagged: item.approval.safety_flagged, ...(item.crewCard ? { crewCard: item.crewCard } : {}) }
+    : item)
+  return out
 }
 
 export function buildInboxItems({ attention, notes, marks, slots, dismissed = [] }: InboxSources): InboxItem[] {

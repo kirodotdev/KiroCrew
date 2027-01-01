@@ -259,6 +259,14 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
             ):
                 self._arm_from_deadline(loop)
         return
+    if schedule_bridge.replaced_own(self, loop.id):
+        # A loop job of its chat replaced it and its removal has not landed: no wake.
+        await schedule_bridge.retire_own(self, loop)
+        return
+    if schedule_bridge.carried_own(self, loop.id):
+        # Carried to a loop job whose start could not stop it: the job wakes the chat.
+        self._arm_timer(loop, delay=float(loop.idle_secs))
+        return
     # Kill switch: sentinel file present? The goal is finished, so the record is
     # KEPT under its own reason rather than removed: a removed row left the goal
     # popover on its empty form with nothing saying the goal was met. The file

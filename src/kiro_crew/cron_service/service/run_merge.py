@@ -32,6 +32,7 @@ from kiro_crew.cron_service.execution import (
     pause_at_current_limit,
     pause_changed_since_start,
     routine_changed,
+    routine_reworded,
 )
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.settlement import (
@@ -141,7 +142,9 @@ def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
         target.enabled, target.user_paused = enabled, user_paused
         target.auto_paused, target.consecutive_failures = auto_paused, failures
         return
-    if changed_since_fire(record, target):
+    if routine_reworded(record, target):
+        target.enabled, target.user_paused = False, True
+    elif changed_since_fire(record, target):
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
     if auto_paused and not target.auto_paused and not target.user_paused:

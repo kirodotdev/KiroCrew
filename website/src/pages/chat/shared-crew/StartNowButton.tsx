@@ -37,7 +37,8 @@ export function StartNowButton({
   costShown = false,
   handOff = true,
   usedUp = false,
-  onFeedback,
+  countUnknown = false,
+  onLimitRefused,
 }: {
   slotKey: string
   workId: string | undefined
@@ -51,25 +52,34 @@ export function StartNowButton({
   handOff?: boolean
   /** Every early start is in use: the button stays and describes why. */
   usedUp?: boolean
-  /** Whether a refusal or failure notice is shown, so a caller can drop a line that says the same. */
-  onFeedback?: (shown: boolean) => void
+  /** The early-start count could not be read, so a press may still be refused. */
+  countUnknown?: boolean
+  /** Whether the shown notice is the early-start limit refusal, so a caller can drop a line that says the same. */
+  onLimitRefused?: (shown: boolean) => void
 }) {
   const allowed = useStartNowAllowed()
   const queryClient = useQueryClient()
   const buttonRef = useRef<HTMLButtonElement>(null)
   const costId = useId()
   const [busy, setBusy] = useState(false)
-  const [refusal, setRefusal] = useState<Refusal | null>(null)
+  const [refusal, setRefusalState] = useState<Refusal | null>(null)
+  const onLimitRefusedRef = useRef(onLimitRefused)
+  onLimitRefusedRef.current = onLimitRefused
+  // Told in the same update as the refusal, so the parent never paints the limit line beside it for a frame.
+  const setRefusal = (next: Refusal | null) => {
+    setRefusalState(next)
+    onLimitRefusedRef.current?.(next === 'start_now_limit')
+  }
   // Kept untranslated, so the line follows a language change while it is shown.
   const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
   const feedback = refusal ? i18nT(REFUSAL_LINE[refusal]) : failed ? i18nT('sharedCrew.start_now_failed') : ''
   const overlayOpen = feedbackOverlay && !!feedback
-  useEffect(() => { onFeedback?.(!!feedback) }, [feedback, onFeedback])
   useEffect(() => {
     if (!overlayOpen) return
     // The popover follows the button, but once the list scrolls the row it names may be out of view.
     const close = () => {
-      setRefusal(null)
+      setRefusalState(null)
+      onLimitRefusedRef.current?.(false)
       setFailed(null)
     }
     window.addEventListener('scroll', close, { capture: true, passive: true })
@@ -97,13 +107,16 @@ export function StartNowButton({
     }
   }
   // The visible line is the short cost; the tooltip, where one remains, carries the detail.
-  const cost = i18nT(usedUp ? 'sharedCrew.start_now_limit' : costShown ? 'sharedCrew.start_now_cost' : 'sharedCrew.start_now_detail')
+  const cost = i18nT(usedUp ? 'sharedCrew.start_now_limit' : countUnknown ? 'sharedCrew.start_now_unknown' : costShown ? 'sharedCrew.start_now_cost' : 'sharedCrew.start_now_detail')
   const notice = feedback && (
     <ErrorNotice
       message={feedback}
       report={refusal ? undefined : failed?.report}
       variant="inline"
       askAgent={handOff}
+      // Inline, the notice is only as wide as the button row; beside the sentence, Ask the agent squeezes it to a word a line.
+      className={feedbackOverlay ? undefined : 'flex-wrap'}
+      messageClassName={feedbackOverlay ? undefined : 'grow basis-[calc(100%-2rem)]'}
       onDismiss={feedbackOverlay ? () => { clear(); refocus() } : undefined}
       testId={refusal ? 'start-now-refusal' : 'start-now-error'}
     />

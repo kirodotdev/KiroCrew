@@ -441,6 +441,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         released_app_origin=_guard_str("released_app_origin"),
         owner_member_id=_guard_str("owner_member_id"),
         owner_approval_mode=_guard_str("owner_approval_mode"),
+        creator_agents=_str_list("creator_agents"),
         last_posted_hash=_guard_str("last_posted_hash"),
         consecutive_dupes=_guard_num("consecutive_dupes", 0),
         last_posted_at=_guard_num("last_posted_at", 0.0),
@@ -728,6 +729,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     if j.owner_member_id or j.owner_approval_mode:
         record["owner_member_id"] = j.owner_member_id
         record["owner_approval_mode"] = j.owner_approval_mode
+    if j.creator_agents:
+        record["creator_agents"] = j.creator_agents
     # The per-entry ack ids follow the same rule: a job whose acks carry no id
     # (every ack before this key, and every Slack ack) writes nothing new.
     if any(j.acked_item_ids):
@@ -809,6 +812,7 @@ _KNOWN_JOB_KEYS = frozenset(
             routine_ended=True,
             released_app_origin="-",
             owner_member_id="-",
+            creator_agents=["-"],
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,

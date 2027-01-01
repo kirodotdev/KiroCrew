@@ -98,8 +98,14 @@ def _preview(on):
     KiroCrewConfig.load().dashboard.feature_previews = {decision_cards.PREVIEW: on}
 
 
+def _unfinished():
+    return [t for t in (*decision_cards_kept._keep, *decision_cards_busy._keep) if not t.done()]
+
+
 async def _settled():
-    while tasks := [*decision_cards_kept._keep, *decision_cards_busy._keep]:
+    # Only unfinished ones: a gather of done tasks does not yield, so a task that has just
+    # finished would never get to leave its set.
+    while tasks := _unfinished():
         await asyncio.gather(*tasks)
 
 
@@ -112,6 +118,21 @@ async def _start_again(state, slot, tmp_path, clock=None, queue=()):
     slot._answers_kept = {}
     slot._queue[:] = list(queue)
     await decision_cards_kept.give_back_now(state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_the_wait_ends_when_a_task_has_just_finished():
+    async def work():
+        return None
+
+    before = set(decision_cards_kept._keep)
+    decision_cards_kept._spawn(work())
+    (task,) = decision_cards_kept._keep - before
+    await asyncio.sleep(0)
+    # Finished in this pass of the loop; it leaves the set in the next one.
+    assert task.done() and task in decision_cards_kept._keep
+    await _settled()
 
 
 @pytest.mark.asyncio

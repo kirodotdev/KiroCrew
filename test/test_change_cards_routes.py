@@ -1208,7 +1208,7 @@ def test_a_manual_save_the_hook_cannot_capture_reaches_the_route_unrecorded(
         (
             "trust.app",
             {"name": "clock", "repository": "example/clock"},
-            {"trusted": False},
+            {"trusted": False, "known": True, "repository": "example/clock"},
             {},
             "POST",
             "/api/security/trusted-apps/clock",
@@ -1348,3 +1348,14 @@ def test_an_unknown_length_manual_save_is_forwarded_whole(world, monkeypatch):
     # Unknown length: the hook reads nothing and the route gets every byte.
     assert response.status == 200
     assert reached == [17 * 2**16 + len(b'{"name":"files"}')]
+
+
+@pytest.mark.parametrize("path", ["channel_servers.servers", "channel_servers.servers.chat"])
+def test_a_card_cannot_change_the_channel_servers(path):
+    """With ``slack.transport: relay`` a channel server save waits for a gateway restart,
+    which a card has no row for. The key is not card-editable, so no card can say it
+    applies at once; the Bots page and ``kirocrew config set`` name the restart."""
+    params = catalog.validate_params("setting.change", {"path": path, "value": {}})
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.resolve_setting(params)
+    assert exc.value.code == "setting_not_editable"

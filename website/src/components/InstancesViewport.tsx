@@ -1175,16 +1175,6 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const portProbePending = activeTimedOutNow && portProbeable && portProbeResult === undefined
   // Only a refused/reset connection counts; a timed-out probe proves nothing.
   const panePortUnreachable = activeTimedOutNow && portProbeResult === 'unreachable'
-  // Every crew's pane port, for one forward line that runs beside the user's
-  // existing dashboard forward. The dashboard port is left out: the browser
-  // sees only its LOCAL end (`ssh -L 8777:localhost:5476` reads as 8777), so a
-  // same-number forward for it would aim at the wrong gateway port. A Fargate
-  // crew has no pane, so it has no port here.
-  const forwardPorts = useMemo(() => (instancesQuery.data?.instances ?? [])
-    .filter(i => i.connection_method !== 'fargate')
-    .map(i => i.status?.local_port ?? i.local_port)
-    .filter((p): p is number => typeof p === 'number' && p > 0)
-    .sort((a, b) => a - b), [instancesQuery.data])
 
   // See iframeRefCallbacks: the callback is created once per id and reused
   // across renders, so React invokes it only on a real attach/detach. It reads
@@ -1659,14 +1649,14 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // panel's message when the status carries none, so it journals too.
       fallbackMessage: showPanel && activeTimedOut
         ? (panePortUnreachable && port !== undefined
-            ? panePortUnreachableMessage(port, forwardPorts)
+            ? panePortUnreachableMessage(port, probeHost)
             : i18nT('components.instancesViewport.pane_failed_to_load'))
         : (showPanel || keepOfflinePane ? activeConnectError : ''),
       unreachablePanePort: showPanel && panePortUnreachable && port !== undefined
         ? { host: probeHost, port }
         : undefined,
     }))
-  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, activeConnectError])
   useKeptPaneRecovery(kept, { iframes: iframeRefs, srcCache: srcCacheRef, instances: instancesQuery.data?.instances, warm, dispatch })
   if (embedded || (warmIds.length === 0 && !showPanel && !showNonLoopbackCard)) return null
 
@@ -1905,7 +1895,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                 <ErrorNotice
                   className="w-full text-left text-xs"
                   message={panePortUnreachable && activeWarmPort !== undefined
-                    ? panePortUnreachableMessage(activeWarmPort, forwardPorts)
+                    ? panePortUnreachableMessage(activeWarmPort, probeHost)
                     : paneTimeoutMessage(activeHasRelayPane, signInFront)}
                   report={panelReport ?? undefined}
                   askAgent={!!panelReport}

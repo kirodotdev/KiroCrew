@@ -21,6 +21,7 @@ from kiro_crew.crew_log.projection_work import (
     _WORK_WORKER_FIELDS,
     _work_field,
     _work_iso,
+    _work_report_predates_bind,
     _work_stamp,
     _work_text,
 )
@@ -263,6 +264,9 @@ def _workstreams_new_item(item_id: str) -> dict[str, Any]:
         "reason": None,
         "answered": False,
         "asked": False,
+        "_bound_ms": None,
+        "_bound_by": None,
+        "_bound_reported": False,
         "summary": "",
         "pr": None,
         # WHEN THIS TASK LAST PRODUCED ANYTHING, so a reader can tell a worker that is
@@ -561,10 +565,15 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
         if entry.time >= item["last_report_ms"]:
             item["last_report_ms"] = entry.time
             item["last_report_at"] = _work_iso(entry.time)
+        earlier = _work_report_predates_bind(data, entry.time, item)
+        if earlier and item.get("_bound_reported"):
+            return
+        if not earlier and item.get("_bound_ms") is not None:
+            item["_bound_reported"] = True
         for name in _WORK_WORKER_FIELDS:
-            if name in data and name in item:
+            if name in data and name in item and not (earlier and name == "status"):
                 item[name] = _work_field(name, data[name])
-        if action == "report":
+        if action == "report" and not earlier:
             # Each report replaces the reason and asks afresh: an answer to the
             # previous report does not answer this one.
             item["reason"] = _work_field("reason", data.get("reason"))
@@ -587,6 +596,12 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
         # The ``work`` fold's rule: a verdict belongs to the bar it measured, and the
         # new bar starts with none.
         item["verdict"] = None
+    elif action == "bind":
+        item["status"] = None
+        item["reason"] = None
+        item["_bound_ms"] = entry.time
+        item["_bound_by"] = _work_field("worker_session_key", data.get("worker_session_key"))
+        item["_bound_reported"] = False
     fields = _WORK_CONDUCTOR_FIELDS.get(action, ())
     for name in fields:
         if name not in data or name not in item:

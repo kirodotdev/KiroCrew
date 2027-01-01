@@ -639,6 +639,17 @@ def _agents(client: Any) -> Iterator[tuple[TaskRecord, cards.WorkflowAgent]]:
                 yield record, agent
 
 
+def live_workflow_ids(client: Any) -> frozenset[str]:
+    """A parent cancel stops a Workflow even before it reports its first agent."""
+    state = getattr(client, "_raw_sdk", None)
+    if (
+        not isinstance(state, RawSdkState)
+        or getattr(client, "backend", None) not in ACP_BACKENDS_RAW_SDK_TASKS
+    ):
+        return frozenset()
+    return frozenset(task_id for task_id, record in state.tasks.items() if _live_run(record))
+
+
 def live_card_ids(client: Any) -> frozenset[str]:
     """The cards of the Workflow agents *client*'s harness still runs.
 

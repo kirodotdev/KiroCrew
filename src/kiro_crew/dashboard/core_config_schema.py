@@ -217,6 +217,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "mcp_gateway.resource_subscriptions.enabled": {"type": "bool", "resettable": True},
     "mcp_gateway.resource_subscriptions.event_service": {"type": "bool", "resettable": True},
     "channel_servers.webhook_inbox": {"type": "bool", "resettable": True},
+    "channel_servers.loops_on_schedule": {"type": "bool", "resettable": True},
+    "channel_servers.wake_policy_at_claim": {"type": "bool", "resettable": True},
+    "channel_servers.webhook_wake_inbox": {"type": "bool", "resettable": True},
     # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a
@@ -836,7 +839,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "max_item_len": 253,
         "item_pattern": CREDENTIAL_DOMAIN_PATTERN,
     },
-    # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
+    # The Preview tab's allowlist (Settings -> Browser -> More -> Local addresses). A list
     # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
     # and RFC 1918 IPv4 addresses (`10.0.0.1:80`, a router) for the agent's
     # browser only; `item_pattern` refuses any other shape at

@@ -85,6 +85,7 @@ export function resumeClientSpeech(): void {
  * only on a genuine synthesis error (not on a user cancel). `onCut` hears,
  * just before that `onPlaying(false)`, that the speech stopped short of its
  * end or lost a sentence on the way, for any reason but `stopClientSpeech`.
+ * `lang` names *text*'s language where it is not the page's: the engine picks its voice by it.
  * `rate` is the speech rate multiplier (1 is normal); the engine fixes it once
  * speech has started, so a later change applies to the next reply. `queue`
  * speaks *text* after what this module is saying instead of in its place: the
@@ -92,7 +93,7 @@ export function resumeClientSpeech(): void {
  * saying *text*. Returns whether speech was started at all. */
 export function speakOnClient(
   text: string,
-  { onPlaying, onError, onCut, onStart, rate, queue = false }: { onPlaying: (playing: boolean) => void; onError: (code: string) => void; onCut?: () => void; onStart?: () => void; rate?: number; queue?: boolean },
+  { onPlaying, onError, onCut, onStart, rate, queue = false, lang }: { onPlaying: (playing: boolean) => void; onError: (code: string) => void; onCut?: () => void; onStart?: () => void; rate?: number; queue?: boolean; lang?: string },
 ): boolean {
   if (!clientSpeechAvailable()) return false
   const spoken = text.trim()
@@ -107,6 +108,7 @@ export function speakOnClient(
     return false
   }
   if (rate) utterance.rate = rate
+  if (lang) utterance.lang = lang
   activeUtterance = utterance
   const settle = (whole: boolean) => {
     if (activeUtterance !== utterance) return

@@ -25,6 +25,9 @@ while all of these hold:
   which Crew answers the calls itself;
 * no Dashboard card's turn runs on it: a card turn keeps its human-approval
   floor, so its calls take Crew's permission path.
+
+A sub-agent has no slot. It follows its chat's approve-for-me while the chat holds it, when
+a turn (or a sub-agent) the mode answers asked for the run (:func:`_run_allows`).
 """
 
 from __future__ import annotations
@@ -35,9 +38,9 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.approval_mode_policy import APPROVE_FOR_ME_MODE, session_mode_permitted
-from kiro_crew.dashboard import card_send
+from kiro_crew.dashboard import answering_mode, card_send
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
+from kiro_crew.dashboard.deny_override import live_run_on, slot_is_owners, turn_is_owners
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -93,12 +96,12 @@ def _picked_slots(state: DashboardState, session_key: str) -> list[Any]:
 
     What holds between turns too: who sent the turn that runs now is not read here.
     """
-    if not approve_for_me_permitted():
+    keys = approve_for_me_keys(state)
+    if not keys or not approve_for_me_permitted():
         return []
     sessions = state.sessions
     fold = sessions._fold_key if sessions is not None else (lambda key: key)
     target = fold(session_key)
-    keys = approve_for_me_keys(state)
     if session_key not in keys and target not in keys:
         return []
     if profile_binds(session_key):
@@ -122,7 +125,18 @@ def _picked_slots(state: DashboardState, session_key: str) -> list[Any]:
 
 
 def owner_allows(state: DashboardState, session_key: str) -> bool:
-    """Whether *session_key*'s approve-for-me may stay on. Memory reads only."""
+    """Whether *session_key*'s approve-for-me may stay on. Memory reads only: the profiles
+    are the ones last loaded, or the pin in force where a call is judged
+    (``tool_approval._approve_for_me_allows``)."""
+    from kiro_crew.platform.governance_profiles import loaded_profile_pin, pinned_profile_snapshot
+
+    with pinned_profile_snapshot(loaded_profile_pin()):
+        return _allows(state, session_key)
+
+
+def _allows(state: DashboardState, session_key: str) -> bool:
+    if session_key.startswith("subagent:"):
+        return _run_allows(state, session_key)
     slots = _picked_slots(state, session_key)
     if not slots:
         return False
@@ -137,6 +151,70 @@ def owner_allows(state: DashboardState, session_key: str) -> bool:
             # Only while the turn runs: between turns the owner's own choice holds.
             return False
     return True
+
+
+def _run_allows(state: DashboardState, run_key: str) -> bool:
+    """Whether the sub-agent run live on *run_key* follows its chat's approve-for-me now.
+
+    Only a run that a turn the mode answers asked for (``SubagentInfo._approve_for_me``),
+    under a chat whose Trust would reach it too (``answering_mode``), while the mode is on
+    there. The turn that runs in the chat now says nothing of it.
+    """
+    info = live_run_on(state, run_key)
+    if getattr(info, "_approve_for_me", False) is not True:
+        return False
+    root = info.root_session_key or info.parent_session_key
+    if answering_mode.owners_chat(root, state)[1] is None:
+        return False
+    if not answering_mode.run_takes_mode(info, root):
+        return False
+    from kiro_crew.subagent_manager.turn_session import start_agent
+
+    askers = info._approve_for_me_askers
+    if askers is None or not _picked_slots(state, root):
+        return False
+    # A run that names no agent starts its template's, whose profile binds it. One bound to a
+    # run that asked for this one, also after it asked, ends the mode here as it does there.
+    return not any(profile_binds(run_key, agent) for agent in (start_agent(info), *askers))
+
+
+def asking_turn_holds(request: Any, state: DashboardState) -> bool:
+    """Whether approve-for-me answers the calls of the turn, or the sub-agent, that sent
+    *request*, so a run it asks for follows the mode too.
+
+    Only for an internal caller, by the session it presents. A route reads it when the
+    request arrives, as ``deny_override.asking_turn_follows``."""
+    return request.get("internal_auth") is True and owner_allows(
+        state, request.headers.get("X-Session-Key", "")
+    )
+
+
+def asking_agents(request: Any, state: DashboardState) -> tuple[str, ...] | None:
+    """The agents of the sub-agent run that sent *request* and of the runs above it, the
+    nearest first: ``()`` for a chat's turn, ``None`` when a run there is not known.
+
+    Read with :func:`asking_turn_holds`, while the run that asks is the one on its key: a
+    run it asks for may start later, when another agent goes on with that conversation."""
+    key = request.headers.get("X-Session-Key", "")
+    if not key.startswith("subagent:"):
+        return ()
+    run = live_run_on(state, key)
+    above = getattr(run, "_approve_for_me_askers", None)
+    if run is None or above is None:
+        return None
+    from kiro_crew.subagent_manager.turn_session import start_agent
+
+    return (start_agent(run), *above)
+
+
+def with_askers(
+    askers: tuple[str, ...] | None, more: tuple[str, ...] | None
+) -> tuple[str, ...] | None:
+    """*askers* and those of a later request to the same run (a steer, a follow-up, a retry):
+    each counts from then on. ``None`` when one of the two is not known."""
+    if askers is None or more is None:
+        return None
+    return tuple(dict.fromkeys((*askers, *more)))
 
 
 def reads_on(state: DashboardState, session_key: str) -> bool:

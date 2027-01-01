@@ -67,9 +67,8 @@ ends in "(not checked here)" and prints the sign-in advice instead of a state:
 Claude, Codex, OpenCode, Pi and goose keep their sign-in in a file of their own,
 and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for
 Claude and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
-goose binary is present.) A
-chat started on a `pi` too old for the adapter fails with a message that names
-the update command.
+goose binary is present.) The tab also reports a `pi` too old for the adapter,
+and a chat started on one fails with a message that names the update command.
 
 New chats start on the selected harness. Bot DM threads follow
 `agent.member_acp_backend` when it holds a value; when it is unset they follow

@@ -7,6 +7,7 @@ chat is listed again, and only the owner's dashboard dismisses or reads the reco
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -68,6 +69,22 @@ async def test_each_open_approval_of_a_chat_is_its_own_wait(state, smart):  # no
     finally:
         for future in futures:
             future.cancel()
+
+
+@pytest.mark.asyncio
+async def test_what_only_the_chat_shows_is_not_relayed(state, smart):  # noqa: F811
+    """The row of a card that outlives its turn is copied whole for the chat's own page."""
+    future = _native(state, "chat-one", "req-1", "echo 1")
+    [row] = state.get_or_create_slot("chat-one").messages
+    why = {"safety_flagged": "1", "safety_flag_reason": "It quotes the call.", "outlives_turn": "1"}
+    row["cls"] = json.dumps({**json.loads(row["cls"]), **why})
+    try:
+        async with _serve(state) as client:
+            [item] = (await _inbox(client))["items"]
+        assert item["payload"]["approval"]["safety_flagged"] == "1"
+        assert why["safety_flag_reason"] not in json.dumps(item)
+    finally:
+        future.cancel()
 
 
 @pytest.mark.asyncio

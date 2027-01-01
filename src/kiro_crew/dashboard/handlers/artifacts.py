@@ -196,6 +196,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _REMOTE_ID_KEYS,
         _SERIALIZE_REDACTED_KEYS,
         _id_embeds_hard_credential,
+        _mask_content,
         _redact_audit_metadata,
         _redact_remote_response,
         _redact_text,
@@ -268,6 +269,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew import hooks  # noqa: F401
     from kiro_crew import publish_sync  # noqa: F401
     from kiro_crew import sel as _sel_mod  # noqa: F401
+    from kiro_crew.artifact_body_masking import masked_body  # noqa: F401
     from kiro_crew.artifact_source import LINK  # noqa: F401
     from kiro_crew.artifact_source import classify_source  # noqa: F401
     from kiro_crew.artifact_store.comments import thread_root  # noqa: F401
@@ -296,6 +298,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifacts import slug_is_well_formed  # noqa: F401
     from kiro_crew.artifacts import webapp_metadata_from_dict  # noqa: F401
     from kiro_crew.artifacts_canvas_assets import MAX_CANVAS_ASSET_BYTES  # noqa: F401
+    from kiro_crew.chat_list_pool import chat_list_pool_off_loop  # noqa: F401
     from kiro_crew.constants import md_link_destination  # noqa: F401
     from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError  # noqa: F401
     from kiro_crew.dashboard.artifact_masked_merge import carries_placeholder  # noqa: F401

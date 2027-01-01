@@ -52,13 +52,24 @@ logger = logging.getLogger("kiro_crew.apps.manager")
 
 def _validate_source_path(source: Path) -> list[str]:
     """Validate that a source directory looks like a valid app."""
+    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+    from kiro_crew.apps import checked_manifest  # noqa: PLC0415
+
+    return _validate_manifest(source, checked_manifest.read_bytes(source / APP_MANIFEST_FILENAME))
+
+
+def _validate_manifest(source: Path, manifest_bytes: bytes | None) -> list[str]:
+    """Validate *source* as an app whose ``app.json`` holds *manifest_bytes*.
+
+    ``None`` is a source with no ``app.json``. An install or an update passes the
+    bytes it read once, so what is validated is what it goes on to check and copy.
+    """
     errors: list[str] = []
-    manifest_path = source / APP_MANIFEST_FILENAME
-    if not manifest_path.is_file():
+    if manifest_bytes is None:
         errors.append(f"missing {APP_MANIFEST_FILENAME} in {source}")
         return errors
     try:
-        manifest = AppManifest.from_json_file(manifest_path)
+        manifest = AppManifest.from_json_bytes(manifest_bytes)
     except ValueError as exc:
         errors.append(f"invalid {APP_MANIFEST_FILENAME}: {exc}")
         return errors
@@ -182,6 +193,16 @@ _COPY_IGNORE = (
 # per-transaction suffix is optional. An app-owned name with any OTHER
 # suffix shape (e.g. "-assets") does not match and is preserved data.
 _DEPS_STAGING_SWEEP_RE = re.compile(r"\.kirocrew-deps-staging(-\d+-[0-9a-f]{8})?")
+
+
+def copy_skips_name(name: str) -> bool:
+    """Whether an install's copy leaves out an entry named *name*, at any depth.
+
+    The names in ``_COPY_IGNORE`` and the strict generated staging pattern. The
+    readers that must see the tree as installed (``protected_app_ui``, a plugin
+    import's digest) ask this, so they leave out what the copy leaves out.
+    """
+    return name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
 
 
 def _is_generated_deps_artifact_name(n: str) -> bool:
@@ -359,9 +380,7 @@ def _copy_app_tree(source: Path, dest: Path) -> None:
         # but the match is the STRICT generated pattern, never a bare
         # prefix: an app-owned name that merely shares the prefix (e.g.
         # ".kirocrew-deps-staging-assets") is the app's data and must copy.
-        skip = {
-            n for n in names if n in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(n) is not None
-        }
+        skip = {n for n in names if copy_skips_name(n)}
         for n in names:
             if n in skip:
                 continue

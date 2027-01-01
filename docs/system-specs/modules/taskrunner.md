@@ -677,7 +677,9 @@ Inside a step (`task_executor.execute_task(..., taskq=handle)`):
   session resident; the coordinator's wake (or `admission.tick()` at
   `retry_at`) re-admits it through capacity and re-runs the turn without
   spending an attempt. Terminal signals (auth, permanent parameter error) and
-  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step.
+  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step. A sign-in error is
+  answered before the classifier runs and fails the run too (see Cycle
+  Detection).
 - **Input wait.** The runner adapter's `waiting_input` / `answer_input` pair
   (`taskq/adapters/runner.py`) parks a row with its lane slot released and
   wakes it with the operator's answer; a step re-dispatched after a crash
@@ -836,14 +838,15 @@ re-derived at every run entry (see *Live config* below):
   `compute_memory_sized_parallel_cap`, or it measures the runner's hardware
   rather than the knob — a small CI runner computes 3.
 
-### Live config: `taskrunner.max_parallel_steps` / `taskrunner.workspace_dir`
+### Live config: `taskrunner.max_parallel_steps`, `workspace_dir`, `test_command`, `require_verification`
 
-The gateway constructs one `TaskRunner` from these two fields, but neither is
+The gateway constructs one `TaskRunner` from these four fields, but none is
 boot-only. `_refresh_from_config()` runs at the entry of `run()`, `plan()` and
 `execute_plan()`: it reads `live.snapshot()` (the watcher's last applied config,
-a plain attribute read) and re-applies the clamp above to the parallel cap and
+a plain attribute read), re-applies the clamp above to the parallel cap and
 `_resolve_workspace_dir` (the same sensitive-path validation the constructor
-runs) to the workspace. So a write from any writer takes effect on the NEXT run
+runs) to the workspace, and takes the test command and the verification rule as
+config holds them. So a write from any writer takes effect on the NEXT run
 without a restart. Before the watcher has primed there is no snapshot and the
 refresh is skipped -- a `load()` there would parse and validate the file on the
 event loop these entry points run on -- so the constructor's values stand until
@@ -870,13 +873,18 @@ on the calling thread. Three rules keep this predictable:
 
 - **A running execution keeps its values.** `_execute_tasks` binds the cap into a
   local before its first group and every group of that run uses it; the work dir
-  is bound into `run.work_dir` at entry. A reload adopted by a later run's entry
-  never resizes or re-targets a run already in flight.
+  is bound into `run.work_dir` at entry; the test command and the verification
+  rule are bound on the run object by `run_steps._run_verification` as
+  `_execute_tasks` starts, and every step of that execution reads them back. A
+  reload adopted by a later entry never resizes, re-targets or re-verifies an
+  execution already in flight; a resume is a new execution, so a command set
+  after a run failed for want of one is used when the run resumes.
 - **Only a MOVED field is adopted.** The runner records the `taskrunner.*` values
   config held at construction; a field whose value differs from that baseline is
   taken from config, a field that is unchanged keeps the constructor's argument.
-  An embedder or test that passes an explicit `max_parallel_steps=2` or
-  `workspace_dir=...` is therefore not overridden by a `config.json` that never
+  An embedder or test that passes an explicit `max_parallel_steps=2`,
+  `workspace_dir=...`, `test_cmd=...` or `require_verification=True` is therefore
+  not overridden by a `config.json` that never
   mentioned them, and writing a field back to its construction-time value
   restores the constructor's target exactly. Clearing `workspace_dir` returns to the
   per-run folders under the base `work_dir` the runner was handed, as a restart with
@@ -1212,11 +1220,11 @@ list, run without a shell (on Windows a `.cmd` or `.bat` program runs through
 `cmd.exe`, below) through the same sandboxed, process-group-reaped spawn as
 before (`task_executor.run_tests`). Nothing infers a command from the
 project, and an in-sandbox agent cannot write one, because `config.json` is a
-read-only sandbox leaf (security.md). Both keys are `restart=True`: the gateway
-and `kirocrew run` pass them to `TaskRunner(test_cmd=..., require_verification=...)`
-at construction. Where the agent sandbox is off, `config.json` is writable by the
-agent, as it is for every other setting; the key is read only at startup. A
-malformed list loads as empty, never trimmed, since dropping one element would run
+read-only sandbox leaf (security.md). The gateway and `kirocrew run` pass both
+keys to `TaskRunner(test_cmd=..., require_verification=...)` at construction, and
+each run entry adopts a changed value with no restart ("Live config" above). Where
+the agent sandbox is off, `config.json` is writable by the agent, as it is for every
+other setting. A malformed list loads as empty, never trimmed, since dropping one element would run
 a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
@@ -1412,6 +1420,11 @@ finalizer removes the worktree.
 - 3rd identical error → step FAILED with "Loop detected" message
 - Different error resets the counter
 - `AcpProcessDied` (process crash) does NOT count — crashes don't pollute the error tracker
+- A turn error that says the harness needs a new sign-in
+  (`llm_helpers.acp_error_needs_sign_in`, typed tags only) never reaches the
+  counter: the step fails on that attempt with the sign-in message, and so does
+  the run, so `_try_replan` plans no turn on the same harness. With or without a
+  task queue. Pinned by `test/test_task_signed_out_fails_fast.py`.
 
 Applies to both exception errors and test failure outputs.
 

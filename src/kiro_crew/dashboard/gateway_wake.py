@@ -1,11 +1,13 @@
 """Start one gateway turn in a chat once it is idle: the wait every such turn shares.
 
-Three turns use it: the one a terminal command the user ran starts when it ends
+Four turns use it: the one a terminal command the user ran starts when it ends
 (``terminal_run_wake``, ``crew-mode.md`` "What the run printed"), the one a change
 card's outcome starts in the chat that asked for it (``card_continuation``,
-``learn-cron-dashboard.md`` "A card's outcome continues the asking chat"), and the one
-each asking chat of a restart card takes after the restart (``pending_restart``). The
-last two wait through :func:`turn_when_idle`, which a Stop or a spent limit holds.
+``learn-cron-dashboard.md`` "A card's outcome continues the asking chat"), the one
+each asking chat of a restart card takes after the restart (``pending_restart``), and
+the one that goes on once a person is through with the agent's browser
+(``browser_continue``, ``browser.md``). The second and the third wait through
+:func:`turn_when_idle`, which a Stop or a spent limit holds.
 
 * **One wake per kind and chat.** A second call of the same kind while one waits is
   joined: the waiting wake reads ``still_needed`` afresh at every look, so whatever

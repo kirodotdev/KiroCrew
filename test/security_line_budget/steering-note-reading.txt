@@ -1,0 +1,2 @@
++20
+The credential plan also reads a text without the agent's steering notes, and maps each hit back onto the text as written: a reader of a reply sees it without them, so a value a note stands between or right before is masked like the plain one. The reader itself, its one call and the two imports. Where a note starts and ends is decided outside this package, in kiro_crew/terminal_safe.py.

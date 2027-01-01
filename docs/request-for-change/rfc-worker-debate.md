@@ -1,5 +1,6 @@
 ---
 title: Worker debate — record the protocol, make critics question harder, and keep one model by default
+summary: "Phase 1's skill text shipped in [#33783](https://github.com/kirodotdev/KiroCrew/pull/33783) (`goal-conductor/references/worker-debate.md`); Phase 2, measuring the next debate, has not run. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: kirocrew agent session, directed by zejiangg
 created: 2026-11-08

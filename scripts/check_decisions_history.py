@@ -3,14 +3,16 @@
 
 ``docs/decisions/`` is an append-only record of product and design decisions a
 person on the team made. Each entry is one file; the directory's README is the
-front page and index. The rules are in ``docs/decisions/README.md``; this gate
+front page. The rules are in ``docs/decisions/README.md``; this gate
 enforces the one that can be checked without reading:
 
     every ``docs/decisions/*.md`` present at the base ref, except ``README.md``,
-    must exist at head byte-identical
+    must exist at head byte-identical, except that an entry dated before
+    ``SUMMARY_FROM`` with no ``Summary:`` line may get one
 
-A deleted entry, a renamed entry and an edited entry all fail. A new regular-file
-entry is allowed, because appending is the only way the ledger grows. At both
+A deleted entry, a renamed entry and an edited entry all fail. A summary that is
+there is as fixed as the rest: it is never changed, removed or added twice. A new
+regular-file entry is allowed, because appending is the only way the ledger grows. At both
 base and head, the directory admits only this README and flat regular ``*.md``
 files, nothing else. A closed list of admitted shapes is checkable; a growing
 list of refused shapes is not. Every child is validated before the README is
@@ -19,8 +21,11 @@ its resolved bytes are not the entry's bytes. Base entries and file modes come
 from Git's immediate-child tree listing, not the checkout. The ledger directory
 itself must be a tree at base and a real directory at head, not a link to another
 ledger. Head entries are checked without following links before their bytes are
-read. The README's bytes may change because adding an entry means adding its
-index row, and docs-lint refuses an unindexed doc.
+read. The README's bytes may change because it holds the rules, not a decision.
+
+A new entry also needs a one-line ``Summary:`` in its header, because readers find
+an entry by searching those lines. A missing summary before ``SUMMARY_FROM`` only gets
+a warning, so a pull request that was open when the rule arrived does not fail.
 
 The head side judges what Git would commit, not everything the directory holds.
 Its children are enumerated with ``git ls-files --cached --others
@@ -56,7 +61,8 @@ a superseding entry?) stays in ``AUTOSDE.yaml``, where a reviewer applies it, an
 the mechanical half lives here, where no reviewer has to notice anything.
 
 A change of mind is a NEW entry naming the one it supersedes, so the correct
-shape of a ledger diff is additions only, and this gate has **no exemptions**.
+shape of a ledger diff is additions only, and this gate has **no exemptions**
+beyond the first ``Summary:`` line, which says nothing the entry does not.
 
 ## Usage
 
@@ -83,6 +89,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -91,6 +98,9 @@ from pathlib import Path
 
 DECISIONS_DIR = "docs/decisions"
 INDEX = "README.md"
+SUMMARY_FROM = "2027-01-08"
+# One line: the next one is blank or another header field, else a search shows half of it.
+SUMMARY_RE = re.compile(rb"^Summary: \S.*(?:\n?\Z|\n\n|\n[A-Z][\w -]*:)", re.M)
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -244,6 +254,22 @@ def entries_in_tree(root: Path) -> dict[str, bytes]:
     return found
 
 
+def _summary(content: bytes) -> tuple[int, re.Match[bytes] | None]:
+    """Count header Summary: lines and match the sole line if it is valid."""
+    header = re.split(rb"^## ", content, maxsplit=1, flags=re.M)[0]
+    count = len(re.findall(rb"^Summary:", header, re.M))
+    return count, SUMMARY_RE.search(header) if count == 1 else None
+
+
+def only_adds_summary(old: bytes, new: bytes) -> bool:
+    """Whether removing the sole valid summary restores the old entry exactly."""
+    _, line = _summary(new)
+    if line is None or _summary(old)[0]:
+        return False
+    end = new.find(b"\n", line.start())
+    return new[: line.start()] + (new[end + 1 :] if end != -1 else b"") == old
+
+
 def compare(base: dict[str, bytes], head: dict[str, bytes]) -> list[str]:
     """Every base entry that is missing or changed at head, as problem lines.
 
@@ -270,10 +296,13 @@ def compare(base: dict[str, bytes], head: dict[str, bytes]) -> list[str]:
                     f"{DECISIONS_DIR}/{name} is GONE. An entry is never deleted; a "
                     f"change of mind is a new entry with a 'Supersedes:' line."
                 )
-        elif head[name] != content:
+        elif head[name] != content and not (
+            name < SUMMARY_FROM and only_adds_summary(content, head[name])
+        ):
             problems.append(
                 f"{DECISIONS_DIR}/{name} was EDITED. An entry is never edited after it "
-                f"is written; a change of mind is a new entry with a 'Supersedes:' line."
+                f"is written, except to add a 'Summary:' line that an entry dated before "
+                f"{SUMMARY_FROM} lacks; a change of mind is a new entry with a 'Supersedes:' line."
             )
     return problems
 
@@ -314,6 +343,24 @@ def enforce(root: Path, base_ref: str) -> int:
             "See docs/decisions/README.md.",
             file=sys.stderr,
         )
+        return 1
+
+    failed = False
+    for name in sorted(head.keys() - base.keys()):
+        if not name.startswith("20"):
+            continue
+        count, line = _summary(head[name])
+        if line is not None:
+            continue
+        error = count > 0 or name >= SUMMARY_FROM
+        failed |= error
+        reason = "needs exactly one nonempty, unwrapped" if count else "is missing its"
+        print(
+            f"::{'error' if error else 'warning'}::decision-ledger-history: "
+            f"{DECISIONS_DIR}/{name} {reason} 'Summary:' line in its header.",
+            file=sys.stderr,
+        )
+    if failed:
         return 1
 
     print(
@@ -395,9 +442,48 @@ def _self_test() -> int:
         ),
         ("an unchanged ledger is clean", dict(base), False),
     ]
+    # One change to an old entry is allowed: the summary line it does not have.
+    title, rest = b"# Buttons say New\n\n", b"Decided by: A Person\n\n## Why\n\nShort.\n"
+    bare, summed = title + rest, title + b"Summary: Buttons say New.\n" + rest
+    twice = title + b"Summary: Buttons say New.\nSummary: Again.\n" + rest
+    summary_cases = [
+        (label, {"2026-07-20-a.md": old}, {"2026-07-20-a.md": new}, bad)
+        for label, old, new, bad in (
+            ("a summary added where there is none is allowed", bare, summed, False),
+            ("a summary with another change is caught", bare, summed + b"More.\n", True),
+            (
+                "a summary in place of another line is caught",
+                bare,
+                summed.replace(b"Short.\n", b""),
+                True,
+            ),
+            ("two added summaries are caught", bare, twice, True),
+            ("a second summary is caught", summed, twice, True),
+            (
+                "a changed summary is caught",
+                summed,
+                summed.replace(b"say New.", b"say Create."),
+                True,
+            ),
+            ("a removed summary is caught", summed, bare, True),
+            (
+                "a wrapped summary is caught",
+                bare,
+                summed.replace(b" say New.", b"\nsay New."),
+                True,
+            ),
+            ("a summary below the header is caught", bare, bare + b"\nSummary: Buttons.\n", True),
+            ("another added line is caught", bare, title + b"Note: Buttons.\n" + rest, True),
+        )
+    ]
+    late_name = f"{SUMMARY_FROM}-a.md"
+    summary_cases.append(
+        ("a late entry cannot gain a summary", {late_name: bare}, {late_name: summed}, True)
+    )
     failures: list[str] = []
-    for name, head, expect in cases:
-        got = bool(compare(base, head))
+    compared = [(name, base, head, expect) for name, head, expect in cases] + summary_cases
+    for name, before, head, expect in compared:
+        got = bool(compare(before, head))
         if got != expect:
             failures.append(f"{name}: expected violation={expect}, got {got}")
 
@@ -409,9 +495,9 @@ def _self_test() -> int:
     if not any("RENAMED" in line for line in renamed):
         failures.append("a rename is reported as something other than a rename")
 
-    # The README is the index, not an entry: editing it is how a row is added,
-    # so the tree walk must validate its shape without comparing its bytes. An
-    # uncommitted entry is untracked but not ignored, so it is read.
+    # The README holds the rules and is not an entry, so the tree walk must
+    # validate its shape without comparing its bytes. An uncommitted entry is
+    # untracked but not ignored, so it is read.
     with tempfile.TemporaryDirectory() as tmp:
         ledger = Path(tmp) / DECISIONS_DIR
         ledger.mkdir(parents=True)
@@ -427,7 +513,7 @@ def _self_test() -> int:
         if entries_in_tree(Path(tmp) / "elsewhere") != {}:
             failures.append("a tree without docs/decisions/ is not an empty ledger")
 
-    probes = len(cases) + 4
+    probes = len(compared) + 4
     skipped = 0
     # Exercise both readers through enforce, including its path-bearing error.
     # Base probes clear the invalid checkout child so only the recorded tree
@@ -512,6 +598,39 @@ def _self_test() -> int:
                     failures.append(f"head {shape}: untracked stray file accepted: {report!r}")
             elif code != 0 or "2 entries" not in report or "intact at head OK" not in report:
                 failures.append(f"head {shape}: content Git would not commit failed: {report!r}")
+
+    # A new entry needs a one-line summary in its header; only a missing early summary warns.
+    late, early = f"{SUMMARY_FROM}-a-third.md", "2026-12-31-a-third.md"
+    for name, text, code_wanted, said in (
+        (late, b"# Third\n\nSummary: Said once.\nDecided by: A Person\n", 0, ""),
+        (late, b"# Third\n\nDecided by: A Person\n\nSummary: Said once.\n\n## Why\n", 0, ""),
+        (late, entry, 1, "::error::"),
+        (late, b"# Third\n\nSummary: Said on\ntwo lines.\n\n## Why\n", 1, "::error::"),
+        (late, b"# Third\n\n## Why\n\nSummary: Too late.\n\n", 1, "::error::"),
+        (early, entry, 0, "::warning::"),
+        (early, twice, 1, "::error::"),
+        (early, title + b"Summary: \n" + rest, 1, "::error::"),
+        (early, title + b"Summary: First\nsecond.\n" + rest, 1, "::error::"),
+        (late, twice, 1, "::error::"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = root / DECISIONS_DIR
+            ledger.mkdir(parents=True)
+            for old, content in base.items():
+                (ledger / old).write_bytes(content)
+            tree = _probe_tree(root, stage=True)
+            if tree is None:
+                failures.append(f"summary {name}: cannot build probe repository tree")
+                continue
+            (ledger / name).write_bytes(text)
+            probes += 1
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured), contextlib.redirect_stdout(captured):
+                code = enforce(root, tree)
+            report = captured.getvalue()
+            if code != code_wanted or said not in report or (not said and "Summary" in report):
+                failures.append(f"summary {name} {text!r}: exit {code}, {report!r}")
 
     # An entry whose name is not valid UTF-8 is still one entry: its bytes must
     # reach the filesystem intact on both sides, or an unchanged ledger reads

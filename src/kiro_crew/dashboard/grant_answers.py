@@ -49,7 +49,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from kiro_crew.aws_vend import hold as aws_hold
+from kiro_crew import person_ask
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     call_is_agents_own,
@@ -294,7 +294,7 @@ def yolo_would_answer(slot: Any, turn: Any, *, override_card: bool) -> bool:
     if getattr(turn, "_card_origin", False):
         return False
     term = getattr(turn, "_web_ask", "x")
-    if term not in ("", soft_confirm.TERM, aws_hold.TERM):
+    if term not in ("", soft_confirm.TERM, *person_ask.MODE_TERMS):
         return False
     if override_card:
         return slot_takes_chat_mode(slot) and takes_answers(slot, turn)
@@ -305,9 +305,10 @@ def yolo_would_answer(slot: Any, turn: Any, *, override_card: bool) -> bool:
 
 def trust_would_answer(slot: Any, turn: Any) -> bool:
     """Whether Trust would have drawn no card for this person-only card: a first use of
-    an AWS identity under no held Bot limit, on a turn Trust answers."""
+    an AWS identity, or a call Kiro Agent's safety check flagged, under no held Bot limit,
+    on a turn Trust answers."""
     return (
-        getattr(turn, "_web_ask", "") == aws_hold.TERM
+        getattr(turn, "_web_ask", "") in person_ask.MODE_TERMS
         and not getattr(turn, "_bot_limit_held", True)
         and takes_answers(slot, turn)
     )

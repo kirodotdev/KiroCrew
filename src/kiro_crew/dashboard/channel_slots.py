@@ -60,7 +60,7 @@ import weakref
 from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew.chat_names import ClearedName
-from kiro_crew.dashboard import owed_tabs, restored_rows
+from kiro_crew.dashboard import channel_slot_live, owed_tabs, restored_rows
 from kiro_crew.dashboard.channel_close_rules import _close_stands, _close_time  # noqa: F401
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
@@ -450,6 +450,7 @@ def surface_channel_session(
     folder_id: str = "",
     folder_tags: list[str] | None = None,
     effort_marker: bool = False,
+    agent: str = "",
 ) -> "_ChatSlot | None":
     """Create the dashboard slot for one channel session.
 
@@ -473,6 +474,9 @@ def surface_channel_session(
     hand keeps where they put it. The caller withholds it for a conversation that
     has already been filed once, so a later move (including a move back out to
     the top level) is never undone; see :func:`reconcile_channel_slots`.
+
+    *agent* is the agent the session runs under, for a transcript whose metadata
+    line does not name one yet (a conversation whose first turn is still running).
 
     *folder_tags* are the target folder's organizational tags, resolved and
     validated by the caller (vocabulary membership, string ids). They are copied
@@ -510,7 +514,7 @@ def surface_channel_session(
     try:
         slot = state.get_or_create_slot(
             name=ClearedName(slot_name),
-            agent=meta.get("agent", "") or "",
+            agent=meta.get("agent", "") or agent,
             linked_session_key=session_key,
             channel_origin=True,
         )
@@ -520,9 +524,11 @@ def surface_channel_session(
         logger.debug("channel slot %s exists with a conflicting memory_mode", slot_name)
         return None
 
-    # Reached only for a stem ``list_sessions`` just served, so the conversation was
-    # observed rather than claimed. This is the record a later rebind trusts; the
-    # persisted marker above cannot serve, being writable by whoever holds the file.
+    # Reached only for a stem ``list_sessions`` just served, or the conversation whose
+    # running turn the channel itself recorded (``channel_slot_live``), so the
+    # conversation was observed rather than claimed. This is the record a later
+    # rebind trusts; the persisted marker above cannot serve, being writable by
+    # whoever holds the file.
     slot._channel_runtime_origin = True
 
     raw_title = session_info.get("title") or meta.get("title") or ""
@@ -1054,8 +1060,13 @@ def channel_tool_result_frame(
     }
 
 
-async def reconcile_channel_slots(state: "DashboardState", window_minutes: int) -> int:
+async def reconcile_channel_slots(
+    state: "DashboardState", window_minutes: int, *, live_key: str = ""
+) -> int:
     """One reconcile pass. Returns the number of slots surfaced.
+
+    *live_key* names a channel conversation whose turn is running now: the pass
+    counts it as active at this instant, written or not (``channel_slot_live``).
 
     Safe to call on the event loop: every filesystem read is offloaded, and only
     the in-memory slot mutations run on the loop (so ``state._slots`` is never
@@ -1068,7 +1079,7 @@ async def reconcile_channel_slots(state: "DashboardState", window_minutes: int) 
     so it can distinguish that incomplete snapshot from a complete pass with no
     work.
     """
-    surfaced, _complete = await _reconcile_with_status(state, window_minutes)
+    surfaced, _complete = await _reconcile_with_status(state, window_minutes, live_key=live_key)
     return surfaced
 
 
@@ -1106,7 +1117,9 @@ def _linked_running_flipped(state: "DashboardState") -> bool:
     return flipped
 
 
-async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -> tuple[int, bool]:
+async def _reconcile_with_status(
+    state: "DashboardState", window_minutes: int, *, live_key: str = ""
+) -> tuple[int, bool]:
     """One serialized pass, returning ``(surfaced, complete)``.
 
     ``complete`` is False when any part of the snapshot could not be read or
@@ -1122,7 +1135,9 @@ async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -
     try:
         async with _reconcile_lock(state):
             try:
-                result = await _reconcile_channel_slots_locked(state, window_minutes)
+                result = await _reconcile_channel_slots_locked(
+                    state, window_minutes, live_key=live_key
+                )
             except _IncompleteChannelReconcile:
                 _hold_every_channel_key(state)
                 result = (0, False)
@@ -1137,7 +1152,7 @@ async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -
 
 
 async def _reconcile_channel_slots_locked(
-    state: "DashboardState", window_minutes: int
+    state: "DashboardState", window_minutes: int, *, live_key: str = ""
 ) -> tuple[int, bool]:
     log = state.conversation_log
     if log is None:
@@ -1153,6 +1168,7 @@ async def _reconcile_channel_slots_locked(
     except Exception as exc:
         logger.debug("channel reconcile: list_sessions failed", exc_info=True)
         raise _IncompleteChannelReconcile from exc
+    live_stem, sessions = channel_slot_live.stamped_listing(sessions, live_key, time.time())
     # A listing that skipped some files still names the rest: surface those, and hold
     # every channel key for the sessions this pass could not see.
     listing_partial = not listing_complete
@@ -1239,7 +1255,8 @@ async def _reconcile_channel_slots_locked(
             slot = state._slots.get(channel_slot_name(key))
             if slot is None or slot.linked_session_key or not slot.channel_origin:
                 continue
-            resolved = state.sessions.channel_key_for_stem(key)
+            # The running conversation is named by its own key (``live_key``).
+            resolved = live_key if key == live_stem else state.sessions.channel_key_for_stem(key)
             if resolved:
                 rebindable.append((resolved, slot))
     if not pending and not refreshable and not rebindable:
@@ -1492,10 +1509,15 @@ async def _reconcile_channel_slots_locked(
                 s,
                 metadata.get(key) or {},
                 transcripts[key],
-                session_key=state.sessions.channel_key_for_stem(key) if state.sessions else "",
+                session_key=(
+                    live_key
+                    if key == live_stem
+                    else state.sessions.channel_key_for_stem(key) if state.sessions else ""
+                ),
                 folder_id=to_file,
                 folder_tags=inherited if to_file else None,
                 effort_marker=effort_markers.get(key, False),
+                agent=channel_slot_live.running_agent(state, live_key) if key == live_stem else "",
             )
             if slot:
                 surfaced += 1
@@ -1923,6 +1945,7 @@ async def surface_channel_state(state: object | None, dashboard_cfg: object) -> 
     """
     if state is None:
         return
+    dashboard_cfg = live_dashboard(dashboard_cfg)
     if dashboard_cfg is None or not getattr(dashboard_cfg, "surface_channel_sessions", True):
         return
     await reconcile_channel_slots(
@@ -1950,9 +1973,25 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
     return complete
 
 
+def live_dashboard(fallback: Any) -> Any:
+    """The ``dashboard`` section in force, else *fallback*: before the watcher primes, and
+    while the live section is discarded."""
+    from kiro_crew.config import live
+
+    return live.section_in_force("dashboard", fallback)
+
+
 async def channel_slot_reconciler(state: "DashboardState", window_minutes: int) -> None:
-    """Reconcile now and every interval; the first pass, complete or not, ends the restore."""
+    """Reconcile now and every interval; the first pass, complete or not, ends the restore.
+
+    Each pass reads ``dashboard.restore_window_minutes`` live; *window_minutes* is the
+    value it starts from. ``surface_channel_sessions`` starts and stops this task
+    (``config_watch``'s ``dashboard.chat_list_surfacing`` applier).
+    """
     while True:
+        window_minutes = int(
+            getattr(live_dashboard(None), "restore_window_minutes", window_minutes)
+        )
         if await _reconcile_pass(state, window_minutes):
             state.finish_slot_list_rebuild()
         state.end_restore_progress()  # nothing to end after the first pass

@@ -235,18 +235,18 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     "dashboard.folder_sort": {"tab": "chat"},
     # Settings -> Voice.
     "stt.enabled": {"tab": "voice", "highlight": "voice.enabled"},
-    "stt.dictation_panel": {"tab": "voice", "highlight": "voice.dictation-panel"},
+    "stt.dictation_panel": {"tab": "voice", "highlight": "voice.animation-while-recording"},
     "stt.transcribe_region": {"tab": "voice", "highlight": "voice.aws-region-transcribe"},
     "stt.transcribe_profile": {"tab": "voice", "highlight": "voice.aws-profile-transcribe"},
     # Settings -> Chat -> Sessions (Session colors), Computer Use, Remote Crew, Browser.
     "dashboard.recent_tint_count": {"tab": "chat", "sub": "sessions"},
     "computer_use.max_tree_nodes": {
         "tab": "computer-use",
-        "highlight": "computer-use.max-tree-nodes",
+        "highlight": "computer-use.controls-read-per-window",
     },
     "computer_use.attach_screenshot": {
         "tab": "computer-use",
-        "highlight": "computer-use.attach-screenshots",
+        "highlight": "computer-use.automatic-screenshots-in-chats",
     },
     "computer_use.screenshot_max_px": {
         "tab": "computer-use",

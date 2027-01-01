@@ -4,7 +4,9 @@ A laptop that travels switches its system zone; a job set for 09:00 should run a
 09:00 wherever the laptop is. The host zone is published by ``kiro_crew.host_timezone``
 (the conftest floor keeps it undetected, so each test publishes the zones it needs),
 and every instant is built from a wall time with an explicit ``ZoneInfo``, so no test
-depends on the zone of the machine running the suite. Synthetic data only.
+depends on the zone of the machine running the suite. An unset zone follows the
+timezone setting while one is set; those tests publish it as a config load does, on a
+manual clock the setting's history reads. Synthetic data only.
 """
 
 from __future__ import annotations
@@ -25,8 +27,10 @@ import pytest
 
 import kiro_crew.cron as cron
 from kiro_crew import host_timezone, platform_compat
+from kiro_crew.config import loader, loader_snapshots
 from kiro_crew.cron import CronJob, CronSchedule, CronService
 from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import await_until
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -148,6 +152,22 @@ class TestAJobThatFollowsTheHostMovesWithIt:
             LOS_ANGELES, 2026, 11, 4, 9, 0
         )
 
+    def test_flying_to_a_zone_east_at_the_run_and_west_at_the_slot_does_not_run_it_twice(
+        self, no_configured_zone
+    ) -> None:
+        """02:15 ran in Brisbane, when Adelaide read 02:45; after landing in Adelaide its
+        fall-back brings 02:15 round when Brisbane's clock reads 02:45, so it repeats the
+        run."""
+        brisbane, adelaide = ZoneInfo("Australia/Brisbane"), ZoneInfo("Australia/Adelaide")
+        ran = _at(brisbane, 2026, 4, 5, 2, 15)
+        job = _daily_nine("local", last_run_ts=ran + 60)
+        job.schedule = CronSchedule(kind="cron", cron_expr="15 2 * * *")
+        host_timezone.publish_host_timezone("Australia/Brisbane", at=ran - 3600)
+        host_timezone.publish_host_timezone("Australia/Adelaide", at=ran + 300)
+
+        second = datetime(2026, 4, 5, 2, 15, tzinfo=adelaide, fold=1).timestamp()
+        assert not cron.is_due(job, second + 10)
+
     def test_a_frequent_job_keeps_running_after_flying_west(self, no_configured_zone) -> None:
         """Only the slot repeating the last run's local date and time is held back; an
         hourly job does not go quiet for the hours the clock went back."""
@@ -194,6 +214,146 @@ class TestAJobThatFollowsTheHostMovesWithIt:
         job = _daily_nine("", last_run_ts=ran_before)
         host_timezone.publish_host_timezone("America/Los_Angeles", at=ran_before + 3600)
         assert cron.is_due(job, _at(LOS_ANGELES, 2026, 11, 3, 9, 0) + 10)
+
+
+@pytest.fixture
+def setting_clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The clock the timezone setting's history stamps each publish with."""
+    clock = ManualClock(_SEEN_IN_SHANGHAI)
+    clock.install(monkeypatch, loader_snapshots)
+    return clock
+
+
+def _set_timezone_at(clock: ManualClock, ts: float, zone: str) -> None:
+    """Publish *zone* as the timezone setting at *ts*, as a config load then does."""
+    clock.advance(ts - clock.time())
+    cfg = loader.KiroCrewConfig()
+    cfg.timezone = zone
+    loader.publish_config_timezone(cfg)
+
+
+class TestAJobThatFollowsTheTimezoneSettingMovesWithIt:
+    def test_moving_the_setting_west_does_not_run_the_same_slot_twice(self, setting_clock) -> None:
+        """09:00 ran in New York; with the setting moved to Los Angeles the same
+        date's 09:00 comes round again three hours later, and must not run a second
+        time. The next day's does, and the preview names it."""
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 8, 0), "America/New_York")
+        job = _daily_nine("", last_run_ts=_at(NEW_YORK, 2026, 12, 18, 9, 0) + 60)
+        moved = _at(NEW_YORK, 2026, 12, 18, 10, 0)
+        _set_timezone_at(setting_clock, moved, "America/Los_Angeles")
+
+        assert not cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 18, 9, 0) + 10)
+        assert cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 19, 9, 0) + 10)
+        assert cron.compute_next_run_ts(job, now=moved) == _at(LOS_ANGELES, 2026, 12, 19, 9, 0)
+
+    def test_naming_a_zone_west_of_the_host_does_not_run_the_same_slot_twice(
+        self, setting_clock
+    ) -> None:
+        """With no setting the job ran at 09:00 in the host's New York; naming Los
+        Angeles afterwards does not run that date's 09:00 again there."""
+        host_timezone.publish_host_timezone("America/New_York", at=_SEEN_IN_SHANGHAI)
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 8, 0), "")
+        job = _daily_nine("", last_run_ts=_at(NEW_YORK, 2026, 12, 18, 9, 0) + 60)
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 10, 0), "America/Los_Angeles")
+
+        assert not cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 18, 9, 0) + 10)
+        assert cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 19, 9, 0) + 10)
+
+    def test_clearing_the_setting_for_a_host_further_west_does_not_run_the_same_slot_twice(
+        self, setting_clock
+    ) -> None:
+        """09:00 ran in the setting's New York; cleared, the job follows the host in
+        Los Angeles, whose 09:00 on that date does not run again."""
+        host_timezone.publish_host_timezone("America/Los_Angeles", at=_SEEN_IN_SHANGHAI)
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 8, 0), "America/New_York")
+        job = _daily_nine("", last_run_ts=_at(NEW_YORK, 2026, 12, 18, 9, 0) + 60)
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 10, 0), "")
+
+        assert not cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 18, 9, 0) + 10)
+        assert cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 19, 9, 0) + 10)
+
+    def test_a_setting_that_cannot_load_is_read_as_the_utc_the_job_ran_in(
+        self, setting_clock
+    ) -> None:
+        """A hand-edited name that does not load runs the job at 09:00 UTC; moving the
+        setting to Los Angeles does not run that date's 09:00 again there."""
+        utc = ZoneInfo("UTC")
+        _set_timezone_at(setting_clock, _at(utc, 2026, 12, 18, 8, 0), "Not/A_Zone")
+        job = _daily_nine("", last_run_ts=_at(utc, 2026, 12, 18, 9, 0) + 60)
+        _set_timezone_at(setting_clock, _at(utc, 2026, 12, 18, 10, 0), "America/Los_Angeles")
+
+        assert not cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 18, 9, 0) + 10)
+        assert cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 19, 9, 0) + 10)
+
+    def test_naming_a_zone_on_the_same_clock_in_a_fall_back_runs_the_repeated_hour(
+        self, setting_clock
+    ) -> None:
+        """01:30 ran in the first pass of New York's fall-back hour; naming Toronto, whose
+        clock reads the same through that fall-back, moves no clock, so the second 01:30
+        runs, as it does with no change."""
+        fall_back = datetime(2026, 11, 1, 1, 30, tzinfo=NEW_YORK)
+        first, second = fall_back.timestamp(), fall_back.replace(fold=1).timestamp()
+        _set_timezone_at(setting_clock, first - 3600, "America/New_York")
+        job = _daily_nine("", last_run_ts=first + 60)
+        job.schedule = CronSchedule(kind="cron", cron_expr="30 1 * * *")
+        _set_timezone_at(setting_clock, first + 120, "America/Toronto")
+
+        assert cron.is_due(job, second + 10)
+
+    def test_a_zone_level_at_the_run_and_west_at_the_slot_does_not_run_it_twice(
+        self, setting_clock
+    ) -> None:
+        """01:30 ran in Regina, level with Denver until Denver's fall-back; with the setting
+        moved to Denver after it, Denver's second 01:30 comes when Regina's clock reads
+        02:30, so it repeats the run. The next day's runs."""
+        regina, denver = ZoneInfo("America/Regina"), ZoneInfo("America/Denver")
+        ran = _at(regina, 2026, 11, 1, 1, 30)
+        _set_timezone_at(setting_clock, ran - 3600, "America/Regina")
+        job = _daily_nine("", last_run_ts=ran + 60)
+        job.schedule = CronSchedule(kind="cron", cron_expr="30 1 * * *")
+        _set_timezone_at(setting_clock, ran + 2100, "America/Denver")
+
+        second = datetime(2026, 11, 1, 1, 30, tzinfo=denver, fold=1).timestamp()
+        assert not cron.is_due(job, second + 10)
+        assert cron.is_due(job, _at(denver, 2026, 11, 2, 1, 30) + 10)
+
+    def test_a_setting_longer_than_any_zone_name_is_kept_as_utc(self, setting_clock) -> None:
+        """The history keeps a bounded entry: a value longer than any zone name cannot
+        load, so it is kept as the UTC a job under it runs in, never as a part of it
+        that would load."""
+        overlong = "Asia/Tokyo".ljust(loader._CONFIG_TIMEZONE_NAME_MAX) + "x"
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 8, 0), overlong)
+        assert loader.published_config_timezone_history()[-1][1] == "UTC"
+
+    def test_the_history_keeps_its_newest_changes_and_says_when_it_drops_one(
+        self, setting_clock, caplog
+    ) -> None:
+        zones = ("America/New_York", "America/Los_Angeles")
+        start = _at(NEW_YORK, 2026, 12, 18, 8, 0)
+        caplog.set_level(logging.INFO, logger="kiro_crew.config.loader")
+        for i in range(loader._CONFIG_TIMEZONE_HISTORY_MAX + 1):
+            _set_timezone_at(setting_clock, start + i, zones[i % 2])
+
+        history = loader.published_config_timezone_history()
+        assert len(history) == loader._CONFIG_TIMEZONE_HISTORY_MAX
+        assert history[0] == (start + 1, zones[1])
+        dropped = [
+            r
+            for r in caplog.records
+            if r.name == loader_snapshots.logger.name
+            and "dropped its oldest change" in r.getMessage()
+        ]
+        assert len(dropped) == 1
+
+    def test_a_last_run_from_before_this_process_published_a_setting_is_not_compared(
+        self, setting_clock
+    ) -> None:
+        """The setting's history starts at this process's first publish; an older run
+        is read in the zone published now, so nothing holds the new zone's slot back."""
+        job = _daily_nine("", last_run_ts=_at(NEW_YORK, 2026, 12, 18, 9, 0) + 60)
+        _set_timezone_at(setting_clock, _at(NEW_YORK, 2026, 12, 18, 10, 0), "America/Los_Angeles")
+
+        assert cron.is_due(job, _at(LOS_ANGELES, 2026, 12, 18, 9, 0) + 10)
 
 
 class TestTheHostZoneSnapshot:

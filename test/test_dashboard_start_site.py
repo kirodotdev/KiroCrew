@@ -11,13 +11,24 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import re
 import socket
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
 from aiohttp import web
 
+from kiro_crew.dashboard.port_reclaim import (
+    BOOTING_PEER,
+    FOREIGN_HOLDER,
+    HEALTHY_PEER,
+    NO_HOLDER,
+    RECLAIM_FAILED,
+    RECLAIMED,
+    UNAVAILABLE,
+)
 from kiro_crew.dashboard.server import _start_site
 
 
@@ -384,6 +395,63 @@ async def test_reserve_port_give_up_message_names_a_foreign_holder(
     # The top port has no +1, so the suggestion steps down instead.
     assert "kirocrew gateway --port 65534" in errors[0]
     assert "kirocrew stop" not in errors[0]
+
+
+_GATEWAY_WAIT_JS = Path(__file__).resolve().parents[1] / "website" / "electron" / "gateway-wait.js"
+
+
+def _desktop_port_conflict_pattern() -> re.Pattern[str]:
+    """The pattern the desktop app's ``isPortInUse`` finds the gateway's give-up with.
+
+    It uses only syntax Python's ``re`` shares with JavaScript.
+    """
+    source = _GATEWAY_WAIT_JS.read_text(encoding="utf-8")
+    found = re.search(r"^const GATEWAY_PORT_GIVE_UP_RE = /(.+)/([a-z]*);$", source, re.MULTILINE)
+    assert found, f"GATEWAY_PORT_GIVE_UP_RE not found in {_GATEWAY_WAIT_JS}"
+    return re.compile(found.group(1), re.IGNORECASE if "i" in found.group(2) else 0)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        FOREIGN_HOLDER,
+        HEALTHY_PEER,
+        BOOTING_PEER,
+        RECLAIMED,
+        RECLAIM_FAILED,
+        NO_HOLDER,
+        UNAVAILABLE,
+        "",
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_desktop_app_offers_force_stop_for_a_give_up_a_kiro_crew_gateway_may_cause(
+    caplog: pytest.LogCaptureFixture, outcome: str
+) -> None:
+    """The desktop app opens its Force-stop & Retry dialog when the launch log holds
+    this give-up and a Kiro Crew gateway holds or may hold the port. Force-stop never
+    stops a port holder it cannot identify as Kiro Crew, and the gateway may still bind
+    after a wait notice."""
+    from kiro_crew.dashboard.server import _reserve_dashboard_port
+
+    # A positive delay and a two-attempt TIME_WAIT budget: on Windows the ladder
+    # stretches NO_HOLDER by dividing that budget by the delay.
+    with (
+        patch("kiro_crew.dashboard.server._bind_once", side_effect=_eaddrinuse()),
+        patch("kiro_crew.dashboard.server._TIME_WAIT_BUDGET_SECS", 0.002),
+        caplog.at_level(logging.INFO, logger=_SERVER_LOG),
+        pytest.raises(SystemExit),
+    ):
+        await _reserve_dashboard_port(
+            "127.0.0.1", 5476, retries=2, delay=0.001, reclaim=AsyncMock(return_value=outcome)
+        )
+
+    pattern = _desktop_port_conflict_pattern()
+    records = [r for r in caplog.records if r.name == _SERVER_LOG]
+    give_up = records.pop()
+    assert give_up.levelno == logging.ERROR
+    assert bool(pattern.search(give_up.getMessage())) is (outcome != FOREIGN_HOLDER)
+    assert not [r.getMessage() for r in records if pattern.search(r.getMessage())]
 
 
 # REAL aiohttp integration test (revision 2) — no mocks, real bind

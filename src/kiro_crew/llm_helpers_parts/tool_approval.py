@@ -806,6 +806,7 @@ async def _resolve_permission(
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
     late: LateApprovals | None = None,
+    auto_holds: Callable[[], bool] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
 
@@ -816,6 +817,10 @@ async def _resolve_permission(
     ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
     Crew's own read-only tools), as a dashboard chat on Reads does. A scheduled
     job on Reads passes it.
+
+    *auto_holds*, when given, is asked once per ``AUTO_APPROVE`` request of a turn
+    with an approver: False judges that call as ``HOOK_BASED``, so a grant that ends
+    mid-turn leaves the hook gate's approvals and asks for the rest.
 
     *deny_waivers*, when given, are deny-rule refusal keys the turn's owner allowed
     (a cron job's allowed rules, ``dashboard.cron_deny_allow``). A sub-agent's
@@ -883,6 +888,15 @@ async def _resolve_permission(
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
     from kiro_crew.wrapper_chain import effective_agent
+
+    # Only with an approver: ``HOOK_BASED`` without one approves what the gate allows.
+    if (
+        policy == ToolApprovalPolicy.AUTO_APPROVE
+        and auto_holds is not None
+        and on_tool_approval is not None
+        and not auto_holds()
+    ):
+        policy = ToolApprovalPolicy.HOOK_BASED
 
     _waived = (
         await asyncio.to_thread(request_waivers, deny_waivers)

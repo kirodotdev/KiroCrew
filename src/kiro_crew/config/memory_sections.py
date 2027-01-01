@@ -1411,9 +1411,9 @@ class KnowledgeConfig:
         metadata=_meta(
             "Extraction Effort",
             "Reasoning effort for the document-extraction LLM pool. Empty "
-            "runs the default high. Only applies on reasoning-capable models.",
+            "runs the default high. Only applies on reasoning-capable models. "
+            "A change applies at the pool's next idle boundary.",
             enum=["", *EFFORT_LEVELS],
-            restart=True,
         ),
     )
 

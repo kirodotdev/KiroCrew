@@ -388,6 +388,10 @@ export function TailnetMobileCard() {
         await api.restartGateway({ keepTab: true })
         current = await waitForRestartedGateway(previousBootId, accept)
         setSetupRestarting(false)
+      } else {
+        // The gateway applied the saved settings before answering, so the
+        // step they produced is read back rather than kept from before the click.
+        accept(await api.tailnetMobile())
       }
 
       if (current.step === 'restart_gateway') {

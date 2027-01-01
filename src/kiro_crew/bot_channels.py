@@ -152,8 +152,8 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         user_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
         # No conversation list: the Bot takes its one-to-one chats (``u:<user id>``).
         conversation_id=re.compile(r"^$"),
-        # No owner id: a WeCom turn never follows the chat's grants, and the owner's
-        # label rides only on one that does (``boot.deliver``).
+        # No owner id: it would pick a label on the line the model reads, never what a
+        # turn may take, so a listed WeCom sender's line says ``allowed sender``.
         owner_id=re.compile(r"^$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
         conversations=False,

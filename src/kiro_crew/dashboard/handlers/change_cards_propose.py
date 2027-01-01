@@ -15,6 +15,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from kiro_crew.dashboard import change_card_channel
+
 
 async def _turn_carries_a_persons_request(state: Any, slot_key: str) -> bool:
     from kiro_crew.dashboard.handlers.guide_turn_origin import turn_carries_a_persons_request
@@ -132,5 +134,10 @@ async def propose_in_slot(
     await chat_cards.load_conversation_window(state, public)
     chat_cards.record_change_proposed(state, public)
     delivered = await routes._broadcast(state, public)
+    # The owner's own channel message asked: the card is shown in its thread too, and
+    # counts as shown (``shown_in_channel`` names where, for the agent's next words).
+    shown_in = await change_card_channel.card_raised(state, slot_key, public)
     routes._audit(sk, "cards.propose", "ok", resources=routes._card_resources(public))
+    if shown_in:
+        return {**public, "delivered_clients": delivered + 1, "shown_in_channel": shown_in}
     return {**public, "delivered_clients": delivered}

@@ -463,15 +463,15 @@ class TestConfigureDefaultLadder:
         installed = lad.configure_default_ladder(KiroCrewConfig())
         assert installed.table() == lad.RecoveryLadder().table()
 
-    def test_the_snapshot_is_one_shot_and_keeps_its_counts(self):
-        """Both keys are restart=True: a second call must not hot-reload."""
+    def test_a_later_call_adopts_the_new_schedule_and_keeps_its_counts(self):
+        """The gateway's applier calls it again on a saved change of either key."""
         cfg = _cfg(7.0, 300.0)
         first = lad.configure_default_ladder(cfg)
         first.observe_failure(lad.L1_TOOL_CALL, "unit-a")
         cfg.agent.recovery_backoff_base_secs = 30.0
         again = lad.configure_default_ladder(cfg)
         assert again is first
-        assert first.layer_policy(lad.L1_TOOL_CALL).base_secs == 7.0
+        assert first.layer_policy(lad.L1_TOOL_CALL).base_secs == 30.0
         assert first.attempts(lad.L1_TOOL_CALL, "unit-a") == 1
 
     def test_a_ladder_built_before_the_snapshot_adopts_it(self):

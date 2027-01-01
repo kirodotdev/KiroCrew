@@ -1698,7 +1698,8 @@ components:
                 - incomplete
         chat.turn.completed:
           stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (the chat
-            turn events amendment, 2026-12-10, accepted on 2026-12-11)
+            turn events amendment, 2026-12-10, accepted on 2026-12-11); never for a chat made with
+            chats:write (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change)
           data:
             type: object
             properties:
@@ -1719,7 +1720,8 @@ components:
             Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
             from the first complete list after the restore for saved chats that never returned.
           stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
-            the chat list events amendment, 2026-12-14)
+            the chat list events amendment, 2026-12-14); never for a chat made with chats:write
+            (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change)
           data:
             type: object
             properties:
@@ -1731,7 +1733,8 @@ components:
                 description: The row's status now; an open set, read as idle when unknown.
         chat.updated:
           stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
-            the chat list events amendment, 2026-12-14)
+            the chat list events amendment, 2026-12-14); never for a chat made with chats:write
+            (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change)
           data:
             type: object
             properties:
@@ -1749,7 +1752,8 @@ components:
                 description: The row's status now.
         chat.closed:
           stream: instance stream, only to a caller that GET /v1/crew/chats listed this chat to (proposed in
-            the chat list events amendment, 2026-12-14)
+            the chat list events amendment, 2026-12-14); never for a chat made with chats:write
+            (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change)
           data:
             type: object
             properties:
@@ -1758,7 +1762,8 @@ components:
                 pattern: ^chat_
         chat.turn.started:
           stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
-            the chat list events amendment, 2026-12-14)
+            the chat list events amendment, 2026-12-14); never for a chat made with chats:write
+            (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change)
           data:
             type: object
             properties:
@@ -2166,7 +2171,8 @@ components:
             to the gateway's own key for the chat. It stays the same when the chat is closed and
             reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter
             of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the
-            target of an inbound webhook accept it.
+            target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds
+            chats:write, the id of a chat that app made (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
         object:
           const: chat
         instance:
@@ -2180,6 +2186,8 @@ components:
           description: Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a
             path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with
             no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
+            A chat an app made with chats:write carries its title, to that app, whatever chat_titles
+            says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
         model:
           type:
           - string

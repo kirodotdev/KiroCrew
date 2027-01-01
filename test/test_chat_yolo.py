@@ -447,7 +447,7 @@ class TestAnOffStopsTheOldYoloMove:
         order: list[str] = []
         release = asyncio.Event()
 
-        async def _move(_state, scope, *, source):
+        async def _move(_state, scope, *, source, off_fence=None):
             order.append(f"{scope}:start")
             if scope == chat_yolo.SCOPE_GATEWAY:
                 await await_until(release, what="the test's release")

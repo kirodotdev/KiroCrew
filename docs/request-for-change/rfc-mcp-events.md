@@ -1,9 +1,10 @@
 ---
 title: MCP Events -- wake a session when one of its MCP servers reports an event
+summary: "Accepted by maintainer bolichen97 on [#41375](https://github.com/kirodotdev/KiroCrew/pull/41375). Nothing built yet; it changes no code. Verified at `47cf556e65`: nothing under `src/` sends an `events/*` request or reads `io.modelcontextprotocol/events`, and `_listen_stream_frame` (`mcp_gateway/backend_routing.py`) routes a subscription-tagged frame only for a pending `subscriptions/listen`. Proposes that a session subscribe to an MCP Events (SEP-3415) event type on one of its servers and be woken through the resource-subscription wake path, by push or poll, with webhook delivery out of scope. Tracks [#41363](https://github.com/kirodotdev/KiroCrew/issues/41363). Amended 2026-12-25 with §11 (remote MCP sign-in without OAuth, and events on the remote resource holder; implementation [#58859](https://github.com/kirodotdev/KiroCrew/pull/58859) and [#59220](https://github.com/kirodotdev/KiroCrew/pull/59220)), not built; the amendment was accepted in part by maintainer bolichen97 on 2026-12-25 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/59224#issuecomment-8073069830)), with the §7 rule kept."
 status: accepted
 author: ash663
 created: 2026-11-23
-last-audited: 2026-11-23
+last-audited: 2026-12-31
 audited-at: 47cf556e65
 doc-pr: null
 implementation-prs: [54547]
@@ -314,7 +315,7 @@ and prefers push.
 **Push.** One `events/stream` per subscription, sent with the delivered cursor
 (§4.4) and `maxAgeMs`. The holder waits for `notifications/events/active`, then
 reads `event`, `heartbeat`, `error` and `terminated` notifications. A heartbeat
-moves the cursor as §4.4 allows. On HTTP, the stream is a POST answered with
+moves the cursor as §4.4 allows (§12.3 for the paths of §12.2). On HTTP, the stream is a POST answered with
 server-sent events. Three granted `heartbeatMs` intervals with no frame mean the
 stream is dead, and the holder reconnects after a random delay with the
 delivered cursor, as the SEP's lifecycle section says. On stdio, the holder's
@@ -341,6 +342,9 @@ floor stops a server that answers `nextPollMs: 0` from turning one subscription
 into a busy loop.
 
 ### 4.4 Cursor, duplicates and gaps
+
+For the paths listed in §12.2 this section's rule is replaced by §12.1: an event counts
+as received once Event has stored it, and its text is kept until a turn took it.
 
 A cursor is opaque and stored as given, up to 4,096 characters. A longer one is
 not stored, and the subscription then runs as if its event type had no replay.
@@ -409,7 +413,7 @@ replays up to a minute, and the `eventId` list drops what a turn already took.
 
 | What happens | What the holder does |
 |---|---|
-| `notifications/events/terminated`, or a poll answered `Forbidden` (`-32024`) | Delivers one wake that says the subscription ended, with the server's reason inside the framed excerpt, and removes the subscription once a turn takes that wake (§4.4). The bell reports it once. |
+| `notifications/events/terminated`, or a poll answered `Forbidden` (`-32024`) | Delivers one wake that says the subscription ended, with the server's reason inside the framed excerpt, and removes the subscription once a turn takes that wake (§4.4; on the paths of §12.2, once the end is stored, §12.3). The bell reports it once. |
 | `NotFound` (`-32023`) or `Unsupported` (`-32026`) for the event name, after a termination, a reconnect or a poll | Calls `events/list` once. If the name is still listed with a usable mode, it subscribes again from the delivered cursor. Otherwise it removes the subscription and reports it as above. |
 | `notifications/events/error` | Nothing. The SEP says the subscription stays active. |
 | `ResourceExhausted` (`-32025`) at subscribe | Returns the refusal to the tool caller with the server's `data.limit`. |
@@ -459,7 +463,7 @@ once on the bell and once in the transcript.
 
 **Past the limit, the holder stops reading.** It closes the stream or stops
 polling, so nothing past the limit is read, held or counted. At 00:00 UTC it
-reconnects from the delivered cursor (§4.4), which did not move during the
+reconnects from the delivered cursor (§4.4; the paths of §12.2 follow §12.3), which did not move during the
 pause:
 
 | Event type | What the session gets after 00:00 UTC |
@@ -475,7 +479,7 @@ ending (§4.1, §4.5). Taking one moves no cursor, clears no `owed` flag and doe
 not spend `once`. Notice wakes neither set `owed` nor count as queued for it.
 Of notice wakes, only an ending notice (§4.5) removes the record.
 
-**One-shot.** `once: true` removes the subscription after a turn takes its
+**One-shot.** Not offered on the paths of §12.2. `once: true` removes the subscription after a turn takes its
 first occurrence wake. A session that waits for one run subscribes with that thread's id in
 the arguments and `once`, and nothing is left to clean up. This is the case
 §2.2 measured: one job per run.
@@ -513,7 +517,8 @@ the `Mcp-Name` header needs.
 - At most 64 HTTP holders per Kiro Crew process. A subscribe past that is
   refused with `holder_limit`.
 - One push stream per subscription. On HTTP/1.1 each stream is a connection.
-- At most 256 occurrences per subscription waiting for a turn, owed or queued.
+- At most 256 occurrences per subscription waiting for a turn, owed or queued
+  (a remote row of §12.2 holds 50, §12.3).
   At the cap the holder stops reading, as past the daily limit (§4.6), until a
   turn takes the wake. Then it resumes from the delivered cursor, and the
   replay of what the wake held is dropped as duplicates.
@@ -555,6 +560,8 @@ sibling so one section holds both.
 | 3 | The four tools, hidden while the switch is off, the subscribe permission request, and `kirocrew event-subs` | Each refusal in §4.8 comes back with its reason. Every `event_subscribe` raises one permission request naming the server, the event and the arguments. A refusal, or a rule that denies the server's tools, returns `denied` and sends nothing. Another session's id is `not_found`. With the switch off, `tools/list` names none of the four tools. | 2 |
 | 4 | The HTTP holder with push, then poll, at `2026-07-28`, and the four proxy changes of §4.1: the holder table, the grant table, the event methods in the gate, and the vetted upstream request | Against a local fake HTTP server, and once by hand against T3 Code as a Crew-owned Connection: a session subscribes to `thread.run_settled` with `once` and is woken within 5 s of the run settling. `server/discover` and `events/list` pass and are audited. A dropped connection reconnects from the delivered cursor. A redirect and a link-local Connection URL are refused inside the proxy, and each upstream event request carries `Mcp-Name`. A remote server that is not a Crew-owned Connection gets `needs_connection`. The proxy refuses an `events/poll` or `events/stream` with no grant, or with other arguments, and audits each event request and refusal without its arguments. A grant survives a turn Stop and 10 minutes. A registered holder leaves the session's always-allow for that server's tools unchanged. Unsubscribing, signing the Connection out and a restart each end the grant. A restart pauses the subscription with `needs_approval`, reports it once on the bell, and delivers one notice wake that the stale-wake sweep does not drop. A same-arguments `event_subscribe` re-approves that record, keeping its cursor and the day's count. A `once` Connection subscription waiting across a restart still fires after re-approval: taking the notice wake does not spend it. A session's own bridge is still refused `server/discover` and every `events/*` method, and cannot use a holder's grant. A Connection changed to a new URL under the same name pauses its subscriptions with `config_changed`, and a refreshed token does not. | 0 (b), 3 |
 
+For the paths of §12.2, read "delivered cursor" in the table as "stored cursor" (§12).
+
 Phases 1 to 3 work alone for stdio servers, and Phase 4 adds remote ones. Each
 phase is one PR.
 
@@ -584,7 +591,8 @@ file, and the config key and the tools are new.
   time Kiro Crew re-formats. The session's own instruction is the only part of
   a wake that instructs. The SEP asks a client
   to treat event payloads as it treats tool results, and this is that
-  treatment. A payload is never logged or stored. The record keeps only
+  treatment. A payload is never logged or stored (on the paths of §12.2 it is stored,
+  bounded and hidden, until a turn took it, §12.3; never logged). The record keeps only
   `eventId`s and the cursor, and the cursor never reaches the model.
 - **Receiving an event grants nothing.** A wake runs on the session's own
   approval surface as a non-human turn, the webhook RFC's `interactive`
@@ -736,7 +744,7 @@ subscription URI `mcp-event:<name>?<sorted JSON arguments>` on a `url` entry the
 calling session's own agent spec names, admitted by the same checks as a resource
 URI (§4.11.4 there: the session's effective MCP element, `remote_enabled`, the
 transport and URL vetting, a sign-in). The holder opens one `events/stream` per
-key on the link's MCP session, keeps the cursor, the last 256 delivered
+key on the link's MCP session (§12 does not change this path), keeps the cursor, the last 256 delivered
 `eventId`s and a count of delivered events on the subscription record (sessions
 sharing a key resume from the one with the lower count), and wakes through the
 same listener and `resource_wakes` dispatcher as resource updates. A server that does not declare
@@ -946,3 +954,90 @@ holder read the engine's grant. Where it says so, this section governs:
   live holder, and its holder leaves the link.
 - The `not_signed_in` row of the refusal table: no edition provider and no
   `headersHelper` for the url.
+
+## 12. Amendment (2026-12-31): an event counts as received once it is stored
+
+Status: ruled by the owner on 2026-12-31 ("an event counts as received once it is stored;
+amend the RFC too"). Implementation: issue
+[#63220](https://github.com/kirodotdev/KiroCrew/issues/63220).
+
+§4.4 was written when a wake was a queue entry that did not survive a restart, so the
+position could move only once a turn took the wake. The Event service's rows send through a
+durable store and a durable chat inbox instead. For the paths in §12.2 this section replaces
+"delivered means a turn took it".
+
+### 12.1 The rule
+
+**Received means stored in Event.** An occurrence is received once one durable write in
+Event (`LocalEvents.take`) has stored it, its cursor and its `eventId` together. Only then
+may the next request carry that cursor. A write that failed leaves the cursor where it was;
+memory alone never counts as stored.
+
+**Received is not handled.** A stored occurrence stays until the next store confirmed it
+took it, and its text is kept until a turn took it:
+
+| Step | Store | Leaves it when |
+|---|---|---|
+| 1 | the row's outbox in Event, written with the cursor and the `eventId` | the chat inbox confirmed the write (`Port.send` returned) |
+| 2 | the chat inbox (`portable_events`) | a turn of the chat started with it and the chat's row that carries its delivery id is saved (`deliver_to_session`); a turn a restart cut is resumed |
+| 2, remote rows | the text in Event's hidden held store (`events/held-texts.db`); the inbox holds only a fixed line and a reference (`channel_host/held_text.py`) | the inbox let go of the row (`WakeReceiver._settle`), for that address only; never by age. A notice missed in a crash keeps the text (it is never removed on a guess). A resend after the text went keeps none again |
+
+The condition at each step is "the next store confirmed the write", not "a file on this
+computer". An inbox served from another host (`portable_events.http`) keeps the rule as is.
+
+**Each `eventId` is handled once.** The row keeps the last 256 stored ids and drops a repeat.
+Every store keys an occurrence by an id that is a pure function of the row and the
+`eventId`, so a resend after a crash between any two steps is dropped as the same id:
+
+| Crash after | Result |
+|---|---|
+| the frame was read, before the write | the cursor did not move; the server sends it again |
+| the write | the outbox sends it after the restart |
+| the inbox stored it, before the outbox let it go | resent with the same id; the inbox drops the repeat |
+| the inbox let it go to a turn | the chat's row holds the id; it starts no second turn |
+
+### 12.2 Which paths it covers
+
+| Path | Covered | Where its cursor lives |
+|---|---|---|
+| `subscribe` on a local server (Event `mcp` rows, #59887) | yes; this already ran so | the row in `events/events.db` |
+| pull request watch rows (`watch`, `kirocrew-watch`) | yes; this already ran so | the row |
+| `subscribe` on a remote (`url`) server (#63220), by push or, when the server offers the event by poll only, by poll (#63531) | yes, and its text is held hidden (step 2) | the row |
+| `resource_subscribe` with an `mcp-event:` key on the remote holder (§11.1, #58859) | **no**: unchanged | the holder record; it moves when the event is dispatched (marked `shortcut:` in `resource_events_http.py`) |
+| the automatic events shim (§10) | **no**: unchanged | its own file, written after `deliver` took the event |
+| the `EventSubscriptionService` design of §4 | not built; §4.4 stays its rule | — |
+
+### 12.3 What changes elsewhere in this RFC, for the covered paths
+
+- **Heartbeat** (§4.3, §4.4): a heartbeat's cursor is stored in the same kind of write and
+  moves the position at once; there is no "while a wake is owed" condition, because the
+  occurrences before it are already stored.
+- **The `owed` flag** (§4.4): not kept. What is owed is what the row's outbox, the chat
+  inbox and (remote rows) the held store still hold.
+- **The stale-wake sweep** (§4.4): does not apply. The inbox's own claim rules
+  (`wake_batch`) settle a row whose subscription ended or paused.
+- **Replay after a restart** (§4.4): the server replays from the row's stored cursor; what
+  was stored and not yet handed on is sent from the outbox; repeats are dropped by
+  `eventId`. No "may have changed" is owed for a lost wake, because none is lost.
+- **Endings** (§4.5): the row ends when the end is stored, and the end's notice is the last
+  entry of its outbox, behind any occurrence still owed. An occurrence already in the inbox
+  still wakes the chat once, its held text included.
+- **`once`** (§4.6): not offered on these paths.
+- **Pause past the daily limit** (§4.6): occurrences already stored wait in the outbox and
+  the sender holds them until the next UTC day. A local stream stops reading while the
+  outbox owes. A remote row counts its outbox entries and its held texts; at 50 the next
+  occurrence is dropped for that row alone, its cursor still moves past it, it is lost for
+  that row, and the row and its next wake both say so. Other rows on the same key are not
+  touched. A remote row read by poll (#63531) stops asking at 50 instead, as a local row
+  does; one page with more new events than the room left keeps what fits, and the rest of
+  that page is lost for the row, said on the row and as a gap in its next wake. The server
+  may drop old events or expire the cursor while the row waits, so an answer that says
+  `truncated`, or a refusal that names the cursor sent, is stored as a gap that the next
+  wake reports.
+- **Waiting cap** (§4.7): 50 per remote row, as above, in place of 256 per subscription.
+- **Stored payloads** (§7): the occurrence's bounded `data` is stored, in the row's outbox
+  (`events/`, hidden from the sandbox) until the inbox confirmed it, and for a remote row in
+  the held store until its turn took it; the inbox file holds a fixed line and a reference.
+  The row, the logs and the inbox's repeat-check digest hold no server text. Never logged.
+- **Phases** (§5): the exit criteria that say "resuming from the delivered cursor" read, for
+  these paths, "resuming from the stored cursor".

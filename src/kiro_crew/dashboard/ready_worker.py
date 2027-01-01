@@ -10,9 +10,12 @@ A ready worker has run nothing and holds no work item. Until it is taken it is
 in no session list and no crew log names it as the conductor's worker, and it is
 closed with its conductor.
 
+One that nobody used leaves no record of itself either (:func:`forget`), so no list of
+closed sessions names it and no agent can revive it.
+
 shortcut: the records live in this process only. A ready worker still untaken
-when the gateway stops is not reopened by the next one, and its empty, untitled
-transcript stays on disk, listed nowhere. Remove it at the restart if it turns out to matter.
+when the gateway is killed is not reopened by the next one, and its empty, untitled
+transcript stays on disk. Remove it at the restart if it turns out to matter.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from kiro_crew.agent_sdk.mcp_refs import entry_grants
 from kiro_crew.config import live
 from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.platform.governance import may_skip_gate_now
+from kiro_crew.session_line_delete import delete_own_metadata_line
 from kiro_crew.shared_crew.turn_gate import admission_active
 
 if TYPE_CHECKING:
@@ -38,13 +42,20 @@ logger = logging.getLogger(__name__)
 
 _SESSION_CREATE = "@kirocrew-dashboard/session_create"
 
+#: The roles of the rows the gateway writes into a chat with nobody asking.
+_UNASKED_ROLES = frozenset({"notice", "error"})
+
 #: True in the task that opens a ready worker, and nowhere else.
 _OPENING: contextvars.ContextVar[bool] = contextvars.ContextVar("ready_worker", default=False)
 
 
 @dataclasses.dataclass
 class Ready:
-    """One conductor's ready worker, kept in ``state._ready_workers`` by conductor slot key."""
+    """One conductor's ready worker, kept in ``state._ready_workers`` by conductor slot key.
+
+    The Ask Kiro Crew panel's next chat stands there too (``desktop_next_chat``), under no
+    conductor's key, so that every reader of :func:`unlisted` leaves it out.
+    """
 
     #: The ``create_session`` arguments it is opened with, the title aside.
     want: dict[str, Any]
@@ -52,6 +63,8 @@ class Ready:
     before: frozenset[str]
     #: The conductor's workspace and project then, which the session started in.
     place: tuple[str, str]
+    #: The account and the MCP config it started under (``SessionManager.prestart_stamp``).
+    stamp: Any = None
     #: The ready session's slot key and the create's reply, once the create returned.
     key: str = ""
     reply: dict[str, Any] | None = None
@@ -71,7 +84,8 @@ def edge_waits_for_take() -> bool:
 
 
 def unlisted(state: Any) -> frozenset[str]:
-    """The slot keys of ready workers not taken yet: open, but in no session list.
+    """The slot keys of ready workers, and of the panel's next chat, not taken yet: open,
+    but in no session list.
 
     One whose create is still running has no key yet: it is whatever its conductor
     has opened since that create began. The records are copied before they are
@@ -124,7 +138,7 @@ def _creates_unprompted(caller_sk: str, conductor: Any) -> bool:
     )
 
 
-def _prestarts_on() -> bool:
+def prestarts_on() -> bool:
     """Whether a new session is started ahead of its first message at all.
 
     The two switches ``schedule_eager_spawn`` reads. With either off a ready worker
@@ -148,7 +162,7 @@ async def open_after_goal(request: "web.Request", state: "DashboardState") -> No
 
     try:
         held = getattr(state, "_ready_workers", None)
-        if held is None or not _prestarts_on():
+        if held is None or not prestarts_on():
             return
         scope = await _shared.member_request_scope(request)
         if not scope.verified or scope.store:
@@ -181,6 +195,7 @@ async def open_after_goal(request: "web.Request", state: "DashboardState") -> No
             },
             frozenset(state._slots),
             _place(conductor),
+            state.sessions.prestart_stamp(),
         )
         task = asyncio.create_task(_open(state, caller_sk, caller_key, conductor, ready))
         state._background_tasks.add(task)
@@ -230,7 +245,7 @@ async def _open(
     # The conductor closed while the create ran: nobody is left to take it.
     if held.get(caller_key) is ready:
         del held[caller_key]
-    await _close(state, ready.key, slot)
+    await close_unused(state, ready.key, slot)
 
 
 async def take(
@@ -241,7 +256,8 @@ async def take(
     Called by the create route in place of ``create_session``. The record is
     removed when claimed, so one create takes a ready worker and no second one can. It
     is handed over only while it is still fresh (open, no turn, no message, no
-    work item) and *want* equals what it was opened with; it then gets *title*.
+    work item), *want* equals what it was opened with, and the project, the account
+    and the MCP config are those it started with; it then gets *title*.
     A fresh one that does not match is closed, and ``None`` sends the route on to
     an ordinary create. One still being opened is left for a later create.
     """
@@ -253,11 +269,12 @@ async def take(
     if not held:
         return None
     caller_key = sc.caller_slot_key(state, caller_session_key)
-    ready = held.get(caller_key)
+    # No open chat calls: that is where the panel's next chat stands, and nobody's worker.
+    ready = held.get(caller_key) if caller_key else None
     if ready is None or ready.reply is None:
         return None
     slot = ready.slot
-    if not _fresh(state, ready.key, slot):
+    if not is_fresh(state, ready.key, slot):
         del held[caller_key]
         state.push_slots_update()
         return None
@@ -268,7 +285,7 @@ async def take(
         del held[caller_key]
         state.push_slots_update()
         return None
-    if want == ready.want:  # the same create
+    if want == ready.want:
         try:
             # Every gate a create passes, as of now (a paused crew, a switch turned
             # off since the goal): a dry run, so nothing is opened.
@@ -290,16 +307,18 @@ async def take(
         else:
             if held.get(caller_key) is not ready:
                 return None
-            if not _fresh(state, ready.key, slot):
+            if not is_fresh(state, ready.key, slot):
                 # Another chat took its key, or a send started a turn in it meanwhile:
                 # the ordinary create's to answer, and the chat stays as it is.
                 del held[caller_key]
                 state.push_slots_update()
                 return None
             # The conductor still where the session started: a project it switched to
-            # since the goal is where its worker must work. Compared here, after the
-            # gates above have waited, so a switch during them is seen too.
-            if _place(state._slots.get(caller_key)) == ready.place:
+            # since the goal is where its worker must work. And the account and the MCP
+            # config are those it started with. Compared here, after the gates above have
+            # waited, so a change during them is seen too.
+            placed = _place(state._slots.get(caller_key)) == ready.place
+            if placed and state.sessions.prestart_stamp() == ready.stamp:
                 # Charge the take before another create can spend the same capacity.
                 del held[caller_key]
                 try:
@@ -311,19 +330,21 @@ async def take(
                         expect=slot,
                     )
                 except sc.SessionControlError:
-                    await _close(state, ready.key, slot)
+                    await close_unused(state, ready.key, slot)
                     state.push_slots_update()
                     return None
                 # Now it is the conductor's worker: the edge and the audit row a create
                 # writes at birth.
                 recorded = (
                     await sc._record_spawn(caller_key, slot)
-                    if _fresh(state, ready.key, slot)
+                    if is_fresh(state, ready.key, slot)
                     else False
                 )
-                if not _fresh(state, ready.key, slot):
+                if not is_fresh(state, ready.key, slot):
                     # Taken over or used while the title saved or the edge was written:
                     # never hand that over. Checked last, with no await before the reply.
+                    # One that only got a row of the gateway's own is in the lists by now.
+                    await close_unused(state, ready.key, slot)
                     state.push_slots_update()
                     return None
                 sc._audit(
@@ -339,7 +360,7 @@ async def take(
     if held.get(caller_key) is not ready:
         return None
     del held[caller_key]
-    await _close(state, ready.key, slot)
+    await close_unused(state, ready.key, slot)
     return None
 
 
@@ -348,28 +369,54 @@ async def close_for(state: "DashboardState", conductor_key: str) -> None:
     held = getattr(state, "_ready_workers", None) or {}
     ready = held.pop(conductor_key, None)
     if ready is not None and ready.reply is not None:
-        await _close(state, ready.key, ready.slot)
+        await close_unused(state, ready.key, ready.slot)
 
 
-def _fresh(state: Any, key: str, slot: Any) -> bool:
+def is_fresh(state: Any, key: str, slot: Any) -> bool:
     """Whether *slot*, a ready worker's, still holds *key*, is not closing and has run nothing."""
+    return is_unused(state, key, slot) and not slot.messages
+
+
+def is_unused(state: Any, key: str, slot: Any) -> bool:
+    """:func:`is_fresh`, or it holds only rows the gateway wrote unasked: nobody used it."""
     if slot is None or state._slots.get(key) is not slot or slot.is_closing:
         return False
-    return not (slot.running or slot.messages)
+    return not slot.running and all(row.get("role") in _UNASKED_ROLES for row in slot.messages)
 
 
-async def _close(state: "DashboardState", key: str, opened: Any) -> None:
-    """Close *opened*, the slot a ready worker's create opened, while it is still fresh.
+async def close_unused(state: "DashboardState", key: str, opened: Any) -> None:
+    """Close *opened*, the slot a ready worker's create opened, while nobody has used it.
 
     A chat that took *key*, or a ready worker a send has used since, stays open.
     """
     # circular import: the close path imports this module.
     from kiro_crew.dashboard.chat_handlers import close_slot
 
-    if not _fresh(state, key, opened):
+    if not is_unused(state, key, opened):
         return
     slot = opened
     try:
         await close_slot(state, slot, key, hand_back=False)
+        await asyncio.to_thread(forget, state, slot)
     except Exception:  # noqa: BLE001 - an unused session left open is the lesser harm
         logger.warning("ready worker: closing %s failed", key, exc_info=True)
+
+
+def forget(state: Any, slot: Any) -> None:
+    """Delete the transcript of *slot*, which nobody used, while it holds no row. Blocking."""
+    # circular import: chat_utils loads the slot model, which imports this module.
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    log = getattr(state, "conversation_log", None)
+    if log is not None:
+        tab_id = slot._tab_id
+        delete_own_metadata_line(
+            log, slot_history_key(slot), lambda meta: bool(tab_id) and meta.get("tab_id") == tab_id
+        )
+
+
+def forget_unused(state: Any) -> None:
+    """The gateway stops: :func:`forget` each untaken session nobody used. Blocking."""
+    for ready in list((getattr(state, "_ready_workers", None) or {}).values()):
+        if is_unused(state, ready.key, ready.slot):
+            forget(state, ready.slot)

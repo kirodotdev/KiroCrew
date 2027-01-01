@@ -25,6 +25,27 @@ active, which cycle it is on, and the countdown to the next wake. Open it to set
 a goal, change the seconds between wakes, adjust the cycle cap, or stop the loop
 yourself.
 
+When the chat also holds a schedule its agent set with the `schedule` tool, the
+control opens on a list instead: the chat's goal loop or pull request watch,
+then each schedule. A watch on MCP events (`deliver: "events"`, below) is not
+in it; find it with `list(kind: "subscriptions")` and end it with `cancel`.
+Each row acts on itself only, with **More** holding the rest; Pause shows only
+while the row is running:
+
+| Row | Button | In **More** |
+|---|---|---|
+| Schedule | **Run now** while on and not running, **Resume** when paused | Pause, Stop and remove |
+| Goal loop | **Run now** while active (it also releases an approval hold), **Resume** when stopped before its goal; none once finished | Pause, Edit, Stop and remove |
+| Pull request watch | **Resume** when stopped and it can go on | Pause, Edit, Stop and remove |
+
+A schedule has no Edit: to change its time or text, remove it and ask the agent
+for a new one. **Stop and remove** asks you to confirm. While the chat holds
+neither a loop nor a watch, the list has an **Add a wake-up** line that offers
+both. An editor opened from the list has **All wake-ups**, which goes back to
+it. A chat with no schedule keeps the views above: you type a goal in the
+editor, and its **Add a wake-up** line offers the pull request watch. On a
+phone the views open as a sheet at the bottom.
+
 ## Timing
 
 The interval is the gap between wakes, and it is **deadline-preserving**: your
@@ -175,6 +196,17 @@ and `wake_on_terminal` included, except `also_wake_on`, which is refused with
 it. Arming it again on the same pull request and interval with other settings
 is refused while that watch still runs; once it has ended, a new arm with
 other settings starts a new watch.
+
+`monitor_start` takes the same `deliver: "events"` for a gated loop on ONE
+github.com pull request, named in the message by its URL (or as `PR <number>`
+when the session log names a single one). The Event service then runs the gated
+loop's own rules on that pull request: it wakes the chat with your message only
+when a tick needs you, charges the loop's cycles and budgets, and ends after the
+last turn of a merged or closed pull request. While the watch is held for an
+unanswered approval, a merge or close found then ends it with no last turn. It has the same needs and the same
+dashboard-chat limit as the `monitor_watch` form, and it refuses `gate: false`,
+`watch` and `banner`. `list(kind: "subscriptions")` shows it, and `cancel` with
+its `evs_` id ends it; `monitor_stop` does not.
 
 ## Where loops work
 

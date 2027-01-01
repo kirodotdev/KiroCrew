@@ -31,6 +31,7 @@ from kiro_crew.monitoring.models import (
     monitor_state_to_dict,
 )
 from kiro_crew.probes import gh_pr
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 _LINT_RED = (gh_pr.CheckRow("CI / Lint", "Lint", "failing", "2026-09-25T01:00:00Z"),)
 _TYPE_RED = (gh_pr.CheckRow("CI / Types", "Types", "failing", "2026-09-25T02:00:00Z"),)
@@ -626,3 +627,125 @@ def test_reading_blockers_reads_the_published_facts():
     # An unreadable reading is no evidence of a blocker.
     assert _gate._reading_blockers(None) == ([], False)
     assert _gate._reading_blockers("not a mapping") == ([], False)
+
+
+def _run(name: str) -> dict[str, Any]:
+    return {"name": name, "status": "COMPLETED", "conclusion": ""}
+
+
+def _status(name: str) -> dict[str, str]:
+    return {"context": name, "state": ""}
+
+
+def _board(*rows: dict[str, Any], red: dict[str, Any] | None) -> Any:
+    read = []
+    for row in rows:
+        field = "state" if "context" in row else "conclusion"
+        read.append({**row, field: "FAILURE" if row is red else "SUCCESS"})
+    return _reading(checks=gh_pr._collapse(read)[0])
+
+
+_SHARED_LABEL = {
+    "folded-character": (_run("lint <a>"), _run("lint {a}")),
+    "credential": (
+        _run(f"deploy {github_classic(seed=1)}"),
+        _run(f"deploy {github_classic(seed=2)}"),
+    ),
+    "check-and-status": (_run("build"), _status("build")),
+    "name-spelled-like-a-mark": (_status("build"), _run("build |status")),
+    "job-named-like-app-and-check": (
+        {**_run("lint"), "app": {"slug": "ci"}},
+        _run("ci / lint"),
+    ),
+    "check-named-like-its-app": ({**_run("scan"), "app": {"slug": "scan"}}, _run("scan")),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("together", [True, False], ids=["one-board", "one-per-head"])
+@pytest.mark.parametrize("pair", _SHARED_LABEL.values(), ids=_SHARED_LABEL)
+async def test_the_second_of_two_checks_sharing_a_label_wakes_too(
+    tmp_path, monkeypatch, pair, together
+):
+    """One fails, recovers, then the other fails: both failures are announced."""
+    first, second = pair
+    readings = [
+        _board(*(pair if together else (first,)), red=first),
+        _board(*(pair if together else (first,)), red=None),
+        _board(*(pair if together else (second,)), red=second),
+    ]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=True)
+    try:
+        assert await harness.tick() is False, "the first failure is delivered"
+        await harness.tick()
+        assert await harness.tick() is False, "the other check going red wakes the watch again"
+        assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pair", _SHARED_LABEL.values(), ids=_SHARED_LABEL)
+async def test_a_namesake_appearing_later_does_not_announce_the_same_failure_twice(
+    tmp_path, monkeypatch, pair
+):
+    first, second = pair
+    readings = [_board(first, red=first), _board(first, second, red=first)]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=True)
+    try:
+        assert await harness.tick() is False
+        assert await harness.tick() is True, "the failure the owner saw stays quiet"
+    finally:
+        harness.stop()
+
+
+def test_a_plainly_named_check_is_remembered_by_its_name_alone():
+    for name in ("lint", "lint (3.12, linux/x64)"):
+        red = _run(name)
+        assert "failed_identities" not in _board(red, red=red).as_facts()
+
+
+def _marks(*rows: dict[str, Any]) -> list[str]:
+    return [row.mark for row in gh_pr._collapse(rows)[0]]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [_run("lint & test"), _run("lint \u2713"), _run("x" * 400)],
+    ids=["folded-ampersand", "folded-non-ascii", "clipped"],
+)
+def test_a_folded_credential_free_name_keeps_its_mark_across_a_restart(monkeypatch, row):
+    before = _marks(row)
+    monkeypatch.setattr(gh_pr, "_MARK_KEY", b"\x01" * 32)
+    assert before[0].startswith("|")
+    assert _marks(row) == before, "a restart does not re-announce a still-red check"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _run(f"deploy {github_classic(seed=3)}"),
+        {**_run("deploy"), "workflowName": f"release {github_classic(seed=4)}"},
+    ],
+    ids=["in-the-name", "in-the-workflow"],
+)
+def test_a_mark_near_a_credential_is_keyed_per_process(monkeypatch, row):
+    before = _marks(row)
+    monkeypatch.setattr(gh_pr, "_MARK_KEY", b"\x01" * 32)
+    assert before[0].startswith("|")
+    assert _marks(row) != before, "no published mark can be checked against a guess"
+
+
+def test_new_blocker_notice_uses_the_name_but_compares_the_marked_identity():
+    red = _status("build")
+    monitor = MonitorState(
+        kind="gh-pr",
+        target="acme/widgets#42",
+        objective="review_ready",
+        created_ts=1_000.0,
+        last_observation=_board(red, red=red).as_facts(),
+        delivered_failed_checks=["build"],
+    )
+    assert _gate._newly_blocked(monitor) == ["check failed: build"]
+    monitor.delivered_failed_checks = ["build|status"]
+    assert _gate._newly_blocked(monitor) == []

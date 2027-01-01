@@ -50,10 +50,13 @@ screens, visual quality and colour contrast still need their own checks.
 
 **Look at the page.** `dashboard_snapshot` draws your applied page in the
 same offline run, over your real data, and returns a PNG file path; open it
-with your file-read tool. The picture is one 1280x800 view of the top of the
-page, as the person's tab shows it in the default light theme, so judge what it
-says as well as layout, colour, type and fit; their own theme pack or dark mode
-can show other colours. The answer also prints the rendered text of the WHOLE
+with your file-read tool. By default the picture is one 1280x800 view of the
+top of the page, as the person's tab shows it in the default light theme, so
+judge what it says as well as layout, colour, type and fit. Ask for more with
+its optional arguments: `scheme: "dark"` for the default dark theme, `width: 320`
+for a small phone (320 to 1600), and `full_page: true` for the whole page height.
+A dark or narrow look is worth one picture when you change colours or layout;
+the person's own theme pack can still show other colours. The answer also prints the rendered text of the WHOLE
 page, below the first screen too, between two fixed lines: check each bound
 value there, and look after a field for `[not current]` (the read had no value
 for it) or `[updated <age> · ...]` / `[may be out of date · ...]` (its value is

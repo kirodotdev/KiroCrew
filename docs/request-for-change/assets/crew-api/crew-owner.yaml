@@ -4771,6 +4771,30 @@ components:
           $ref: ./components.yaml#/components/schemas/ApprovalOptions
         options_truncated:
           $ref: ./components.yaml#/components/schemas/ApprovalOptionsTruncated
+        marks:
+          type:
+          - object
+          - 'null'
+          description: 'Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it
+            before you ask for an answer. Null when the card warns of nothing. A gateway from before this field
+            leaves it out, so read its absence as null.'
+          required:
+          - safety_flagged
+          - aws_first_use
+          - cannot_be_undone
+          properties:
+            safety_flagged:
+              type: boolean
+              description: The engine's own safety check found the call unsafe and left it to the person. Why is only
+                on the chat's own card, since those words quote the call.
+            aws_first_use:
+              type: boolean
+              description: The first use of an AWS account and role, which `arguments.input` names.
+            cannot_be_undone:
+              type:
+              - string
+              - 'null'
+              description: Why the cloud command cannot be undone. Null for any other call.
         chat:
           type:
           - string
@@ -5397,9 +5421,10 @@ components:
           description: When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later.
         restart_pending:
           type: boolean
-          description: True when the running gateway still uses the value it started with, until it is restarted. For
-            agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn
-            ceiling, which is raised to this figure, follows at the next restart.
+          description: True when the running gateway does not use the saved value yet. For cron.max_workers that lasts
+            until the cron worker pool restarts with the new size, which a running gateway does by itself after the
+            save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's
+            own spawn ceiling, which is raised to this figure, follows at the next restart.
         choices:
           type: array
           items:
@@ -6179,6 +6204,9 @@ components:
           type:
           - object
           - 'null'
+          description: "On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for
+            the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted
+            and no_wake_credits, as 'What the workers of a wake used' in the RFC says."
         limits:
           type: object
     OwnerGoalMember:

@@ -652,6 +652,10 @@ class CallerContext:
     #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
     #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
     bot_thread_key: str = ""
+    #: The agents this caller runs as, set only by ``api_cron_tools``: ``cron_add``
+    #: asks their ``task`` profiles and records them on the job. ``from_meta`` never
+    #: reads it, so a caller cannot claim it.
+    agents: tuple[str, ...] = ()
 
     @classmethod
     def from_meta(cls, meta: Any) -> "CallerContext | None":
@@ -898,6 +902,9 @@ def current_caller() -> "CallerContext | None":
 
 
 _CURRENT_TOOL_CALL_ID: ContextVar[str] = ContextVar("kirocrew_current_tool_call_id", default="")
+_CURRENT_TOOL_CALL_RECEIVED_AT: ContextVar[float | None] = ContextVar(
+    "kirocrew_current_tool_call_received_at", default=None
+)
 
 
 def set_current_tool_call_id(tool_call_id: str) -> None:
@@ -908,6 +915,16 @@ def set_current_tool_call_id(tool_call_id: str) -> None:
 def current_tool_call_id() -> str:
     """Return the current MCP call's harness-generated correlation id, if any."""
     return _CURRENT_TOOL_CALL_ID.get()
+
+
+def set_current_tool_call_received_at(received_at: float | None) -> None:
+    """Install when the dispatcher received the current MCP call."""
+    _CURRENT_TOOL_CALL_RECEIVED_AT.set(received_at)
+
+
+def current_tool_call_received_at() -> float | None:
+    """Return when the dispatcher received the call, or ``None`` outside it."""
+    return _CURRENT_TOOL_CALL_RECEIVED_AT.get()
 
 
 #: Longest phase word a long tool's heartbeat carries.

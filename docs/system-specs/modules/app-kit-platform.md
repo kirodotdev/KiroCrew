@@ -3168,6 +3168,301 @@ Not built yet: the owner-facing view that lists `app:` cards (they are stored bu
 
 Writers: `apps/context.py::build_app_context`, `apps/crewmate_sdk.py`, `dashboard/handlers/change_cards.py::propose_app_card`. Pinned by `test/test_change_card_crewmate_import.py`.
 
+## 8b. An app card installs from a registry and approves exactly the tools it lists
+
+An agent asks for an app through a change card (`propose_change`); five kinds act
+through the App Store's own routes and add no app to core:
+`app.install {name, registry?}`, `app.update {name}`, `app.uninstall {name}`,
+`app.enable {name}` and `app.disable {name}` (`change_card_app_kinds.py`).
+No kind takes a version: `POST /api/apps/registry/install` and `/update` install what
+the registry offers now.
+
+The gateway reads the state off-loop (`dashboard/app_card_readers.py`): the
+registry row the install acts on (`registry.get_registry_app(name)`, first match
+wins, as the route resolves it; `CatalogUnavailable` refuses the card
+`registry_unavailable`), the installed record (`manager.get_app`), and whether a
+third-party app needs a trust grant first. The preview
+(`change_card_app_plans.py`) lists the app, its version, one
+`app_agent_tool` row per tool the row's `manifest.agentTools` discloses (name and
+description) and one `app_grant` row per other permission family; the dashboard
+draws those two lists (`website/src/cards/AppToolsBody.tsx`), naming each grant with
+that family's one title, which says what it lets the app do in everyday words
+(`website/src/components/appstore/permissionTitles.ts`, which the app's page, the trust
+prompt and `AddedPermissions.tsx` read too) and plain lines saying what the family lets
+the app do (`permissionDescriptions.permissionLines`: the trust prompt's, update
+prompt's or app page's own sentence where one exists, else its own), and no manifest
+key and no tip; only a family with neither shows its key, so no approved grant goes unlisted.
+`crewApi` gets one line per scope, as the trust prompt words it
+(`crewApiScopes.crewApiScopeLine`), a tool its Crew API turns run without asking
+included, and for an app that also asks for `members` each such tool again for its
+own Bots' work (`crewApiInstallEntries`), since the install approves both;
+`reachableByUserSessions` gets one line for `read` and one for `send`, and an entry
+the host ignores gets none; `hostData` and `desktopCapabilities` get one line per
+entry, as the trust prompt words it (`hostData.hostDataLine`,
+`desktopCapabilities.desktopCapabilityLine`), so an install that copies the person's
+chats or saved data says so; `chatLaunch` gets the trust prompt's two lines naming the
+agents, folder, key prefix and memory modes of the chats it opens, which the preview
+sends as JSON (`_grant_text`) so the card can read them; `api` says the app can call
+the API at the paths it lists (not that it changes anything), `events` that it also
+sends events of those kinds to the dashboard, and `harnessRequirements` reads the app
+page's sentence that such a run may use another harness. Under its lines a row lists,
+as written, the names they point at (`permissionDescriptions.permissionEntries`): the
+`api` paths, `events` types, `mcpTools` tools, `githubCli` commands, `workflows` ids
+and `awsCli` operations, and a `hostData` or `desktopCapabilities` entry this build has
+no line for, so the card names everything the press approves. The install is refused
+`already_installed`, `not_in_a_registry` (no registry the App Store lists has the
+name, or `registry` names another one than the row's `_registry`),
+`asks_on_app_page` (the app asks for `sessionApproval`, whose consent needs the
+app's page) and `trust_repository_mismatch` (a trust grant bound to another
+repository). Its risk is `code_exec`; a trust step makes it `widen`.
+
+The plan is the store's own: when trust is needed, `POST
+/api/security/trusted-apps/{name} {repository}`, where `repository` is the row's
+clone target normalized as the trust route resolves it
+(`apps/local_trust_switch.entry_repository`, the update route's own reading; the row
+`get_registry_app` returns carries no `trustRepository`, which only the App Store's
+listing adds, and the route refuses another proof `app_trust_repository_mismatch`).
+A row with no clone target sends no body, and the route, resolving none either,
+records a local grant; a row whose clone target the install path refuses (a query,
+an ambiguous Git transport) raises no card (`unsupported_repository`), since the
+trust route answers it 404 and the install refuses it. Then `POST /api/apps/registry/install
+{name, shownGrants}` (written disabled, §7.3), where `shownGrants` is
+`{permissions}`, the row's `permissions` the card lists
+(`app_card_readers.disclosed_grants`); then `POST /api/apps/{name}/enable` with
+`grantsConsent.agentTools` set to exactly the `tool@sha256` entries the preview
+showed (the 2026-12-28 decision "Pressing an app card approves exactly the tools it
+lists").
+The enable route keeps only an entry the live manifest declares and
+`tool_approval` finds approvable, so a tool whose entry changed between the preview
+and the press stays held and asks on the app's page. The card sends no other consent.
+The install step approves what the manifest's `permissions` declare, as every install
+does (the pre-set "approves what is declared" form), so the card lists those grants
+under "Installing also allows". A family whose value asks for nothing (`false`, `null`,
+an empty `memory`, an empty list or mapping) has no row, since the card would list it
+as allowed; an empty `mcpTools` is listed, as it means every tool
+(`change_card_app_plans.asks_for_something`). The install step still sends the whole
+disclosed object as `shownGrants`, whatever rows the card shows. No released build stored
+an install card, so `rebuild_record` converts no older install-card rows: a waiting
+install card whose rows differ from this build's is dropped on load, as a changed card of
+any kind is. A row can carry part of the manifest only, so the registry
+install passes `shownGrants` to the writer that registers the app (`install_app`,
+`register_external_app`), which compares it with the manifest it reads itself, after
+the build and `onInstall` (`apps/card_install_grants.py`). One whose `permissions` ask
+for more in any family (`update_consent.widened_permissions`, both lists read as the
+install parses a manifest, `Permissions.from_dict`) is refused before the writer's
+first write: the checkout is rolled back, nothing is registered and the route answers
+409 `changed_since_preview`, so the person sees a fresh card. Of the staged grants the
+writer approves, it keeps only those within what the card showed, the grants its
+`permissions` declare, so one declared elsewhere (`ui.frameSources`, a point the app
+contributes) waits on the app's page as an update's new entry does. A press over an
+app installed since is refused the same way before anything runs, since the install
+would update it. A request without `shownGrants` (the App Store's) passes nothing to
+the writer and compares nothing. The manifest a writer checks is the one it puts in
+place (`apps/checked_manifest.py`): `install_app`, which every copying install runs
+(the App Store, a card, a local folder, the CLI, a marketplace zip, a plugin import),
+reads `app.json` once, makes every check on those bytes (the validation and
+`minKiroCrewVersion` in `manager_tree._validate_manifest`, the parse, the grant
+compare) and refuses a copy whose `app.json` differs, so nothing is installed and
+kept `data/` is put back, as `update_app` refuses one; `register_external_app` copies nothing and records the
+manifest the pipeline checked. A family an install never approves
+(`apps/owner_approved_families.OWNER_APPROVED_FAMILIES`: Bots, the browser families,
+Kiro operations, connection calls, harness requirements, hosts and owner actions) is
+left out of the card's lists: one line says the app can ask for more permissions later on
+its page (`app_grants_later`), as plain text with no tip, and each waits there for its
+own disclosure, which explains it. A row asking to approve tool calls in chats
+(`sessionApproval`) raises no card (`asks_on_app_page`), and neither does a row that
+carries no manifest (`manifest_not_listed`): the card could show none of what the
+install approves. Official registry apps (a row with no `_registry`: the catalog's and
+the bundled seed's) are not covered yet (`official_app_not_covered`): the App Store
+reads no manifest of theirs before install, only what the catalog discloses, which
+leaves out families such as `events`, `storage` and `network`. The refusal tells the
+agent so and sends the person to the app's App Store page. An `app.update` card reads the row the update route updates from
+(`registry._resolve_install_entry`: the registry the app was installed from, never
+another one listing the same name). When the app is on, it lists that version's
+agent tools and a second step `POST /api/apps/{name}/enable` approves exactly those
+entries, as the app's page approves a tool; an app that is off stays off and lists
+none, since its press approves none (its turn-on card lists them). It is `code_exec`, or `widen` when the app is trusted
+for its local folder only and the update sends `trustRepository`, moving that grant to
+the repository it installs from. An `app.enable` card lists the installed manifest's
+agent tools (`app_card_readers.installed_tools`, each entry computed as the enable
+route approves it) and its step sends exactly those entries.
+
+Undo, each step 0 compare-and-set on the state the apply recorded: `app.install` →
+`POST /api/apps/{name}/uninstall {}` (the data folder is kept; the uninstall also
+drops the app's own trust grant, as the App Store's does), refused once the installed
+version, source or install time (`installedAt`: the app installed again) changed, and offered also when the install went through and the
+enable failed (the card is then partial); `app.enable` and `app.disable` undo each
+other, refused once the app was installed again since, and an `app.enable` Undo
+then takes back, through the enable route's `agentToolsRevoke` (which only narrows,
+16 entries a request), each tool approval its press gave that the app did not hold
+before (the read records `approved_tools`); `app.uninstall` → reinstall from the registry and enable it with the tool
+approvals it had, offered only when the app came from a registry
+(`not_from_a_registry`) that still offers the installed version
+(`registry_offers_another_version`; also when that row is another repository's app than
+the one installed, or another registry's copy than the one the record's
+`sourceRegistry` names, compared as `_pinned_registry_entry` compares them, an empty
+id being the bundled catalog, which no named registry is, since the reinstall takes
+the row by name), and refused once the app is installed again or
+the registry's row changed. Its reinstall sends as `shownGrants` the `permissions` the
+uninstalled manifest declared and, as `approved`, the grants the app held
+(`app_card_readers.installed_grants`, `{}` when the manifest could not be read): a
+manifest that now asks for more is refused as an install card's is, and the
+reinstall approves only what was held, so an entry that waited for the owner waits
+again.
+The uninstall drops the app's trust grant, and the
+reinstall is refused without one, so when the app held its own grant bound to a
+repository and third-party apps may not all run, the Undo first makes that grant
+again: `POST /api/security/trusted-apps/{name} {repository}` with the repository the
+grant was bound to, the owner-only step an install card takes (a Shared Crew teammate
+cannot run that Undo, `teammate_access.teammate_may_run_plan`);
+`app.update` has none (`registry_keeps_no_earlier_version`). The read after an
+install or an update, and before its Undo, reads the installed record alone, so an
+unreachable registry refuses neither.
+
+Those checks run before the first step; a route compares again under
+`app_lifecycle_lock(name)`, before its first write, so an App Store reinstall made in
+between is refused too. Every read records the app's `fingerprint`
+(`undo_identity_guard.app_fingerprint`: version, source, `installedAt`, on/off, and the
+agent tools approved on it, which an uninstall's Undo gives back). For
+each step that removes or switches an installed app (an install's Undo, an
+uninstall's Apply, an enable's or a disable's Apply and Undo, a plugin import's Undo)
+the card's parent arms it on the request (`change_cards_step_keys._guarded_steps`),
+and the uninstall, enable and disable routes answer `409 changed_since_apply` (an
+Undo) or `changed_since_preview` (an Apply) when the app's fingerprint differs
+(`undo_identity_guard.app_card_refusal`); a read that recorded none fails closed. A
+step after another write of the same card (an update's enable, a reinstall's enable)
+and the revoke step are not armed. A call no card armed is unchanged. The card keeps
+its reads, so the reader takes clone credentials out of an old record's `source` and
+`sourceRegistry` (`manager_records._credential_free_source_metadata`). The five routes are in
+`change_card_catalog.HOOKED_ROUTES` and not in `MEMORY_ROUTES`, so the App Store's
+own buttons write no memory line.
+
+**How the dashboard draws these cards.** Every row the app, skill and plugin kinds
+send carries a `field` (`app_state`, `app_version`, `app_trust`, `app_data`,
+`app_switch`, `skill_name`, `skill_state`, `skill_from`, `description`, `skill_file`,
+`skill_more_files`, `plugin_folder`, `app_name`, `plugin_skill`, `plugin_server`,
+`plugin_not_imported`), and a state value is a code (`not_installed`, `installed`,
+`removed`, `kept`, `on`, `off`; a file row `added` or `added_runs_code`), so the
+dashboard labels and words each in the reader's language
+(`website/src/cards/CardChanges.tsx`); the gateway's English `label` is the fallback.
+The trust row reads "Code from" with the repository the grant binds (the
+app's name for a local grant) on the install, the update, the import and the trust card
+alike (`change_card_app_plans.trust_row`); a trust card an earlier build stored with its
+"Repository" row keeps that row (`legacy_trust_changes`). A plugin's server row reads
+"Starts a helper program" with its name and command as code. No grant row or line
+carries a tip. On an
+install or an import that has it, the consent box the press waits on names the app
+and what the press lets it do ("Let <app> run code on the computer that runs Kiro
+Crew", `risk_widen_ack_run_code`, the kind's `widenAck`: the Crew's computer, not always
+the one the card is read on) and stands alone in the warning
+box, which would only repeat it. A card that trusts an app already there has a box that
+names what its code then reaches, in the trust prompt's words ("Let <app>'s code reach my
+files, saved credentials and the internet", `risk_trust_app_ack`), under a warning of its
+own (the kind's `widenNote`): a `trust.app` card, with or without a repository, says that
+the press lets the app run its own code and neither installs it nor turns it on
+(`risk_trust_app`; the app may be installed or only listed in a registry), and an update that moves a local folder's
+trust says that it then trusts the repository's code (`risk_trust_app_update`). A finished card's Undo is named for
+what it does (`change_card_catalog.undo_label`, the kind modules' `UNDO_LABELS`): an
+install's and an import's "Uninstall app", an uninstall's "Install again", an
+enable's "Turn off app", a disable's "Turn on app" and a skill install's "Remove
+skill", each but the second the words of the card that does that change. An update
+and a skill removal have no Undo. The name follows the kind alone, so `rebuild_record`
+takes this build's name for a stored card, as it takes its risk. The title and a finished card's line are the kind's own
+words (`title_app_install` …, `result_app_installed` …), never "Applied: …".
+In the dashboard an undone install or import reads "App uninstalled: <app>"
+(`result_app_uninstalled`), which is what its Undo did. Every other undone card reads
+"Undone: <title>" (`result_undone`, and for every kind
+`change_card_catalog.result_summary` for a chat app and the agent): every title a
+card that can be undone carries names the change, so "Restored: Uninstall app …"
+read as the change made again. A skill
+install card is titled with the skill's own `name` from its `SKILL.md`, shows its
+`description` (500 characters at most) and the registry's display name, and draws
+its files as their own list, each path whole with an "added" or "added, runs code"
+tag (`website/src/cards/SkillFilesBody.tsx`). A pending card whose kind gives a known
+`undo_unavailable_reason` says so above its buttons, and a finished one gives each
+known reason its own line (`website/src/cards/undoUnavailable.ts`). A finished card
+links the page its change is managed on (an app's App Store page, the Apps page
+after an uninstall, Skills, Hooks, Schedule, Workflows, Denied Commands, Third-party
+apps); once its Undo was refused `changed_since_apply` it shows no Undo, and the
+refusal line points to that link rather than to "its own page". An undone card's
+Details emphasise each row's earlier value, the one that holds again, and strike
+the value the card had written.
+
+Writers: `change_card_app_kinds.py`, `change_card_app_plans.py`,
+`dashboard/app_card_readers.py`. Pinned by
+`test/test_change_card_app_kinds.py`, `test/test_app_card_route_guards.py`,
+`website/src/cards/AppToolsBody.test.tsx` and
+`website/src/cards/SelfChangeCards.test.tsx`.
+
+## 8c. A plugin folder in the chat's folder imports as an app, turned off
+
+`POST /api/apps/import-plugin {source_path, workspace, name?, expected_digest?}`
+(`apps/routes_import_plugin.py`) is the dashboard's form of
+`kirocrew app import --install`: it converts a Claude Code or Codex plugin folder
+(`apps/plugin_import.py`) into a fresh temporary folder, installs the app from there
+under `app_lifecycle_lock`, removes the temporary folder, and answers 201 with the
+install result, `enabled: false` and the conversion report. The app is installed
+turned OFF: nothing it brings is registered and no MCP server it declares starts until
+it is enabled. A person's action only: the internal secret is refused (`human_only`),
+and the owner gate (`app_import`) refuses an app token. A Shared Crew teammate passes
+it, as on every route `shared_crew/teammate_rules.py::OWNER_RULES` does not list.
+`source_path` must be inside `workspace` both as spelled and as resolved
+(`apps/plugin_import_checks.contained_source`: `outside_chat_folder`, `not_a_folder`),
+so a link is followed to its real target, which must stay inside the folder too;
+`expected_digest`, when sent, must equal the digest of the converted tree, or
+nothing is installed (409 `changed_since_preview`). The temporary folder is one any
+process can write, so `install_app` digests its own copy again before any grant is
+written (`expected_tree`, `checked_manifest.copied_tree_changed`) and removes it,
+installing nothing, when it is not the converted tree (409 `changed_since_preview`).
+Both digests (`plugin_import_checks.install_digest`) cover everything that decides
+what runs: each file's contents and run bit, and each link by where it points. They
+look at each entry once, without following a link (`plugin_import_checks._row`): a
+file is read through a no-follow descriptor that must be the file that look saw, and a
+link is read with `readlink`, never followed, so an entry swapped between the look and
+the read refuses the digest (`TreeEntryChanged`) instead of recording what it was
+before. A copy that cannot be read whole counts as changed (409
+`changed_since_preview`). They
+leave out what the install's copy leaves out (`manager_tree.copy_skips_name`, also
+what `protected_app_ui` skips). The converter writes no link, so a converted tree
+holding one is refused before its digest (400 `converted_tree_has_link`). After its
+copy is checked, `install_app` reads nothing more from the temporary folder: its
+protected UI copy records no script (`protected_app_ui.record` with no folder), as a
+converted plugin has none, and the rest of the install reads the parsed manifest
+whose bytes the copy was compared with, or the copy. The install approves no permission (`shown_grants={}`): a converted plugin declares none,
+so one added to the folder is refused before any write. The
+installed record's `source` names the temporary folder, so the app has no live link
+back to the chat's folder. The pane relay denies the route (`_DENY_LISTED`).
+
+An agent asks for it through `plugin.import {source_path, name?}`
+(`change_card_skill_kinds.py`). `workspace` is the gateway's: the working folder of
+the asking chat's live session (`dashboard/plugin_import_caller.py`); a caller that
+names it is refused `invalid_param`, and a chat with no live session or folder raises
+no card (`no_chat_folder`). The preview converts the package the same way and lists
+each skill, each MCP server's launch line and each part not imported. A plugin's
+files are not checked as an agent's params are, and the snapshot is kept with the
+card, also when the import is declined, so the line keeps the command and its flag
+names (a long one in lowercase words, or a single letter: `-pSECRET` may hold a glued
+value) and shows every value, a positional one and each word after a bare `--` too,
+as `…`, and a URL keeps only its
+scheme and host (`skill_card_readers._server_line`); the staged digest, not the
+line, notices a change; it is
+`code_exec` when the app declares an MCP server, and `widen` when the app needs a
+trust grant first: turning any imported app on runs the execution check, one with
+only skills too, so a host that does not let every third-party app run trusts it.
+The plan is the import (with the previewed digest), then, when trust is needed,
+`POST /api/security/trusted-apps/{name} {}`, then `POST /api/apps/{name}/enable {}`.
+Undo is `POST /api/apps/{name}/uninstall {}`, refused once the installed version,
+source, install time or on/off switch changed since the apply, also by the uninstall
+route under the app's lifecycle lock (§8b), and offered also when the import went through and a
+later step failed. The import
+route is in `change_card_catalog.HOOKED_ROUTES` and not in `MEMORY_ROUTES`. Nothing
+here adds an app to core.
+
+Writers: `apps/routes_import_plugin.py`, `apps/plugin_import_checks.py`,
+`change_card_skill_kinds.py`, `change_card_skill_plans.py`,
+`dashboard/skill_card_readers.py`, `dashboard/plugin_import_caller.py`. Pinned by
+`test/test_app_import_plugin_route.py` and `test/test_change_card_skill_kinds.py`.
+
 ## 9. Desktop-shell (Electron main-process) code is a first-party-only exception
 
 App Kit apps are **renderer + backend** only. Mochi's `website/electron/mochi/`
@@ -5112,7 +5407,21 @@ the normalized proof to match before it records that target in
 Missing or stale proof for a repository-backed app is refused. A local installed
 app with no repository remains grantable with no proof and records its grant kind
 in `agent.apps_trusted_local`; this prevents a pre-binding name-only grant from
-silently becoming local consent after a same-name takeover. The stored repository
+silently becoming local consent after a same-name takeover. A `trust.app` change
+card reads the target the same way (`app_card_readers.trust_target`: the installed
+record's `resolve_installed_trust_repository`, else the registry row's clone
+target), shows it and posts it as the proof, so a card whose agent named the app
+alone is the grant the route makes; a name the route would refuse as unknown, or a
+`repository` the agent gave that is not that target, raises no card. A card stored
+by a build whose snapshot named no repository rebuilds with the repository its
+parameters name, as that build's press sent it. The card's Undo revokes through `DELETE /api/security/trusted-apps/{name}` only while
+`undo_identity_guard.trusted_grant_fingerprint` (the name, its recorded repository,
+its local binding) still equals the one the apply read; the route compares it under
+the app's lifecycle lock the grant writes under. A grant bound since to another
+repository, or switched between a repository and a local binding, answers
+`409 changed_since_apply` and is kept; one revoked and made again for the same
+binding reads the same, and the Undo revokes it. A writer that does not take
+that lock, such as a hand edit of `config.json`, is not ordered against it. The stored repository
 uses the same normalization as catalog supersession (scheme/host case-folded,
 trailing slash and `.git` removed, path case preserved), then puts the `.git`
 back when the reviewed target ended in it (`_grant_repository`): a server may
@@ -7747,7 +8056,8 @@ card's own outcome and words: `decided`, `settled` (another person decided first
 `already_resolved`, `settledElsewhereLine`), `gone` (`isTerminalApprovalRefusal`) or
 `failed` with the card's sentence and the journaled error report. A pending approval
 whose slot carries `aws_first_use` (a first-use AWS card, whose account and role only the
-chat's own card shows, [security](security.md)) is `rejectOnly`: this form names the tool
+chat's own card shows, [security](security.md)) or `safety_flagged` (Kiro's safety check
+flagged the call) is `rejectOnly`: this form names the tool
 alone, so an approve of it sends nothing and resolves to `reject-only` with a sentence that
 sends the person to the chat, while its reject is sent as any other. The flag and the
 outcome ride level 8 with the hook, as `needsFullChat` does: the refusal is host code, so
@@ -8989,6 +9299,11 @@ escaped once with `urllib.parse.quote` (safe `/:@!$&'()*+,=`), so a backend that
 decodes once reads exactly that path. An app that does not opt in receives no principal header. A
 signer refusal returns 502 `proxy_principal_sign_failed` rather than forwarding
 an opted-in request without its claim.
+
+The backend that `kirocrew app init --backend` writes (`_BACKEND_TEMPLATE` in
+`apps/scaffold.py`) serves its sample route at `/api/status`, the target the proxy
+sends for `/apps/<app>/api/status`, and `/health` for the health probe. It compares
+the path without the query, so a query never changes which route answers.
 
 `apps/proxy_auth.py::verify_proxy_principal_claim` fails closed on every
 malformed field, an issue time outside 60 seconds, and a signature mismatch, and
@@ -19392,9 +19707,10 @@ Bot's name and the agent the session runs, the stricter verdict holding. Pinned 
 
 **Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
 steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
-record, its team membership, crew log and page offer under the namespace lock, then its
-avatar, goal check-ins, thread sessions, worktrees and private template copy, with its memory
-store kept as every delete keeps one. The thread teardown
+record, its team membership, crew log, page offer and, with a cron store, the goal check-ins
+of a slug no other live crew derives under the namespace lock, then its avatar, thread
+sessions, worktrees and private template copy, with its memory store kept as every delete
+keeps one. The thread teardown
 (`_destroy_member_thread_sessions`) ends every mapped session past the thread key's
 `.memory-` boundary, the app's turn session for the Bot among them, so a retire ends a turn
 the app is running on the Bot with no selector of its own. It is armed with the Bot's `member_id`,

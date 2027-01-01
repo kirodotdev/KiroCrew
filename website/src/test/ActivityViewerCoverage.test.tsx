@@ -199,8 +199,31 @@ describe('ActivityViewer — subagent transcript loading', () => {
     expect(api.spawnStatus).toHaveBeenCalledWith('s1', expect.objectContaining({ signal: expect.anything() }))
   })
 
-  it('says so rather than showing a blank body when the transcript is empty', async () => {
-    vi.mocked(api.spawnStatus).mockResolvedValue({ result: '' })
+  it('leaves the steering note out of a transcript read from disk', async () => {
+    vi.mocked(api.spawnStatus).mockResolvedValue({ result: 'All sorted.\n\n[STEERING steer-1a: I left it.]' })
+    const { container } = renderPanel(
+      <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
+    )
+    fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
+
+    expect(await screen.findByText('All sorted.')).toBeInTheDocument()
+    expect(container).not.toHaveTextContent('STEERING')
+  })
+
+  it('covers a credential that a steering note stood inside, in a transcript read from disk', async () => {
+    vi.mocked(api.spawnStatus).mockResolvedValue({ result: 'Key: AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.' })
+    const { container } = renderPanel(
+      <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
+    )
+    fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
+
+    expect(await screen.findByText('Key: [REDACTED].')).toBeInTheDocument()
+  })
+
+  it.each(['', '[STEERING steer-1a: I left it.]'])('says so rather than showing a blank body when the transcript says nothing: %s', async result => {
+    vi.mocked(api.spawnStatus).mockResolvedValue({ result })
     const { container } = renderPanel(
       <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
     )
@@ -241,12 +264,12 @@ describe('ActivityViewer — subagent transcript loading', () => {
     await waitFor(() => expect(store.getState().chat.selectedSubagentId).toBeNull(), { timeout: 2000 })
   })
 
-  it('keeps a native card inline instead of offering a disk read it cannot serve', () => {
+  it.each([undefined, '[STEERING steer-1a: I left it.]'])('keeps a native card inline instead of offering a disk read it cannot serve: %s', result => {
     const { container } = renderPanel(
       <ActivityViewer
         {...baseProps}
         view="subagents"
-        subagents={{ 'native:1': mkAgent('native:1', { status: 'done' }) }}
+        subagents={{ 'native:1': mkAgent('native:1', { status: 'done', result }) }}
       />,
     )
     fireEvent.click(cardHeader(container))

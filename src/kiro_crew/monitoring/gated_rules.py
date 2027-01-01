@@ -280,7 +280,8 @@ def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
 
     ``((sorted failed-check identities), is_conflicting)``, read from the same typed
     facts the reading digest and the structured classifier read, so the delivered
-    basis and the live comparison cannot drift apart. A reading with no facts, or one
+    basis and the live comparison cannot drift apart. ``failed_identities``, present
+    when two checks could publish one name, is read in place of the names. A reading with no facts, or one
     whose shape is not the expected mapping, answers the EMPTY basis: an unreadable
     reading is no evidence of a blocker, which resolves toward not inventing a wake.
 
@@ -296,7 +297,7 @@ def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
     failed: list[str] = []
     checks = facts.get("checks")
     if isinstance(checks, Mapping):
-        raw = checks.get("failed")
+        raw = facts.get("failed_identities") or checks.get("failed")
         if isinstance(raw, (list, tuple)):
             failed = sorted(item for item in raw if isinstance(item, str) and item)
     mergeability = str(facts.get("mergeability") or "").upper()
@@ -336,7 +337,9 @@ def _newly_blocked(monitor: MonitorState) -> list[str]:
     failed, conflicting = _reading_blockers(facts)
     seen = set(monitor.delivered_failed_checks)
     new = [identity for identity in failed if identity not in seen]
-    labels = [f"check failed: {identity}" for identity in new]
+    if isinstance(facts, Mapping) and facts.get("failed_identities"):
+        new = [identity.partition("|")[0] for identity in new]
+    labels = [f"check failed: {name}" for name in new]
     if conflicting and not monitor.delivered_conflicting:
         labels.append("the branch now conflicts with its target")
     return labels

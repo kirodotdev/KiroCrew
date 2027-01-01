@@ -23,7 +23,7 @@ const LONGEST = 'duplex_max_duration'
 
 /** Why a provider did not start, where the page has words for it. Each names what to do, so the
  *  next conversation asks the same provider again. */
-const START_CODES: ReadonlySet<unknown> = new Set(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer', 'duplex_account_waits'])
+const START_CODES: ReadonlySet<unknown> = new Set(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer', 'duplex_account_waits', 'duplex_too_many'])
 
 /** The gateway's own close, once it relayed the last words. */
 const CLEAN_CLOSE = 1000
@@ -48,6 +48,8 @@ interface Asked {
 
 /** The panel's newest State: the provider the owner picked, by name, or ''. */
 let picked = ''
+/** Whether its model talks by itself, over sockets of its own (`liveConversation.ts`). */
+let talks = false
 /** Whether a session over it could open now: Computer Use is on. */
 let usable = false
 /** A picked provider that failed or ended by itself: speech-to-text listens in its place
@@ -55,6 +57,9 @@ let usable = false
 let skipped = ''
 /** The one the open voice session runs over, '' for speech-to-text, null with none open. */
 let inUse: string | null = null
+/** The State's `voice_consent`: the newest, and the one the open session began with. */
+let consent = 0
+let inUseConsent = 0
 let live: DuplexSocket | null = null
 /** The newest capture's, from its start. */
 let newest: DuplexSocket | null = null
@@ -75,13 +80,19 @@ export function onListeningOff(listener: (longest: boolean) => void): () => void
   return () => { enders.delete(listener) }
 }
 
-/** The saved choice, and whether it is *canOpen* now: only another name is another choice. */
-export function setDuplexPicked(name: string, canOpen = true): void {
-  if (picked === name && usable === canOpen) return
-  if (picked !== name) skipped = ''
+/** The saved choice, and whether it is *canOpen* now: another name, or the other way to talk
+ *  (*byItself*), is another choice. A session open by now ends when that one is picked: what it
+ *  heard would still go to the panel's chat. *seen* is the State's `voice_consent`. */
+export function setDuplexPicked(name: string, canOpen = true, byItself = false, seen = 0): void {
+  consent = seen
+  if (picked === name && usable === canOpen && talks === byItself) return
+  if (picked !== name || talks !== byItself) skipped = ''
+  const ends = byItself && !talks && inUse !== null
   picked = name
+  talks = byItself
   usable = canOpen
   listeners.forEach(tell => tell())
+  if (ends) enders.forEach(end => end(false))
 }
 
 /** Whether listening needs no speech-to-text of its own: the open session runs over a
@@ -93,6 +104,7 @@ export function useDuplexListens(): boolean {
 /** A hands-free session opened: it keeps what is picked by now to its end. */
 export function beginVoiceSession(): void {
   inUse = next()
+  inUseConsent = consent
   listeners.forEach(tell => tell())
 }
 
@@ -120,7 +132,7 @@ export function duplexReads(): boolean {
  *  speech-to-text one at *sttUrl*. */
 export function voiceSessionSocket(sttUrl: string): WebSocket {
   // It has every member the capture uses of a WebSocket, and no other.
-  return inUse ? (newest = new DuplexSocket(sttUrl, inUse)) as unknown as WebSocket : new WebSocket(sttUrl)
+  return inUse ? (newest = new DuplexSocket(sttUrl, inUse, inUseConsent)) as unknown as WebSocket : new WebSocket(sttUrl)
 }
 
 /** Close the provider's socket now: sound not sent stays here, and no last words are waited for. */
@@ -162,11 +174,13 @@ class DuplexSocket {
   private phase: 'open' | 'settling' | 'over' = 'open'
   private asked: Asked | null = null
 
-  constructor(sttUrl: string, private provider: string) {
+  constructor(sttUrl: string, private provider: string, seen: number) {
     const url = new URL(sttUrl)
     url.pathname = url.pathname.replace('/api/ws/stt', DUPLEX_PATH)
     // Named on every capture: the gateway lets no other provider into this session.
     url.search = `?provider=${encodeURIComponent(provider)}`
+    // As the session began: under another AWS account by now, the gateway starts nothing.
+    if (seen) url.searchParams.set('consent', String(seen))
     this.ws = new WebSocket(url.href)
     this.ws.onmessage = ev => this.receive(ev)
     this.ws.onclose = ev => {

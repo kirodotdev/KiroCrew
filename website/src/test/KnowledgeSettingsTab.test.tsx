@@ -113,16 +113,16 @@ beforeEach(() => {
   modelListHealth.clear()
   // The effort row's shared SchemaRestartBadge fetches GET /api/config/schema;
   // without a schema response the badge would honestly render an error notice
-  // instead of the pill. Serve the two boot-only knowledge fields as the
-  // backend (config schema, restart=True) declares them.
+  // instead of the pill. Serve the knowledge fields as the backend's config
+  // schema declares them: none of them is restart-marked.
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => ({
       ok: true,
       json: async () => ({
         entries: [
-          { path: 'knowledge.extraction_effort', type: 'string', requiresRestart: true },
-          { path: 'knowledge.extraction_pool_size', type: 'integer', requiresRestart: true },
+          { path: 'knowledge.extraction_effort', type: 'string' },
+          { path: 'knowledge.extraction_pool_size', type: 'integer' },
           // The live values the gateway offers: Default, then what the pool can run now,
           // and the harness Default runs now.
           {
@@ -445,7 +445,7 @@ describe('KnowledgeSettingsTab', () => {
       await waitFor(() => expect(trigger).toHaveTextContent('Extra High'))
     })
 
-    it('shows the default-High hint and the shared restart badge', async () => {
+    it('shows the default-High hint and no restart badge', async () => {
       wrap()
       // findBy*: the hint is only correct once the config query has resolved
       // (before that, the effective model is unknown and the row shows the
@@ -453,10 +453,11 @@ describe('KnowledgeSettingsTab', () => {
       expect(
         await screen.findByText(/Default runs High effort until you pick a level/),
       ).toBeInTheDocument()
-      // The shared SchemaRestartBadge, same as the pool-size row: the pools
-      // read the config once at startup, so a new level reaches workers
-      // spawned after a restart only.
-      expect(screen.getAllByTestId('restart-required-badge').length).toBeGreaterThan(0)
+      // The harness row's description names Kiro CLI only once the schema has
+      // loaded, so the badge below has its answer too.
+      await screen.findByText(/^Which AI agent reads your documents\. "Default" uses Kiro CLI now:/)
+      // The pool takes a new level at its next idle boundary: nothing restarts.
+      expect(screen.queryAllByTestId('restart-required-badge')).toHaveLength(0)
     })
 
     it('stays ENABLED with the run-time hint while the effective model is unknown', async () => {

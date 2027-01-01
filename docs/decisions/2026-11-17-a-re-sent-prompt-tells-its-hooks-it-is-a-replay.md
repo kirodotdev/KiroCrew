@@ -1,5 +1,6 @@
 # A prompt the dashboard re-sends after a failed attempt tells its hooks it is a replay
 
+Summary: A dashboard chat's unchanged re-send of a prompt, after the prompt hooks already ran for an earlier attempt that did not finish the turn, still fires every `UserPromptSubmit` hook and marks its stdin `"replay": true`, rather than firing the hook once per message; a continuation Kiro Crew writes, or an edited queued re-send, is not marked.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-17
 

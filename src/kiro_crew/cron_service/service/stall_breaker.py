@@ -407,7 +407,10 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
             return False
         if park_failed:
             return False
-        if job.schedule.kind == "every" and (job.last_run_ts or 0.0) < marker.started_at:
+        # A routine that was cut in its wait has not run, so its interval counts on as before.
+        waited = marker.routine and marker.phase == cron_inflight.JITTER_PHASE
+        moves = job.schedule.kind == "every" and not waited
+        if moves and (job.last_run_ts or 0.0) < marker.started_at:
             previous = job.last_run_ts
             job.last_run_ts = marker.started_at
             try:

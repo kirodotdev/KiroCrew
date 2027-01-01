@@ -1,5 +1,6 @@
 ---
 title: A growing MCP App frame stops carrying a following reader past its top
+summary: "Nothing built; it changes no code. Answers [#39933](https://github.com/kirodotdev/KiroCrew/issues/39933): a growing transcript-hosted inline MCP App frame re-pins a following reader past the app top. Proposes one release on the mounted frame's first valid size report, alignment of the actual frame top, and re-engagement through the existing bottom, Jump to latest and configured send paths. Side-panel, non-tail and expanded frames are out of scope. Read from main at `54caa49074`; Phase 0 confirms the code-read cause with instrumentation before implementation"
 status: draft
 author: christopher-h-johnson
 created: 2026-11-24

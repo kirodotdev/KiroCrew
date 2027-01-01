@@ -31,6 +31,8 @@ describe('TaskRunnerSetting', () => {
     renderWithProviders(<TaskRunnerSetting />)
     const row = await toggle()
     expect(row).toHaveAttribute('aria-checked', 'true')
+    // The name says the page hides; that no new run starts is said beside it.
+    expect(row).toHaveAccessibleDescription('Off also stops new task runs.')
     fireEvent.click(row)
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('taskrunner.enabled', false))
   })

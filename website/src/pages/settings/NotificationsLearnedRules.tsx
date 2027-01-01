@@ -1,6 +1,6 @@
 /**
- * Settings → Notifications → Sources → Learned rules: the switch for "Learn when
- * to ping from my answers" (`dashboard.note_feedback`), then every rule two
+ * Settings → Notifications → Sources → Bot notifications: the switch "Let me
+ * choose how bots notify me" (`dashboard.note_feedback`), then every rule two
  * matching answers made, grouped by Bot, one row per Bot and channel.
  *
  * This is the one list of rules. A rule whose Bot is gone stays listed, under

@@ -156,7 +156,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> _Mac:
         yield (staged.listed(), 0) if not staged.busy else (None, -25204)
 
     @contextmanager
-    def scope():
+    def scope(ends=None):
         yield SimpleNamespace(timed_out=staged.busy)
 
     def flag(element, name):

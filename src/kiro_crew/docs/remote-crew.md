@@ -31,9 +31,10 @@ When the desktop app runs the gateway, `kirocrew restart` declines, because the
 app starts the gateway again when it goes away. Restart it from the app
 instead: **Settings → About → Restart gateway**.
 
-**Settings → Remote Crew** has the same toggle and then tells you a restart
-is still pending. With the flag off, that page shows an opt-in card and the
-instances API answers `403`. If the page says the feature is enabled but not
+**Settings → Remote Crew** has the same toggle (the **Use Remote Crew** switch at
+the top of its Settings section) and then tells you a restart is still pending.
+With the flag off, that page shows an off card, the switch stays in its Settings
+section, off, and the instances API answers `403`. If the page says the feature is enabled but not
 active, the flag was set after the gateway started — restart.
 
 ## SSH or SSM: which transport
@@ -390,7 +391,8 @@ does. The group appears once your relay list has at least one Crew, or when
 the gateway names the account the list was read for.
 
 With such an account and an empty list, the group still shows, with the empty
-text.
+text, unless Remote Crew is turned off (`instances.enabled` false): then an empty
+list shows no group, and no switcher when nothing else needs one.
 
 **Settings → Remote Crew** shows the same list in a **Shared with me** card, read
 from the same request, so the two can't disagree. Under its note the card shows

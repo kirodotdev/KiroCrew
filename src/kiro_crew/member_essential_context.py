@@ -78,6 +78,7 @@ from kiro_crew.member_essential_roots import (  # noqa: F401 - re-exported
     _refuse_managed_candidate,
     _refuse_managed_source,
     _RootTable,
+    _scoped_roots,
     _share_as_drive,
 )
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction

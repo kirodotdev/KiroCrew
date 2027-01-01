@@ -1,5 +1,6 @@
 # Conductor mode runs on the conductor by default, not the team lead
 
+Summary: Conductor mode runs on `kirocrew-conductor` when `agent.crew_mode_agent` is unset, and the team lead's needed rules fold into goal-conductor; Pause all / Resume all and the goal-first rule stand (supersedes, in part, the team-lead default of the 2026-11-04 entry).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-15
 Supersedes: 2026-11-04-ultra-mode-pauses-its-crew-and-runs-on-the-team-lead.md (in part: "Ultra Mode runs on `kirocrew-team-lead` when `agent.crew_mode_agent` is unset"; Pause all / Resume all and the goal-first rule stand)

@@ -143,8 +143,8 @@ CAPACITY_META: dict[str, dict] = {
         "Maximum number of queued spawns the gateway keeps in memory at once; "
         "the rest wait as rows in tasks.db and are read in FIFO order as the "
         "window drains. 2000 accepted tasks are 2000 rows and this many "
-        "Python objects. Clamped to 1..4096.",
-        restart=True,
+        "Python objects. Clamped to 1..4096. A change applies to the next "
+        "refill; a smaller window drops no queued spawn, which stays a row.",
     ),
     "task_store_journal_mode": _meta(
         "Task Store Journal Mode",
@@ -163,8 +163,8 @@ CAPACITY_META: dict[str, dict] = {
         "Admit Wait (seconds)",
         "How long an admitted task may wait for its resources before it goes "
         "back to queued, and the longest a spawn deferred by the memory floor "
-        "(spawn_min_memory_gb) waits before it is re-checked. Clamped to 1..3600.",
-        restart=True,
+        "(spawn_min_memory_gb) waits before it is re-checked. Clamped to 1..3600. "
+        "A change applies to the next wait.",
     ),
     "subagent_queue_max_wait_secs": _meta(
         "Subagent Queue Max Wait (seconds)",
@@ -179,7 +179,6 @@ CAPACITY_META: dict[str, dict] = {
         "the task in 'recovering' to adopt a late session/new response before "
         "the start is retried. Reserved for the session-start gate; clamped "
         "to 10..3600.",
-        restart=True,
     ),
     "lane_weights": _meta(
         "Lane Weights",
@@ -204,18 +203,17 @@ CAPACITY_META: dict[str, dict] = {
         "First retry delay of the shared recovery ladder (tool call, backend, "
         "ACP runtime) and of a coordinated dependency wait; each further "
         "attempt doubles it with jitter. One schedule for every layer, so "
-        "layers never retry in lock-step; snapshotted once at gateway start. "
+        "layers never retry in lock-step. A change applies to the next retry "
+        "and keeps the failure counts already recorded. "
         "The gateway-daemon supervisor keeps its own pinned floor. "
         "Clamped to 0.1..60.",
-        restart=True,
     ),
     "recovery_backoff_max_secs": _meta(
         "Recovery Backoff Cap (seconds)",
         "Longest delay between two recovery attempts on the shared ladder or "
         "a dependency wait; a server-stated retry hint is honoured up to this "
-        "cap. Snapshotted once at gateway start. Clamped to 1..3600 and never "
+        "cap. A change applies to the next retry. Clamped to 1..3600 and never "
         "below the base.",
-        restart=True,
     ),
     "session_start_concurrency": _meta(
         "Session Start Concurrency",
@@ -233,12 +231,13 @@ CAPACITY_META: dict[str, dict] = {
         'gate and the execution-cap controller. "auto" (the default) sizes it '
         "at gateway start as min(cpus // 4, available GB // 3) clamped to "
         "2..16, with cpus the affinity count capped by a cgroup cpu.max quota, "
-        "and widens it when a later reading finds more memory available; it "
-        "never narrows and never passes what the cores give. "
+        "and widens it when a later reading finds more memory available; a "
+        "host reading never narrows it and never passes what the cores give. "
         "The gateway logs the value in force at boot and each time it widens, and kirocrew doctor "
         "shows what auto picks for the host now. An integer sets it "
-        "explicitly, clamped to 1..64, and is fixed until a restart.",
-        restart=True,
+        "explicitly, clamped to 1..64. A change applies to the next start: a "
+        "narrower limit lets no new start in until fewer than it are "
+        "outstanding, and stops none already running.",
     ),
     "child_env_defaults": _meta(
         "kiro-cli Child Env Defaults",
@@ -307,9 +306,9 @@ CAPACITY_META: dict[str, dict] = {
         "reported, so a burst of starts beyond this bound queues. A person's "
         'start also has one reserved permit on top. "auto" (the default) '
         "follows the session start concurrency: at least 4, at most 16, so 16 "
-        "once that concurrency is 16. An integer is clamped to 1..32. Read when the "
-        "session manager is built; a later host reading can widen it, never narrow it.",
-        restart=True,
+        "once that concurrency is 16. An integer is clamped to 1..32. A change "
+        "applies to the next start, and a narrower width stops no start already "
+        "in; a later host reading can widen it, never narrow it.",
     ),
     "runtime_spawn_concurrency": _meta(
         "Runtime Spawn Concurrency",
@@ -317,9 +316,9 @@ CAPACITY_META: dict[str, dict] = {
         'per gateway event loop. "auto" (the default) is half the session '
         "start concurrency: at least 2, at most 8, so 8 once that concurrency "
         "is 16. An "
-        "integer is clamped to 1..32. Read when the loop's first runtime "
-        "spawns; a later host reading can widen it, never narrow it.",
-        restart=True,
+        "integer is clamped to 1..32. A change applies to the next spawn, and a "
+        "narrower width stops no spawn already in; a later host reading can "
+        "widen it, never narrow it.",
     ),
     "adaptive_concurrency": _meta(
         "Adaptive Concurrency",

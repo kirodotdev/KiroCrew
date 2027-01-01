@@ -1,5 +1,6 @@
 # The schedules a chat sets for itself are on by default for everyone
 
+Summary: The schedules a chat sets for itself are on by default for everyone, with no setting needed.
 Decided by: Zezhen Xu (owner, @CrysisDeu)
 Date: 2026-12-26
 

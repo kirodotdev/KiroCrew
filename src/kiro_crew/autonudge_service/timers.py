@@ -392,7 +392,7 @@ def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
         if schedule_bridge.admitted(self):
             bridge.hold(slot_key)
         return
-    loop = self._find_by_slot(slot_key)
+    loop = schedule_bridge.own_by_slot(self, slot_key)
     if not loop or not loop.active or loop.approval_stalled:
         return
     try:
@@ -452,7 +452,7 @@ async def _record_approval_hold(
             )
             return
     async with svc._lock:
-        loop = svc._find_by_slot(slot_key)
+        loop = schedule_bridge.own_by_slot(svc, slot_key)
         if not loop or not loop.active or loop.approval_stalled:
             return
         # A structured monitor does not hold: its tick path never reads the flag
@@ -543,7 +543,7 @@ async def release_approval_hold(
         try:
             admission = self._admit_mutation()
         except NudgeAdmissionRefused:
-            current = self._find_by_slot(slot_key)
+            current = schedule_bridge.own_by_slot(self, slot_key)
             if (
                 not current
                 or not current.active
@@ -583,7 +583,7 @@ async def _release_approval_hold_admitted(
 ) -> bool:
     """The approval-hold release transaction once its caller is admitted."""
     async with svc._lock:
-        loop = svc._find_by_slot(slot_key)
+        loop = schedule_bridge.own_by_slot(svc, slot_key)
         if (
             not loop
             or not loop.active
@@ -682,7 +682,7 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     """
     if not slot_key:
         return
-    loop = svc._find_by_slot(slot_key)
+    loop = schedule_bridge.own_by_slot(svc, slot_key)
     # A bridge loop's release decides under its own writer whether a hold is there, after
     # a hold still being written, so its view is not asked.
     bridged = loop is None and schedule_bridge.view_by_slot(svc, slot_key) is not None
@@ -749,7 +749,7 @@ def notify_cycle_start_failed(self: AutoNudgeService, slot_key: str) -> None:
         if schedule_bridge.admitted(self):
             bridge.start_failed(slot_key)
         return
-    loop = self._find_by_slot(slot_key)
+    loop = schedule_bridge.own_by_slot(self, slot_key)
     if not loop or not loop.active:
         return
     loop.consecutive_start_failures += 1
@@ -824,9 +824,9 @@ async def notify_cycle_failed(
             # stand-down), so charging it here would grow the counter
             # monotonically in the store and on the loop's API row while no bound
             # could ever act on it -- a write-only field. Monitor faults are
-            # bounded by the monitor's own ``consecutive_provider_errors``
-            # budget, not this stand-down, so skip the charge and keep the
-            # counter meaning exactly what the bound that reads it expects.
+            # bounded by the monitor's own runtime budget, not this
+            # stand-down, so skip the charge and keep the counter meaning
+            # exactly what the bound that reads it expects.
             return
         # A failed turn read nothing, so the person-wait hold must not count its
         # ledger as seen; in memory only -- losing it on a restart costs one turn.
@@ -904,7 +904,7 @@ def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
         if schedule_bridge.admitted(self):
             bridge.landed(slot_key)
         return
-    loop = self._find_by_slot(slot_key)
+    loop = schedule_bridge.own_by_slot(self, slot_key)
     if loop is not None:
         # A landed turn read the board, so the work-ledger wake it answers owes no retry.
         self._ledger_wake_streak.pop(loop.id, None)
@@ -944,7 +944,7 @@ def notify_turn_complete(
     reply's final segment. None is stored: the rule reduces them to one boolean, two
     numbers and a flag.
     """
-    loop = self._find_by_slot(slot_key)
+    loop = schedule_bridge.own_by_slot(self, slot_key)
     if not loop or not loop.active:
         return
     # Before the re-arm and before the mid-fire deferral, because this labels the
@@ -1052,7 +1052,7 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
     """
     if human:
         _schedule_release(self, slot_key, why="a person sent a message", arm=False)
-    loop = self._find_by_slot(slot_key)
+    loop = schedule_bridge.own_by_slot(self, slot_key)
     if not loop:
         return
     # A user turn starting is proof the slot is alive: restart the

@@ -1,5 +1,6 @@
 ---
 title: Autopilot stage budgets admit work; they do not kill productive turns
+summary: "Superseded before acceptance by [rfc-retire-chat-autopilot.md](rfc-retire-chat-autopilot.md). The proposal and draft implementation [#13992](https://github.com/kirodotdev/KiroCrew/pull/13992) no longer apply. Its appendix preserves six timeout incidents and two dashboard/native split-brain continuations; issue [#14058](https://github.com/kirodotdev/KiroCrew/issues/14058) tracks the remaining generic chat-turn cancellation defect. Verified at `6916ba17f`. Re-audited 2026-11-14 against `1d08e941b3`: issue #14058 closed as not planned on 2026-10-04; [#18417](https://github.com/kirodotdev/KiroCrew/pull/18417) made `_bounded_turn` (`dashboard/turn_dispatch.py`) send native `session/cancel` before cancelling."
 status: superseded
 kind: decision
 author: junjiequ (incident owner; drafted with Kiro Crew)

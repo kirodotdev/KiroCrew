@@ -214,6 +214,8 @@ the legacy stem fails instead of agreeing with itself.
 
 The freshness floor narrows the window but does not establish ownership, so the report exposes `reclaim_blocked_reason` for a client to explain rather than offering an action that `move_to_trash()` must refuse. Tests that inspect this host state isolate `KIROCREW_POD_ROOT` with the homes.
 
+A session map that cannot be read or parsed names no session, which is not the same as no session being mapped. The re-read below then raises (`_MapBackedRefresh`), and `move_to_trash()` starts no batch; a batch already moving keeps the last view read, as for any failed re-read. The report and a dry run still count from the empty map.
+
 ### The index is re-read after the scan, and again per session
 
 Scanning a six-figure store is the slow part of a reclaim, so an index read *before*

@@ -170,9 +170,17 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
-                # A routine is skipped while a desktop chat has a turn, or a send that
-                # reserved one.
-                ("desktop_routine.py", "_in_use"),
+                # A routine waits while a desktop chat has a turn, or a send that reserved one.
+                ("desktop_routine.py", "in_use"),
+                # Its run is open for a card alone once no turn of its chat works or is to.
+                ("desktop_run_end.py", "waits_at_card"),
+                # The live voice steers a turn or a send that reserved one, and closes a chat it
+                # made only while nothing holds it.
+                ("live_voice_tasks.py", "Desk._message"),
+                ("live_voice_tasks.py", "Desk._unused_closes"),
+                # A request that waits for the desktop agent starts once no desktop chat
+                # has a turn, or a send that reserved one.
+                ("desktop_queue.py", "Line.in_use"),
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
@@ -202,6 +210,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # that cannot start its turn is released only while nothing runs on it.
                 ("handlers/webhook_connections.py", "_deliver_kept"),
                 ("handlers/webhook_connections.py", "_refuse_new_chat"),
+                # Through the chat's wake inbox: a busy chat's message is kept first, and
+                # one whose chat has no inbox address yet is refused while a turn runs.
+                ("webhook_wake_inbox.py", "send"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
                 # A send's agent check, split out of _api_chat_send: an agent is
@@ -346,7 +357,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_control_parts/session_create.py", "create_session"),
                 # A ready worker is handed to a dispatch only while nothing has
                 # reserved it: a send that has begun makes it a used session.
-                ("ready_worker.py", "_fresh"),
+                ("ready_worker.py", "is_unused"),
                 # The queue verb reports liveness beside the listing, for the
                 # same reason.
                 ("session_control_queue.py", "queue_target"),
@@ -459,6 +470,12 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: both
             for site in {
+                # Through session_activity: whether the voice's task still works.
+                ("live_voice_tasks.py", "Desk._runs_by_itself"),
+                ("live_voice_tasks.py", "Desk._can_be_stopped"),
+                # And what of a task a pause of all left going works beside its turn.
+                ("live_voice_tasks.py", "Desk._goes_on_beside"),
+                ("live_voice_tasks.py", "Desk._state_of"),
                 # Status readers share the activity snapshot: admission and
                 # execution both keep a session working, and its `turn` kind
                 # reports the model-turn fact in their response.

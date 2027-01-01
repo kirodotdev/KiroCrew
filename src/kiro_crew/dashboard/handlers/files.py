@@ -265,6 +265,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _is_live_memory_store_file,
     _open_checked,
     _open_checked_file,
+    _open_checked_file_once,
     _open_rb_nofollow,
     _open_refusal,
     _OpenDenied,
@@ -273,6 +274,9 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _project_relative_stall_path,
     _read_request_path,
     _resolve_project_relative,
+    _same_checked_path,
+    _space_variant_candidate,
+    _space_variant_probe,
     _TextRead,
     api_file_kinds,
 )
@@ -385,6 +389,10 @@ from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: e
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
+from kiro_crew.dashboard.file_name_spaces import (  # noqa: F401
+    is_picture_name,
+    space_variant_sibling,
+)
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _MAX_BODY_BYTES,
@@ -496,8 +504,10 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    AliasCheckUnavailable,
     SandboxUnavailableError,
     cgroup_scope_argv,
+    credential_alias_refused,
     popen_limited,
     sandboxed_spawn_argv,
     wrap_argv,

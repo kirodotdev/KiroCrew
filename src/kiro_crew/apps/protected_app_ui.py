@@ -128,19 +128,15 @@ def _copy_scripts(
         raise exc
 
     # The facade, not the owner: only the manager family imports its owners.
-    from kiro_crew.apps.manager import _COPY_IGNORE, _DEPS_STAGING_SWEEP_RE
-
-    ignored = set(_COPY_IGNORE) - _BUILD_INPUT_DIRS if installed else set(_COPY_IGNORE)
+    from kiro_crew.apps.manager import copy_skips_name
 
     def _skipped_dir(dir_path: str, name: str) -> bool:
-        # The names an install leaves out of the app tree (build inputs, dependency
-        # trees, VCS data; less the build inputs for an installed folder), and every
-        # link or junction.
-        return (
-            name in ignored
-            or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
-            or is_link_or_junction(Path(dir_path) / name)
-        )
+        # The same names an install leaves out of the app tree (build inputs,
+        # dependency trees, VCS data; less the build inputs for an installed
+        # folder), and every link or junction.
+        if installed and name in _BUILD_INPUT_DIRS:
+            return is_link_or_junction(Path(dir_path) / name)
+        return copy_skips_name(name) or is_link_or_junction(Path(dir_path) / name)
 
     for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=False):
         # A Windows junction is not a symlink to os.walk, so it is pruned by name.
@@ -182,7 +178,7 @@ def _copy_scripts(
 
 def record(
     app_name: str,
-    ui_dir: Path,
+    ui_dir: Path | None,
     container: Path,
     *,
     allow_hardlinks: bool = False,
@@ -190,6 +186,7 @@ def record(
 ) -> Path | None:
     """Replace *app_name*'s copy with the scripts in *ui_dir*; return the previous copy.
 
+    ``None`` for *ui_dir* records a copy with no script, reading nothing.
     *container* is the tree *ui_dir* belongs to: a *ui_dir* that resolves outside it
     (a dev-mode link, an escaping link) copies nothing. *allow_hardlinks* is set
     only for the source an install or update copies from, *installed* only for an
@@ -200,14 +197,18 @@ def record(
     ``ValueError`` with nothing changed.
     """
     target = copy_root(app_name)
-    ui_real = Path(os.path.realpath(ui_dir))
+    ui_real = None if ui_dir is None else Path(os.path.realpath(ui_dir))
     kind = target.parent
     mkdirs_owner_only(kind)
     tmp = kind / f"{_TMP_PREFIX}{app_name}-{secrets.token_hex(4)}"
     mkdirs_owner_only(tmp)
     previous: Path | None = None
     try:
-        if ui_real.is_relative_to(os.path.realpath(container)) and ui_real.is_dir():
+        if (
+            ui_real is not None
+            and ui_real.is_relative_to(os.path.realpath(container))
+            and ui_real.is_dir()
+        ):
             _copy_scripts(ui_real, tmp, allow_hardlinks=allow_hardlinks, installed=installed)
         if target.exists():
             previous = kind / f"{_OLD_PREFIX}{app_name}-{secrets.token_hex(4)}"

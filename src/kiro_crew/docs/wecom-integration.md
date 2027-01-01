@@ -29,7 +29,7 @@ WeCom console.
 1. **Create an AI bot** — in the WeCom admin console, open **应用管理 → AI 智能体**
    and create a bot. Its settings page shows a **Bot ID** and a **Secret**.
 2. **Note the userids** — every WeCom member has a `userid` (账号). Collect the
-   ones you want to let in.
+   ones you want to let in, from each member's page in the admin console.
 3. **Save the credentials** to `~/.kiro/crew/.env`:
    ```
    WECOM_BOT_ID=your-bot-id
@@ -139,7 +139,7 @@ Everything lives in the `wecom` section of `config.json`:
 | `enabled` | `false` | Turns the channel on |
 | `allowed_users` | `[]` | `{ "userid", "name" }` entries allowed to chat (empty = owner only) |
 | `allow_all_users` | `false` | Allow every organization member to DM the bot |
-| `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
+| `soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact |
 | `hard_threshold_pct` | `95` | Context % hard cutoff |
 | `ws_url` | `wss://openws.work.weixin.qq.com` | WeCom AI-bot endpoint |
 | `session_folder` | `""` | Folder that WeCom sessions are filed under |
@@ -188,17 +188,31 @@ How it behaves:
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
-- **Tools always ask.** A WeCom message never runs a tool without your approval on
-  the dashboard, whatever the Bot chat's approval setting. That includes the Bot's
-  reply: each one waits for your yes on the dashboard, and "Always allow this
-  tool" does not change that for a WeCom message.
+- **Tools follow the Bot chat's approval setting.** On **Trust**, a message from
+  anyone on the list runs ordinary tools without asking you, so list only people you
+  would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
+  what you already set to always allow. On Trust, a question only you may answer still
+  asks, and a command one of your deny rules blocks is refused. A short reconnect
+  keeps a waiting message live, so it still follows Trust. If the server or Kiro Crew
+  restarts and reads the message back from its file, it asks instead. When Kiro
+  Workflows can run, that message waits without starting a turn until the chat is off
+  Trust and YOLO. Every WeCom message also asks if you started Kiro Crew with
+  `--approval yolo`.
+- **Replies.** The Bot's text reply to the person who wrote needs no approval in any
+  mode. On harnesses such as pi, which do not report their connected tools to the
+  approval check, text replies follow the approval setting too. A file, or a message to
+  someone else, follows the approval setting.
+- **On macOS and Windows** the approval setting works the same. The check that a message
+  really came from WeCom is weaker there than on Linux: a program on that computer that
+  tampers with the connection's memory could fake a message from someone on the list. On
+  Windows chats run without a sandbox, so that includes a program a chat runs.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the
   room (about 200 MB in all); then ask the sender to send it again. A file that is too large (20 MB by default) or cannot
   be fetched does not stop the message: the Bot reads which file is missing and
   why. Each file the Bot sends arrives as its own message.
-- **Approvals** are answered in the dashboard; WeCom shows none.
+- **Approvals**, when one is needed, are answered in the dashboard; WeCom shows none.
 - **Taken over.** If another program connects to the same AI bot, WeCom moves the
   bot to it. Kiro Crew then stops this connection and does not fight back; the
   Bots page shows it. Stop the other program, then press the connection's restart

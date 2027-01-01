@@ -47,10 +47,9 @@ export function PointerHoldConfig() {
   }, [])
 
   return (
-    <SettingsSection title={i18nT('pages.settings.sttSettings.pointer_heading')} hint={i18nT('pages.settings.sttSettings.pointer_heading_desc')} collapsible>
+    <SettingsSection title={i18nT('pages.settings.sttSettings.pointer_heading')} collapsible>
       <SettingsToggle
         label={i18nT('pages.settings.sttSettings.pointer_enabled')}
-        hint={i18nT('pages.settings.sttSettings.pointer_enabled_hint')}
         checked={cfg.pointerHold}
         onChange={v => patch({ pointerHold: v })}
       />
@@ -62,7 +61,6 @@ export function PointerHoldConfig() {
           turn it on wants to know. */}
       <SettingsStepper
         label={i18nT('pages.settings.sttSettings.pointer_hold_time')}
-        hint={i18nT('pages.settings.sttSettings.pointer_hold_time_desc')}
         value={i18nT('pages.settings.sttSettings.ptt_hold_seconds', { secs: toSeconds(cfg.pointerHoldMs) })}
         onIncrement={() => patch({ pointerHoldMs: clampHoldMs(cfg.pointerHoldMs + HOLD_MS_STEP) })}
         onDecrement={() => patch({ pointerHoldMs: clampHoldMs(cfg.pointerHoldMs - HOLD_MS_STEP) })}

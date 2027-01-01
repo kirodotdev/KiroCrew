@@ -5,7 +5,8 @@ workspace that is not admin state itself is refused, unless that entry is a name
 consolidation run directory. So is any other source under an admin root (the data
 home, ``~/.kiro/crew``, ``~/.kirocrew``), unless such a workspace holds it.
 :mod:`kiro_crew.member_essential_context` screens every path it reads with
-:func:`_refuse_managed_source`, and reads one root table per document read with
+:func:`_refuse_managed_source`. A member build reuses one fully admitted root table;
+a table with a lexical fallback stays in one document read. Both use
 :func:`_managed_roots_scope`.
 """
 
@@ -51,11 +52,18 @@ def _is_consolidation_run_dir(name: str) -> bool:
 
 
 _RootTable = tuple[list[Path], list[Path], dict[Path, Path]]
-#: The root table of the one :func:`documents_for_member` read running on this
-#: context, with its :func:`_admitted_workspaces`, or ``None`` outside one.
-_managed_roots: contextvars.ContextVar[tuple[_RootTable, list[Path]] | None] = (
-    contextvars.ContextVar("kirocrew_member_managed_roots", default=None)
-)
+#: Each active scope carries an optional build table holder, an optional document
+#: table holder, and the lexical fallbacks collected only while a table is read.
+#: Each holder is empty until its first check and then contains one table plus its
+#: :func:`_admitted_workspaces`.
+_managed_roots: contextvars.ContextVar[
+    tuple[
+        list[tuple[_RootTable, list[Path]]] | None,
+        list[tuple[_RootTable, list[Path]]] | None,
+        list[Path] | None,
+    ]
+    | None
+] = contextvars.ContextVar("kirocrew_member_managed_roots", default=None)
 
 
 def _managed_root_table(*, refuse_unverifiable: bool = False) -> _RootTable:
@@ -80,22 +88,70 @@ def _managed_root_table(*, refuse_unverifiable: bool = False) -> _RootTable:
 
 
 @contextlib.contextmanager
-def _managed_roots_scope() -> Iterator[None]:
+def _managed_roots_scope(*, lazy: bool = False) -> Iterator[None]:
     """Read the root table once for one document read; nested scopes reuse it.
 
     One member turn checks ~37 paths, and each fresh table costs a config load per
     workspace plus a guarded resolve per root (~16 ms). The table lives only for
-    this read: the next turn reads configuration and link targets again.
+    this scope: the next turn reads configuration and link targets again.
+
+    *lazy* is for a whole member build (``member_gates._build_v2_essentials``): the
+    table is read when a check first needs it, so a build that returns before any
+    check reads none. The build keeps a table for its later document reads only when
+    the path screen admitted every root of it; a table that kept a root's lexical
+    spelling serves one document read, and the next one reads the roots again.
     """
-    if _managed_roots.get() is not None:
+    scoped = _managed_roots.get()
+    if lazy:
+        if scoped is not None:
+            yield
+            return
+        token = _managed_roots.set(([], None, None))
+        try:
+            yield
+        finally:
+            _managed_roots.reset(token)
+        return
+    if scoped is not None and scoped[1] is not None:
         yield
         return
-    table = _managed_root_table()
-    token = _managed_roots.set((table, _admitted_workspaces(table)))
+    build = None if scoped is None else scoped[0]
+    token = _managed_roots.set((build, [], None))
     try:
+        _scoped_roots()
         yield
     finally:
         _managed_roots.reset(token)
+
+
+def _scoped_roots() -> tuple[_RootTable, list[Path]]:
+    """The current build or document root table, read on its first ask.
+
+    Outside a scope a fresh table is read for this one ask. A fully admitted table
+    is kept by an open build; a table with a lexical fallback is kept only by an
+    open document scope.
+    """
+    scoped = _managed_roots.get()
+    if scoped is None:
+        build = document = None
+    else:
+        build, document, _fallbacks = scoped
+        if build:
+            return build[0]
+        if document:
+            return document[0]
+    fallbacks: list[Path] = []
+    token = _managed_roots.set((build, document, fallbacks))
+    try:
+        table = _managed_root_table()
+    finally:
+        _managed_roots.reset(token)
+    read = (table, _admitted_workspaces(table))
+    if document is not None:
+        document.append(read)
+    if build is not None and not fallbacks:
+        build.append(read)
+    return read
 
 
 def _refuse_managed_source(path: Path, *, discovery: bool = False) -> None:
@@ -127,11 +183,7 @@ def _refuse_managed_source(path: Path, *, discovery: bool = False) -> None:
     into them would spend the walk's entry cap on residue. Everywhere else the path
     was named, so it is the exact run-directory name that is allowed, not the prefix.
     """
-    scoped = _managed_roots.get()
-    if scoped is None:
-        table = _managed_root_table()
-        scoped = (table, _admitted_workspaces(table))
-    table, admitted = scoped
+    table, admitted = _scoped_roots()
     _refuse_managed_candidate(path, table, admitted, discovery=discovery)
 
 
@@ -216,11 +268,16 @@ def _comparable_root(root: Path, *, refuse_unverifiable: bool = False) -> Path:
     *refuse_unverifiable* asks for :class:`_ManagedEssentialSourceError` instead.
     """
     admitted = _admitted_root(root)
-    if admitted is None and refuse_unverifiable:
-        raise _ManagedEssentialSourceError(
-            f"Essential source {root}: managed root cannot be verified"
-        )
-    return admitted if admitted is not None else Path(os.path.abspath(root))
+    if admitted is None:
+        if refuse_unverifiable:
+            raise _ManagedEssentialSourceError(
+                f"Essential source {root}: managed root cannot be verified"
+            )
+        scoped = _managed_roots.get()
+        if scoped is not None and scoped[2] is not None:
+            scoped[2].append(root)
+        return Path(os.path.abspath(root))
+    return admitted
 
 
 def _admitted_root(root: Path) -> Path | None:
