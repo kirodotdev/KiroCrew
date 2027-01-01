@@ -799,8 +799,8 @@ class _VirtualSession:
     async def _pump(self, reader: asyncio.StreamReader) -> None:
         try:
             while True:
-                line = await reader.readline()
-                if not line:
+                line = msg = waiter = None  # a wait holds no message: the last one is a tool list
+                if not (line := await reader.readline()):
                     break
                 try:
                     msg = json.loads(line)

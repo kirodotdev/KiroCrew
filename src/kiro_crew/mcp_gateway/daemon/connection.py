@@ -806,6 +806,8 @@ async def _handle_connection(
         # The backend whose gone wake this connection already took.
         woken: Optional[Backend] = None
         while True:
+            if runtime_fabric_on():
+                line = read = msg = None  # a wait holds no frame: a call's can be large
             try:
                 if pending:
                     line = pending.popleft()

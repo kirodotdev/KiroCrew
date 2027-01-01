@@ -601,6 +601,17 @@ is then refused and its sessions keep their stub elements. The listener, its
 grants and every virtual connection end with the daemon, so a restart or a stand-down
 drops all of them, and the next session start grants again.
 
+A chat's connection to a server waits for most of its life, and the last message on it is
+often the server's whole tool list. So with the fabric on, the three loops that serve it keep
+no message while they wait for the next one: the front's reader (`_VirtualSession._pump`),
+and behind it the daemon's writer (`daemon/wire.py::_drain_inbox_to_stub`) and reader
+(`daemon/connection.py::_handle_connection`), which serve a stub's connection too
+(`test_mcp_gateway_idle_line_fabric.py`). What stays of a tool list per connection is a
+digest for each tool (`tool_surface.py`). Two kinds of loop do keep their last message: the
+pump on a server's stdout, one line for each server process however many chats share it, and
+the loops that carry what a server says on its own, mostly a short notice (a session's event
+stream, a per-chat copy's relay).
+
 A request a server answers within `_ANSWER_AS_JSON_SECS` (10 s; a `tools/call` within
 `_CALL_AS_JSON_SECS`, 1 s; `initialize` and the list requests within
 `_CONNECT_AS_JSON_SECS`, 240 s) gets a plain JSON reply. A call held longer (an unanswered `ask_question`, a `wait`, a
