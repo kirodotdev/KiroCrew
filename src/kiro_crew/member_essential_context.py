@@ -1949,13 +1949,21 @@ def _always_steering_documents(root: Path) -> dict[str, str]:
 
 
 def render_essentials(
-    documents: list[tuple[str, str]], *, identity: str, allowance: int = 0
+    documents: list[tuple[str, str]],
+    *,
+    identity: str,
+    allowance: int = 0,
+    core_sources: frozenset[str] | None = None,
 ) -> str:
     """Reserve complete source text or refuse; never silently cut an essential.
 
     *allowance* is the length of the prompts Kiro Crew wrote for its own agents
     (``generated_sources_out`` of :func:`documents_for_member`), carried on top of
     ``ESSENTIAL_MAX_CHARS``.
+
+    *core_sources*, when given, names the documents that cannot be left out;
+    the refusal then names only those, plus the identity, instead of the
+    largest documents overall, which may be guides the fit would drop whole.
     """
     from kiro_crew.context import _neutralize_structural_markers, _scrub_member_payload
 
@@ -1978,6 +1986,22 @@ def render_essentials(
     result = "".join(parts)
     cap = ESSENTIAL_MAX_CHARS + allowance
     if len(result) > cap:
+        if core_sources is not None:
+            core = sorted(
+                (item for item in documents if item[0] in core_sources),
+                key=lambda item: len(item[1]),
+                reverse=True,
+            )[:3]
+            names = ", ".join(f"{source} ({len(body)} characters)" for source, body in core)
+            named = f"{names}, " if names else ""
+            raise MemberEssentialContextError(
+                f"V2 essential context exceeds {cap} characters by "
+                f"{len(result) - cap}; the parts that cannot be left out are "
+                f"{named}member identity ({len(identity)} characters, "
+                "including its Dashboard block). Guides that would be left "
+                "out are not listed. Shorten the core sources before "
+                "continuing."
+            )
         largest = sorted(documents, key=lambda item: len(item[1]), reverse=True)[:3]
         names = ", ".join(f"{source} ({len(body)} characters)" for source, body in largest)
         raise MemberEssentialContextError(

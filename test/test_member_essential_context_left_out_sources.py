@@ -408,6 +408,30 @@ def test_an_over_budget_core_still_refuses_with_the_source_named(env, core):
     assert named in str(raised.value)
 
 
+def test_a_core_refusal_names_the_core_and_identity_not_droppable_guides():
+    """Guides larger than the core are not named as the cause of a refusal."""
+    from kiro_crew.member_essential_context import render_essentials
+
+    identity = "i" * 13_500
+    documents = [
+        ("/repo/guides/state-note.md", "g" * 79_677),
+        ("/repo/guides/steering.md", "g" * 69_289),
+        ("template://bot#prompt", "p" * 49_957),
+    ]
+    with pytest.raises(MemberEssentialContextError) as raised:
+        render_essentials(
+            documents,
+            identity=identity,
+            core_sources=frozenset({"template://bot#prompt"}),
+        )
+    message = str(raised.value)
+    assert "template://bot#prompt (49957 characters)" in message
+    assert "member identity (13500 characters" in message
+    assert "cannot be left out" in message
+    assert "state-note.md" not in message
+    assert "steering.md" not in message
+
+
 @pytest.mark.parametrize("written_by", ["crew", "user"])
 def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env, written_by):
     """A Bot on the shipped conductor keeps the user's always-on steering.
