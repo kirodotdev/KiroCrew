@@ -95,7 +95,7 @@ channel's do. The built-in WeCom channel is unchanged.
     with the AI bot's own secret. A proxy only tunnels that connection.
   - *Who.* `from.userid`, which WeCom writes; the sender does not choose it. A
     one-to-one message counts, and so does one in a listed group, as in a listed Slack
-    channel ([decision](../../decisions/2026-12-30-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md)): a sender written in `allow_senders`, or under `*`
+    channel ([decision](../../decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md)): a sender written in `allow_senders`, or under `*`
     everyone in that group (`boot.admits`, `BotSpec.lists_channel`); a one-to-one chat
     under `*` never. The calls that WeCom's AI assistant makes for a person and the
     posts of its channels (频道) are refused before the queue, because WeCom sends both

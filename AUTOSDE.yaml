@@ -1460,7 +1460,7 @@ custom-rules:
         for a one-to-one message its server received from WeCom in its
         current run, from a sender whose id is written in `allow_senders`
         ("*" admits nobody there). By
-        docs/decisions/2026-12-30-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md,
+        docs/decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md,
         it holds too for a live message in a WeCom group the Bot lists in
         `allow_conversations`, from a sender whose id is written in
         `allow_senders` or, under "*", from anyone in that group; never for
