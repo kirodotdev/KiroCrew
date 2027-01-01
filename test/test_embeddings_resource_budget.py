@@ -272,7 +272,9 @@ def test_full_pending_queue_enforces_interactive_reserve(backend, monkeypatch):
     monkeypatch.setattr(backend._jobs, "put", put)
     bound = emb._MAX_PENDING_EMBEDS
     reserve = emb._INTERACTIVE_QUEUE_RESERVE
-    with ThreadPoolExecutor(max_workers=bound + 1) as pool:
+    interactive_bound = emb._MAX_INTERACTIVE_PENDING_EMBEDS
+    assert interactive_bound > bound
+    with ThreadPoolExecutor(max_workers=interactive_bound + 1) as pool:
         running = pool.submit(backend.embed, "running")
         jobs = []
         try:
@@ -281,15 +283,17 @@ def test_full_pending_queue_enforces_interactive_reserve(backend, monkeypatch):
             with condition:
                 assert condition.wait_for(lambda: backend._jobs.qsize() == bound - reserve, 5)
             assert backend.embed("normal overflow") is None
+            # Interactive jobs wait in the queue past the normal bound, up to their own.
             jobs += [
                 pool.submit(backend.embed, f"interactive {i}", priority=emb.PRIORITY_INTERACTIVE)
-                for i in range(reserve)
+                for i in range(interactive_bound - (bound - reserve))
             ]
             with condition:
-                assert condition.wait_for(lambda: backend._jobs.qsize() == bound, 5)
+                assert condition.wait_for(lambda: backend._jobs.qsize() == interactive_bound, 5)
+            assert backend.embed("normal overflow again") is None
             assert backend.embed("interactive overflow", priority=emb.PRIORITY_INTERACTIVE) is None
             assert not running.done()
-            assert backend._jobs.qsize() == bound
+            assert backend._jobs.qsize() == interactive_bound
         finally:
             release.set()
         wait_until(running.done)

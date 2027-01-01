@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import sqlite3
 import sys
 from types import ModuleType, SimpleNamespace
@@ -85,6 +86,18 @@ def test_a_search_is_keyword_only_only_when_the_tool_says_so(agent):
     assert not agent.keyword_only(_answer("hit one"))
     assert not agent.keyword_only({"error": {"message": "keyword results only"}})
     assert not agent.keyword_only(None)
+
+
+def test_a_recall_is_words_only_when_no_row_has_a_cosine(agent):
+    def recall(*cosines) -> dict:
+        rows = [{"retrieval": {"cosine": value}} for value in cosines]
+        return _answer(json.dumps({"retrieval": {"facts": rows[:1], "episodes": rows[1:]}}))
+
+    assert agent.recall_words_only(recall(None, None)) == {"words_only": True}
+    assert agent.recall_words_only(recall(None, 0.61)) == {"words_only": False}
+    assert agent.recall_words_only(recall()) == {"words_only": False}
+    assert agent.recall_words_only(_answer("Knowledge Library (reference):")) == {}
+    assert agent.recall_words_only(None) == {}
 
 
 def test_a_write_names_its_round_and_a_search_keeps_its_question(bench):

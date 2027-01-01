@@ -102,7 +102,11 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             str(failures - timeouts),
             _cell(
                 _median(
-                    [row["keyword_only"] for row in levels.get(20, []) if "keyword_only" in row]
+                    [
+                        row.get("keyword_only", row.get("words_only"))
+                        for row in levels.get(20, [])
+                        if "keyword_only" in row or "words_only" in row
+                    ]
                 )
             ),
             _cell(_median([row["no_vector"] for row in levels.get(20, []) if "no_vector" in row])),
@@ -117,8 +121,9 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         f"Load at start: {[r.get('load_at_start') for r in results]}.",
         f"Over the line: a timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
         f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Times in ms; each cell is the "
-        "median of the runs. Keyword-only x20: searches that answered without the vector "
-        "leg; no vector x20: saves left without a vector; both count calls, not ms.",
+        "median of the runs. Keyword-only x20: searches and recalls that answered without "
+        "the question's vector; no vector x20: saves left without a vector; both count "
+        "calls, not ms.",
         "",
         "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | ratio "
         "| timeouts | refused | keyword-only x20 | no vector x20 | max load | over | listed |",
