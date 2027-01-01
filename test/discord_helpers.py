@@ -26,7 +26,7 @@ from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_COMPLETE, EVENT_T
 from kiro_crew.discord.client import DISCORD_OK, DISCORD_TRANSIENT, DiscordApiResult
 from kiro_crew.discord.transport import DiscordInboundMessage
 from kiro_crew.discord.transport_dispatch import DiscordDispatcher, _origin_kwargs, _QueuedOrigin
-from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED
+from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED, legacy_dashboard_mirror_key
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session import _opt_out_key
 from kiro_crew.session_allocation import SessionClosingError
@@ -590,6 +590,9 @@ class FakeSessions:
     def get_origin_link(self, key: str) -> Any:
         return self.origin_links.get(key)
 
+    def has_mirror_row(self, key: str) -> bool:
+        return key in self.mirror_links
+
     def find_mirror_sessions(self, link: Any, *, inbound_only: bool = False) -> list[str]:
         return [
             key
@@ -597,11 +600,17 @@ class FakeSessions:
             if candidate == link and (not inbound_only or key in self.inbound_mirror_keys)
         ]
 
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     def clear_mirror_link(self, key: str, *, reason: str = UNBIND_REASON_UNSPECIFIED) -> bool:
         self.batched_writes.append(self.batch_depth > 0)
         self.inbound_mirror_keys.discard(key)
         self.batched_writes.append(self.batch_depth > 0)
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(
         self, link: Any, *, reason: str = UNBIND_REASON_UNSPECIFIED

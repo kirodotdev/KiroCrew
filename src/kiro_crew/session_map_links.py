@@ -15,9 +15,9 @@ Each function here whose first parameter is ``self`` is a ``SessionMap`` method:
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
 the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_data``, ``_staged_slack_links``, ``_thread_to_session``.
+Instance fields written: ``_data``, ``_pending_deletes``, ``_staged_slack_links``, ``_thread_to_session``.
 
-Instance fields read: none.
+Instance fields read: ``_snapshot_seq``.
 """
 
 from __future__ import annotations
@@ -26,10 +26,11 @@ import asyncio
 import logging
 import secrets
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
+    UNBIND_REASON_SESSION_DESTROYED,
     UNBIND_REASON_UNSPECIFIED,
     ChannelLink,
     binding_token,
@@ -692,16 +693,9 @@ def mirror_claim_blockers(
     """
     key = canonical_key(key)
     selves = {key, self._mirror_key(key)}
-    rivals = [
-        other
-        for other in self.find_mirror_sessions(link)
-        if other not in selves and canonical_key(other) != key
-    ]
-    if not rivals:
-        return []
-    if accepts_inbound or any(
-        (self._data.get(other) or {}).get("mirror_accepts_inbound") for other in rivals
-    ):
+    matches = _matching_mirror_sessions(self, link)
+    rivals = [other for other in matches if other not in selves and canonical_key(other) != key]
+    if accepts_inbound or any(matches[other] for other in rivals):
         return rivals
     return []
 
@@ -717,9 +711,36 @@ def _mirror_key(self: SessionMap, key: str) -> str:
     that row holds the only binding it is still the live one, so reads and
     clears resolve to it instead of silently dropping a link the user set. A
     binding on the canonical key always wins, so a rebind supersedes the
-    legacy row rather than being shadowed by it.
+    legacy row rather than being shadowed by it. A row marked
+    :data:`OWN_MIRROR_ONLY_FIELD` never resolves to the legacy one.
     """
     return _mirror_row(self, key)[0]
+
+
+def _reads_older_spelling(canon: str, entry: dict | None) -> bool:
+    """Whether a missing binding of *canon*, whose row is *entry*, is looked up on its
+    legacy ``dashboard:`` row."""
+    return is_channel_session_key(canon) and not (entry and entry.get(OWN_MIRROR_ONLY_FIELD))
+
+
+def row_left_by_removal(key: str, entry: dict, reason: str) -> dict | None:
+    """The row that must take the place of *key*'s removed row *entry*, usually None.
+
+    A permanent delete takes the chat's own binding along, and with the row gone the chat
+    would resolve to the ``dashboard:`` row of its name, which can be a surviving chat's
+    link to another conversation. So a bare row carrying :data:`OWN_MIRROR_ONLY_FIELD`
+    stays, also when that other row holds no binding: it can get one later. A row that
+    already carries the field keeps it, whatever removes the rest.
+    """
+    released = reason == UNBIND_REASON_SESSION_DESTROYED and entry.get("mirror") is not None
+    if not is_channel_session_key(key) or not (released or entry.get(OWN_MIRROR_ONLY_FIELD)):
+        return None
+    return {
+        "sid": "",
+        "slack_thread_ts": None,
+        "slack_channel_id": None,
+        OWN_MIRROR_ONLY_FIELD: True,
+    }
 
 
 def _mirror_row(sessions: SessionMap, key: str) -> tuple[str, dict | None]:
@@ -734,12 +755,12 @@ def _mirror_row(sessions: SessionMap, key: str) -> tuple[str, dict | None]:
     data = sessions._data
     canon = canonical_key(key)
     entry = _copy(data.get(canon))
-    if (entry and entry.get("mirror") is not None) or not is_channel_session_key(canon):
+    if (entry and entry.get("mirror") is not None) or not _reads_older_spelling(canon, entry):
         return canon, entry
     legacy_key = legacy_dashboard_mirror_key(canon)
     legacy = _copy(data.get(legacy_key))
     entry = _copy(data.get(canon))
-    if entry and entry.get("mirror") is not None:
+    if (entry and entry.get("mirror") is not None) or not _reads_older_spelling(canon, entry):
         return canon, entry
     if legacy and legacy.get("mirror") is not None:
         return legacy_key, legacy
@@ -858,6 +879,71 @@ def slack_link_nonce(self: SessionMap, key: str) -> str:
     return str(entry.get("slack_link_nonce") or "")
 
 
+#: Set on a channel chat's row when a permanent delete released the binding stored there, and
+#: kept from then on. That binding was the chat's own, so the ``dashboard:`` row of its name is
+#: a dashboard chat's or a leftover: the chat neither reads nor clears a link through it.
+OWN_MIRROR_ONLY_FIELD = "own_mirror_only"
+
+#: The fields that make up one stored mirror binding. ``mirror_paused`` is left out: a
+#: mute does not make it another binding.
+_BINDING_FIELDS = ("mirror", "mirror_nonce", "mirror_accepts_inbound")
+
+
+def _drop_mirror_fields(entry: dict) -> None:
+    for field in (*_BINDING_FIELDS, "mirror_paused"):
+        entry.pop(field, None)
+
+
+def _binding_fields(entry: dict) -> dict[str, Any]:
+    return {field: entry[field] for field in _BINDING_FIELDS if field in entry}
+
+
+@_guarded
+def mirror_rows(self: SessionMap) -> dict[str, dict[str, Any]]:
+    """Every row key that stores an explicit mirror, with the binding it holds.
+
+    The keys as stored, so a binding still on the legacy ``dashboard:`` spelling of a
+    channel conversation is listed under that spelling (see :meth:`_mirror_key`). The
+    binding is what :meth:`clear_mirror_row_if` compares.
+    """
+    if self.writes_refused():
+        raise OSError("the session map has not been read")
+    return {
+        key: _binding_fields(entry)
+        for key, entry in self._data.items()
+        if entry.get("mirror") is not None
+    }
+
+
+@_guarded
+def clear_mirror_row_if(
+    self: SessionMap,
+    key: str,
+    binding: dict[str, Any],
+    *,
+    reason: str = UNBIND_REASON_UNSPECIFIED,
+) -> bool:
+    """Clear the mirror stored under exactly *key* iff it is still *binding*.
+
+    *binding* is the row's value in :meth:`mirror_rows`. The compare covers the inbound
+    flag and the admission, which :func:`binding_token` does not: the same conversation
+    turned from one-way into two-way keeps its nonce, yet is a newer binding. Only this
+    row is touched, never the other spelling of its key, and a channel chat's row stops
+    reading that spelling (:data:`OWN_MIRROR_ONLY_FIELD`). True iff it was cleared.
+    """
+    entry = self._data.get(key)
+    if not entry or entry.get("mirror") is None or _binding_fields(entry) != binding:
+        return False
+    inbound = self._inbound_binding(entry)
+    if is_channel_session_key(key):
+        # Before the fields go: a lock-free read must not see the row without either.
+        entry[OWN_MIRROR_ONLY_FIELD] = True
+    _drop_mirror_fields(entry)
+    self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason, set()))
+    self._save()
+    return True
+
+
 @_guarded
 def find_mirror_sessions(
     self: SessionMap,
@@ -872,19 +958,50 @@ def find_mirror_sessions(
     session. With ``inbound_only=True``, ordinary outbound-only dashboard
     mirrors are excluded.
     """
-    matches: list[str] = []
-    for key, entry in self._data.items():
+    return [
+        key
+        for key, inbound in _matching_mirror_sessions(self, link).items()
+        if not inbound_only or inbound
+    ]
+
+
+@_guarded
+def inbound_mirror_owners(self: SessionMap, link: ChannelLink) -> dict[str, bool]:
+    """The inbound owners of *link*, each with whether it is only being released.
+
+    ``True`` is a deleted binding whose removal is not on the disk yet. Both answers come
+    from one look at this conversation: asked separately, a rebind of the key to another
+    conversation in between would make the released owner read as a live one.
+    """
+    live = _matching_mirror_sessions(self, link, include_pending=False)
+    owners = _matching_mirror_sessions(self, link)
+    return {key: key not in live for key, inbound in owners.items() if inbound}
+
+
+def _matching_mirror_sessions(
+    sessions: SessionMap, link: ChannelLink, *, include_pending: bool = True
+) -> dict[str, bool]:
+    """Match routing owners under the caller's map lock, including staged deletes."""
+    matches: dict[str, bool] = {}
+    for key, entry in sessions._data.items():
         raw = entry.get("mirror")
         if not isinstance(raw, dict):
-            continue
-        if inbound_only and not entry.get("mirror_accepts_inbound"):
             continue
         try:
             candidate = ChannelLink.from_dict(raw)
         except (TypeError, ValueError):
             continue
         if candidate == link:
-            matches.append(key)
+            matches[key] = bool(entry.get("mirror_accepts_inbound"))
+    if include_pending:
+        # The writer drains after rename without the map lock. Copy once for a
+        # stable view; failure leaves the original inbound owner in this queue.
+        for _, key, pending_link, _, _ in sessions._pending_deletes.copy():
+            current = sessions._data.get(key)
+            if current is not None and current.get("mirror") is not None:
+                continue  # An explicit successor binding owns this key now.
+            if pending_link == link:
+                matches[key] = True
     return matches
 
 
@@ -910,15 +1027,12 @@ def clear_mirror_links_at(
     """
     cleared: list[str] = []
     lost: list[tuple[str, ChannelLink]] = []
-    for key in self.find_mirror_sessions(link):
+    for key in _matching_mirror_sessions(self, link, include_pending=False):
         entry = self._data.get(key)
         if entry is None:  # pragma: no cover - keys come from _data itself
             continue
         inbound = self._inbound_binding(entry)
-        entry.pop("mirror", None)
-        entry.pop("mirror_nonce", None)
-        entry.pop("mirror_accepts_inbound", None)
-        entry.pop("mirror_paused", None)
+        _drop_mirror_fields(entry)
         cleared.append(key)
         if inbound is not None:
             lost.append((key, inbound))
@@ -951,11 +1065,12 @@ def clear_mirror_link(
     the next read answers the OLD target, the dashboard redraws the row it
     just reported removed, and that mirror keeps delivering. Every row that
     held a binding is popped before the single save, so no reader can
-    observe the fallback in between.
+    observe the fallback in between. A row marked
+    :data:`OWN_MIRROR_ONLY_FIELD` is cleared alone: the other is not its own.
     """
     canon = canonical_key(key)
     rows = [canon]
-    if is_channel_session_key(canon):
+    if _reads_older_spelling(canon, self._data.get(canon)):
         rows.append(legacy_dashboard_mirror_key(canon))
     lost: list[tuple[str, ChannelLink]] = []
     cleared = False
@@ -966,10 +1081,7 @@ def clear_mirror_link(
         if not entry or entry.get("mirror") is None:
             continue
         inbound = self._inbound_binding(entry)
-        entry.pop("mirror", None)
-        entry.pop("mirror_nonce", None)
-        entry.pop("mirror_accepts_inbound", None)
-        entry.pop("mirror_paused", None)
+        _drop_mirror_fields(entry)
         cleared = True
         if inbound is not None:
             lost.append((row_key, inbound))
@@ -985,6 +1097,23 @@ def clear_mirror_link(
     if entry and (entry.get("slack_thread_ts") or entry.get("slack_channel_id")):
         return self.clear_slack_link(mkey)
     return False
+
+
+@_guarded
+def clear_older_mirror_spelling(
+    self: SessionMap, key: str, *, reason: str = UNBIND_REASON_UNSPECIFIED
+) -> bool:
+    """Clear the mirror stored under the older ``dashboard:`` spelling of *key*.
+
+    For the in-channel link and unlink, which retire that spelling. True iff one was
+    cleared. A row marked :data:`OWN_MIRROR_ONLY_FIELD` leaves it alone: it is another
+    chat's link.
+    """
+    canon = canonical_key(key)
+    entry = self._data.get(canon)
+    if entry and entry.get(OWN_MIRROR_ONLY_FIELD):
+        return False
+    return self.clear_mirror_link(legacy_dashboard_mirror_key(canon), reason=reason)
 
 
 # ── Compare-and-clear: the one way an unlink that NAMES a binding clears it ──

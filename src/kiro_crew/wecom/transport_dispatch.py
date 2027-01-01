@@ -69,7 +69,6 @@ from kiro_crew.messaging.link import (
     bind_origin_mirror,
     build_dm_session_key,
     channel_namespace_of,
-    legacy_dashboard_mirror_key,
     release_conversation_location,
     seed_generation,
 )
@@ -793,9 +792,7 @@ class WeComDispatcher:
             reason=UNBIND_REASON_ORIGIN_REBIND,
         )
         # Drop any pre-unification row so a stale binding cannot outlive the rebind.
-        self.sessions.clear_mirror_link(
-            legacy_dashboard_mirror_key(key), reason=UNBIND_REASON_ORIGIN_REBIND
-        )
+        self.sessions.clear_older_mirror_spelling(key, reason=UNBIND_REASON_ORIGIN_REBIND)
         await self.client.say(
             inbound, "✅ 已连接。dashboard 上这个会话的回复也会同步到这里。发送 /unlink 可停止。"
         )

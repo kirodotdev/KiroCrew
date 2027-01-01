@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
-from kiro_crew.discord.transport import resolve_owner_id
+from kiro_crew.discord.transport import DiscordTransport, resolve_owner_id
 from kiro_crew.messaging.driver import sanitize_channel_replay_text
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.messaging.renderer import _default_redactor
@@ -54,7 +54,7 @@ _REPLAY_RESERVE = len(_REPLAY_TRUNCATED) + 2
 #: How Discord spells the two commands the shared refusals point at, and the noun for
 #: the place the user is in. The ONLY per-channel words in those messages.
 _DISCORD_COPY = ResumeCopy(
-    sessions_command="!sessions",
+    sessions_command=DiscordTransport.sessions_command,
     unlink_command="!unlink",
     conversation_noun="Discord conversation",
 )

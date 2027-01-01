@@ -30,6 +30,7 @@ from kiro_crew.discord.commands import (
     parse_command,
 )
 from kiro_crew.discord.renderer import DiscordApprovalDecider, session_provenance_tag
+from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.messaging.queue_receipt import receipt_text as _receipt_text
 from kiro_crew.messaging.transport import InboundMessage
 
@@ -919,6 +920,63 @@ class TestModelPicker:
         await d.on_interaction(press)
         await d.on_interaction(press)
         assert "no longer active" in cli.webhook_writes[-1][2]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("releasing", [False, True], ids=["linked", "releasing"])
+    async def test_a_press_never_switches_a_chat_whose_link_is_being_released(
+        self, releasing: bool
+    ) -> None:
+        """The deleted chat still owns the conversation until its release is saved."""
+        d, cli, sess = _dispatcher({"u1"})
+        sess._gp.models = [{"modelId": "m-fast", "name": "Fast"}]
+        link = ChannelLink("discord", channel_id="c1")
+        sess.set_mirror_link("dashboard:old", link, accepts_inbound=True)
+        await d.handle_message(_inbound("!model"))
+        if releasing:
+            sess.inbound_mirror_owners = lambda _link: {"dashboard:old": True}
+        await d.on_interaction(
+            DiscordInteraction(
+                interaction_id="i1",
+                interaction_token="tok",
+                channel_id="c1",
+                user_id="u1",
+                message_id="101",
+                custom_id="m:1",
+            )
+        )
+        assert sess._gp.set_models == ([] if releasing else ["m-fast"])
+        assert ("no longer active" in cli.webhook_writes[-1][2]) is releasing
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("press, reads", [("m:1", 1), ("m:99", 0), ("m:x", 0), ("used", 0)])
+    async def test_a_press_reads_the_session_map_once_and_only_for_a_live_pick(
+        self, press: str, reads: int, monkeypatch
+    ) -> None:
+        """The read can wait for a session map write, and it runs on the gateway loop."""
+        d, _cli, sess = _dispatcher({"u1"})
+        sess._gp.models = [{"modelId": "m-fast", "name": "Fast"}]
+        await d.handle_message(_inbound("!model"))
+        if press == "used":
+            d._model_pickers.clear()
+        seen = []
+        owners = sess.inbound_mirror_owners
+        monkeypatch.setattr(
+            sess,
+            "inbound_mirror_owners",
+            lambda link: seen.append(link) or owners(link),
+        )
+        await d.on_interaction(
+            DiscordInteraction(
+                interaction_id="i1",
+                interaction_token="tok",
+                channel_id="c1",
+                user_id="u1",
+                message_id="101",
+                custom_id="m:1" if press == "used" else press,
+            )
+        )
+        assert len(seen) == reads
+        assert sess._gp.set_models == (["m-fast"] if reads else [])
 
     @pytest.mark.asyncio
     async def test_an_expired_picker_is_refused_and_names_no_model(self) -> None:

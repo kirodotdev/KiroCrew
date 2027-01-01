@@ -171,9 +171,11 @@ if TYPE_CHECKING:
         CRON_STORE_UNREADABLE_CODE,
         LEDGER_EXCLUSION_UNWRITABLE_CODE,
         _AppOwnershipLost,
+        _ChannelLinkClaim,
         _HistoryDeleteClaim,
         _OwnerKeyUnreadable,
         _capture_history_delete_claim,
+        _claim_channel_links,
         _closed_row_units,
         _cron_ownership_unknown_refusal,
         _cron_store_refusal,
@@ -199,12 +201,15 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import (  # noqa: F401
         _CREW_LOG_TEARDOWN_FLUSH_SECONDS,
         _live_session_units,
+        _release_channel_links,
         _remove_browser_recordings,
         _remove_session_crew_logs,
         _remove_slot_for_history_key,
         _retire_deleted_scratch_binding,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
+        _LINK_RELEASE_UNSAVED,
+        _SESSION_MAP_UNREADABLE,
         _STACKED_PREFIX_DEPTH,
         WORKER_RELEASE_UNRECORDED_CODE,
         _another_transcript_shares_worker,
@@ -214,6 +219,7 @@ if TYPE_CHECKING:
         _delete_claimed_session,
         _forget_saved_copies,
         _release_work_binding,
+        _session_map_saved,
         _user_only_query,
         api_session_delete,
         api_sessions_clear,
@@ -363,6 +369,7 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
+    from kiro_crew.history_files import transcript_present  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401
@@ -394,6 +401,7 @@ if TYPE_CHECKING:
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.session_map_store import when_map_available  # noqa: F401
     from kiro_crew.validation import sanitize_string  # noqa: F401
     from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX  # noqa: F401
     from kiro_crew import usage_limit_pause  # noqa: F401

@@ -20,6 +20,7 @@ import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_TEXT
+from kiro_crew.messaging.link import legacy_dashboard_mirror_key
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.teams.client import TeamsInbound
 from kiro_crew.teams.transport_dispatch import TeamsDispatcher
@@ -114,6 +115,9 @@ class _Sessions:
     def clear_mirror_link(self, key, *, reason="") -> bool:
         return self.mirror_links.pop(key, None) is not None
 
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
+
     def is_mirror_paused(self, key, *, origin=False) -> bool:
         return False
 
@@ -190,6 +194,9 @@ class _Sessions:
         # No resumed dashboard session in these tests, so routing is a no-op. Present
         # because Teams routes EVERY message through the resume resolver.
         return []
+
+    def inbound_mirror_owners(self, link) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
 
     def is_busy(self, key) -> bool:
         self.busy_checks += 1

@@ -11949,6 +11949,8 @@
       "could_not_delete_cron_store_busy": "cron স্টোর ব্যস্ত। একটু পরে আবার \"{{title}}\" মুছে ফেলো।",
       "could_not_delete_cron_store_unreadable": "cron স্টোর পড়া যাচ্ছে না। cron স্টোর ঠিক করো, তারপর আবার \"{{title}}\" মুছে ফেলো।",
       "could_not_delete_this_session": "\"{{title}}\" মুছে ফেলা যায়নি।",
+      "deleted_session_channel_link_unsaved": "\"{{title}}\" মুছে ফেলা হয়েছে, কিন্তু এর চ্যানেল লিঙ্ক রিস্টার্টের পরে ফিরে আসতে পারে। ফিরে এলে সেই চ্যানেলে unlink কমান্ড পাঠান।",
+      "deleted_sessions_channel_link_unsaved": "মুছে ফেলা সেশনের চ্যানেল লিঙ্ক রিস্টার্টের পরে ফিরে আসতে পারে। ফিরে এলে সেই চ্যানেলে unlink কমান্ড পাঠান।",
       "could_not_delete_closed_sessions": "পুরোনো সেশনগুলি মুছে ফেলা যায়নি। আবার চেষ্টা করতে সব মুছে ফেলার বোতামটি চাপো।",
       "could_not_delete_closed_sessions_cron_store_unreadable": "cron স্টোর পড়া যাচ্ছে না। cron স্টোর ঠিক করো, তারপর আবার মুছে ফেলো।",
       "closed_sessions_not_deleted_one": "{{count}}টি পুরোনো সেশন মুছে ফেলা হয়নি।",

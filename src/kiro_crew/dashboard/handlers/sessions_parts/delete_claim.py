@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, NamedTuple
 
 from aiohttp import web
 
@@ -32,6 +32,7 @@ from kiro_crew.history import (
     transcript_stems,
 )
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.session_map_store import when_map_available
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -392,6 +393,18 @@ def _cron_ownership_unknown_refusal(crons: Any, owner_keys: Collection[str]) -> 
     )
 
 
+class _ChannelLinkClaim(NamedTuple):
+    """One channel link a deleted chat holds, as it stood before the unlink."""
+
+    #: The session-map row that stores the link, which is also its session's key.
+    row_key: str
+    #: That session's generation: one that moved means a later session took the key, and
+    #: its link, over, or this delete's own teardown already removed the row.
+    generation: int
+    #: The stored binding (``SessionMap.mirror_rows``). Only this one is cleared.
+    binding: dict[str, Any]
+
+
 @dataclass(frozen=True)
 class _HistoryDeleteClaim:
     """Slot, manager, and exact cron ownership captured before transcript unlink."""
@@ -420,6 +433,8 @@ class _HistoryDeleteClaim:
     #: captured here for the same reason every other field is: after the
     #: teardown there is nothing left to ask.
     acp_session_id: str | None = None
+    #: The channel links this conversation holds (:func:`_claim_channel_links`).
+    channel_links: tuple[_ChannelLinkClaim, ...] = ()
     #: The crew-log units of a row with NO open slot, listed before the unlink
     #: (:func:`_closed_row_units`). The teardown reads them only when *slot* is None.
     closed_row_units: frozenset[str] = frozenset()
@@ -515,6 +530,48 @@ def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
             )
         )
     )
+
+
+async def _claim_channel_links(
+    state: DashboardState, key: str, claim: _HistoryDeleteClaim
+) -> _HistoryDeleteClaim:
+    """Claim the stored links of *key* before the unlink, also after a failed startup read.
+
+    The first async flush can recover the file. A second failed read must refuse the
+    delete, since an empty in-memory map then says nothing about the links on disk.
+
+    Rows are matched on the filename stems of the row's own key, never on the transcript's
+    metadata, which an agent can write. A Slack thread's row matches its pre-migration bare
+    file too.
+
+    A ``dashboard:telegram_…`` row is left alone: it is either the legacy spelling of a
+    channel chat's row (``SessionMap._mirror_key``) or the row of a dashboard chat given
+    such a name, and nothing stored tells them apart. A link kept too long can be unlinked
+    by hand; one taken from a surviving chat stops its messages.
+    """
+    if state.sessions is None:
+        return claim
+    stems = set(transcript_stems(key))
+
+    def read() -> tuple[_ChannelLinkClaim, ...]:
+        # In one step under the map lock: neither half can be a later session's.
+        return tuple(
+            _ChannelLinkClaim(row_key, state.sessions.session_generation(row_key), binding)
+            for row_key, binding in state.sessions.mirror_rows().items()
+            if not stems.isdisjoint(transcript_stems(row_key))
+            and not _orphan_target_stem(transcript_stem(row_key))
+        )
+
+    try:
+        try:
+            links = await when_map_available(read)
+        except OSError:
+            await state.sessions.aflush()
+            links = await when_map_available(read)
+        return replace(claim, channel_links=links)
+    except Exception as exc:
+        logger.warning("History delete: channel links unreadable for %s", key, exc_info=True)
+        raise OSError("channel links unreadable") from exc
 
 
 def _capture_history_delete_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:
@@ -625,7 +682,9 @@ def _resolve_history_delete_claim(
         return replace(claim, path_match_verified=True)
     # The alias located a slot, but that slot currently resolves to another
     # transcript (for example canonical and legacy Slack files coexist).
-    return _HistoryDeleteClaim(None, None, None, None, 0, True, claim.complete)
+    return _HistoryDeleteClaim(
+        None, None, None, None, 0, True, claim.complete, channel_links=claim.channel_links
+    )
 
 
 def _linkable_stems_for_history_key(key: str) -> set[str]:

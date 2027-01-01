@@ -14,6 +14,8 @@ import { i18nT } from '../i18n/t'
 import { askAppConfirm } from '../lib/appConfirm'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 import { store } from '../store'
+import { noteUnsavedLinkRelease } from '../store/chatSlice'
+import { CHANNEL_LINK_RELEASE_UNSAVED_CODE, deleteErrorBody } from '../utils/historyDeleteRefusal'
 import { removePromptStashKeys, snapshotPromptStash } from '../utils/promptStash'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import { readAskingApp } from './browserSites'
@@ -50,8 +52,19 @@ export async function requestChatDelete(app: string, slotKey: string, onScreen: 
     // chat under the same key would offer them. Listed before the request, so one parked
     // meanwhile stays.
     const parked = await snapshotPromptStash(slotKey)
-    const answer = await api.deleteAppChat(sessionKey, app) as { ok?: unknown } | null
-    if (answer?.ok === true) await removePromptStashKeys(parked)
+    let removed: boolean
+    try {
+      const answer = await api.deleteAppChat(sessionKey, app) as { ok?: unknown } | null
+      removed = answer?.ok === true
+    } catch (e) {
+      // One error is no refusal: the chat is gone, by this delete (`deleted`) or an
+      // earlier one, and only the release of its channel link is unsaved.
+      const body = deleteErrorBody(e)
+      if (body.code !== CHANNEL_LINK_RELEASE_UNSAVED_CODE) throw e
+      store.dispatch(noteUnsavedLinkRelease({ key: sessionKey, title: chat.title ?? '' }))
+      removed = body.deleted === true
+    }
+    if (removed) await removePromptStashKeys(parked)
     return 'deleted'
   } finally {
     asking = false

@@ -12216,6 +12216,8 @@
       "could_not_delete_cron_store_busy": "El almacén de cron está ocupado. Vuelve a eliminar \"{{title}}\" en un momento.",
       "could_not_delete_cron_store_unreadable": "No se puede leer el almacén de cron. Repara el almacén de cron y vuelve a eliminar \"{{title}}\".",
       "could_not_delete_this_session": "No se pudo eliminar \"{{title}}\".",
+      "deleted_session_channel_link_unsaved": "\"{{title}}\" se eliminó, pero su vínculo con el canal puede volver tras un reinicio. Si vuelve, envía el comando unlink en ese canal.",
+      "deleted_sessions_channel_link_unsaved": "El vínculo con el canal de una sesión eliminada puede volver tras un reinicio. Si vuelve, envía el comando unlink en ese canal.",
       "could_not_delete_closed_sessions": "No se pudieron eliminar las sesiones anteriores. Pulsa «Borrar» para volver a intentarlo.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "No se puede leer el almacén de cron. Repara el almacén de cron y vuelve a eliminar.",
       "closed_sessions_not_deleted_many": "No se eliminaron {{count}} sesiones anteriores.",

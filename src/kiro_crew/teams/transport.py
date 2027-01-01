@@ -118,6 +118,7 @@ class TeamsTransport(MessagingTransport):
     """Concrete Teams transport over the low-level ``TeamsClient``."""
 
     channel_type = "teams"
+    sessions_command = "/sessions"
 
     def __init__(
         self,

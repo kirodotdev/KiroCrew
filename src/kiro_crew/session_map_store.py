@@ -19,7 +19,7 @@ Instance fields written: ``_batch_depth``, ``_batch_dirty``, ``_data``, ``_dirty
 ``_flush_task``, ``_inline_seq``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``,
 ``_snapshot_seq``, ``_synced_seq``, ``_thread_to_session``, ``_written_seq``.
 
-Instance fields read: ``_io_lock``, ``_path``.
+Instance fields read: ``_io_lock``, ``_path``, ``_pending_deletes``.
 """
 
 from __future__ import annotations
@@ -80,6 +80,26 @@ def _guarded(fn: Callable[_P, _R]) -> Callable[_P, _R]:
             return fn(*args, **kwargs)
 
     return wrapper
+
+
+async def when_map_available(operation: Callable[[], _R]) -> _R:
+    """Run a synchronous loop-owned operation under the map lock without waiting on I/O.
+
+    A batch writer may hold the lock through a rename. Wait it out in a worker,
+    then try again on the loop since another writer could have won the handoff.
+    No lock crosses an await and cancellation leaves no mutation in a worker.
+    """
+
+    def wait_for_writer() -> None:
+        with _MAP_LOCK:
+            pass
+
+    while not _MAP_LOCK.acquire(blocking=False):
+        await asyncio.to_thread(wait_for_writer)
+    try:
+        return operation()
+    finally:
+        _MAP_LOCK.release()
 
 
 @contextmanager
@@ -300,7 +320,8 @@ async def _reread_after_failed_load(self: SessionMap) -> None:
                 exc_info=True,
             )
             return
-        with _MAP_LOCK:
+
+        def adopt() -> None:
             if (
                 entries.keys() & self._data.keys()
                 or any(
@@ -324,7 +345,9 @@ async def _reread_after_failed_load(self: SessionMap) -> None:
             self._load_failed = False
             self._dirty = True  # the adopted map is ahead of the file
             self._touch()
-        logger.info("Read %s after a failed load; session-map writes resume", self._path)
+            logger.info("Read %s after a failed load; session-map writes resume", self._path)
+
+        await when_map_available(adopt)
 
     if self._reread_task is None:
         self._reread_task = asyncio.create_task(attempt())
@@ -468,17 +491,17 @@ async def aflush(self: SessionMap) -> None:
     the caller's deadline stays honest.
     """
     await self._reread_after_failed_load()
-    snapshot = self._claim_for_flush()
+    snapshot = await when_map_available(self._claim_for_flush)
     if snapshot is None:
         return
     payload, seq = snapshot
     try:
         await asyncio.to_thread(self._write_payload, payload, seq)
     except asyncio.CancelledError:
-        self._restore_dirty()
+        await when_map_available(self._restore_dirty)
         raise
     except Exception:
-        self._restore_dirty()
+        await when_map_available(self._restore_dirty)
         raise
 
 
@@ -560,6 +583,7 @@ def _write_payload(self: SessionMap, payload: str, seq: int) -> None:
     syncs = seq != self._inline_seq and not on_event_loop()
     tmp_fd, tmp_path = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
     landed = False
+    ready = []
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
             f.write(payload)
@@ -574,6 +598,11 @@ def _write_payload(self: SessionMap, payload: str, seq: int) -> None:
                 self._set_aside_owed = False
             replace_with_retry(tmp_path, str(self._path))
             landed = True
+            # A newer snapshot also covers an earlier failed write. Only writers
+            # consume this queue, in ticket order, after the rename and before the
+            # ticket moves: a write skipped above on that ticket finds it consumed.
+            while self._pending_deletes and self._pending_deletes[0][0] <= seq:
+                ready.append(self._pending_deletes.popleft())
             self._written_seq = seq
             if syncs:
                 self._synced_seq = seq
@@ -583,6 +612,9 @@ def _write_payload(self: SessionMap, payload: str, seq: int) -> None:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+    for _, key, link, reason, _ in ready:
+        if link is not None:
+            self._note_inbound_unbind(key, link, reason)
 
 
 def _move_unparsed_aside(path: pathlib.Path) -> None:

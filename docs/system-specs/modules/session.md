@@ -6220,6 +6220,76 @@ provider pop. The session-map entry is deleted before the awaited end metric.
 History deletion uses the explicit override-preserving mode; ordinary destroy
 continues to clear the old conversation's threshold.
 
+A permanent delete also releases the chat's channel link (`mirror`). `destroy_if` drops
+the whole session-map entry of a chat that was open. A chat closed earlier has no slot
+to destroy, and its close kept the entry, link included, so a channel message can bring
+it back; left in place after the delete, that link refuses the conversation to every
+other session (`conversation_occupied`). So the claim also captures, before the unlink,
+the entries whose own key can name the deleted transcript (`transcript_stems`, so a Slack
+thread's pre-migration bare file counts too), never the transcript's metadata
+(`_HistoryDeleteClaim.channel_links`). Each stored binding (`SessionMap.mirror_rows`) and
+its session's generation are read in one step under the map lock, once a writer holding
+it is done (`when_map_available`). If the startup read failed, the
+claim waits for the map's recovery before it can accept any rows. If the links remain
+unreadable, the route returns 503 `session_map_unreadable` and keeps the transcript.
+A bulk clear lists the affected rows in `undeletable`.
+
+The cleanup clears the link only (`clear_mirror_row_if`, reason `session_destroyed`).
+The entry and its settings stay. If a batch writer holds the map lock, the clear and the
+flush wait for it in a worker. Once the loop acquires the lock without blocking, it
+checks session ownership and clears the matching binding in one critical section. The
+link is kept when the entry holds another binding than the claim read, the generation
+moved, a turn is running or starting on the key, a live slot owns it, or the entry's
+session still has a transcript (a Slack thread can have a canonical and a bare file) or
+that cannot be checked. A
+session that merely exists is no proof of a successor: a channel chat's session outlives
+its tab. Closing a chat never releases its link.
+
+A `dashboard:<channel stem>` entry can be the channel chat's older spelling or a dashboard
+chat of that name, and nothing stored tells them apart (a nonce does not: a rollback that
+puts a link back mints one). The claim leaves such an entry alone, so its link outlives a
+closed chat's delete until `/unlink` in the conversation. Only the delete of an open
+dashboard chat of that name drops the entry, as part of its session.
+
+A channel chat without a link of its own reads and clears that older spelling
+(`_mirror_key`), so a delete that takes the chat's own link would hand the conversation
+the surviving dashboard chat's. Releasing the link of a channel chat's entry therefore
+marks the entry `own_mirror_only`: from then on the key neither reads nor clears a link
+through the older spelling, also after a new link was set and removed. The mark keeps the
+entry through `prune`, as the link did. The delete of an open chat drops its whole entry;
+if that held a link or the mark, a bare entry with the mark stays (`row_left_by_removal`).
+It stays also when the older spelling holds no link at that moment, because a dashboard
+chat of that name can be linked later. `/link` and `/unlink` typed in the channel retire
+the older spelling too (`clear_older_mirror_spelling`), for an entry without the mark only.
+
+Removing a deleted chat's link, alone or with its session row, queues the removal with
+the first snapshot ticket that can contain it. A destroyed row that holds no link is not
+queued: if its save fails, no link can come back. Until that snapshot or a newer one
+lands, the pending inbound owner still occupies the conversation for competing claims,
+but takes no turn: its binding, mute included, is already gone from memory, so inbound
+routing refuses the message and asks for a resend (`InboundResolution.releasing`), and
+settles nothing. `SessionMap.inbound_mirror_owners` answers the owner and whether it is
+only being released from one look at the conversation. A press on a Telegram or Discord model picker is refused as stale, so
+it cannot switch the deleted chat's session. A new binding on the same key takes
+precedence. Unlink by location only clears stored bindings. The successful write
+releases the inbound-unbind audit and the channel's detach notice. That notice names a
+deleted session by its key, since a slot under the key may by then be a later chat's, and
+gives the transport's own `sessions_command` as the way back.
+The delete routes wait for pending removals before answering. An unrelated dirty
+map alone does not require a save. A failed save returns 503
+`channel_link_release_unsaved` and keeps the removal and its notice pending for
+the next write. Only a delete that names the removal's own transcript answers 503 for
+it, also when repeated after that transcript is gone, or the delete that closed the
+removed row's session: an unbound channel tab runs under `dashboard:<channel stem>`.
+The pending removal records that transcript (`own_history_delete`), so a repeat, which
+finds no tab, still answers 503. Any other delete retries the
+write and reports its own outcome. Whenever a transcript was removed, the dashboard
+refreshes history even if the save failed. The 503 response reports that removal
+separately in `deleted` for one transcript or `cleared` for a bulk clear; the dashboard
+then drops the row and its prompt stash and says that only the link is unsaved, also for
+a delete an app's page asked for. The 503 never answers for a transcript that is still
+there: that one is refused with `session_files_not_removed`, whatever release is owed.
+
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or
 restored in another process after any owner scan or in-process epoch check.

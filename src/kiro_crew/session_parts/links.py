@@ -13,8 +13,9 @@ Instance fields read: ``_session_map``.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.messaging.link import (
     UNBIND_REASON_UNSPECIFIED,
@@ -22,6 +23,7 @@ from kiro_crew.messaging.link import (
     split_dm_session_key,
 )
 from kiro_crew.session_map import MIRROR_OPT_OUT_FLAG
+from kiro_crew.session_map_store import when_map_available
 from kiro_crew.session_parts.policy import _MAX_ORIGIN_LINKS, _opt_out_key
 
 if TYPE_CHECKING:
@@ -277,6 +279,31 @@ def find_mirror_sessions(
     )
 
 
+def inbound_mirror_owners(self: SessionManager, link: ChannelLink) -> dict[str, bool]:
+    """The inbound owners of *link*, each with whether its deleted binding is only waiting
+    for a save; see ``SessionMap.inbound_mirror_owners``."""
+    return self._session_map.inbound_mirror_owners(link)
+
+
+def mirror_rows(self: SessionManager) -> dict[str, dict[str, Any]]:
+    """Every row key that stores an explicit mirror, as stored, with its binding."""
+    return self._session_map.mirror_rows()
+
+
+async def clear_mirror_row_if(
+    self: SessionManager,
+    key: str,
+    binding: dict[str, Any],
+    *,
+    still_owned: Callable[[], bool],
+    reason: str = UNBIND_REASON_UNSPECIFIED,
+) -> bool:
+    """Check loop-owned session state and the stored binding in one critical section."""
+    return await when_map_available(
+        lambda: still_owned() and self._session_map.clear_mirror_row_if(key, binding, reason=reason)
+    )
+
+
 def mirror_claim_blockers(
     self: SessionManager,
     key: str,
@@ -293,6 +320,13 @@ def clear_mirror_link(
 ) -> bool:
     """Remove a session's outbound mirror binding. Returns True iff present."""
     return self._session_map.clear_mirror_link(key, reason=reason)
+
+
+def clear_older_mirror_spelling(
+    self: SessionManager, key: str, *, reason: str = UNBIND_REASON_UNSPECIFIED
+) -> bool:
+    """Clear the mirror on *key*'s older ``dashboard:`` spelling, unless it is another chat's."""
+    return self._session_map.clear_older_mirror_spelling(key, reason=reason)
 
 
 def clear_mirror_link_if(
@@ -333,6 +367,17 @@ def clear_mirror_links_at(
 ) -> list[str]:
     """Clear every session mirroring to an exact location; return cleared keys."""
     return self._session_map.clear_mirror_links_at(link, reason=reason)
+
+
+def pending_history_deletes(self: SessionManager) -> tuple[str, ...]:
+    """The removed session-map rows that owe a write, including a failed one, and the
+    transcripts they were removed for."""
+    return self._session_map.pending_history_deletes()
+
+
+def own_history_delete(self: SessionManager, key: str, transcript: str) -> None:
+    """Record that the removal owed for row *key* is part of deleting *transcript*."""
+    self._session_map.own_history_delete(key, transcript)
 
 
 async def aflush(self: SessionManager) -> None:

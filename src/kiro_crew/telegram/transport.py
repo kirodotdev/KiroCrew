@@ -249,6 +249,7 @@ class TelegramTransport(MessagingTransport):
     """Concrete Telegram transport over the low-level ``TelegramClient``."""
 
     channel_type = "telegram"
+    sessions_command = "/session"
 
     def __init__(
         self,

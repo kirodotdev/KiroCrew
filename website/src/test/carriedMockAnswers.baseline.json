@@ -1097,9 +1097,6 @@
       "apiMock.sessions",
       "apiMock.setSlotColor"
     ],
-    "src/test/ChatSlicePromptStashDelete.test.tsx": [
-      "apiMock.sessions"
-    ],
     "src/test/CodeBlock.stickyHeader.test.tsx": [
       "copyCode"
     ],

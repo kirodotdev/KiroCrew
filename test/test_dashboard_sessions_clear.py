@@ -116,6 +116,7 @@ def _make_request(
     conv_log.delete_session.side_effect = _delete
 
     state = MagicMock()
+    state.sessions.aflush = AsyncMock()
     state.conversation_log = conv_log
     state._slots = slots or {}
     state.push_slots_update = MagicMock()

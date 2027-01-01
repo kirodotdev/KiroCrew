@@ -17,7 +17,12 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.messaging.link import ChannelLink, bind_origin_mirror, rebind_conversation_location
+from kiro_crew.messaging.link import (
+    ChannelLink,
+    bind_origin_mirror,
+    legacy_dashboard_mirror_key,
+    rebind_conversation_location,
+)
 from kiro_crew.mirror_admission import (
     admission_required,
     sign_mirror_admission,
@@ -66,6 +71,9 @@ class _Sessions:
     def clear_mirror_link(self, key: str, **_: Any) -> bool:
         return self.rows.pop(key, None) is not None
 
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
+
     def replace_mirror_link_if(self, key: str, expected: ChannelLink, link: ChannelLink) -> bool:
         current = self.rows.get(key)
         if current is None or not current.same_row(expected):
@@ -75,6 +83,9 @@ class _Sessions:
 
     def find_mirror_sessions(self, link: ChannelLink, *, inbound_only: bool = False) -> list[str]:
         return [k for k, row in self.rows.items() if row == link and k in self.inbound]
+
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
 
     def get_origin_link(self, key: str) -> ChannelLink | None:
         return self.origins.get(key)

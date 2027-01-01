@@ -19,7 +19,11 @@ from test_discord import MultipartFake
 from kiro_crew.discord.client import DiscordInteraction
 from kiro_crew.discord.transport_dispatch import DiscordDispatcher
 from kiro_crew.history import transcript_stem
-from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED, ChannelLink
+from kiro_crew.messaging.link import (
+    UNBIND_REASON_UNSPECIFIED,
+    ChannelLink,
+    legacy_dashboard_mirror_key,
+)
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session import _opt_out_key
 from kiro_crew.session_allocation import SessionClosingError
@@ -221,10 +225,16 @@ class _Sessions:
             if candidate == link and (not inbound_only or key in self.inbound_keys)
         ]
 
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     def clear_mirror_link(self, key: str, *, reason: str = UNBIND_REASON_UNSPECIFIED) -> bool:
         self.unbind_reasons.append(reason)
         self.inbound_keys.discard(key)
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(
         self, link: ChannelLink, *, reason: str = UNBIND_REASON_UNSPECIFIED

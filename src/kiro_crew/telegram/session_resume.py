@@ -21,6 +21,7 @@ from kiro_crew.messaging.session_resume import (
     session_title_of,
 )
 from kiro_crew.sel import sel
+from kiro_crew.telegram.transport import TelegramTransport
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.history import ConversationLog
@@ -30,7 +31,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_COPY = ResumeCopy(
-    sessions_command="/session",
+    sessions_command=TelegramTransport.sessions_command,
     unlink_command="/unlink",
     conversation_noun="Telegram conversation",
 )

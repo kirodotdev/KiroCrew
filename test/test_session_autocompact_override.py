@@ -1281,6 +1281,7 @@ class TestSlotlessDeletionPreservesOverride:
         state._slots = {}
         state.conversation_log = None
         state.sessions = mgr
+        state.conversation_log = None
 
         await _remove_slot_for_history_key(state, key)
 

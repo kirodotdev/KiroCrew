@@ -708,3 +708,11 @@ def path_present(path: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True
+
+
+def transcript_present(sessions_dir: Path, key: str) -> bool:
+    """Whether a transcript exists under any name *key* can log under.
+
+    Raises like :func:`path_present` when that cannot be told.
+    """
+    return any(path_present(sessions_dir / f"{stem}.jsonl") for stem in transcript_stems(key))

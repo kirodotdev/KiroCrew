@@ -11682,6 +11682,8 @@
       "could_not_delete_cron_store_busy": "cron 저장소가 사용 중입니다. 잠시 후 ‘{{title}}’을(를) 다시 삭제하세요.",
       "could_not_delete_cron_store_unreadable": "cron 저장소를 읽을 수 없습니다. cron 저장소를 복구한 뒤 ‘{{title}}’을(를) 다시 삭제하세요.",
       "could_not_delete_this_session": "‘{{title}}’을(를) 삭제하지 못했습니다.",
+      "deleted_session_channel_link_unsaved": "‘{{title}}’이(가) 삭제되었지만 채널 링크가 재시작 후 다시 나타날 수 있습니다. 다시 나타나면 해당 채널에서 unlink 명령을 보내세요.",
+      "deleted_sessions_channel_link_unsaved": "삭제된 세션의 채널 링크가 재시작 후 다시 나타날 수 있습니다. 다시 나타나면 해당 채널에서 unlink 명령을 보내세요.",
       "could_not_delete_closed_sessions": "이전 세션을 삭제하지 못했습니다. 다시 시도하려면 '지우기'를 누르세요.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "cron 저장소를 읽을 수 없습니다. cron 저장소를 복구한 뒤 다시 삭제하세요.",
       "closed_sessions_not_deleted_other": "이전 세션 {{count}}개가 삭제되지 않았습니다.",

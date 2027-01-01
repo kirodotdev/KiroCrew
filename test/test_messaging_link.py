@@ -451,6 +451,9 @@ class _RebindSessions:
         self.cleared.append((key, reason))
         return self.mirror_links.pop(key, None) is not None
 
+    def clear_older_mirror_spelling(self, key: str, *, reason: str = "") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
+
 
 _KEY = "telegram:kirocrew:direct:7"
 

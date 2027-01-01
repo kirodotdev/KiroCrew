@@ -279,6 +279,7 @@ async def test_only_the_exact_ledger_key_is_released(monkeypatch):
 
 def _delete_request(log: ConversationLog, key: str) -> web.Request:
     state = MagicMock()
+    state.sessions.aflush = AsyncMock()
     state.conversation_log = log
     state._slots = {}
     state.crons = None

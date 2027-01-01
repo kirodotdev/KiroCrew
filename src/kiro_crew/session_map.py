@@ -12,6 +12,7 @@ import copy
 import logging
 import os  # noqa: F401
 import threading
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from kiro_crew.messaging.link import (  # noqa: F401
     SLACK_NAMESPACE,
     UNBIND_REASON_ENTRY_DELETED,
     UNBIND_REASON_PRUNED_STALE,
+    UNBIND_REASON_SESSION_DESTROYED,
     UNBIND_REASON_UNSPECIFIED,
     UNBIND_REASONS,
     ChannelLink,
@@ -370,6 +372,7 @@ def _survives_prune(entry: dict) -> bool:
     Durable settings, an explicit generation floor, and channel bindings all
     outlive a provider session. The generation floor prevents a restart from
     reusing a history key after ``/new`` was acknowledged before the first turn.
+    ``OWN_MIRROR_ONLY_FIELD`` replaces a binding that kept the entry just the same.
     Entry-only, no I/O; :func:`_keeps_entry` adds the privacy-flag rule.
     """
     floor = entry.get(GENERATION_FLOOR_FIELD)
@@ -379,6 +382,7 @@ def _survives_prune(entry: dict) -> bool:
         or has_generation_floor
         or entry.get("slack_thread_ts")
         or entry.get("mirror")
+        or entry.get(_links.OWN_MIRROR_ONLY_FIELD)
     )
 
 
@@ -622,6 +626,10 @@ class SessionMap:
         self._flush_task: asyncio.Task[None] | None = None
         self._snapshot_seq = 0
         self._written_seq = 0
+        # Producers append under _MAP_LOCK before saving. The writer drains
+        # under _io_lock, so neither side needs to take the other lock.
+        # The last field names the transcripts a removal is for (``own_history_delete``).
+        self._pending_deletes: deque[tuple[int, str, ChannelLink | None, str, set[str]]] = deque()
         # The newest ticket whose bytes were synced; behind _written_seq after an inline write.
         self._synced_seq = 0
         # The ticket of the last write made under _MAP_LOCK, which skips the disk sync.
@@ -643,6 +651,28 @@ class SessionMap:
         # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
         self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
+
+    def pending_history_deletes(self) -> tuple[str, ...]:
+        """What still needs a durable write to lose its channel link: each removed row's key,
+        and the transcripts it was removed for (:meth:`own_history_delete`)."""
+        return tuple(
+            name
+            for _, key, _, _, transcripts in self._pending_deletes.copy()
+            for name in (key, *transcripts)
+        )
+
+    def own_history_delete(self, key: str, transcript: str) -> None:
+        """Record that the removal owed for row *key* is part of deleting *transcript*.
+
+        For a chat whose row is not spelled like its transcript: a repeat of that delete,
+        with the chat gone, can only name the transcript. Lives as long as the removal.
+        Takes no lock, like :meth:`pending_history_deletes`: the delete routes call it on
+        the event loop, where a writer holding the map would stall every task.
+        """
+        key = canonical_key(key)
+        for _, row_key, _, _, transcripts in self._pending_deletes.copy():
+            if row_key == key:
+                transcripts.add(transcript)
 
     def mutation_generation(self) -> int:
         """A counter that moves after every in-memory mutation of this map.
@@ -685,17 +715,17 @@ class SessionMap:
             while True:
                 await asyncio.sleep(_FLUSH_DEBOUNCE_SECS)
                 await self._reread_after_failed_load()
-                snapshot = self._take_pending_snapshot()
+                snapshot = await _store.when_map_available(self._take_pending_snapshot)
                 if snapshot is None:
                     return
                 payload, seq = snapshot
                 await asyncio.to_thread(self._write_payload, payload, seq)
         except asyncio.CancelledError:
-            self._restore_dirty()
+            await _store.when_map_available(self._restore_dirty)
             raise
         except Exception:
             logger.exception("Deferred session-map flush failed; will retry on next mutation")
-            self._restore_dirty()
+            await _store.when_map_available(self._restore_dirty)
 
     def _resolve_alias(self, key: str) -> "tuple[str, dict | None]":
         """Resolve *key* through the map's alias folds; return (matched_key, entry).
@@ -967,17 +997,27 @@ class SessionMap:
 
         A dying entry takes any inbound binding it held with it, so the removal
         is announced here rather than at each caller — this is the only path by
-        which a whole entry leaves the map.
+        which a whole entry leaves the map. ``row_left_by_removal`` says when a
+        bare row has to stay in its place.
         """
-        entry = self._data.pop(key, None)
+        entry = self._data.get(key)
+        left = _links.row_left_by_removal(key, entry, reason) if entry else None
+        if left:
+            # In one step, so no lock-free read finds the key without a row.
+            self._data[key] = left
+        else:
+            self._data.pop(key, None)
         if not entry:
             return
         inbound = self._inbound_binding(entry)
         ts = entry.get("slack_thread_ts")
         if ts and self._thread_to_session.get(ts) == key:
             del self._thread_to_session[ts]
+        # A row without a link brings no conversation back if this save fails.
+        if reason == UNBIND_REASON_SESSION_DESTROYED and (ts or entry.get("mirror") is not None):
+            self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason, set()))
         self._save()
-        if inbound is not None:
+        if inbound is not None and reason != UNBIND_REASON_SESSION_DESTROYED:
             self._note_inbound_unbind(key, inbound, reason)
 
     @_guarded
@@ -1658,8 +1698,12 @@ class SessionMap:
     mirror_link_nonce = _links.mirror_link_nonce
     slack_link_nonce = _links.slack_link_nonce
     find_mirror_sessions = _links.find_mirror_sessions
+    inbound_mirror_owners = _links.inbound_mirror_owners
+    mirror_rows = _links.mirror_rows
+    clear_mirror_row_if = _links.clear_mirror_row_if
     clear_mirror_links_at = _links.clear_mirror_links_at
     clear_mirror_link = _links.clear_mirror_link
+    clear_older_mirror_spelling = _links.clear_older_mirror_spelling
     clear_mirror_link_if = _links.clear_mirror_link_if
     replace_mirror_link_if = _links.replace_mirror_link_if
     clear_slack_link_if = _links.clear_slack_link_if

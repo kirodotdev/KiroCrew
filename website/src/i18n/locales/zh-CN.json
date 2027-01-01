@@ -11682,6 +11682,8 @@
       "could_not_delete_cron_store_busy": "cron 存储正忙。稍后再次删除“{{title}}”。",
       "could_not_delete_cron_store_unreadable": "无法读取 cron 存储。修复 cron 存储，然后再次删除“{{title}}”。",
       "could_not_delete_this_session": "无法删除“{{title}}”。",
+      "deleted_session_channel_link_unsaved": "“{{title}}”已删除，但其频道关联可能在重启后恢复。如果恢复，请在该频道中发送 unlink 命令。",
+      "deleted_sessions_channel_link_unsaved": "已删除会话的频道关联可能在重启后恢复。如果恢复，请在该频道中发送 unlink 命令。",
       "could_not_delete_closed_sessions": "无法删除较早的会话。请点击“清除”重试。",
       "could_not_delete_closed_sessions_cron_store_unreadable": "无法读取 cron 存储。修复 cron 存储，然后再次删除。",
       "closed_sessions_not_deleted_other": "{{count}} 个较早的会话未删除。",

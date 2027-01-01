@@ -12783,6 +12783,8 @@
       "could_not_delete_cron_store_busy": "Cron deposu meşgul. Birazdan “{{title}}” sohbetini yeniden silin.",
       "could_not_delete_cron_store_unreadable": "Cron deposu okunamıyor. Cron deposunu onarın, ardından “{{title}}” sohbetini yeniden silin.",
       "could_not_delete_this_session": "“{{title}}” silinemedi.",
+      "deleted_session_channel_link_unsaved": "“{{title}}” silindi, ancak kanal bağlantısı yeniden başlatmadan sonra geri gelebilir. Gelirse o kanalda unlink komutunu gönderin.",
+      "deleted_sessions_channel_link_unsaved": "Silinen bir oturumun kanal bağlantısı yeniden başlatmadan sonra geri gelebilir. Gelirse o kanalda unlink komutunu gönderin.",
       "could_not_edit_and_resend": "Düzenlenip yeniden gönderilemedi",
       "could_not_compact": "Sıkıştırılamadı",
       "could_not_fork_session": "Bu oturum çatallanamadı",

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppApiProvider, useChatLauncher } from '../app-sdk'
 import AppConfirmHost from '../components/AppConfirmHost'
 import { store } from '../store'
+import { clearUndeletableHistory } from '../store/chatSlice'
 import { sseSlots } from '../store/dashboardSlice'
 import { promptStashKey } from '../utils/promptStash'
 import type { ChatSlot } from '../types'
@@ -28,6 +29,7 @@ beforeEach(() => {
   meta = () => json({ key: 'dashboard_notes', title: 'Shopping list' })
   deleted = () => json({ ok: true })
   store.dispatch(sseSlots([]))
+  store.dispatch(clearUndeletableHistory())
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -137,6 +139,24 @@ describe('requestDelete', () => {
     act(() => { answer = result.current.requestDelete({ slotKey: 'notes' }) })
     fireEvent.click(await screen.findByRole('button', { name: 'Delete chat' }))
     await expect(answer).resolves.toBe('deleted')
+  })
+
+  it.each([
+    ['its own prompts go too', true],
+    ['the prompts stay when an earlier delete took the chat', false],
+  ])('counts a chat as deleted when only its channel link release is unsaved, and says so: %s', async (_name, removed) => {
+    const own = `${promptStashKey('notes')}1`
+    localStorage.setItem(own, 'draft')
+    deleted = () => json({ ok: false, code: 'channel_link_release_unsaved', deleted: removed }, 503)
+    const result = launcher()
+    let answer: Promise<string> | undefined
+    act(() => { answer = result.current.requestDelete({ slotKey: 'notes' }) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete chat' }))
+    await expect(answer).resolves.toBe('deleted')
+    expect(localStorage.getItem(own) === null).toBe(removed)
+    expect(store.getState().chat.undeletableHistory).toEqual({
+      key: 'dashboard:notes', title: 'Shopping list', code: 'channel_link_release_unsaved',
+    })
   })
 
   it('rejects when the gateway did not delete it, and can ask again', async () => {

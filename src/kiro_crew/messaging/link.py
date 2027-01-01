@@ -684,7 +684,8 @@ def legacy_dashboard_mirror_key(channel_session_key: str) -> str:
     Retained for compat only: reads and clears fall back to this spelling
     (``SessionMap._mirror_key``) so a link a user set earlier still resolves,
     and the in-channel ``/link`` / ``/unlink`` handlers clear it so a stale row
-    cannot outlive a rebind. Never write a new binding here.
+    cannot outlive a rebind (``SessionMap.clear_older_mirror_spelling``, which leaves
+    it alone once it can only be another chat's). Never write a new binding here.
     """
     from kiro_crew.history import _safe_key
 
@@ -707,7 +708,7 @@ def release_conversation_location(
     dashboard session mirroring into the conversation, occupies the location
     while being unreachable by any spelling of *key*. Unlink means "nothing
     mirrors into this conversation": clear the conversation's own binding
-    (current + legacy spelling), then sweep every binding targeting the exact
+    (current + its legacy spelling), then sweep every binding targeting the exact
     *location*, so ✅ is only reported when the conversation is actually free.
 
     A swept key can belong to ANOTHER (dashboard) session — a cross-session
@@ -728,11 +729,7 @@ def release_conversation_location(
     """
     with sessions.batched_save():
         cleared = int(sessions.clear_mirror_link(key, reason=UNBIND_REASON_USER_UNLINK))
-        cleared += int(
-            sessions.clear_mirror_link(
-                legacy_dashboard_mirror_key(key), reason=UNBIND_REASON_USER_UNLINK
-            )
-        )
+        cleared += int(sessions.clear_older_mirror_spelling(key, reason=UNBIND_REASON_USER_UNLINK))
         swept = sessions.clear_mirror_links_at(location, reason=UNBIND_REASON_USER_UNLINK)
     if swept:
         logger.info(
@@ -805,9 +802,7 @@ def rebind_conversation_location(
         # Drop any pre-unification row so a stale binding cannot outlive the
         # rebind (reads prefer the channel key, but a leftover row would still
         # answer a clear).
-        sessions.clear_mirror_link(
-            legacy_dashboard_mirror_key(key), reason=UNBIND_REASON_ORIGIN_REBIND
-        )
+        sessions.clear_older_mirror_spelling(key, reason=UNBIND_REASON_ORIGIN_REBIND)
     return (
         "✅ Linked. Replies from the dashboard for this conversation will also "
         f"show up here. Send {unlink_command} to stop."

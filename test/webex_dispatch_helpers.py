@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from _hot_reload_helpers import prime_live_sections
 
+from kiro_crew.messaging.link import legacy_dashboard_mirror_key
 from kiro_crew.messaging.queue_drain import tag_entry
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.webex.client import WebexInbound
@@ -200,6 +201,9 @@ class FakeSessions:
         # Returns a COUNT, matching SessionMap: release_conversation_location
         # sums these to decide between "Unlinked" and "wasn't linked".
         return 1 if self.mirror_links.pop(key, None) is not None else 0
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> int:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(self, location, *, reason="") -> list[str]:
         swept = [k for k, v in self.mirror_links.items() if v == location]
