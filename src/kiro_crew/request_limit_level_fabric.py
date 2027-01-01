@@ -107,13 +107,13 @@ def _a_person_wrote_in(rows: list[dict]) -> bool:
 def _from_a_person(row: dict) -> bool:
     """Whether a person wrote *row*: here, on a linked channel, or as a decision card's
     answer, which runs without the person's authority."""
-    from kiro_crew.dashboard.state_parts.slot_transcript import answers_decision_card
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
 
     meta = row.get("meta")
     return isinstance(meta, dict) and (
         meta.get(HUMAN_TURN_META_KEY) is True
         or meta.get(CHANNEL_ORIGIN_META_KEY) is True
-        or answers_decision_card(meta)
+        or bool(meta.get(DECISION_CARD_ID_META_KEY))
     )
 
 
