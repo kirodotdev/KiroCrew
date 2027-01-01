@@ -1,10 +1,9 @@
 """Text rendering of app lists and accessibility snapshots.
 
-The rendered text is the ONLY thing a model ever sees from computer use: the MCP
-transport (``validation.build_tool_response``) emits
-``{"content":[{"type":"text","text":...}]}`` and cannot express an image block,
-so "tree first, relay the screenshot as a path" is a property of the transport
-rather than a policy someone can regress.
+The rendered text is what a model sees from computer use. The one exception is the
+screenshot a ``computer_get_state`` call with ``inline: true`` asks for, which
+``inline_image`` attaches beside this text; every other result is the text alone, so
+"tree first, relay the screenshot as a path" stays the default.
 
 Two invariants this module enforces, both asserted by tests:
 

@@ -30,6 +30,7 @@ from kiro_crew.computer_use.types import (
     DRAG_PATHS,
     ERR_UNKNOWN_CLICK_METHOD,
     ERR_UNKNOWN_DRAG_PATH,
+    TOOL_GET_STATE,
     ClickRequest,
     DragRequest,
 )
@@ -48,6 +49,7 @@ ARG_ACTION = "action"
 ARG_DIRECTION = "direction"
 ARG_PAGES = "pages"
 ARG_SCREENSHOT = "screenshot"
+ARG_INLINE = "inline"
 ARG_TEXT_LIMIT = "text_limit"
 ARG_MAX_TREE_NODES = "max_tree_nodes"
 ARG_MAX_TREE_DEPTH = "max_tree_depth"
@@ -76,6 +78,11 @@ def _opt_bool(args: Mapping[str, Any], name: str) -> "bool | None":
     """A validated optional bool argument, or ``None`` when absent."""
     value = args.get(name)
     return value if isinstance(value, bool) else None
+
+
+def _asks_inline(tool_name: str, args: Mapping[str, Any]) -> bool:
+    """Whether this is a ``computer_get_state`` call asking for an inline image."""
+    return tool_name == TOOL_GET_STATE and args.get(ARG_INLINE) is True
 
 
 # ── Pointer-request construction ──
