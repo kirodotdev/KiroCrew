@@ -695,7 +695,7 @@ def _build_snapshot(
                 # F4 fix: Large archive: split into chunks
                 offset = 0
                 while offset < len(data):
-                    chunk = data[offset:offset + MAX_PACK_BYTES]
+                    chunk = data[offset : offset + MAX_PACK_BYTES]
                     chunk_sha = hashlib.sha256(chunk).hexdigest()
                     upload_result = backup_target.create_pack_upload(
                         set_id, run_id, chunk_sha, len(chunk)
@@ -706,11 +706,13 @@ def _build_snapshot(
                     offset += MAX_PACK_BYTES
 
             # Create and commit manifest with pack list.
-            manifest_data = json.dumps({
-                "tarball_sha256": sha,
-                "manifest": manifest,
-                "packs": pack_shas,  # F4: List of pack shas for reassembly
-            }).encode()
+            manifest_data = json.dumps(
+                {
+                    "tarball_sha256": sha,
+                    "manifest": manifest,
+                    "packs": pack_shas,  # F4: List of pack shas for reassembly
+                }
+            ).encode()
             manifest_sha = hashlib.sha256(manifest_data).hexdigest()
             manifest_upload = backup_target.create_manifest_upload(
                 set_id, run_id, manifest_sha, len(manifest_data)

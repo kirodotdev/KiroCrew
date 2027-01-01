@@ -123,8 +123,11 @@ class RestoreJournal:
                         rel = entry["rel"]
                         entries[rel] = {
                             "sha256": entry.get("sha256", ""),
-                            **({"postRewriteSha256": entry["postRewriteSha256"]}
-                               if "postRewriteSha256" in entry else {}),
+                            **(
+                                {"postRewriteSha256": entry["postRewriteSha256"]}
+                                if "postRewriteSha256" in entry
+                                else {}
+                            ),
                         }
                 except ValueError:
                     continue
@@ -298,8 +301,11 @@ def _split_rel(rel: str, *, windows: bool | None = None) -> tuple[str, ...]:
     # Reject paths that could overwrite the restore journal or lock.
     # Compare case-insensitively for Windows compatibility.
     first_part_lower = posix.parts[0].lower() if posix.parts else ""
-    if first_part_lower in (JOURNAL_FILENAME.lower(), LOCK_FILENAME.lower(),
-                            JOURNAL_ENTRIES_FILENAME.lower()):
+    if first_part_lower in (
+        JOURNAL_FILENAME.lower(),
+        LOCK_FILENAME.lower(),
+        JOURNAL_ENTRIES_FILENAME.lower(),
+    ):
         raise ValueError(f"restored path would overwrite restore metadata: {rel!r}")
     return posix.parts
 
