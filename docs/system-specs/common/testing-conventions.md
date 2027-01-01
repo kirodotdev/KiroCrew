@@ -5420,8 +5420,9 @@ fake changes nothing, as many walks run as fit in that time, so the fake backend
 list is longer on a fast runner than on a slow one. A test that compares that list
 exactly, or counts the walks, pins the wait first. The same holds for any product poll
 on the real clock that repeats a call a test records. A test of the wait itself
-controls the clock or decides the outcome from the walk count, as
-`test_computer_use_what_changed.py` does. Measured:
+controls the clock, as the `page` fixture in `test_computer_use_what_changed.py`
+does. A walk count can pick the state the fake shows, but on the real clock a
+slow walk can end the wait before that walk runs. Measured:
 `test_asking_and_hearing_none_leaves_every_answer_as_it_was` compared the calls of two
 runs and recorded one extra `snapshot` on macOS shards of unrelated pull requests
 (#63414, fixed in #63435).
