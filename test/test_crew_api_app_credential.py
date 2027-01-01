@@ -101,8 +101,12 @@ def _grant(
     clock: Clock,
     client_id: str = CLIENT,
     scope: str = "responses:write conversations:read",
+    given: list[str] | None = None,
 ) -> dict:
-    """The tokens of a grant the owner approved for *client_id*, holding *scope*."""
+    """The tokens of a grant the owner approved for *client_id*, holding *scope*.
+
+    *given* names the scopes the owner gives; left out, every one asked for but
+    ``bots:chat``, which the owner gives only by naming it."""
     ask = {
         "response_type": "code",
         "client_id": client_id,
@@ -116,7 +120,7 @@ def _grant(
     kind, view = store.authorize(ask)
     assert kind == "created"
     request_id = str(view["request_id"])
-    store.decide(request_id, True, None, caller="U_HOST_OWNER")
+    store.decide(request_id, True, given, caller="U_HOST_OWNER")
     clock.now += la.POLL_INTERVAL_SECS
     kind, location = store.authorize({**ask, "request_id": request_id})
     assert kind == "redirect"

@@ -26,6 +26,7 @@ import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
 import { PREVIEW_BOT_CHAT_APP_TOOLS } from '../utils/previewFlags'
+import AppDetailBotMemory from './AppDetailBotMemory'
 import { useHeldReadError } from '../utils/queryReadFailed'
 
 const SCOPE_TEXT: Record<string, () => string> = {
@@ -51,6 +52,8 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
   const scopes = Array.isArray(declared) ? declared.filter((s): s is string => typeof s === 'string' && s in SCOPE_TEXT) : []
   // The App's Crew API grant uses the same ticked Bots for `bots:chat` and `bots:read`.
   const crewApiBots = Array.isArray(crewApi) && crewApi.some(s => s === 'bots:chat' || s === 'bots:read')
+  // Only `bots:chat` starts Bot turns, so only it has a Bot memory to choose.
+  const crewApiChat = Array.isArray(crewApi) && crewApi.includes('bots:chat')
   const shown = scopes.length > 0 || crewApiBots
   const roster = useQuery({ ...membersRosterQuery, enabled: shown })
   const grants = useQuery<AppBotGrants>({
@@ -93,6 +96,8 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
     return bot ? crewDisplayName(bot) : name
   })
   const storedTicks = grants.data?.bots ?? []
+  // Ticks not yet saved: a hand-off to an agent would leave the page and lose them.
+  const unsavedTicks = ticked !== null && (ticked.length !== storedTicks.length || ticked.some(s => !storedTicks.includes(s)))
   const pickable = bots.filter(b => scopes.length > 0 || !made.includes(b.name) || current.includes(b.slug) || storedTicks.includes(b.slug))
   // With no Bot to tick, the card points at creating one instead of a Save that can never apply.
   const noBots = Boolean(roster.data) && bots.length === 0
@@ -187,6 +192,7 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
         </div>
       )}
       </OwnerOnly>
+      {crewApiChat && <AppDetailBotMemory appName={appName} askAgent={!unsavedTicks} />}
     </Card>
   )
 }

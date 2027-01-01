@@ -77,6 +77,8 @@ class InstalledTerms:
     display_name: str
     scopes: list[str]
     install: str = ""
+    #: The Bot memory the owner chose (``bot_grant_store``); ``None`` keeps the grant's.
+    memory: str | None = None
 
 
 def _live_of(state: Mapping[str, Any], app: str) -> list[tuple[str, dict[str, Any]]]:
@@ -129,6 +131,11 @@ def earns_grant(approved: Iterable[str]) -> bool:
     return bool(installed_scopes(approved) or own_bot_tools(approved))
 
 
+#: The Bot memory an owner may give an installed App's ``bots:chat`` grant: ``read``,
+#: the default, or ``read_write``, given only when the owner picks it.
+BOT_MEMORY_CHOICES: Final = ("read", "read_write")
+
+
 def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
     """Set *grant*'s scopes, name and Bots to *terms*, with the meanings the install showed."""
     scopes = installed_scopes(terms.scopes)
@@ -140,9 +147,15 @@ def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
     grant["entitlements"] = [e for e in _INSTALLED_ONLY_ENTITLEMENTS if _entitled_by(e, approved)]
     grant["install"] = terms.install
     # The install showed what bots:chat means; the memory default is local
-    # authorization's own.
+    # authorization's own. The grant takes the Bot memory the owner chose (*terms*), or
+    # keeps its own; a grant that newly holds bots:chat with no choice starts at read.
     grant["bots_chat_terms"] = la.BOTS_CHAT_TERMS if la.BOTS_CHAT in scopes else None
-    grant["memory"] = la.MEMORY_DEFAULT if la.BOTS_CHAT in scopes else None
+    chosen = terms.memory if terms.memory is not None else grant.get("memory")
+    grant["memory"] = (
+        (chosen if chosen in BOT_MEMORY_CHOICES else la.MEMORY_DEFAULT)
+        if la.BOTS_CHAT in scopes
+        else None
+    )
 
 
 def turn_on(
@@ -331,6 +344,38 @@ def remove(
         return ids
 
 
+def memory_of(store: la.LocalAuthorization, app: str) -> str | None:
+    """The Bot memory of *app*'s live grant, or ``None`` when it has none that holds
+    ``bots:chat``. Waits for no lock."""
+    live = _live_of(store._read(), app)
+    if not live or la.BOTS_CHAT not in live[-1][1].get("scopes", ()):
+        return None
+    memory = live[-1][1].get("memory")
+    return memory if memory in BOT_MEMORY_CHOICES else la.MEMORY_DEFAULT
+
+
+def set_memory(store: la.LocalAuthorization, app: str, memory: str, *, caller: str) -> str | None:
+    """Set the Bot memory of *app*'s live grant to the owner's choice; its id, or
+    ``None`` when it has no grant that holds ``bots:chat``. Raises ``ValueError`` for a
+    choice not in :data:`BOT_MEMORY_CHOICES`. Never changes a scope or the grant's state."""
+    la._require_subject(caller)
+    if memory not in BOT_MEMORY_CHOICES:
+        raise ValueError("memory must be read or read_write")
+    with store._revocations(announce=False), la._LOCK:
+        now = store._clock()
+        state = store._load()
+        live = _live_of(state, app)
+        if not live or la.BOTS_CHAT not in live[-1][1].get("scopes", ()):
+            return None
+        grant_id, grant = live[-1]
+        if grant.get("memory") == memory:
+            return grant_id
+        grant["memory"] = memory
+        serialized = store._encode(state, now)
+        _write(store, serialized, [_change("memory", grant_id, app, "updated")], caller)
+        return grant_id
+
+
 def grant_id_of(store: la.LocalAuthorization, app: str) -> str | None:
     """The id of *app*'s live grant, active or paused, or ``None``. Waits for no lock."""
     live = _live_of(store._read(), app)
@@ -384,6 +429,7 @@ def access_token(
 
 
 __all__ = [
+    "BOT_MEMORY_CHOICES",
     "INSTALLED_SCOPES",
     "InstalledTerms",
     "NoInstalledGrant",
@@ -392,8 +438,10 @@ __all__ = [
     "earns_grant",
     "grant_id_of",
     "installed_scopes",
+    "memory_of",
     "narrow",
     "remove",
+    "set_memory",
     "turn_off",
     "turn_on",
 ]

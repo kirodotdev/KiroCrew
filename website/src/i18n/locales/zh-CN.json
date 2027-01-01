@@ -2085,7 +2085,9 @@
         "crew_api_scope_conversations_read": "读它自己的对话和回复，以及这些对话在等的工具审批",
         "crew_api_scope_instance_read": "接收 {{productName}} 状态事件；已安装的应用目前收不到",
         "crew_api_scope_bots_chat": "给你在这个应用页面的“{{card}}”里勾选的 Bot 派活并读回复。Bot 用自己的工具，每次调用都等你答复；它会读记忆，但不会改动",
+        "crew_api_scope_bots_chat_writes": "给你在这个应用页面的“{{card}}”里勾选的 Bot 派活并读回复。Bot 用自己的工具，每次调用都等你答复；它会读取并保存记忆",
         "crew_api_scope_bots_chat_unasked": "给你在这个应用页面的“{{card}}”里勾选的 Bot 派活并读回复。Bot 用自己的工具；它会读记忆，但不会改动。这个应用可以不问你就用的工具，在那里也不会问你",
+        "crew_api_scope_bots_chat_unasked_writes": "给你在这个应用页面的“{{card}}”里勾选的 Bot 派活并读回复。Bot 用自己的工具；它会读取并保存记忆。这个应用可以不问你就用的工具，在那里也不会问你",
         "crew_api_scope_bots_read": "查看你勾选的 Bot，以及它们的目标和报告",
         "crew_api_scope_artifacts_read": "读它自己的产物、产物的版本和评论",
         "crew_api_scope_artifacts_write": "创建、修改和删除它自己的产物，并在上面评论",
@@ -2314,6 +2316,13 @@
         "risk_high": "高风险：在“信任所有工具”或 YOLO 下会替你批准",
         "risk_owner_types": "由你输入：任何批准模式都不会替你回答",
         "risk_no_question": "无需询问即运行"
+      },
+      "botMemoryChoice": {
+        "heading": "Bot 记忆",
+        "read": "只读（默认）。该应用的 Bot 读取记忆，但不保存任何内容。应用仍可给它们派活，但不能在它与它们建立的聊天中发言。",
+        "read_write": "读写。该应用的 Bot 读取并保存记忆，应用可以在它与你的 Bot 建立的聊天中发言。",
+        "saved": "已保存 Bot 记忆。",
+        "not_saved": "应用已完成操作，但 Bot 记忆的选择没有保存。请重试以保存。"
       }
     },
     "artifactBody": {

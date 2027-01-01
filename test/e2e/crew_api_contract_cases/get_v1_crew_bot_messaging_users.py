@@ -7,5 +7,6 @@ from e2e.crew_api_contract_spec import APP, OWNER, Case
 CASES = [
     # The contract gateway runs with the bot_messaging Feature Preview off.
     Case("the owner finds no route while the preview is off", OWNER, 404, "not_found"),
-    Case("an app is refused on an Owner route", APP, 403, "owner_only"),
+    # The suite's app holds no bots:chat, which an app needs here.
+    Case("an app that holds no bots:chat is refused", APP, 403, "insufficient_scope"),
 ]

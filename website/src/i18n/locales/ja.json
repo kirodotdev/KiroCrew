@@ -2020,7 +2020,9 @@
         "crew_api_scope_conversations_read": "自分のチャットとその返答、そこで待っているツール承認を読む",
         "crew_api_scope_instance_read": "{{productName}} の状態イベントを受け取る。インストール済みアプリはまだ受け取れません",
         "crew_api_scope_bots_chat": "このアプリのページの「{{card}}」で選んだ Bot に仕事を頼み、返答を読む。Bot は自分のツールを使い、呼び出しのたびにあなたの答えを待ちます。メモリは読むだけで変更しません",
+        "crew_api_scope_bots_chat_writes": "このアプリのページの「{{card}}」で選んだ Bot に仕事を頼み、返答を読む。Bot は自分のツールを使い、呼び出しのたびにあなたの答えを待ちます。メモリを読み、保存します",
         "crew_api_scope_bots_chat_unasked": "このアプリのページの「{{card}}」で選んだ Bot に仕事を頼み、返答を読む。Bot は自分のツールを使います。メモリは読むだけで変更しません。このアプリが確認なしで使えるツールは、そこでも確認しません",
+        "crew_api_scope_bots_chat_unasked_writes": "このアプリのページの「{{card}}」で選んだ Bot に仕事を頼み、返答を読む。Bot は自分のツールを使います。メモリを読み、保存します。このアプリが確認なしで使えるツールは、そこでも確認しません",
         "crew_api_scope_bots_read": "選んだ Bot と、その目標やレポートを見る",
         "crew_api_scope_artifacts_read": "自分のアーティファクトとその版、付いたコメントを読む",
         "crew_api_scope_artifacts_write": "自分のアーティファクトを作成・変更・削除し、コメントする",
@@ -2249,6 +2251,13 @@
         "risk_high": "高リスク：「すべてのツールを信頼」または YOLO のとき自動で承認されます",
         "risk_owner_types": "あなたが入力します：どの承認モードも代わりに答えません",
         "risk_no_question": "確認なしで実行"
+      },
+      "botMemoryChoice": {
+        "heading": "Bot のメモリ",
+        "read": "読み取りのみ（既定）。この app の Bot はメモリを読みますが、何も保存しません。app は引き続き仕事を頼めますが、Bot と作ったチャットには投稿できません。",
+        "read_write": "読み取りと書き込み。この app の Bot はメモリを読み、保存します。app は Bot と作ったチャットに投稿できます。",
+        "saved": "Bot のメモリを保存しました。",
+        "not_saved": "app は進みましたが、Bot のメモリの選択は保存されていません。もう一度試して保存してください。"
       }
     },
     "artifactBody": {

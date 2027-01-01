@@ -258,6 +258,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
     # Owner or the session itself.
     ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
+    # Owner dashboard only, the read too (apps/routes_bot_memory.py).
+    ("GET", "/api/apps/{name}/bot-memory"): RouteAccess("apps.bot_memory.read", UNSTABLE),
+    ("PUT", "/api/apps/{name}/bot-memory"): RouteAccess("apps.bot_memory.write", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -1108,7 +1111,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # credential that holds bots:wake wakes a Bot in its grant's range, the machine
     # owner any Bot. Starts a turn. Contract test: test_crew_api_bot_wake.py.
     ("POST", "/v1/crew/bots/{bot_id}/wake"): RouteAccess("crew_api.bots.wake", PREVIEW),
-    # Bot messaging for the Bot page (crew_api_bot_messaging): the owner gate for every caller,
+    # Bot messaging (crew_api_bot_messaging): the owner gate for every caller but an
+    # installed app holding bots:chat, which is served APP_ROUTES in its own channels,
     # then a call to the running bot messaging server's UI tools. The GETs read only; the
     # others write to the chat's event log. No contract test yet, so unstable.
     ("GET", "/v1/crew/bot-messaging/users"): RouteAccess(
@@ -1123,6 +1127,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): RouteAccess(
         "crew_api.bot_messaging.messages.create", UNSTABLE
     ),
+    (
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages",
+    ): RouteAccess("crew_api.bot_messaging.external_messages.create", UNSTABLE),
     ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): RouteAccess(
         "crew_api.bot_messaging.read.mark", UNSTABLE
     ),

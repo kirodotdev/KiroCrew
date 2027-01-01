@@ -103,7 +103,7 @@ export default function AppDetailOwnBotNames({ names, label }: {
 }
 
 /** The Crew API entries that wait for the owner, then the App's Bots when some are for them. */
-export function CrewApiWaiting({ waiting, grant, onlyOwnBots, approvable, label }: {
+export function CrewApiWaiting({ waiting, grant, onlyOwnBots, approvable, label, memoryWrites = false }: {
   waiting: string[]
   grant?: { approved?: string[]; ownBots?: string[] | null }
   /** Nothing else waits: the notice's own heading says what this is. */
@@ -111,13 +111,15 @@ export function CrewApiWaiting({ waiting, grant, onlyOwnBots, approvable, label 
   /** The notice has a button that approves, which says itself why it is off. */
   approvable: boolean
   label: string
+  /** The grant takes read and write Bot memory (`AppDetailBotMemory`). */
+  memoryWrites?: boolean
 }) {
   const approved = grant?.approved
   const names = waiting.some(e => e.startsWith(OWN_BOTS_PREFIX)) && !(approvable && grant?.ownBots === null)
   const heading = reachesTickedBots([...(approved || []), ...waiting]) ? 'pages.appDetailPage.grants_reconsent_crew_api' : 'pages.appDetailPage.grants_reconsent_crew_api_own'
   return (
     <>
-      <CrewApiScopeList label={onlyOwnBots ? undefined : i18nT(heading)} scopes={waiting} approved={approved} testId="staged-crew-api" toolIds={false} />
+      <CrewApiScopeList label={onlyOwnBots ? undefined : i18nT(heading)} scopes={waiting} approved={approved} testId="staged-crew-api" toolIds={false} memoryWrites={memoryWrites} />
       {names && <AppDetailOwnBotNames names={grant?.ownBots} label={label} />}
     </>
   )

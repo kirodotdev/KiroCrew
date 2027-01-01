@@ -165,6 +165,7 @@ from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
 from kiro_crew.apps.registry_pipeline.subprocess_env import _proxy_env_has_credentials
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
+from kiro_crew.apps.routes_bot_memory import handle_bot_memory
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
 from kiro_crew.apps.routes_install import (
     apply_app_update,
@@ -296,6 +297,8 @@ def register_app_routes(app: web.Application) -> None:
     app.router.add_post("/api/apps/{name}/dev", handle_app_dev_mode)
     app.router.add_get("/api/apps/{name}/bot-grants", handle_bot_grants)
     app.router.add_put("/api/apps/{name}/bot-grants", handle_bot_grants)
+    app.router.add_get("/api/apps/{name}/bot-memory", handle_bot_memory)
+    app.router.add_put("/api/apps/{name}/bot-memory", handle_bot_memory)
     # An app's calls to its approved Kiro operations (`permissions.kiroOperations`).
     register_kiro_call_routes(app)
     # An app's calls to its approved Connection tools (`permissions.connectionCalls`).
@@ -342,6 +345,7 @@ def register_app_routes(app: web.Application) -> None:
 #   ``routes_art`` -- The installed-art route, and the git blob proxy with its validators.
 #   ``routes_listing`` -- The app list, one app, its manifest and config, the publish providers.
 #   ``routes_bot_grants`` -- The Bots the owner ticked for an app (``permissions.bots``).
+#   ``routes_bot_memory`` -- The Bot memory the owner gives an app's ``bots:chat`` grant.
 #   ``routes_kiro`` -- An app's calls to its approved Kiro operations (``permissions.kiroOperations``).
 #   ``routes_install`` -- Installing from a local path, updating, and registering an external app.
 #   ``routes_market_install`` -- Installing an app from Kiro Space: prepare, then confirm.
@@ -357,6 +361,7 @@ _OWNERS = (
     "kiro_crew.apps.routes_art",
     "kiro_crew.apps.routes_listing",
     "kiro_crew.apps.routes_bot_grants",
+    "kiro_crew.apps.routes_bot_memory",
     "kiro_crew.apps.routes_kiro",
     "kiro_crew.apps.routes_install",
     "kiro_crew.apps.routes_market_install",
@@ -440,6 +445,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _touch_served_blob,
     )
     from kiro_crew.apps.routes_bot_grants import _not_installed, _view  # noqa: F401
+    from kiro_crew.apps.routes_bot_memory import (  # noqa: F401
+        _bot_memory_now,
+        _set_live_grant,
+        _stop_narrowed_turns,
+        _store_bot_memory,
+        _store_choice,
+        _stored_or_none,
+    )
     from kiro_crew.apps.routes_enable import (  # noqa: F401
         _APP_STATE_BOOT,
         _APP_STATE_SEQ_LOCK,

@@ -53,6 +53,8 @@ vi.mock('../api/client', () => ({
     members: (...a: unknown[]) => members(...a),
     // The browsing sites card reads its own list; an empty one draws nothing.
     getAppBrowserSites: () => Promise.resolve({ sites: [], active: [] }),
+    // A staged bots:chat line waits for the Bot memory it describes; read only here.
+    getAppBotMemory: () => Promise.resolve({ memory: 'read' }),
     // The Updates card reads app_updates; a config with none follows the default.
     kirocrewConfig: () => Promise.resolve({}),
     patchConfig: vi.fn(),
@@ -1249,7 +1251,8 @@ describe('AppDetailPage — uncovered surfaces', () => {
         expect(approve).toBeDisabled()
         expect(approve).toHaveAccessibleDescription('You can approve this once the list of its Bots can be read. If you edited config.json by hand, check it for mistakes. Then restart Kiro Crew and open this page again. Ask the agent')
       } else {
-        expect(approve).toBeEnabled()
+        // A staged bots:chat waits for the Bot memory its line describes.
+        await waitFor(() => expect(approve).toBeEnabled())
         expect(screen.queryByText(/restart Kiro Crew/)).not.toBeInTheDocument()
       }
       unmount()

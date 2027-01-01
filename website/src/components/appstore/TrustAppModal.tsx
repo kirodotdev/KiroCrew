@@ -42,6 +42,8 @@ import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
 import { CrewApiScopeList, crewApiInstallEntries, reachesTickedBots } from './crewApiScopes'
+import BotMemoryChoice, { asksBotMemory } from './BotMemoryChoice'
+import type { AppBotMemory } from '../../api/client/apps'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
 import { appHostCost } from '../../utils/appHostCost'
@@ -363,7 +365,17 @@ export function retryFailureCode(e: unknown): string {
  * travels WITH the target in one state object, so a confirm can never pair an
  * app with the wrong action.
  */
-export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
+/** What the owner chose on the consent modal beside the trust itself. */
+export interface TrustChoices {
+  /** The Bot memory of the app's Crew API `bots:chat` grant (`BotMemoryChoice`). */
+  botMemory?: AppBotMemory
+}
+
+/** The action a confirm resumes. It rejects on failure, and answers `false` when it
+ * ended without completing (declined, or handed off to another consent). */
+export type TrustRetry = (name: string) => Promise<void | boolean>
+
+export function useTrustGate(retryEnable: TrustRetry) {
   // This hook mutates trust through `api.trustApp` / `api.untrustApp` directly
   // rather than a `useMutation`, so nothing invalidates the queries that render
   // the resulting state. Without this the Security panel's trusted-apps list and
@@ -379,7 +391,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
 
   const [gate, setGate] = useState<{
     app: TrustAppTarget
-    retry: (name: string) => Promise<void>
+    retry: TrustRetry
   } | null>(null)
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -396,8 +408,10 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
   // may want to remove; a failed grant changed nothing, and sending them to
   // Settings to "check and remove it" would send them after nothing.
   const [granted, setGranted] = useState(false)
+  // A Bot memory choice the approved action landed without: Try again saves it alone.
+  const [memoryUnsaved, setMemoryUnsaved] = useState<AppBotMemory | null>(null)
 
-  const open = useCallback((app: TrustAppTarget, retry?: (name: string) => Promise<void>) => {
+  const open = useCallback((app: TrustAppTarget, retry?: TrustRetry) => {
     const credentialFree = credentialFreeRepository(app.trustRepository)
     // `trustRepository` is a server-owned opaque consent proof.  A client-side
     // rewrite would authorize a coordinate the user was not shown and the server
@@ -411,6 +425,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
       setDetail('')
       setDetailCode('')
       setGranted(false)
+      setMemoryUnsaved(null)
       return
     }
     setGate({
@@ -422,6 +437,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     setDetail('')
     setDetailCode('')
     setGranted(false)
+    setMemoryUnsaved(null)
   }, [retryEnable])
 
   const cancel = useCallback(() => {
@@ -432,9 +448,10 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     setDetail('')
     setDetailCode('')
     setGranted(false)
+    setMemoryUnsaved(null)
   }, [])
 
-  const confirm = useCallback(async () => {
+  const confirm = useCallback(async (choices?: TrustChoices) => {
     if (!gate || pending) return
     setPending(true)
     setFailed(false)
@@ -458,7 +475,27 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
         grantLanded = true
         setGranted(true)
       }
-      await gate.retry(gate.app.name)
+      // An unsaved Bot memory choice from the last try: the action already landed,
+      // so only the choice is saved again.
+      const done = memoryUnsaved ? true : await gate.retry(gate.app.name)
+      // The Bot memory the owner confirmed, written only once the approved action
+      // completed (a retry that hands off or is declined answers `false`). Both
+      // choices are written, so a re-approval as read only narrows a stored
+      // read and write. A save that fails is said, and Try again saves it alone.
+      const memory = choices?.botMemory ?? memoryUnsaved
+      if (done !== false && memory) {
+        try {
+          await api.setAppBotMemory(gate.app.name, memory)
+          setMemoryUnsaved(null)
+        } catch {
+          setMemoryUnsaved(memory)
+          grantLanded = true
+          setGranted(true)
+          setFailed(true)
+          refreshTrustViews()
+          return
+        }
+      }
       refreshTrustViews()
       setGate(null)
     } catch (failure) {
@@ -531,7 +568,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     } finally {
       setPending(false)
     }
-  }, [gate, pending, granted, refreshTrustViews])
+  }, [gate, pending, granted, memoryUnsaved, refreshTrustViews])
 
   return {
     target: gate?.app ?? null,
@@ -540,6 +577,8 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     detail,
     detailCode,
     granted,
+    /** The approved action landed and only the Bot memory choice is left to save. */
+    memoryUnsaved: memoryUnsaved !== null,
     open,
     cancel,
     confirm,
@@ -815,7 +854,7 @@ function terminalCopy(state: TerminalState, app: string, path: TrustPath): {
 }
 
 export default function TrustAppModal({
-  app, pending, failed, detail = '', detailCode = '', granted, onCancel, onConfirm,
+  app, pending, failed, detail = '', detailCode = '', granted, memoryUnsaved = false, onCancel, onConfirm,
 }: {
   /** The app awaiting consent; `null` keeps the modal closed. */
   app: TrustAppTarget | null
@@ -836,8 +875,11 @@ export default function TrustAppModal({
   detailCode?: string
   /** True when the grant was written and only the retried action failed. */
   granted: boolean
+  /** The approved action went through and only the Bot memory choice failed to save
+   * (`useTrustGate().memoryUnsaved`): the notice says that, and Try again saves it alone. */
+  memoryUnsaved?: boolean
   onCancel: () => void
-  onConfirm: () => void
+  onConfirm: (choices?: TrustChoices) => void
 }) {
   const name = app ? (app.displayName || app.name) : ''
   // Only the verbs the gateway knows; anything else in a manifest grants nothing.
@@ -853,6 +895,36 @@ export default function TrustAppModal({
   const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
+  // Read unless the owner picks read and write here. An app already installed starts at
+  // the choice it holds, so confirming "Read only" over it narrows it; a fresh install
+  // (no record yet) starts at read.
+  const choosesBotMemory = asksBotMemory(crewApi)
+  const [botMemory, setBotMemory] = useState<AppBotMemory>('read')
+  // Until the read answers, the choice and the confirm wait: a late answer must not
+  // replace the owner's pick, and an unread setting is not shown as read.
+  const [memoryRead, setMemoryRead] = useState<'loading' | 'known' | 'unreadable'>('known')
+  const [memoryReadError, setMemoryReadError] = useState('')
+  const appName = app?.name
+  useEffect(() => {
+    setBotMemory('read')
+    setMemoryReadError('')
+    if (!appName || !choosesBotMemory) { setMemoryRead('known'); return }
+    setMemoryRead('loading')
+    let live = true
+    api.getAppBotMemory(appName).then(r => {
+      if (!live) return
+      setBotMemory(r.memory)
+      setMemoryRead('known')
+    }).catch((e: unknown) => {
+      if (!live) return
+      // Not installed yet: a fresh install, which starts at read.
+      if (errorCode(e) === 'app_not_installed') { setMemoryRead('known'); return }
+      setMemoryRead('unreadable')
+      setMemoryReadError(e instanceof Error ? e.message : String(e))
+    })
+    return () => { live = false }
+  }, [appName, choosesBotMemory])
+  const memoryWaits = choosesBotMemory && memoryRead !== 'known'
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
@@ -914,7 +986,7 @@ export default function TrustAppModal({
             <Btn onClick={onCancel} disabled={pending}>
               {i18nT('components.appstore.trustAppModal.cancel')}
             </Btn>
-            <Btn primary onClick={onConfirm} disabled={pending || retryWaitsForGateway || trustHeld}>
+            <Btn primary onClick={() => onConfirm(choosesBotMemory ? { botMemory } : undefined)} disabled={pending || retryWaitsForGateway || trustHeld || memoryWaits}>
               {/* Each path names what confirming runs. A first install only
                   installs (the app lands switched off), so its labels name the
                   trust alone, never "and enable"; an Update names the update.
@@ -1205,7 +1277,13 @@ export default function TrustAppModal({
                 <Terminal size={14} className="shrink-0" />
                 <span>{i18nT('components.appstore.trustAppModal.crew_api_heading')}</span>
               </div>
-              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" />
+              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" memoryWrites={choosesBotMemory && botMemory === 'read_write'} />
+              {choosesBotMemory && (
+                <BotMemoryChoice name="trust-bot-memory" value={memoryRead === 'known' ? botMemory : null} onChange={setBotMemory} disabled={pending || memoryWaits} testId="trust-bot-memory" />
+              )}
+              {choosesBotMemory && memoryRead === 'unreadable' && (
+                <ErrorNotice message={memoryReadError} variant="inline" askAgent />
+              )}
               <p className="text-muted leading-relaxed">{i18nT(reachesTickedBots(crewApi) ? 'components.appstore.trustAppModal.crew_api_note' : 'components.appstore.trustAppModal.crew_api_note_own')}</p>
             </div>
           )}
@@ -1553,7 +1631,10 @@ export default function TrustAppModal({
               askAgent
             />
           )}
-          {failed && !permanentRefusal && copy.headline && (
+          {failed && memoryUnsaved && (
+            <ErrorNotice message={i18nT('components.appstore.botMemoryChoice.not_saved')} askAgent />
+          )}
+          {failed && !memoryUnsaved && !permanentRefusal && copy.headline && (
             <ErrorNotice
               message={copy.headline}
               report={detail ? findReport(detail) : undefined}

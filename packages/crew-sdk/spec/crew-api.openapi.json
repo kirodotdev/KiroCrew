@@ -10276,7 +10276,7 @@
     }
   },
   "info": {
-    "description": "The 119 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 120 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -12405,6 +12405,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12414,6 +12417,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12421,7 +12429,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "post_v1_crew_bot_messaging_channels",
@@ -12475,6 +12486,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12484,6 +12498,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12491,7 +12510,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_conversations",
@@ -12577,6 +12599,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12586,6 +12611,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12593,10 +12623,146 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages": {
+      "post": {
+        "description": "An installed app's relay of a message from outside this crew. Every Bot reads it as untrusted, with sender_kind external, the sender's name and the origin.",
+        "operationId": "createBotMessagingExternalMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id, a channel made for the calling app",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "origin": {
+                    "description": "Where the message came from, unique per message; a repeat posts nothing and answers the message posted first",
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sender_name": {
+                    "description": "Who sent the message where it came from",
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "text": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "sender_name",
+                  "origin"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The message this origin was posted as already",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The posted message, with senderKind external, senderName and origin",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          }
+        ],
+        "summary": "Relay a message from outside this crew into an app's channel",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "app",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "post_v1_crew_bot_messaging_conversations_conversation_id_external_messages",
         "x-crew-stability": "experimental",
         "x-crew-status": "available",
         "x-crew-tier": "public"
@@ -12658,6 +12824,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12667,6 +12836,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12674,7 +12848,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "delete_v1_crew_bot_messaging_conversations_conversation_id_members_member",
@@ -12737,6 +12914,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12746,6 +12926,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12753,7 +12938,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "put_v1_crew_bot_messaging_conversations_conversation_id_members_member",
@@ -12826,6 +13014,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12835,6 +13026,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12842,7 +13038,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_conversations_conversation_id_messages",
@@ -12922,6 +13121,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -12931,6 +13133,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -12938,7 +13145,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "post_v1_crew_bot_messaging_conversations_conversation_id_messages",
@@ -13322,6 +13532,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -13331,6 +13544,11 @@
         },
         "security": [
           {
+            "delegatedCredential": [
+              "bots:chat"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -13338,7 +13556,10 @@
         "tags": [
           "bot-messaging"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-phase": "1b",
         "x-crew-scope": "bots:chat",
         "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_users",

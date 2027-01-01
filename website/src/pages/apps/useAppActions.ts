@@ -111,8 +111,9 @@ export function useAppActions({
       result = await api.enableApp(name)
     } catch (e) {
       if (isSessionApprovalConsentRequiredError(e)) {
+        // Handed off to the app's page for more consent: the enable did not complete.
         openDetail(name)
-        return
+        return false
       }
       throw e
     }

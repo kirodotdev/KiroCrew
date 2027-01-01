@@ -54,7 +54,7 @@ type AppUpdatesInput = Pick<AppsData, 'apps' | 'updatables' | 'announceAppsChang
    * consulted on the in-place path; the navigation path lands on the detail
    * page, which owns that presentation itself.
    */
-  onTrustDenied?: (name: string, retryUpdate: (name: string) => Promise<void>) => void
+  onTrustDenied?: (name: string, retryUpdate: (name: string) => Promise<void | boolean>) => void
   /**
    * Run every per-row update in place instead of routing registry-sourced
    * rows to the detail page. The Updates worklist sets this: its header and
@@ -151,7 +151,8 @@ export function useAppUpdates({
       if (!localOnlyTrustRepository(e) && !addedBy(e)) throw e
       announceAppsChanged()
       updateApp(name)
-      return
+      // Handed off to the detail page: the update did not complete here.
+      return false
     }
     announceAppsChanged()
     if (updateResult?.notice === 'session_approval_reconsent') {

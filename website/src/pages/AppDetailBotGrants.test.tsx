@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   members: vi.fn(),
   getAppBotGrants: vi.fn(),
   setAppBotGrants: vi.fn(),
+  getAppBotMemory: vi.fn(),
+  setAppBotMemory: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api }))
 
@@ -37,6 +39,7 @@ beforeEach(() => {
     ],
   })
   api.getAppBotGrants.mockResolvedValue({ bots: ['writer'], declaredScopes: ['read', 'wake'], scopes: ['read'] })
+  api.getAppBotMemory.mockResolvedValue({ memory: 'read' })
   api.setAppBotGrants.mockImplementation(async (_name: string, bots: string[]) => ({ bots, declaredScopes: ['read', 'wake'], scopes: ['read'] }))
 })
 
@@ -231,5 +234,18 @@ describe('AppDetailBotGrants', () => {
     expect(client.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
     expect(screen.getByText('Members request failed (HTTP 500)')).toBeInTheDocument()
     client.clear()
+  })
+})
+
+describe('AppDetailBotGrants Bot memory', () => {
+  it('shows the Bot memory choice only for a bots:chat grant', async () => {
+    const { unmount } = render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={['bots:read']} />))
+    expect(await screen.findByRole('checkbox', { name: 'writer' })).toBeInTheDocument()
+    expect(screen.queryByTestId('app-bot-memory')).toBeNull()
+    expect(api.getAppBotMemory).not.toHaveBeenCalled()
+    unmount()
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={['bots:chat']} />))
+    expect(await screen.findByTestId('app-bot-memory')).toBeInTheDocument()
+    await waitFor(() => expect(api.getAppBotMemory).toHaveBeenCalledWith('notes'))
   })
 })

@@ -2010,7 +2010,9 @@
         "crew_api_scope_conversations_read": "앱 자신의 채팅과 답변, 그 채팅이 기다리는 도구 승인 읽기",
         "crew_api_scope_instance_read": "{{productName}} 상태 이벤트 받기. 설치된 앱은 아직 받지 못합니다",
         "crew_api_scope_bots_chat": "이 앱 페이지의 ‘{{card}}’에서 선택한 Bot에게 일을 맡기고 답변 읽기. Bot은 자신의 도구를 쓰며 호출마다 내 답을 기다리고, 메모리는 읽기만 하고 바꾸지 않습니다",
+        "crew_api_scope_bots_chat_writes": "이 앱 페이지의 ‘{{card}}’에서 선택한 Bot에게 일을 맡기고 답변 읽기. Bot은 자신의 도구를 쓰며 호출마다 내 답을 기다리고, 메모리를 읽고 저장합니다",
         "crew_api_scope_bots_chat_unasked": "이 앱 페이지의 ‘{{card}}’에서 선택한 Bot에게 일을 맡기고 답변 읽기. Bot은 자신의 도구를 쓰고, 메모리는 읽기만 하고 바꾸지 않습니다. 이 앱이 묻지 않고 쓸 수 있는 도구는 그때도 묻지 않습니다",
+        "crew_api_scope_bots_chat_unasked_writes": "이 앱 페이지의 ‘{{card}}’에서 선택한 Bot에게 일을 맡기고 답변 읽기. Bot은 자신의 도구를 쓰고, 메모리를 읽고 저장합니다. 이 앱이 묻지 않고 쓸 수 있는 도구는 그때도 묻지 않습니다",
         "crew_api_scope_bots_read": "선택한 Bot과 그 목표, 보고서 보기",
         "crew_api_scope_artifacts_read": "앱 자신의 아티팩트와 그 버전, 달린 댓글 읽기",
         "crew_api_scope_artifacts_write": "앱 자신의 아티팩트 만들기, 바꾸기, 삭제하기, 댓글 달기",
@@ -2249,6 +2251,13 @@
         "risk_high": "높은 위험: '모든 도구 신뢰' 또는 YOLO에서는 대신 승인됩니다",
         "risk_owner_types": "직접 입력합니다: 어떤 승인 모드도 대신 응답하지 않습니다",
         "risk_no_question": "묻지 않고 실행"
+      },
+      "botMemoryChoice": {
+        "heading": "Bot 메모리",
+        "read": "읽기 전용(기본값). 이 앱의 Bot은 메모리를 읽지만 아무것도 저장하지 않습니다. 앱은 여전히 일을 맡길 수 있지만, Bot과 만든 채팅에는 게시할 수 없습니다.",
+        "read_write": "읽기 및 쓰기. 이 앱의 Bot은 메모리를 읽고 저장하며, 앱은 내 Bot과 만든 채팅에 게시할 수 있습니다.",
+        "saved": "Bot 메모리를 저장했습니다.",
+        "not_saved": "앱은 진행되었지만 Bot 메모리 선택이 저장되지 않았습니다. 다시 시도해 저장하세요."
       }
     },
     "artifactBody": {

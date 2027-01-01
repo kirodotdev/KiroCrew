@@ -1945,3 +1945,40 @@ def test_the_install_identity_is_the_apps_secret_and_none_without_one(monkeypatc
     secrets["a"] = "s2"
     assert first and REAL_INSTALL_OF("a") not in (None, first)
     assert REAL_INSTALL_OF("b") is None
+
+
+# ── the Bot memory the owner chooses ──────────────────────────────────────────
+
+
+def test_an_install_gives_read_bot_memory_until_the_owner_picks_read_write(store, enabled, rows):
+    grant_id = _on(store, "responses:write", "bots:chat")
+    assert (installed.memory_of(store, APP), store.memory_setting(grant_id)) == ("read", "read")
+    assert installed.set_memory(store, APP, "read_write", caller="owner") == grant_id
+    assert store.memory_setting(grant_id) == "read_write"
+    assert rows.log_api_access.call_args.kwargs["operation"] == "local_auth.installed.memory"
+    # An update of the grant (the App enabled again, a scope approved) keeps the choice.
+    assert _on(store, "responses:write", "bots:chat") == grant_id
+    assert store.memory_setting(grant_id) == "read_write"
+    assert installed.set_memory(store, APP, "read", caller="owner") == grant_id
+    assert store.memory_setting(grant_id) == "read"
+
+
+def test_bot_memory_needs_a_bots_chat_grant_and_a_known_choice(store, enabled, rows):
+    assert installed.set_memory(store, APP, "read_write", caller="owner") is None
+    _on(store, "responses:write")
+    assert installed.memory_of(store, APP) is None
+    assert installed.set_memory(store, APP, "read_write", caller="owner") is None
+    _on(store, "responses:write", "bots:chat")
+    for wrong in ("none", "write", ""):
+        with pytest.raises(ValueError):
+            installed.set_memory(store, APP, wrong, caller="owner")
+    assert installed.memory_of(store, APP) == "read"
+
+
+def test_a_grant_that_drops_bots_chat_starts_again_at_read(store, enabled, rows):
+    grant_id = _on(store, "responses:write", "bots:chat")
+    installed.set_memory(store, APP, "read_write", caller="owner")
+    assert _on(store, "responses:write") == grant_id
+    assert store.memory_setting(grant_id) == "none"
+    _on(store, "responses:write", "bots:chat")
+    assert store.memory_setting(grant_id) == "read"
