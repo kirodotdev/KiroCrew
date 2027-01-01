@@ -330,6 +330,10 @@ async def once(
         if refused is not None:
             return refused
         return _json_reply(*_stamped(status, text, request_id, REPLAY_REPLAYED, kept.attempt))
+    if runtime_fabric_on():  # at a limit, the ledger write that finished first goes
+        from kiro_crew.ledger_writes_fabric import make_room  # noqa: PLC0415
+
+        make_room(_kept, key[1], MAX_KEPT_REPLIES_PER_CALLER, MAX_KEPT_REPLIES)
     caller_kept = sum(1 for kept_key in _kept if kept_key[1] == key[1])
     if len(_kept) >= MAX_KEPT_REPLIES or caller_kept >= MAX_KEPT_REPLIES_PER_CALLER:
         logger.warning(

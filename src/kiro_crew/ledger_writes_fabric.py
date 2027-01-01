@@ -3,9 +3,10 @@
 :mod:`kiro_crew.work_ledger_writes` keeps main's admission and main's id minting; its
 on-only helpers (``_new_item_id_on``, ``_admit_create_on``) import this module only with
 ``edition_locks.runtime_fabric_on()`` true. Here: whether the open-item caps are lifted,
-the id a batch dispatch preset, the report a settle write was judged for, and whether a
-``done`` is the one its item holds. It imports nothing of the store's family, which
-reaches the product through its two named modules only.
+the id a batch dispatch preset, the report a settle write was judged for, whether a
+``done`` is the one its item holds, and which ledger write a full replay table lets go. It
+imports nothing of the store's family, which reaches the product through its two named
+modules only.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from typing import Any
 
 from kiro_crew import limits_off
@@ -68,6 +69,32 @@ def held_done(item: Any, events: Sequence[Any], report: Mapping[str, Any]) -> An
         and report.get("wake_at") is None  # the store refuses one on a ``done``
     )
     return newest if same and newest is not None and newest.kind == "report" else None
+
+
+#: The replay table's ops that write a work ledger.
+_LEDGER_OPS = frozenset({"work_report", "work_ledger_record"})
+
+
+def make_room(
+    kept: MutableMapping[tuple[str, str, str], Any], caller: str, own_most: int, most: int
+) -> None:
+    """On a full replay table (*kept*, ``session_control_replay``) let the ledger write that
+    finished first go: *caller*'s own when it holds *own_most* replies, anyone's when the
+    table holds *most*.
+
+    A ledger write's caller waits for its answer, or gives up, before its next one, so only
+    a newest write can be sent again. A running write and a session control reply stay.
+    """
+    own = sum(key[1] == caller for key in kept) >= own_most
+    if not own and len(kept) < most:
+        return
+    finished = [
+        (reply.finished_at, key)
+        for key, reply in kept.items()
+        if key[0] in _LEDGER_OPS and reply.finished_at is not None and (key[1] == caller or not own)
+    ]
+    if finished:
+        del kept[min(finished)[1]]
 
 
 def newest_events(events: Sequence[Any], cap: int) -> list[Any]:
