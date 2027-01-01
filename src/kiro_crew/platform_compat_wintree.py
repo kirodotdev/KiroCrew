@@ -645,8 +645,18 @@ def _advance_owned_windows_tree(
         state.earlier_failed_pass = True
         try:
             result = _drain_windows_process_tree(state)
-        except _WindowsTreeOverflow:
-            _manual_windows_tree(state)
+        except BaseException as exc:
+            if isinstance(exc, _WindowsTreeOverflow):
+                _manual_windows_tree(state)
+            elif isinstance(exc, Exception):
+                raise
+            if state.job is not None:
+                try:
+                    _terminate_windows_tree_job(state.job)
+                except OSError as job_exc:
+                    logger.warning(
+                        "Could not end the tree Job of pid %d: %s", state.root_pid, job_exc
+                    )
             raise
         if result and state.job is not None:
             # Before retirement, so a refused terminate keeps the job and every

@@ -270,6 +270,87 @@ def test_a_pinned_kill_whose_drain_raised_hands_the_tree_job_to_the_pending_tree
     assert state.retired
 
 
+@pytest.fixture
+def handed_over_job(kernel, monkeypatch, tmp_path):
+    from kiro_crew import session_pid
+
+    monkeypatch.setattr(session_pid, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(pc, "open_process_termination_handle", lambda pid, start: 1000)
+    monkeypatch.setattr(pc, "_TREE_JOBS", {100: (7001, 7002)})
+    ended = []
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", ended.append)
+    scan = pc.descendant_termination_handles
+    failure = [OSError("unreadable child ancestry")]
+
+    def snapshot(pid, retained, handle):
+        if pid == 200 and failure[0] is not None:
+            raise failure[0]
+        return scan(pid, retained, handle)
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+    return SimpleNamespace(ended=ended, failure=failure)
+
+
+def test_a_retry_that_outgrows_the_identity_limit_ends_the_handed_over_job(kernel, handed_over_job):
+    with pytest.raises(OSError, match="unreadable child ancestry"):
+        pc.kill_process_tree_pinned(100, "10", pc.SIGKILL)
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+    assert state.job == 7001
+    assert handed_over_job.ended == []
+
+    handed_over_job.failure[0] = pc._WindowsTreeOverflow("identity capacity exceeded")
+    assert pc.retry_pending_windows_process_trees() == ()
+    assert state.manual_required
+    assert handed_over_job.ended == [7001]
+    assert not state.retired
+    assert state.handles == {100: 1000, 200: 2000}
+
+    assert pc.retry_pending_windows_process_trees() == ()
+    assert handed_over_job.ended == [7001]
+
+
+def test_a_job_end_refused_on_an_outgrown_retry_is_logged_and_keeps_the_manual_state(
+    kernel, handed_over_job, monkeypatch, caplog
+):
+    with pytest.raises(OSError, match="unreadable child ancestry"):
+        pc.kill_process_tree_pinned(100, "10", pc.SIGKILL)
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+
+    def refuse(job):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", refuse)
+    handed_over_job.failure[0] = pc._WindowsTreeOverflow("identity capacity exceeded")
+    with caplog.at_level("WARNING"):
+        assert pc.retry_pending_windows_process_trees() == ()
+    assert state.manual_required
+    assert state.job == 7001
+    assert "Could not end the tree Job of pid 100" in caplog.text
+
+
+def test_a_pinned_kill_interrupted_before_the_hand_over_ends_the_tree_job(kernel, handed_over_job):
+    handed_over_job.failure[0] = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        pc.kill_process_tree_pinned(100, "10", pc.SIGKILL)
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+    assert handed_over_job.ended == [7001]
+    assert state.job is None
+    assert 7001 not in kernel.closed
+
+
+def test_a_retry_interrupted_after_the_hand_over_ends_the_pending_tree_job(kernel, handed_over_job):
+    with pytest.raises(OSError, match="unreadable child ancestry"):
+        pc.kill_process_tree_pinned(100, "10", pc.SIGKILL)
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+    assert state.job == 7001
+
+    handed_over_job.failure[0] = SystemExit(1)
+    with pytest.raises(SystemExit):
+        pc.retry_pending_windows_process_trees()
+    assert handed_over_job.ended == [7001]
+    assert not state.retired
+
+
 @pytest.mark.asyncio
 async def test_failed_owner_cleanup_survives_gc_and_retries_from_maintenance(
     kernel, monkeypatch, tmp_path

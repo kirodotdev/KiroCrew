@@ -438,7 +438,8 @@ def kill_process_tree_pinned(
     did not hold stays alive for a later pass to walk to the descendants it started
     outside the Job; until then, or until :func:`kill_process_tree` on *pid* ends it,
     the Job's members keep running. The Job is ended at once instead when the tree
-    needs manual handling or its pending state refuses the Job (it keeps another
+    needs manual handling, the drain is interrupted by a ``BaseException`` that is
+    not an ``Exception``, or its pending state refuses the Job (it keeps another
     one, or does not hold the root). POSIX continues to delegate to
     kill_process_tree unchanged.
     """
@@ -456,8 +457,12 @@ def kill_process_tree_pinned(
         # Read while the pin holds the pid, so the entry is this root's.
         with _TREE_JOBS_LOCK:
             tree_job = _TREE_JOBS.get(pid)
+    interrupted = False
     try:
         drained, _ = _advance_owned_windows_tree(state)
+    except BaseException as exc:
+        interrupted = not isinstance(exc, Exception)
+        raise
     finally:
         # After the drain: a member the Job end killed first would drop out of the
         # walk's snapshot, and with it a child of it that broke away from the Job.
@@ -467,7 +472,8 @@ def kill_process_tree_pinned(
             with state.lock:
                 with _TREE_JOBS_LOCK:
                     taken = (
-                        not state.retired
+                        not interrupted
+                        and not state.retired
                         and not state.manual_required
                         and _TREE_JOBS.get(pid) is tree_job
                     )
