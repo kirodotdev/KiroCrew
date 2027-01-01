@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from member_memory_helpers import env as _member_env
 
-from kiro_crew import embeddings
+from kiro_crew import embeddings, resource_status
 from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.vector_memory_runtime import embedding_repair
 
@@ -77,6 +77,16 @@ def _patch_visit(monkeypatch, entries, ready):
     )
     monkeypatch.setattr("kiro_crew.slack.gateway.reconcile_store_embedding_space", lambda s: 0)
     monkeypatch.setattr("kiro_crew.memory_stores.require_memory_store", lambda name: name)
+    # The visit reads memory pressure; a test's verdict must not hang on its host's.
+    monkeypatch.setattr(resource_status, "probe", lambda *a, **k: _AMPLE)
+
+
+_AMPLE = SimpleNamespace(
+    decision_posture=resource_status.POSTURE_AMPLE,
+    under_pressure=False,
+    memory_pressure_held=False,
+    gateway_cap_low=False,
+)
 
 
 def test_a_written_fact_gets_its_vector_at_the_next_visit(env, monkeypatch):
@@ -144,12 +154,131 @@ def test_busy_fresh_stores_share_visits_with_the_rotation(monkeypatch):
     # Queues never drain here, yet the rotation still gets every other visit.
     assert visits == [
         ("member-a", True),
+        ("member-b", True),
         ("member-a", False),
+        ("member-a", True),
         ("member-b", True),
         ("member-b", False),
         ("member-a", True),
+        ("member-b", True),
         ("member-c", False),
     ]
+
+
+def _fresh_stubs(monkeypatch, count):
+    stores = {
+        f"member-{index:02}": SimpleNamespace(
+            _fresh_vectors={"directive": {"k": None}}, reopen_if_wal_unlinked=lambda: None
+        )
+        for index in range(count)
+    }
+    _patch_visit(monkeypatch, tuple(sorted(stores.items())), lambda: True)
+    return stores
+
+
+def test_thirty_stores_with_new_rows_are_all_served_in_one_visit(monkeypatch):
+    stores = _fresh_stubs(monkeypatch, 30)
+    served = []
+
+    def once(self, name, store, *, fresh):
+        served.append(name)
+        store._fresh_vectors = {}
+        return True
+
+    monkeypatch.setattr(GatewayOrchestrator, "_repair_store_once", once)
+    _gateway()._repair_member_memory_once()
+    assert served == sorted(stores)
+
+
+def test_a_big_import_in_one_store_does_not_hold_the_others(env, monkeypatch):
+    alice, bob = env.tiers["member-alice"], env.tiers["member-bob"]
+    # More than one fresh page (128 rows a kind).
+    imported = [f"project.import{index:03}" for index in range(140)]
+    for key in imported:
+        alice.set_semantic_if_absent(key, "imported", 1.0, "user_explicit")
+    embedding_repair.queue_fresh_vectors(alice, "fact", imported)
+    _consolidate(bob, key="project.zfresh")
+    _patch_visit(monkeypatch, (("member-alice", alice), ("member-bob", bob)), lambda: True)
+    for store in (alice, bob):
+        store.embed_fn = lambda text, store=store: _vector(store)
+
+    _gateway()._repair_member_memory_once()
+
+    # Alice gets one bounded page; Bob's new fact lands in the same visit.
+    filled = [key for key in imported if alice.get_semantic(key)["embedding"] is not None]
+    assert filled and len(filled) < len(imported)
+    assert bob.get_semantic("project.zfresh")["embedding"] is not None
+    assert embedding_repair.has_fresh_vectors(alice)
+
+
+def test_memory_pressure_serves_one_store_a_visit(monkeypatch):
+    stores = _fresh_stubs(monkeypatch, 3)
+    pressed = SimpleNamespace(**dict(vars(_AMPLE), memory_pressure_held=True))
+    monkeypatch.setattr(resource_status, "probe", lambda *a, **k: pressed)
+    served = []
+    monkeypatch.setattr(
+        GatewayOrchestrator,
+        "_repair_store_once",
+        lambda self, name, store, *, fresh: served.append(name) or True,
+    )
+    gateway = _gateway()
+    gateway._repair_member_memory_once()
+    assert served == ["member-00"]
+    assert embedding_repair.has_fresh_vectors(stores["member-01"])
+    # The next such visit goes on after the store it served.
+    gateway._repair_member_memory_once()  # the rotation's turn
+    gateway._repair_member_memory_once()
+    assert served[-1] == "member-01"
+
+
+def test_a_stop_ends_the_visit_between_stores(monkeypatch):
+    stores = _fresh_stubs(monkeypatch, 3)
+    stop = threading.Event()
+    served = []
+
+    def once(self, name, store, *, fresh):
+        served.append(name)
+        stop.set()  # the gateway stops while this store is served
+        return True
+
+    monkeypatch.setattr(GatewayOrchestrator, "_repair_store_once", once)
+    gateway = _gateway(stop)
+    gateway._repair_member_memory_once()
+    assert served == ["member-00"]
+    # The others keep their rows queued for the next gateway.
+    assert all(embedding_repair.has_fresh_vectors(stores[n]) for n in ("member-01", "member-02"))
+
+
+def test_a_store_that_fails_does_not_stop_the_others(monkeypatch):
+    stores = _fresh_stubs(monkeypatch, 3)
+    served = []
+
+    def once(self, name, store, *, fresh):
+        served.append(name)
+        if name == "member-00":
+            raise RuntimeError("store broke")
+        return True
+
+    monkeypatch.setattr(GatewayOrchestrator, "_repair_store_once", once)
+    _gateway()._repair_member_memory_once()
+    assert served == ["member-00", "member-01", "member-02"]
+    # The failed one is left to the paged sweep, as a turned-away store is.
+    assert not embedding_repair.has_fresh_vectors(stores["member-00"])
+
+
+def test_no_model_after_a_turn_away_ends_the_visit(monkeypatch):
+    stores = _fresh_stubs(monkeypatch, 3)
+    monkeypatch.setattr("kiro_crew.slack.gateway.peek_ready_shared_embedder", lambda: None)
+    served = []
+    monkeypatch.setattr(
+        GatewayOrchestrator,
+        "_repair_store_once",
+        lambda self, name, store, *, fresh: served.append(name) or False,
+    )
+    _gateway()._repair_member_memory_once()
+    # One cold-load wait per visit, not one per store.
+    assert served == ["member-00"]
+    assert embedding_repair.has_fresh_vectors(stores["member-01"])
 
 
 def test_a_store_whose_log_check_raises_does_not_stop_the_rotation(monkeypatch):

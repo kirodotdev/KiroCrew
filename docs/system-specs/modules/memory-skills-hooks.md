@@ -7039,13 +7039,18 @@ named declarations and ownership, and handles at most 16 rows of each kind with
 a fair cursor across stores. A V2 `apply_consolidation` writes its facts,
 episodes and lessons with no vector and, after its commit, queues their ids in
 the store (`embedding_repair.queue_fresh_vectors`, in-process, at most 4,096 per
-kind). Stores with queued rows get every other visit, taken in turn by their
-own cursor, so a busy store cannot starve the rotation; the rotation's cursor
-does not move for them. Their bounded page serves the queued rows before the
-paged backlog, so new memories are embedded within about two visits instead of
-behind the backlog.
-A store the visit turns away (unavailable, provider-owned, no model) has its
-queue dropped; those rows keep their NULL vector for the paged sweep. The visit
+kind). `POST /api/lessons` queues a private store's new lesson the same way.
+Every other visit serves every store with queued rows, one bounded page each,
+starting after the store it served last; the other half of the visits keeps the
+rotation, whose cursor does not move for them. So new memories are embedded within
+about two visits however many stores have them, and a store with a big import takes
+one page and waits for the next such visit. Between stores the visit stops at the
+gateway's stop, and under memory pressure (the backlog sweep's own test) it serves
+only its first store; the embedder serves a waiting interactive search before each bulk
+row. A store the visit turns away (unavailable, provider-owned, no model, an error)
+has its queue dropped; those rows keep their NULL vector for the paged sweep, and the
+other stores are still served. When a turn-away leaves no model ready, the visit
+ends there, and the remaining stores keep their queue for the next one. The visit
 uses an already loaded model. Queued rows make it load an idle-unloaded one
 (`wait_for_cold_shared_embedder`, at most 120 s). The paged backlog alone loads
 it only while the host is idle (the test below) and memory is ample
@@ -7535,7 +7540,15 @@ An embed inside the request would be `PRIORITY_BULK` work with no deadline, queu
 every other bulk job, so it could hold the request past the `learn_add` client's read
 timeout (the `mcp_core._post` default) while the write still landed. Until the sweep fills such a row, semantic dedup
 and the contradiction scan pass it over; the exact-rule, substring and keyword-overlap
-rules still apply. When the `learn_add` POST fails after the request may have reached
+rules still apply. On a private (V2) store the request does not embed at all, unless
+`memory.lesson_tier_policy` is `shadow` or a memory stage flag is on (their re-teach
+signals read the vector): that store's `write_lesson()` runs only the exact-rule pass, so
+the row is written with no vector, the request answers, and the key is queued in the
+store (`queue_fresh_vectors`). The gateway's repair visit embeds it at `PRIORITY_BULK`
+within about two visits (see the repair loop above); word search finds it at once, and
+a key whose queue entry is lost keeps its NULL vector for the paged sweep. Nothing
+folds the lesson once its vector lands. A V1 or Global store embeds
+before the write, as above. When the `learn_add` POST fails after the request may have reached
 the gateway (`transport_error`, typically a read timeout), the tool reports the outcome
 as unknown and points the caller at `learn_list` before a retry, never at a refusal.
 
