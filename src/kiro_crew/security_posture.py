@@ -364,6 +364,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # (``batch_guard.audit_refusal``), through permission_floor's helpers: a
         # local SEL record and a gateway log line, not an egress.
         "acp/batch_guard.py",
+        # A line the engine's preload printed about its own changes, for the gateway log.
+        "acp/kas_engine_edits_fabric.py",
         # Transfer-side log hygiene: both redact a URL down to scheme+host before it
         # reaches a gateway log line ("Downloading %s from %s", a fetch failure, a
         # manifest that overran its byte bound). The url is operator- or
