@@ -7131,6 +7131,9 @@ read is its default):
 - Auto-open new cards. It is stored only once the owner sets it; until then it is on for a computer or a
   tablet and off for a phone.
 
+A card with two answers has them as its two buttons, in the Bot's own order (`CardActions`); the
+recommended one is the filled one, wherever it stands.
+
 A bar gives the icon a place by mounting `DecisionBarSlot` (`barSlot.tsx`) and knows nothing else
 of the tray. The icon (`TrayBarIcon`), the same pill with up to three Bots' faces and the count, and the thin line that sets it apart from the bar's own
 buttons are there only while the tray is minimized and a card waits. The tray flies to
