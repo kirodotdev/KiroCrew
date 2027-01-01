@@ -276,6 +276,39 @@ class TestGateEnvelope:
         assert "echo gate-check" in event.tool_input
         assert recorded == {"once": "yes", "always": "yes", "reject": "no"}
 
+    def test_the_envelope_names_powershell_a_command_over_pi_acps_other_card(self):
+        frame = _permission_frame(
+            _envelope(tool="powershell", kind="execute", input={"command": "Get-ChildItem"}),
+            title="powershell",
+        )
+        event, _ = build_permission_event(
+            frame,
+            gate_envelope_nonce=NONCE,
+            shell_cache={"call_v0prcvqi": False},
+            harness_backend=ACP_BACKEND_PI,
+        )
+        assert event.is_shell is True
+        assert event.shell_command == "Get-ChildItem"
+        other, _ = build_permission_event(
+            frame,
+            gate_envelope_nonce=NONCE,
+            shell_cache={"call_v0prcvqi": False},
+            harness_backend=ACP_BACKEND_OPENCODE,
+        )
+        assert other.is_shell is False
+
+    def test_a_pi_shell_tool_stays_a_command_whatever_kind_its_envelope_states(self):
+        frame = _permission_frame(
+            _envelope(tool="bash", kind="other", input={"command": "rm -rf build"}), title="bash"
+        )
+        event, _ = build_permission_event(
+            frame,
+            gate_envelope_nonce=NONCE,
+            shell_cache={"call_v0prcvqi": True},
+            harness_backend=ACP_BACKEND_PI,
+        )
+        assert event.is_shell is True
+
     def test_a_read_is_not_shell(self):
         event, _ = _build(
             _permission_frame(

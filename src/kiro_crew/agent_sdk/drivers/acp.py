@@ -1629,13 +1629,15 @@ def pi_too_old() -> tuple[str, str]:
 
     The launch's own floor and manifest read; an unreadable release passes. Blocking.
     """
-    from kiro_crew.acp.client import PI_MIN_VERSION, _pi_installed_version, _resolve_pi_bin
+    from kiro_crew.acp.client import _pi_installed_version, _resolve_pi_bin
+    from kiro_crew.acp.harness.pi import pi_min_version
 
+    floor = pi_min_version()
     pi_bin, _searched = _resolve_pi_bin()
     installed = _pi_installed_version(pi_bin) if pi_bin else None
-    if installed is None or installed[0] >= PI_MIN_VERSION:
+    if installed is None or installed[0] >= floor:
         return "", ""
-    return ".".join(map(str, installed[0])), ".".join(map(str, PI_MIN_VERSION))
+    return ".".join(map(str, installed[0])), ".".join(map(str, floor))
 
 
 def pi_cached_negative() -> bool:
