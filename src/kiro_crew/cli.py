@@ -187,9 +187,6 @@ def main() -> None:
     cli_parser_agent.register_run_parser(sub, _jail_opts)
     cli_parser_admin.register_snapshot_parser(sub)
     cli_parser_admin.register_restore_parser(sub)
-    from kiro_crew.cli_backup import register_backup_parser
-
-    register_backup_parser(sub)
     cli_parser_admin.register_security_parser(sub)
     cli_parser_admin.register_eval_parser(sub, _jail_opts)
     cli_parser_admin.register_tailnet_parser(sub)
@@ -843,22 +840,6 @@ def main() -> None:
         from kiro_crew.snapshot import restore_main
 
         rc = restore_main(parsed=args)
-        if rc:
-            raise SystemExit(rc)
-    elif args.command == "backup":
-        from kiro_crew.cli_backup import backup_main
-        from kiro_crew.cli_backup import restore_main as backup_restore_main
-
-        if args.backup_command == "run" or args.backup_command is None:
-            rc = backup_main(args)
-        elif args.backup_command == "restore":
-            rc = backup_restore_main(args)
-        elif args.backup_command == "status":
-            print("Backup status: not yet implemented (Phase 2)")
-            rc = 0
-        else:
-            print(f"Unknown backup subcommand: {args.backup_command}")
-            rc = 1
         if rc:
             raise SystemExit(rc)
     elif args.command == "agent":
