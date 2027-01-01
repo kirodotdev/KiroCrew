@@ -13273,6 +13273,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.bot_channels_tab",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: bot_channels_tab",
+      "help": "Turn on the 'bot_channels_tab' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bot_chat_app_tools",
       "kind": "core",
       "type": "boolean",

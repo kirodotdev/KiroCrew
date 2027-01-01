@@ -155,6 +155,10 @@ class AcpProvider(LLMProvider):
     #: harness shared only for chats (``acp_lifecycle._chat_takes_shared_runtime``),
     #: consumed by the runtime start. None otherwise.
     _prejoined_chat_share: Any = None
+    #: Every runtime the current start launched for this provider alone, a respawn
+    #: included: what one left running still counts once the next replaced it. Never a
+    #: shared runtime, which other chats live on. Read by ``fenced_start``.
+    _starting_runtimes: tuple[Any, ...] = ()
     #: Forwarded from the inner ``AcpSessionProvider`` after ``shutdown()``.
     #: Set to True when a shared-KAS ``session/close`` was not confirmed (timeout
     #: or refusal).  Read by ``discard_conversation(confirm_teardown=True)``

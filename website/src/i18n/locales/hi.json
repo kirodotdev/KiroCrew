@@ -13694,7 +13694,8 @@
         "ask_kiro_crew_mac_app_on": "Mac डेस्कटॉप ऐप में चालू",
         "ask_kiro_crew_setup": "Computer Use खोलो",
         "decision_cards": "निर्णय कार्ड",
-        "wecom_v2": "हर Bot को अपनी WeCom Bot ID और सभी WeCom टूल दो"
+        "wecom_v2": "हर Bot को अपनी WeCom Bot ID और सभी WeCom टूल दो",
+        "bot_channels_tab": "Bot के कार्ड पर चैनल टैब"
       },
       "kasBundleCard": {
         "installed": "बिल्ट-इन इंजन {{version}}",
@@ -21670,7 +21671,25 @@
       "bot_channels_wecom_add": "जोड़ें",
       "bot_channels_status_connecting": "WeCom से जुड़ रहा है।",
       "bot_channels_status_inbox_unreadable": "जुड़ा नहीं: इस कनेक्शन के सेव मैसेज पढ़े नहीं जा सकते। फिर से कोशिश हो रही है।",
-      "bot_channels_status_bot_id_changed": "जुड़ा नहीं: यह Bot ID इस पेज के बाहर बदली गई। यहाँ Bot ID फिर से डालो, या हाथ से लिखी एंट्री को नया नाम दो।"
+      "bot_channels_status_bot_id_changed": "जुड़ा नहीं: यह Bot ID इस पेज के बाहर बदली गई। यहाँ Bot ID फिर से डालो, या हाथ से लिखी एंट्री को नया नाम दो।",
+      "bot_channels_tab": "चैनल",
+      "bot_channels_hears_nobody": "जुड़ा है, अभी कोई इससे बात नहीं कर सकता",
+      "bot_channels_add_person": "व्यक्ति जोड़ो",
+      "bot_channels_everyone": "इन चैनलों में सभी",
+      "bot_channels_remove_item": "{{name}} हटाओ",
+      "bot_channels_chosen": "चुने हुए चैनल",
+      "bot_channels_all": "सभी चैनल",
+      "bot_channels_add_channel": "चैनल जोड़ो",
+      "bot_channels_add_channel_hint": "पहले ऐप को बुलाओ: चैनल में /invite @ और ऐप का नाम लिखो। चैनल ID के लिए चैनल के नाम पर क्लिक करो और About में नीचे जाओ।",
+      "bot_channels_all_title": "ऐप जिन चैनलों में है, वे सब इस्तेमाल करो?",
+      "bot_channels_err_last_channel": "एक चैनल रखो, या सभी चैनल चुनो।",
+      "bot_channels_settings": "कनेक्शन सेटिंग",
+      "bot_channels_saved": "सहेजा गया",
+      "bot_channels_not_set": "सेट नहीं",
+      "bot_channels_people_none": "अभी कोई इससे बात नहीं कर सकता।",
+      "bot_channels_people_none_pending": "सूची में कोई नहीं। कनेक्शन इन सेटिंग से चलने पर यह लागू होगा।",
+      "bot_channels_all_body": "इससे चुने हुए चैनल खाली हो जाएँगे।",
+      "bot_channels_reach_title": "कौन इससे बात कर सकता है"
     },
     "tasksCapacityCard": {
       "title": "कार्य और क्षमता",

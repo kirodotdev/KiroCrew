@@ -2585,6 +2585,34 @@ without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
 (`403 local_only`), as every channel settings save is.
 
+**The Channels tab** (`dashboard.feature_previews.bot_channels_tab`, default off).
+While it is on, the card has a Channels tab between Goals and Profile
+(`website/src/pages/members/BotChannelsTab.tsx`, its pages in
+`BotChannelPages.tsx`) and the Profile tab has no Channels group, so a connection is
+never editable in two places; off, the card is as above. The tab lists the same
+connections the read returns, one row each, then one Connect row per chat app the
+Bot does not have yet, also when it has none. A row pushes the connection's page
+over the card: its status row (the door to **Connection settings**: tokens, the
+Slack owner id, the connection's restart and its removal), one list of the people it
+hears (the entry's one `allow_senders`, which covers direct messages and channels
+alike, with each Slack sender's name and role as the read gives them) and, on Slack,
+its channels: **Chosen channels** with the listed ids, or **All channels** (an empty
+list). Only what the entry does today is drawn. Each edit sends only what it changes:
+`add_senders` / `remove_senders`, and `add_conversations` / `remove_conversations`,
+which `build_entry` applies under the config lock to the list as it is then, so
+nothing else in the entry moves. Taking out the last channel is refused
+`400 last_conversation` (an empty list is every channel, so it would widen the
+Bot), and the page offers no remove on it; **All channels** asks first and saves
+`allow_conversations: []`. While the preview is on, `parse_request` and
+`build_entry` take `senders_optional=True`: a save may list nobody, for Slack too,
+and such a connection hears nobody, a one-to-one direct message included, since
+the inbox drops every sender no Bot lists (`dropped_sender`). The Connect page asks
+only for the tokens (and over the relay one channel id) and saves
+`allow_senders: []`, so a new connection hears nobody until a person is added on
+its page. Off, a Slack save with no sender is still refused
+`400 missing_allow_senders`. Tests: `test/test_bot_channels_tab.py`,
+`website/src/pages/members/BotChannelsTab.test.tsx`.
+
 While a host runs, a save or a remove is applied at once (`boot.apply_config`). A
 change saved any other way (a hand edit, an agent's settings change) is applied the
 same way by the gateway's config applier (`boot.apply_saved_servers`), on a task of
