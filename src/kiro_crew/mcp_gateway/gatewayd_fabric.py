@@ -72,6 +72,11 @@ async def start_front(
         key = PoolKey.from_register(register)
         return not observed_retreat(key) and pool.shared_backend_up(key)
 
+    def _shared_backend_ready(register: dict[str, Any]) -> bool:
+        # Asked of one that is up: whether its server has answered ``initialize``.
+        backend = pool._backends.get(PoolKey.from_register(register).stable_hash())
+        return backend is not None and backend._init_state == "ready"
+
     def _retreated(register: dict[str, Any]) -> bool:
         # Whether a hazard retreat is on record for the launch a pooled register names.
         if register.get("poolable") is not True:
@@ -106,7 +111,7 @@ async def start_front(
         await http_front.start(handle, sock, _shared_backend_up, _retreated, _attested)
 
     _AWAITS_LISTENER.clear()
-    http_front._STATE["stopping"] = False
+    http_front._STATE.update(stopping=False, backend_ready=_shared_backend_ready)
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
         platform_compat.raise_nofile_soft_limit(65536)  # gatewayd's own: the front's cap

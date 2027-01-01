@@ -204,7 +204,7 @@ class TurnMcpStatesReader:
         from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
         if runtime_fabric_on():
-            from kiro_crew.acp.mcp_start_history_fabric import turn_states  # noqa: PLC0415
+            from kiro_crew.acp.mcp_joining_fabric import turn_states  # noqa: PLC0415
 
             return turn_states(self._sessions.get_provider(session_key))
         return session_mcp_states(self._sessions.get_provider(session_key))

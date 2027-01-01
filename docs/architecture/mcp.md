@@ -3523,6 +3523,9 @@ answer's `served` list names with
 `{"type": "http", "url": "http://127.0.0.1:<port>/mcp/<server>", "headers":
 [Authorization: Bearer <token>], "_meta": {"kiro": {"oauth": {"redirectUri":
 "http://127.0.0.1:<port>/kiro-mcp/oauth/callback"}}}}` (`http_session.http_element`).
+The answer's `running` list names the served servers whose shared process has answered
+its `initialize` (`http_front_probes._past_handshake`); what a new chat is told of them
+rests on it ([A server that is still starting](#a-server-that-is-still-starting)).
 `<server>` is the name percent-encoded as one path segment: a key a person wrote into
 their own agent spec reaches the stubs as written (`@org/server`), and the front's
 one-segment route hands its handlers the name decoded. A server named `.` or `..`
@@ -8519,16 +8522,19 @@ With the Runtime Fabric on, a server that runs already is not called still
 starting. Chats share their servers, so a new chat only joins the running ones,
 often within the moment its first prompt is written, and its model answers after
 that. Told to wait, it would spend a request on tools that same request carries.
-The gateway takes a server for running once a session has connected to it, until
-a session fails to, a start finds its shared process down, or its gatewayd is
-restarted (`acp/mcp_start_history_fabric.py`). When the chat reaches such a
-server on gatewayd's HTTP front or by the server's own URL, the block names it as
-joining: use its tools without a wait, and call `mcp_server_wait` once only when
+gatewayd knows which of the servers it shares run: it names them when it grants
+the chat its servers, and the start keeps the list
+([Shared servers over loopback HTTP](#shared-servers-over-loopback-http)). The list
+ends with that gatewayd (`http_session.found_running`); a process that ends by
+itself after the grant is not noticed. Of a server with a URL gatewayd knows
+nothing: it runs when the newest of the engine's other chats that heard from that
+URL is connected to it (`acp/mcp_joining_fabric.py`). The block names such a server
+as joining: use its tools without a wait, and call `mcp_server_wait` once only when
 the request needs it and its tools are in neither the tool list nor the catalogue
 of deferred tools (`context_mcp_servers_fabric.py`). Every other server keeps the
-still-starting words: one no chat has connected to yet, one on a stub of the
-chat's own, one gatewayd runs once per chat, and one that was up or failed in this
-chat before.
+still-starting words: one whose process is down or in its handshake, one on a stub
+of the chat's own, one gatewayd runs once per chat, and one that was up or failed
+in this chat before.
 
 The rules the table is held to (`test/test_job_tools.py`):
 

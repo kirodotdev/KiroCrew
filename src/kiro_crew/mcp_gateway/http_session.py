@@ -156,6 +156,8 @@ class _Granted:
         self.rule_taken: Any = frame.get("rule")
         #: Set by :func:`serve_over_http`: read by :func:`claim_may_wait`.
         self.claim_may_wait = False
+        #: Set there too: the servers whose shared process ran (:func:`found_running`).
+        self.running: set[str] = set()
         #: When it was granted, and whether its start then took longer than the front
         #: holds a request for the organization rule: set and read by :mod:`http_rule`.
         self.granted_at = time.monotonic()
@@ -173,6 +175,19 @@ def served_on_front(stub_session_token: str, server: str) -> bool:
     """Whether *server* is granted on the front to the session holding *stub_session_token*."""
     granted = _GRANTED.get(stub_session_token)
     return granted is not None and server in granted.frame.get("servers", ())
+
+
+def found_running(stub_session_token: str, server: str) -> bool:
+    """Whether *server*'s shared process ran when gatewayd granted that session its servers.
+
+    Ran: had answered its handshake. A gatewayd that went away since took its processes along.
+    """
+    granted = _GRANTED.get(stub_session_token)
+    return (
+        granted is not None
+        and server in granted.running
+        and http_listener.cut_ago(granted.socket_path) > time.monotonic() - granted.granted_at
+    )
 
 
 def granted_frame(stub_session_token: str) -> dict[str, Any]:
@@ -292,6 +307,9 @@ async def _grant(
     answer does not name the organization rule's gate (``http_rule``) serves the
     control plane only: no server that is not Kiro Crew's reaches a front that would
     serve it whatever the rule says.
+
+    The shared servers whose process runs are put in *frame*, as ``running``: a session
+    start keeps them (:attr:`_Granted.running`).
     """
     answer = await _ask(socket_path, frame)
     if answer == {}:
@@ -307,6 +325,8 @@ async def _grant(
             )
             per_chat = []
         if isinstance(port, int) and 0 < port < 65536:
+            running = answer.get("running")
+            frame["running"] = [str(n) for n in running] if isinstance(running, list) else []
             return (
                 port,
                 daemon_pid if type(daemon_pid) is int else 0,
@@ -541,6 +561,7 @@ async def _serve_over_http(
         logger.warning("http MCP grant came from a daemon not serving this gateway's socket")
         return entries
     names = set(servers) & (set(served) if served is not None else _CONTROL_PLANE)
+    running = names.intersection(frame.pop("running", ()))
     if not names:
         return entries
     out = [
@@ -560,6 +581,7 @@ async def _serve_over_http(
             minted.append(stub_session_token)
         kept_a_stub = any(isinstance(e, dict) and STUB_MODULE in (e.get("args") or ()) for e in out)
         record.claim_may_wait = names <= _CONTROL_PLANE and not (kept_a_stub or confined)
+        record.running = running
     return out
 
 
@@ -604,6 +626,11 @@ def note_http_session(
     # The session's verdict under the organization's sandbox rule, from the frames
     # its start received, goes to gatewayd with the grant's stub token.
     http_rule.bind(runtime, session_id, stub_session_token, sent_at)
+
+
+def handles_on(runtime: Any) -> list[Any]:
+    """The handle of every session *runtime* serves (:func:`note_http_session`)."""
+    return list((getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}).values())
 
 
 def revoke_http_session(runtime: Any, session_id: str) -> None:

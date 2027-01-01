@@ -321,6 +321,7 @@ async def stop() -> None:
         runner=None,
         serve=None,
         backend_up=None,
+        backend_ready=None,
         retreated=None,
         attested=None,
     )

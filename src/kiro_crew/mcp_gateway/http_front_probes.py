@@ -311,6 +311,22 @@ def _ready(own: frozenset[str], built: Mapping[str, Optional[dict[str, Any]]]) -
     }
 
 
+def _past_handshake(grant: _Grant) -> list[str]:
+    """Those of *grant*'s servers whose shared process has answered its ``initialize``.
+
+    The gateway tells a new chat that it only joins these, and that any other is still
+    starting (``acp.mcp_joining_fabric``). A copy of the chat's own is one of the
+    others: its first call starts it.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    ready = front._STATE.get("backend_ready")
+    if ready is None:
+        return []
+    shared = [(n, r) for n, r in grant.registers.items() if n not in grant.per_chat]
+    return sorted(n for n, r in shared if front._backend_up(r) and ready(r))
+
+
 def _backend_up(register: dict[str, Any]) -> bool:
     """Whether the backend *register* would attach to is already up, asked without waiting.
 

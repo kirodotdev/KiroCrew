@@ -2,7 +2,7 @@
 
 With the fabric on chats share their servers, so most of a new chat's run already and the
 chat needs a moment to connect to them. Its first prompt is often written inside that
-moment, and its model answers after it. ``acp.mcp_start_history_fabric`` sorts such servers
+moment, and its model answers after it. ``acp.mcp_joining_fabric`` sorts such servers
 out of the ones still starting, under :data:`JOINING`, and this block tells the model to
 use them without a wait. It does not pass over them in silence: a busy engine can take
 seconds to join a large set, and a model that was told nothing would call a server missing.
@@ -22,7 +22,7 @@ from kiro_crew.context_assembly import mcp_servers as blocks
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
 
-#: The state ``acp.mcp_start_history_fabric.turn_states`` lists these servers under.
+#: The state ``acp.mcp_joining_fabric.turn_states`` lists these servers under.
 JOINING = "joining"
 
 

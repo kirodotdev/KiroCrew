@@ -91,7 +91,7 @@ import secrets
 import socket
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
@@ -131,6 +131,7 @@ from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _open_ahead,
     _open_one_ahead,
     _own_servers,
+    _past_handshake,
     _per_chat_keys,
     _ready,
     _retreated,
@@ -551,7 +552,7 @@ def apply_grant(
     if held is not None and held.pid == pid and held.stub_session_token == stub_token:
         # The same grant again (a re-grant this daemon already has): keep its sessions.
         http_rule.take_from_frame(held, frame, (prepared or {}).get("arrived", 0))
-        return _granted(frame, served=sorted(held.registers), per_chat=sorted(held.per_chat))
+        return _granted(held)
     _drop(digest, "replaced by a new grant")
     grant = _Grant(
         caller,
@@ -562,7 +563,7 @@ def apply_grant(
     )
     if not registers:
         # Nothing to serve: no grant is kept.
-        return _granted(frame, served=[])
+        return _granted(grant)
     if len(_GRANTS) >= _MAX_GRANTS and not _make_room():
         logger.warning(
             "http grant refused: %d live grants; the session keeps its stubs", len(_GRANTS)
@@ -612,23 +613,22 @@ def apply_grant(
     )
     if not rejoin:
         _open_ahead(_GRANTS[digest])
-    return _granted(frame, served=sorted(registers), per_chat=sorted(per_chat))
+    return _granted(grant)
 
 
-def _granted(
-    frame: dict[str, Any], served: list[str], per_chat: Sequence[str] = ()
-) -> dict[str, Any]:
-    """The grant's answer: the listener's port, and the servers it serves over http.
+def _granted(grant: _Grant) -> dict[str, Any]:
+    """The answer to *grant*: the listener's port, and the servers it serves over http.
 
-    Every other server in the frame stays a stub. ``per_chat`` names the served
-    ones that run one copy per chat (``http_per_chat``), for the re-grant.
+    Every other server in the frame stays a stub. ``per_chat`` names those that run one copy
+    per chat, for the re-grant; ``running`` the shared ones that run (:func:`_past_handshake`).
     """
     return {
         "type": "http-granted",
         "port": http_port(),
         "daemon_pid": _daemon_pid(),
-        "served": served,
-        "per_chat": list(per_chat),
+        "served": sorted(grant.registers),
+        "per_chat": sorted(grant.per_chat),
+        "running": _past_handshake(grant),
         "rule_gate": http_rule.FRONT_RULE_VERSION,
     }
 

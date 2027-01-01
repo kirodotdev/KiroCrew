@@ -14,7 +14,6 @@ from kiro_crew.acp import child_spawn_record
 from kiro_crew.acp import claude_strict_fabric as strict_fabric
 from kiro_crew.acp.joined_session_folder import _join_crew_folder
 from kiro_crew.acp.mcp_session_report import active_custom_agent
-from kiro_crew.acp.mcp_start_history_fabric import note_down
 from kiro_crew.agent import _mcp_registry_mode
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HTTP_CREW_MCP
 from kiro_crew.fabric_session_verdict import SessionFacts, http_replace_scope
@@ -24,7 +23,7 @@ from kiro_crew.mcp_gateway.crew_placement import (
     drop_crew_spec_side,
     session_confined,
 )
-from kiro_crew.mcp_gateway.http_session import granted_frame, kept_stubs, serve_over_http
+from kiro_crew.mcp_gateway.http_session import serve_over_http
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -110,7 +109,7 @@ async def served_over_http(
         http_rule.note_handed_back_start(runtime, token, session_key)
     # Off the loop, as ``claim`` asks it: the tier read can touch the governance profile.
     confined = await asyncio.to_thread(session_confined, runtime)
-    served = await serve_over_http(
+    return await serve_over_http(
         socket,
         pid,
         session_key,
@@ -120,12 +119,6 @@ async def served_over_http(
         confined=confined or scope == "control_plane",
         work_dir=str(work_dir or ""),
     )
-    kept = kept_stubs(token)
-    # A start that gatewayd granted nothing (too busy to answer, or gone) kept every stub:
-    # that says nothing of the processes.
-    if kept is not None and granted_frame(token):
-        note_down(list(kept.servers))
-    return served
 
 
 def _per_chat_launch(
