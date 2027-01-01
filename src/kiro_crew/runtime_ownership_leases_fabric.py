@@ -1008,6 +1008,18 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             if entry.runtime is runtime and entry.leases and self._alive(entry)
         ]
 
+    def web_places_beside(self, runtime: object, session_key: str) -> int:
+        """How many of KAS's places for web servers the chats on this runtime OBJECT ask for
+        (``StartLoad.web_places``), *session_key*'s own start left out
+        (``acp.start_steps_fabric``)."""
+        return sum(
+            entry.load.web_places(
+                _now(), beside=[k for k, s in entry.leases.items() if s == session_key]
+            )
+            for entry in self._entries
+            if entry.runtime is runtime
+        )
+
     # -- internals --
 
     def _forget_entry(self, entry: _Entry) -> None:  # type: ignore[override]  # the fabric's entry

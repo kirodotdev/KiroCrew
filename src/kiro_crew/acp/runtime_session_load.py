@@ -759,11 +759,15 @@ async def load_session(
         if before_send is not None and not await before_send(mcp_fingerprint):
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     if runtime_fabric_on():
+        from kiro_crew.acp.start_steps_fabric import parking_needed  # noqa: PLC0415 -- on only
         from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
 
         load_params = await with_session_scratch(self, load_params, session_key or "")
         # Parked before its close, unless a refused load took it out of the start agent since.
-        if getattr(before_send, "parked", False) and not crew_web_port:
+        parked = getattr(before_send, "parked", False) and not crew_web_port
+        if parking and (
+            parked or not parking_needed(self, load_params, kas_agents or [], session_key or "")
+        ):
             parking = None
         load_params, parking = load_replay_fabric.last_turn_only(
             self.acp_backend, load_params, parking, must_exist=require_replay

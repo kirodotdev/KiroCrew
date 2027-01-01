@@ -21,6 +21,7 @@ from acp_runtime_helpers import _drain, _feed, _make_runtime, _start_reader, _st
 
 from kiro_crew.acp import runtime as runtime_facade
 from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.kas_settings_mcp import stamp_settings_mcp
 from kiro_crew.acp.runtime_reader_loop import _runtime_rpc_exception
 from kiro_crew.acp.session_handle import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored
@@ -35,7 +36,14 @@ from kiro_crew.start_priority import StartPriority
 
 _SID = "sess-replay"
 _AGENT = "kirocrew"
-_SERVERS = {f"own-{n}": {"type": "http", "url": f"https://own-{n}.example/mcp"} for n in range(20)}
+#: More web servers than the engine connects at once (``acp.start_steps_fabric``).
+_MANY = 20
+
+
+def _servers(count: int) -> dict[str, Any]:
+    return {
+        f"own-{n}": {"type": "http", "url": f"https://own-{n}.example/mcp"} for n in range(count)
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -125,12 +133,20 @@ def _kiro(load: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _load(
-    monkeypatch, tmp_path, *, parks: bool = False, require_replay: bool = True, meta=None, **engine
+    monkeypatch,
+    tmp_path,
+    *,
+    own: int = 0,
+    require_replay: bool = True,
+    meta=None,
+    session_key: str = "",
+    before=None,
+    **engine,
 ):
     """One ``load_session`` with the real reader: (runtime, engine, evict, its outcome).
 
-    *parks* makes it a re-open a person waits on whose agent brings more servers than the
-    engine connects at once, which is loaded twice.
+    *own* makes it a re-open a person waits on whose agent brings that many web servers.
+    *before* gets the runtime before it loads.
     """
     rt, reader, _proc = _make_runtime()
     rt._pid = None
@@ -142,15 +158,17 @@ async def _load(
     evict = AsyncMock()
 
     async def _agents(agent, **_kw):
-        own = {"id": agent, "prompt": "p", "tools": ["fs_read"]}
-        if parks:
-            own["mcpServers"] = dict(_SERVERS)
-        return SessionExtras(custom_agents=[own])
+        entry = {"id": agent, "prompt": "p", "tools": ["fs_read"]}
+        if own:
+            entry["mcpServers"] = _servers(own)
+        return SessionExtras(custom_agents=stamp_settings_mcp([entry], agent, tmp_path))
 
     monkeypatch.setattr(rt, "_send_and_await", wire)
     monkeypatch.setattr(rt, "_kas_custom_agents", _agents)
     monkeypatch.setattr(rt, "_wait_managed_mcp", AsyncMock())
     monkeypatch.setattr(rt, "evict_session", evict)
+    if before is not None:
+        await before(rt)
     reader_task = await _start_reader(rt)
     try:
         outcome: Any = await rt.load_session(
@@ -158,8 +176,9 @@ async def _load(
             _SID,
             cwd=str(tmp_path),
             agent=_AGENT,
+            session_key=session_key,
             require_replay=require_replay,
-            start_priority=StartPriority.FOREGROUND if parks else StartPriority.BACKGROUND,
+            start_priority=StartPriority.FOREGROUND if own else StartPriority.BACKGROUND,
         )
     except AcpRuntimeError as exc:
         outcome = exc
@@ -184,7 +203,7 @@ class TestALoadAsksForTheLastTurn:
     @pytest.mark.asyncio
     async def test_the_load_that_parks_the_session_asks_the_same(self, monkeypatch, tmp_path):
         """It replays the conversation too, and its own missing record would be made too."""
-        _rt, wire, _evict, outcome = await _load(monkeypatch, tmp_path, parks=True, entries=8021)
+        _rt, wire, _evict, outcome = await _load(monkeypatch, tmp_path, own=_MANY, entries=8021)
 
         parked, real = wire.loads()
         assert (parked["mcpServers"], "mcpServers" in _kiro(parked)["customAgents"][0]) == (
@@ -193,7 +212,7 @@ class TestALoadAsksForTheLastTurn:
         )
         for load in (parked, real):
             assert (_kiro(load)["replayLimit"], _kiro(load)["requireExisting"]) == (1, True)
-        assert _kiro(real)["customAgents"][0]["mcpServers"] == _SERVERS
+        assert _kiro(real)["customAgents"][0]["mcpServers"].keys() == _servers(_MANY).keys()
         assert isinstance(outcome, AcpSessionHandle)
 
     @pytest.mark.asyncio
@@ -281,7 +300,7 @@ class TestTheHistoryCameBack:
         self, monkeypatch, tmp_path
     ):
         """Nothing is made under the id, nothing is held, and no second load is sent."""
-        rt, wire, evict, outcome = await _load(monkeypatch, tmp_path, parks=True, entries=None)
+        rt, wire, evict, outcome = await _load(monkeypatch, tmp_path, own=_MANY, entries=None)
 
         assert isinstance(outcome, AcpRuntimeError)
         assert f"Session '{_SID}' not found" in str(outcome)
@@ -298,7 +317,7 @@ class TestWithTheFabricOff:
         _rt, wire, evict, outcome = await _load(
             monkeypatch,
             tmp_path,
-            parks=True,
+            own=_MANY,
             entries=0,
             meta={"replayWindow": {"hasMore": True, "remainingOlder": 9}},
         )

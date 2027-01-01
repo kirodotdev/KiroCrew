@@ -285,6 +285,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_session_create.py` | `session/new` end to end: `create_session`, the collector hand-off of a start that outlives its budget and the late-session teardown, the finish every answered start shares, and the entitlement probe session, with the words for an agent the engine did not register as a mode (`_known_mode_refusal`) in `acp/session_mode_refusal.py`, which it imports back The late session of a model-list probe is closed by `acp/session_late_probe.py` |
 | `acp/runtime_session_load.py` | `session/load` end to end: resuming a prior session and waiting for its managed MCP servers |
 | `acp/load_replay_fabric.py` | Runtime Fabric only: how much of the stored conversation a KAS `session/load` replays, and what then proves that the history came back |
+| `acp/start_steps_fabric.py` | Runtime Fabric only: whether a KAS re-open a person waits on is parked in the start agent first or loaded once |
 | `acp/runtime_session_registry.py` | the sessions this runtime holds and how each one leaves: init frames staged before a session id is known, the start-stall MCP diagnostics, turn-active marks, and terminate and unregister |
 | `acp/runtime_mode_activation.py` | putting a started session on its agent: the bracketed `session/set_mode` with its skill-view aliases and the one-at-a-time projection generation, the spawn-agent checks, and the model an agent switch selected |
 | `acp/runtime_wire.py` | JSON-RPC over the child's stdin: requests, notifications, responses and errors under the one write lock and the no-progress bound, the answer futures, and the awaited control-plane request (`_send_and_await`) |
@@ -3148,6 +3149,17 @@ plain load and 1.2 s after a parked one; the three requests took 0.2 s, and the
 earlier turns were replayed and the session's tools answered as after a plain
 load.
 
+With the Runtime Fabric on such a re-open is parked only when a server it waits for
+could have to wait for a slot (`acp/start_steps_fabric.parking_needed`). Kiro Crew's servers are
+web servers there, and the engine connects sixteen of those at a time
+(`engine_start_load_fabric.WEB_SLOTS`) in a queue apart from the servers it starts
+itself. So it is parked when the servers the start waits for, the agent's own ones
+that are not started by a command, and the places that engine's other chats ask for
+(`web_places_beside` of the lease table) are more than sixteen together; and as on main
+when one of those waited for is not a web server, or when the engine itself starts the
+agent's `mcp.json` servers. Every other such re-open is one `session/load` in the
+session's own agent, with the `set_mode` after it.
+
 Every other resume sends one load, as it always did. Three things keep a
 session whose re-open was cut off between those steps (stored mode: the start
 agent) whole, whoever resumes it next. Every KAS `session/load` registers the
@@ -4988,7 +5000,8 @@ deadline (see "KAS managed MCP start re-attempt" below).
 
 A server still `connecting` may be queued rather than stuck. KAS connects one
 process's MCP servers through a single FIFO queue of four slots
-(`MAX_CONCURRENT_CONNECTIONS` in the engine's `connection-lifecycle.ts`), shows a
+(`MAX_CONCURRENT_CONNECTIONS` in the engine's `connection-lifecycle.ts`; 0.66.179
+and 0.66.202 put web servers in a second queue, of sixteen slots), shows a
 queued server as `connecting`, and starts its connect timeout (60 s unless the
 entry names one the engine reads) only once it holds a slot. It queues the running agent's servers ahead of the session-level
 `mcpServers` tier, so in a session that started in its own agent Crew's
@@ -5001,7 +5014,7 @@ behind it. Measured on kiro-cli 3.2.0 with twelve slow agent servers, Crew's
 servers connected 13.5 s after `session/new` in the session's own agent and
 1.3 s after it through the start agent. A `session/load` a person waits on
 gets the same order by parking the stored session in the start agent first (see
-the same section). Crew's servers still wait behind the agent's on every other
+the same section, which also says when the Runtime Fabric does not park it). Crew's servers still wait behind the agent's on every other
 `session/load` that resumes in the session's own agent (the engine resumes in
 the stored mode), in a session
 whose agent mounts the engine's sub-agent tool, and behind any other session's

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -183,7 +183,9 @@ class StartLoad:
             self.drop(lease)
         return sum(start.connecting(web=web) for start in self.starts.values())
 
-    def web_places(self, now: float, *, waited: float = 0.0, but: Any = None) -> int:
+    def web_places(
+        self, now: float, *, waited: float = 0.0, but: Any = None, beside: Collection[str] = ()
+    ) -> int:
         """How many of KAS's :data:`WEB_SLOTS` places web servers ask for here: each one of a
         start whose session is not up yet; each one KAS lists as connecting in a session, also
         long after its start, when its chat asks for a failed one again (a session that just
@@ -191,7 +193,8 @@ class StartLoad:
         chat here still waits for, since it may hang.
 
         *waited*: only the servers of sessions that began as long ago, which are not about to
-        come up. *but*: the report of the session that is loaded again, left out."""
+        come up. *but*: the report of the session that is loaded again, left out. *beside*: the
+        leases whose start is left out."""
         reports = (getattr(self.runtime, "_session_mcp_reports", None) or {}).values()
         asked = [
             self.web & report._host_pending
@@ -200,7 +203,8 @@ class StartLoad:
         ]
         again = _ARRIVING_WEB.get() & set().union(*asked)
         if not waited:
-            asked += [start.web for start in self.starts.values() if start.report is None]
+            new = [s for k, s in self.starts.items() if s.report is None and k not in beside]
+            asked += [start.web for start in new]
         return sum(map(len, asked)) + len(again)
 
     def _in_queue(self) -> int:

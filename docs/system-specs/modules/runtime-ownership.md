@@ -803,7 +803,9 @@ or the engine's end drops them. A server that hangs counts as the one it is, for
 120 s from its start; the place of a web one counts for as long as KAS lists it. An engine
 that connects none takes a chat with any number of servers. Starts of other harnesses are
 bounded by the start burst alone, and a KAS start whose servers cannot be read by that and
-the web places. A KAS
+the web places. The places the engine's other chats ask for (`web_places_beside`) tell a
+re-open whether its session must be parked before it is loaded
+([acp-client](acp-client.md)). A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned
 tool surface) is read again after the acquisition by the same rule as before it
 (`_refuses_native_subagents`): on an engine that routes native sub-agent frames a
