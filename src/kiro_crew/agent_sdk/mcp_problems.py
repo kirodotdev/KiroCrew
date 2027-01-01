@@ -201,6 +201,12 @@ class TurnMcpStatesReader:
         self._sessions = sessions
 
     def __call__(self, session_key: str) -> dict[str, tuple[str, ...]] | None:
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():
+            from kiro_crew.acp.mcp_start_history_fabric import turn_states  # noqa: PLC0415
+
+            return turn_states(self._sessions.get_provider(session_key))
         return session_mcp_states(self._sessions.get_provider(session_key))
 
     def not_tracked(self, session_key: str) -> int:

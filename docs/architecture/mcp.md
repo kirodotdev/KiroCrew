@@ -8515,6 +8515,21 @@ at most five seconds, as the start did before
   pings (`_KEEPALIVE_TOOL_NAMES`), and a Stop drops the parked call like any
   other deferred tool. No new listener, route or credential.
 
+With the Runtime Fabric on, a server that runs already is not called still
+starting. Chats share their servers, so a new chat only joins the running ones,
+often within the moment its first prompt is written, and its model answers after
+that. Told to wait, it would spend a request on tools that same request carries.
+The gateway takes a server for running once a session has connected to it, until
+a session fails to, a start finds its shared process down, or its gatewayd is
+restarted (`acp/mcp_start_history_fabric.py`). When the chat reaches such a
+server on gatewayd's HTTP front or by the server's own URL, the block names it as
+joining: use its tools without a wait, and call `mcp_server_wait` once only when
+the request needs it and its tools are in neither the tool list nor the catalogue
+of deferred tools (`context_mcp_servers_fabric.py`). Every other server keeps the
+still-starting words: one no chat has connected to yet, one on a stub of the
+chat's own, one gatewayd runs once per chat, and one that was up or failed in this
+chat before.
+
 The rules the table is held to (`test/test_job_tools.py`):
 
 - **A row is the tools the agent's own prompt makes its procedure**, not the tools

@@ -3747,6 +3747,21 @@ say its block names every server still starting, so the prompt holds. Pinned
 over every state, for a server the start skipped and for one it did not, by
 `test_mcp_start_wait.py::TestOneAnswerForEveryState`.
 
+**With the Runtime Fabric on, a server the chat is only joining has words of its
+own.** `TurnMcpStatesReader` takes the servers that run already out of the
+`connecting` row (`acp/mcp_start_history_fabric.turn_states`; which ones:
+[mcp](../../architecture/mcp.md), *A server that is still starting*), and the
+block says that they are joining and need no wait
+(`context_mcp_servers_fabric.py`). The session is handed the names of both rows
+under one mark, so a first prompt that names every server its start left to it
+goes out at once, the joining ones included. `still_starting`, the hold and
+`mcp_server_wait` read the report itself: a joining server whose name the text
+leaves out or prints changed holds the first prompt, and a wait for one answers
+once it has connected. Which servers run is noted in the fold at arrival
+(`mcp_start_history_fabric.fold_frame_on`), so one that connects once its chat's
+turn is over is known to the next chat. Pinned by
+`test_mcp_servers_joining_fabric.py`.
+
 A server that
 went back to connecting after the block was built is not covered. Reading the
 report records nothing. A row does not spell a server out when it leaves it out

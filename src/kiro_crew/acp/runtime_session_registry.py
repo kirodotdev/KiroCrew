@@ -1068,7 +1068,12 @@ def _fold_mcp_frame(self: AcpRuntime, session_id: Any, msg: JsonRpcMessage) -> N
     if params.get("sessionId") != session_id:
         return
     try:
-        report.fold_frame(msg)
+        if runtime_fabric_on():
+            from kiro_crew.acp.mcp_start_history_fabric import fold_frame_on  # noqa: PLC0415
+
+            fold_frame_on(report, msg)
+        else:
+            report.fold_frame(msg)
     except Exception:  # noqa: BLE001 - an unreadable frame never stops the shared reader
         logger.debug("MCP report fold failed for session %s", session_id, exc_info=True)
 

@@ -379,6 +379,13 @@ def _block(
     record exactly as one build from the later states would, whatever the
     builds before it read.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew.context_mcp_servers_fabric import JOINING, block_on  # noqa: PLC0415
+
+        if JOINING in seen[0]:
+            return block_on(self, session_key, key, before, seen)
     states, not_tracked = seen
     connected = set(states.get(CONNECTED) or ())
     current = {state: names for state, names in states.items() if names and state != CONNECTED}
