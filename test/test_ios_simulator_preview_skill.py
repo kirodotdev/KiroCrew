@@ -159,6 +159,7 @@ class TestLauncherInvariants:
             assert not any(own in a or host in a for call in every_argv for a in call)
         assert not any("AbC123tokenXyZ789" in a for call in every_argv for a in call)
 
+    @posix_only
     def test_start_and_stop_run_npx_in_the_persons_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
