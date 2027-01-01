@@ -503,6 +503,44 @@ class TestBundledLinuxX86CpuGate:
         assert f"passes through {checkout.resolve()}," in caplog.text
         assert f"resolved path {(outside / 'gpu').resolve()};" in caplog.text
 
+    def test_a_check_that_cannot_load_refuses(self, tmp_path: Path, monkeypatch, caplog) -> None:
+        """The check lives in a module imported only for an override; if it cannot load, refuse."""
+        _stub_bundled_linux_libs(tmp_path)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(outside))
+        monkeypatch.setitem(sys.modules, "kiro_crew.embeddings_lib_path_gate", None)
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        assert "cannot check it against the agent-writable tree" in caplog.text
+
+    def test_the_refusal_is_logged_where_doctor_reads_it(self, tmp_path: Path, monkeypatch) -> None:
+        """``kirocrew doctor`` buffers the ``kiro_crew.embeddings`` logger, not the root one."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        (checkout / "gpu").mkdir(parents=True)
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(checkout / "gpu"))
+        heard: list[logging.LogRecord] = []
+        handler = logging.Handler(logging.WARNING)
+        handler.emit = heard.append  # type: ignore[method-assign]
+        loader_log = logging.getLogger("kiro_crew.embeddings")
+        loader_log.addHandler(handler)
+        try:
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+        finally:
+            loader_log.removeHandler(handler)
+
+        assert result is None
+        assert any(
+            r.getMessage().startswith(f"Refusing {embeddings_mod._LIB_PATH_ENV}=") for r in heard
+        )
+
     def test_the_roots_come_from_agent_writable_roots(
         self, tmp_path: Path, monkeypatch, caplog
     ) -> None:
@@ -1061,9 +1099,13 @@ class TestLoaderLibNames:
 
     @pytest.mark.parametrize("plat", ["linux", "darwin", "win32"])
     def test_each_row_is_what_the_vendored_loader_tries(self, plat: str) -> None:
-        rows = embeddings_mod._LOADER_LIB_NAMES
+        from kiro_crew import embeddings_lib_path_gate
+
+        rows = embeddings_lib_path_gate._LOADER_LIB_NAMES
 
         assert list(rows[plat]) == _names_the_vendored_loader_tries(plat)
 
     def test_rows_are_the_platforms_with_a_bundled_runtime(self) -> None:
-        assert set(embeddings_mod._LOADER_LIB_NAMES) == {"linux", "darwin", "win32"}
+        from kiro_crew import embeddings_lib_path_gate
+
+        assert set(embeddings_lib_path_gate._LOADER_LIB_NAMES) == {"linux", "darwin", "win32"}
