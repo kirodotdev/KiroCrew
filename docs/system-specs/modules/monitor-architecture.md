@@ -873,9 +873,9 @@ probe.
 #### Two API budgets, not one
 
 GitHub meters GraphQL in points and REST in requests, and the two budgets are
-SEPARATE. A probe bound to one bucket therefore retires on
-`max_provider_errors` whenever that bucket is spent, while the other bucket is
-untouched and answering — a healthy subject reported as a provider outage. The
+SEPARATE. A probe bound to one bucket therefore learns nothing whenever that
+bucket is spent, while the other bucket is untouched and answering — a healthy
+subject reported as a provider outage. The
 GitHub pull-request adapter answers a **rate limit, and only a rate limit**, by
 re-reading the subject on the other bucket:
 
@@ -910,7 +910,7 @@ Without a sign-in GitHub answers 60 REST requests an hour and no GraphQL one, an
 refusal is a rate limit that says "Authenticated requests get a higher rate limit". Both
 GitHub monitors keep it as a retryable rate limit, so a public pull request is still read
 on REST, and give it the reason `provider_authentication`
-(`github_provider_errors.cli_failure`), which names what to repair when the watch stops.
+(`github_provider_errors.cli_failure`), which names what to repair while the watch retries.
 
 Rules:
 
@@ -1073,8 +1073,8 @@ close to `BLOCKED`/`pull_request_closed` and `STOP_BLOCKED`, and the owner is
 told only by the terminal notice (`_notify_nudge_expired`): a passive feed note
 with no bell for a merge, a note at the `system.monitor` channel's priority for a
 close (see [app-notifications](app-notifications.md)). A watch that ends as
-`provider_setup` or `provider_authentication` (the provider's tool or sign-in can't be
-used) also leaves the notice's words, without the address, as one line in its chat, when
+`provider_setup`, `provider_authentication`, `provider_authorization` or `provider_not_found`
+(a read no retry can fix) also leaves the notice's words, without the address, as one line in its chat, when
 that chat is open on the dashboard with its rows loaded. It waits, unsaved, until no reply runs
 there. If the gateway or the watch is restarted meanwhile, only the notice has it. Only a GitHub
 or GitLab watch leaves it, and none set from Slack or Discord, or on MCP events. The session that
@@ -1383,9 +1383,9 @@ What an extra does on a tick:
 
 Extras never end the watch and never change the target's completion rule. One set
 of budgets bounds everything: the runtime budget measured from arming
-(`DEFAULT_MONITOR_RUNTIME_SECS`), the agent-turn and token budgets, and
-`max_provider_errors` as a lifetime limit of the watch (`MAX_MONITOR_PROVIDER_ERRORS`
-at most); there is no separate probe budget. The runtime budget is awake time
+(`DEFAULT_MONITOR_RUNTIME_SECS`) and the agent-turn and token budgets; there is
+no separate probe budget and no provider-error budget. `max_provider_errors`
+(`MAX_MONITOR_PROVIDER_ERRORS` at most) only retires an unreadable extra. The runtime budget is awake time
 while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
 `keep_monitor_budget_awake` takes the watch's anchor when it is armed, and each
 `MonitorController.tick` of a running watch (through
@@ -1645,15 +1645,16 @@ fingerprint against `last_wake_fingerprint`), is the budget spent
 (`monitor_budget_reason`), is this error retryable (`_provider_error_decision`
 against `_RETRYABLE_PROVIDER_ERRORS`). It takes the clock as a value through its
 `now` parameter and performs no IO at all. A failed supplemental read on an
-otherwise readable subject goes through the same kind gate in
-`_supplemental_provider_error_decision`: only `TRANSIENT` and `RATE_LIMITED` are
-retried, under the same `max_provider_errors` budget, and every other kind stops
-the watch at once rather than spending the budget on a failure that cannot heal.
+otherwise readable subject goes through the same kind gate: only `TRANSIENT` and
+`RATE_LIMITED` are retried, and every other kind stops the watch at once. No
+count of failures stops a watch. A retry is scheduled with a doubling backoff
+(15 seconds up to the cadence, five minutes at most) until a read answers or the
+runtime budget is spent, so a network outage does not end a watch.
 Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), the
 code a failed primary read of that kind is filed as, not under the subject's own
 classification such as `checks_incomplete`.
 
-**A skip is a third outcome, and it reaches three places.** A shared GitHub
+**A skip is a third outcome, and it reaches two places.** A shared GitHub
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a
 refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). The cooldown is
 the later of the `github:api` (primary limit) and `github:secondary` (secondary limit)
@@ -1663,15 +1664,8 @@ neither a success nor a provider error: it is no evidence about the subject at a
 so it moves NEITHER counter — at the one counting site both drivers call,
 `monitoring.transitions.record_probe` (from `run_shadow_probe` and from
 `AutoNudgeService.apply_monitor_probe` in `autonudge_service/monitor_records.py`).
-`_provider_error_decision` is the second place, and it
-is the one a counter fix does not reach: it reads the same budget one tick into the
-FUTURE (`consecutive_provider_errors + 1 >= max_provider_errors`), so a watch two
-real errors into a budget of three would be retired by an unrelated scope's
-cooldown, having made no call of its own. The prediction therefore refuses to spend
-an unattempted probe, while `monitor_budget_reason` above it keeps stopping a watch
-whose budget is genuinely gone — a cooldown must not become a way to outlive the
-ceiling. The kind gate stays FIRST of the three, so an unattempted probe reporting a
-non-retryable kind is still blocked.
+The second place is the kind gate: an unattempted probe reports a rate limit, so
+it is retried like one, and one reporting a non-retryable kind is still blocked.
 
 The **delivery** policy is the other half, and it is impure. It lives in
 `MonitorController.tick`, which decides whether a wake is already in flight
