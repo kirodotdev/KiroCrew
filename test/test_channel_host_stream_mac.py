@@ -162,7 +162,7 @@ async def test_a_frame_that_fails_its_mac_ends_the_stream_before_it_is_taken(
 
 @pytest.mark.asyncio
 async def test_a_server_that_handed_no_secret_is_believed_nothing(tmp_path: Path) -> None:
-    """The Rust build hands none: no nonce is sent, no MAC asked, live stays false."""
+    """No nonce is sent, no MAC asked, and live stays false."""
     got: list[dict[str, Any]] = []
     frames = [
         {"jsonrpc": "2.0", "method": m, "params": p}

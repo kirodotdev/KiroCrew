@@ -21,6 +21,7 @@ on:
       - "src/kiro_crew/channel_host/**"
       - "scripts/channel_slack/**"
       - "test/fixtures/mcp_events_schema/**"
+      - "test/fixtures/channel_frame_mac.json"
       - ".github/workflows/channel-slack-rs.yml"
   push:
     branches: [main]
@@ -31,6 +32,7 @@ on:
       - "src/kiro_crew/channel_host/**"
       - "scripts/channel_slack/**"
       - "test/fixtures/mcp_events_schema/**"
+      - "test/fixtures/channel_frame_mac.json"
       - ".github/workflows/channel-slack-rs.yml"
   workflow_dispatch: {}
 

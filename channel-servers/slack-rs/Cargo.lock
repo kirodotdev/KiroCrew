@@ -665,6 +665,7 @@ dependencies = [
 name = "kirocrew-channel-slack"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "futures-util",
  "idna_adapter",

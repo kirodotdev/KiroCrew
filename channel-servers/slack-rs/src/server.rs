@@ -34,6 +34,7 @@ use crate::gate::{Posture, Scrub};
 use crate::inbox::{Inbox, hears_data};
 use crate::markdown;
 use crate::obj;
+use crate::proof::Proof;
 use crate::slack::{self, Slack};
 use crate::socket::SocketFeed;
 use crate::tools::{HARNESS, MODEL, ToolDef};
@@ -161,6 +162,8 @@ impl ReplyGrants {
 
 pub struct App {
     pub slack: Slack,
+    /// What this process vouches for its events answers with.
+    pub proof: Proof,
     pub token: String,
     pub reply_only: bool,
     pub instructions: String,
@@ -597,7 +600,7 @@ impl ServerHandler for Handler {
         let bot = caller(&self.0, &ctx)
             .filter(|w| w.1 == HARNESS)
             .map(|w| w.0);
-        events::handle(&self.0.inbox, bot.as_deref(), request, ctx).await
+        events::handle(&self.0.inbox, &self.0.proof, bot.as_deref(), request, ctx).await
     }
 
     async fn list_tools(
@@ -727,6 +730,7 @@ mod tests {
     fn app_at(base: &str) -> App {
         let (inbox, _) = Inbox::new("slack", "a", HashMap::new(), None, HashSet::new()).unwrap();
         App {
+            proof: Proof::new(None, String::new()),
             slack: Slack::new(base, "xoxb-fake", false),
             token: "xoxb-fake".into(),
             reply_only: false,

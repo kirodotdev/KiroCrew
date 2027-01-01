@@ -16,8 +16,10 @@
 //!   next open acks what it stored.
 //! * `message.stop` (poll only) answers Stop presses after its cursor, acks
 //!   nothing and never waits: the host asks it while a message is held.
-//! * This build hands the host no secret, so it proves nothing live: each
-//!   occurrence's `_meta["io.kirocrew/live"]` is `false`, with no MAC.
+//! * Each occurrence's `_meta` says whether this process read the message from Slack
+//!   itself (`io.kirocrew/live`, never for a Stop) and the workspace its token signed
+//!   in to. A request that carries the host's nonce gets a MAC over each answer
+//!   (`proof.rs`), and the host believes both under it only.
 //!
 //! rmcp serves a request carrying the 2026-07-28 `_meta` envelope on its own
 //! one-shot transport: what the handler sends with `peer.send_notification`
@@ -33,11 +35,13 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use crate::inbox::{Inbox, PAGE};
+use crate::proof::Proof;
 use crate::util::now_s;
 
 pub const EXTENSION: &str = "io.modelcontextprotocol/events";
 const SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
 const LIVE: &str = "io.kirocrew/live";
+const WORKSPACE: &str = "io.kirocrew/workspace";
 /// On a stream event: which of the stream's reads of the queue brought it, from 1.
 /// Events of one read are what a poll would have answered as one page.
 const READ: &str = "io.kirocrew/read";
@@ -217,10 +221,11 @@ pub fn header_name_ok(ctx: &RequestContext<RoleServer>, params: &Map<String, Val
     sent.is_some() && sent == params.get("name").and_then(Value::as_str)
 }
 
-/// One occurrence as this build sends it: never proven live. *name* renames it
-/// (a Stop press read through `message.stop`).
+/// One occurrence as this server sends it, its `_meta` holding *live* and *extra*.
+/// *name* renames it (a Stop press read through `message.stop`).
 fn occurrence(
     raw: &RawValue,
+    live: bool,
     keep_cursor: bool,
     name: Option<&str>,
     extra: &Map<String, Value>,
@@ -233,7 +238,7 @@ fn occurrence(
         e.insert("name".into(), Value::String(n.into()));
     }
     let mut meta = extra.clone();
-    meta.insert(LIVE.into(), Value::Bool(false));
+    meta.insert(LIVE.into(), Value::Bool(live));
     e.insert("_meta".into(), Value::Object(meta));
     Value::Object(e)
 }
@@ -243,20 +248,21 @@ fn oldest(s: &Sub) -> Option<f64> {
 }
 
 /// `events/poll`: answers at once.
-pub fn poll(inbox: &Inbox, bot: &str, s: &Sub) -> Value {
+pub fn poll(inbox: &Inbox, workspace: &str, bot: &str, s: &Sub) -> Value {
     let limit = s.max_events.map_or(PAGE, |n| (n as usize).min(PAGE));
+    let mut meta = Map::new();
+    meta.insert(WORKSPACE.into(), json!(workspace));
     if s.name == STOP {
         // Its own page position, never an ack.
         let after = s.cursor.unwrap_or_else(|| inbox.fetched());
         let stops = inbox.stops(bot, after);
         let stops = &stops[..stops.len().min(limit)];
         let last = stops.last().map_or(after, |(c, _)| *c);
-        let none = Map::new();
         return json!({
             "resultType": "complete",
             "events": stops
                 .iter()
-                .map(|(_, e)| occurrence(e, false, Some(STOP), &none))
+                .map(|(_, e)| occurrence(e, false, false, Some(STOP), &meta))
                 .collect::<Vec<_>>(),
             "cursor": last.to_string(),
             "truncated": false,
@@ -267,12 +273,11 @@ pub fn poll(inbox: &Inbox, bot: &str, s: &Sub) -> Value {
     let (start, truncated) = inbox.open(bot, s.cursor, oldest(s));
     let (evs, last) = inbox.page(bot, start, limit);
     let more = evs.len() == limit && !inbox.page(bot, last, 1).0.is_empty();
-    let none = Map::new();
     json!({
         "resultType": "complete",
         "events": evs
             .iter()
-            .map(|e| occurrence(e, false, None, &none))
+            .map(|(e, live)| occurrence(e, *live, false, None, &meta))
             .collect::<Vec<_>>(),
         "cursor": last.to_string(),
         "truncated": truncated,
@@ -293,6 +298,8 @@ async fn send(ctx: &RequestContext<RoleServer>, method: &str, params: Value) -> 
 /// quiet, and the final result after one page, `STREAM_MAX`, or the client leaving.
 pub async fn stream(
     inbox: &Inbox,
+    proof: &Proof,
+    nonce: Option<&str>,
     bot: &str,
     s: &Sub,
     ctx: &RequestContext<RoleServer>,
@@ -306,12 +313,17 @@ pub async fn stream(
     }
     let id = serde_json::to_value(&ctx.id).unwrap_or(Value::Null);
     let ct = ctx.ct.clone();
+    let mut n = 0;
     let sub = pump(
         inbox,
+        &proof.workspace,
         bot,
         s,
         id,
-        |method, params| send(ctx, method, params),
+        |method, params| {
+            n += 1;
+            send(ctx, method, proof.sign(nonce, n, method, params))
+        },
         move || ct.clone().cancelled_owned(),
     )
     .await;
@@ -330,6 +342,7 @@ pub async fn stream(
 /// them, so the host never lets that Stop end the turn the message starts.
 async fn pump<O, OF, C, CF>(
     inbox: &Inbox,
+    workspace: &str,
     bot: &str,
     s: &Sub,
     id: Value,
@@ -372,10 +385,11 @@ where
         reads += 1;
         let mut meta = sub.clone();
         meta.insert(READ.into(), json!(reads));
-        for e in &evs {
+        meta.insert(WORKSPACE.into(), json!(workspace));
+        for (e, live) in &evs {
             if !out(
                 "notifications/events/event",
-                occurrence(e, true, None, &meta),
+                occurrence(e, *live, true, None, &meta),
             )
             .await
             {
@@ -411,6 +425,7 @@ where
 /// Dispatch one `events/*` request from a caller already known to hold an events key.
 pub async fn handle(
     inbox: &Inbox,
+    proof: &Proof,
     bot: Option<&str>,
     request: CustomRequest,
     ctx: RequestContext<RoleServer>,
@@ -441,10 +456,15 @@ pub async fn handle(
         ));
     }
     let s = sub(&params)?;
+    // rmcp takes a request's `_meta` out of its params.
+    let meta = serde_json::to_value(&ctx.meta).unwrap_or(Value::Null);
+    let nonce = proof.nonce(&meta);
+    let nonce = nonce.as_deref();
     if method == "events/poll" {
-        Ok(CustomResult::new(poll(inbox, bot, &s)))
+        let out = poll(inbox, &proof.workspace, bot, &s);
+        Ok(CustomResult::new(proof.sign(nonce, 0, method, out)))
     } else {
-        stream(inbox, bot, &s, &ctx).await
+        stream(inbox, proof, nonce, bot, &s, &ctx).await
     }
 }
 
@@ -515,6 +535,7 @@ mod tests {
         let s = sub(&p(json!({"name": RECEIVED, "cursor": "0"}))).unwrap();
         pump(
             &inbox,
+            "T1",
             "momo",
             &s,
             json!(1),
@@ -561,7 +582,7 @@ mod tests {
         // A poll page of one splits them, as any poll page may; its cursor stops at
         // the message, so the Stop is the next page's and the host's page rule holds.
         let one = sub(&p(json!({"name": RECEIVED, "cursor": "0", "maxEvents": 1}))).unwrap();
-        let first = poll(&inbox, "momo", &one);
+        let first = poll(&inbox, "T1", "momo", &one);
         assert_eq!(first["events"].as_array().unwrap().len(), 1);
         assert_eq!(
             (first["cursor"].as_str(), &first["hasMore"]),
@@ -569,21 +590,45 @@ mod tests {
         );
     }
 
+    /// Live is this process's own memory of what the feed read from Slack: not a
+    /// message's own claim, not a Stop, and nothing read back from the state file.
     #[test]
-    fn every_occurrence_is_marked_not_live() {
-        let raw = RawValue::from_string(
-            json!({"eventId": "e", "name": RECEIVED, "timestamp": "1970-01-01T00:00:00Z",
-                   "data": {"live": "true"}, "cursor": "3"})
-            .to_string(),
-        )
-        .unwrap();
-        let e = occurrence(&raw, false, None, &Map::new());
-        assert_eq!(e["_meta"][LIVE], false);
-        assert!(
-            e.get("cursor").is_none(),
-            "a poll carries the cursor at its own level"
-        );
-        assert!(e["_meta"].get("io.kirocrew/mac").is_none());
-        assert_eq!(occurrence(&raw, true, None, &Map::new())["cursor"], "3");
+    fn only_a_message_the_feed_read_itself_is_live_and_no_file_keeps_that() {
+        use std::collections::{HashMap, HashSet};
+
+        let d = std::env::temp_dir().join(format!("slrs-events-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("inbox.json");
+        let open = || {
+            let allow = HashMap::from([("momo".to_string(), vec!["alice".to_string()])]);
+            let state = Some(file.clone());
+            Inbox::new("slack", "a", allow, state, HashSet::new())
+                .unwrap()
+                .0
+        };
+        let row = |n: i64, live: Value, kind: &str| {
+            json!({"update_id": n, "live": live, "message": {"message_id": format!("{n}.0"),
+                   "user": "alice", "kind": kind, "live": true, "ts": 1.0}})
+        };
+        let marks = |inbox: &Inbox| -> Vec<Value> {
+            let s = sub(&p(json!({"name": RECEIVED, "cursor": "0"}))).unwrap();
+            let out = poll(inbox, "T1", "momo", &s);
+            let events = out["events"].as_array().unwrap();
+            assert!(events.iter().all(|e| e["_meta"][WORKSPACE] == "T1"));
+            assert!(events.iter().all(|e| e.get("cursor").is_none()));
+            events.iter().map(|e| e["_meta"][LIVE].clone()).collect()
+        };
+        let inbox = open();
+        inbox.take(&[
+            row(1, json!(true), "message"),
+            row(2, json!(false), "message"),
+            row(3, json!("true"), "message"),
+            row(4, json!(true), "stop"),
+        ]);
+        assert_eq!(marks(&inbox), [true, false, false, false]);
+        drop(inbox);
+        assert_eq!(marks(&open()), [false, false, false, false]);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

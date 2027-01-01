@@ -1,0 +1,206 @@
+[
+ {
+  "name": "plain",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 1,
+  "method": "notifications/events/event",
+  "body": {
+   "eventId": "slack:acct:1.0",
+   "name": "message.received",
+   "timestamp": "2026-12-30T00:00:00Z",
+   "data": {
+    "schema": 1,
+    "text": "hello",
+    "user_id": "U1",
+    "files": "[]"
+   },
+   "cursor": "7",
+   "_meta": {
+    "io.modelcontextprotocol/subscriptionId": 3,
+    "io.kirocrew/live": true,
+    "io.kirocrew/workspace": "T1",
+    "io.kirocrew/read": 2
+   }
+  },
+  "mac": "ad12b67f04d430335269cd4f71b77f1767b6dade09ac525aa9237c0f1465f882"
+ },
+ {
+  "name": "chinese and emoji",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 2,
+  "method": "notifications/events/event",
+  "body": {
+   "eventId": "slack:acct:1.0",
+   "name": "message.received",
+   "timestamp": "2026-12-30T00:00:00Z",
+   "data": {
+    "schema": 1,
+    "text": "\u4f60\u597d \ud83d\ude00 caf\u00e9",
+    "user_id": "U1",
+    "files": "[]"
+   },
+   "cursor": "7",
+   "_meta": {
+    "io.modelcontextprotocol/subscriptionId": 3,
+    "io.kirocrew/live": true,
+    "io.kirocrew/workspace": "T1",
+    "io.kirocrew/read": 2
+   }
+  },
+  "mac": "772c5f29045d05b2ad0da20b4ecbd86521f089024db8a58e90949235e2c57821"
+ },
+ {
+  "name": "quotes and slashes",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 3,
+  "method": "notifications/events/event",
+  "body": {
+   "eventId": "slack:acct:1.0",
+   "name": "message.received",
+   "timestamp": "2026-12-30T00:00:00Z",
+   "data": {
+    "schema": 1,
+    "text": "a \"b\" \\ c / d <&>",
+    "user_id": "U1",
+    "files": "[]"
+   },
+   "cursor": "7",
+   "_meta": {
+    "io.modelcontextprotocol/subscriptionId": 3,
+    "io.kirocrew/live": true,
+    "io.kirocrew/workspace": "T1",
+    "io.kirocrew/read": 2
+   }
+  },
+  "mac": "d1d9c4823e7843c68f81589af95a60ae74dea66a9867f93c413578ccea621a05"
+ },
+ {
+  "name": "control characters",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 4,
+  "method": "notifications/events/event",
+  "body": {
+   "eventId": "slack:acct:1.0",
+   "name": "message.received",
+   "timestamp": "2026-12-30T00:00:00Z",
+   "data": {
+    "schema": 1,
+    "text": "line\nnext\ttab\r\b\f\u0000\u001f\u007f\u0080\u2028",
+    "user_id": "U1",
+    "files": "[]"
+   },
+   "cursor": "7",
+   "_meta": {
+    "io.modelcontextprotocol/subscriptionId": 3,
+    "io.kirocrew/live": true,
+    "io.kirocrew/workspace": "T1",
+    "io.kirocrew/read": 2
+   }
+  },
+  "mac": "8aec5275f40825a3ec2aa0be80cb42b20afb1a4372e9fc65b058a9f5f1356a29"
+ },
+ {
+  "name": "no own meta",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 5,
+  "method": "notifications/events/heartbeat",
+  "body": {
+   "cursor": "9",
+   "_meta": {
+    "io.modelcontextprotocol/subscriptionId": "r-1"
+   }
+  },
+  "mac": "4114b9deec10a26b9f0fb4d48b5e3d31b7f3b6f1cea8eb02642616b10c866448"
+ },
+ {
+  "name": "no meta at all",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 6,
+  "method": "notifications/events/active",
+  "body": {
+   "cursor": "0",
+   "truncated": false
+  },
+  "mac": "3410707cbf59eac421c3d96210917aa7793de6d6365239da6bdac3cbbd13f3fb"
+ },
+ {
+  "name": "poll result",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 0,
+  "method": "events/poll",
+  "body": {
+   "resultType": "complete",
+   "events": [
+    {
+     "eventId": "slack:acct:1.0",
+     "name": "message.received",
+     "timestamp": "2026-12-30T00:00:00Z",
+     "data": {
+      "schema": 1,
+      "text": "in a poll",
+      "user_id": "U1",
+      "files": "[]"
+     },
+     "_meta": {
+      "io.modelcontextprotocol/subscriptionId": 3,
+      "io.kirocrew/live": true,
+      "io.kirocrew/workspace": "T1",
+      "io.kirocrew/read": 2
+     }
+    }
+   ],
+   "cursor": "7",
+   "truncated": false,
+   "hasMore": false,
+   "nextPollMs": 1000
+  },
+  "mac": "adb1bb79cf8b3add3085a7c0a947ad60c2b804711da838df4c12cd48d72a9b39"
+ },
+ {
+  "name": "keys out of order",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 8,
+  "method": "notifications/events/event",
+  "body": {
+   "z": null,
+   "a": [
+    1,
+    -2,
+    {
+     "b": "x",
+     "B": "y",
+     "\u00e9": "1",
+     "\ud83d\ude00": "2",
+     "\uffff": "3"
+    }
+   ]
+  },
+  "mac": "fa80a1803ef103038046fa1496568701a9b4ec0dbca58eeaef047c84ebf87f3a"
+ },
+ {
+  "name": "an old mac is not signed",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "n": 9,
+  "method": "notifications/events/event",
+  "body": {
+   "eventId": "slack:acct:1.0",
+   "name": "message.received",
+   "timestamp": "2026-12-30T00:00:00Z",
+   "data": {
+    "schema": 1,
+    "text": "again",
+    "user_id": "U1",
+    "files": "[]"
+   },
+   "cursor": "7",
+   "_meta": {
+    "io.modelcontextprotocol/subscriptionId": 3,
+    "io.kirocrew/live": true,
+    "io.kirocrew/workspace": "T1",
+    "io.kirocrew/read": 2,
+    "io.kirocrew/mac": "0000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  "mac": "53a3c83b2f247c9095f73dd972bb602eb591b05e7b6364fae27261b575612604"
+ }
+]

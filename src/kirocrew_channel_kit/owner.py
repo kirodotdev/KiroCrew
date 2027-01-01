@@ -89,16 +89,6 @@ def _proof_fd() -> int | None:
         return None
 
 
-def close_proof_fd() -> None:
-    """Close the host's descriptor unused: this process hands over no secret."""
-    fd = _proof_fd()
-    if fd is not None:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-
-
 def host_secret() -> bytes:
     """Make this process's secret and hand it to the host; empty when it may hold none.
 

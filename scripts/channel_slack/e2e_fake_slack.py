@@ -330,14 +330,12 @@ async def main(out: Path) -> int:
     checks["inbound_latency_ms"] = round((got[0]["at"] - t0) * 1000) if got else None
     checks["inbound_sender_check"] = len(got) == 2 and not any("mallory" in g["text"] for g in got)
     checks["bot_echo_dropped"] = not any("hello from momo" in g["text"] for g in got)
-    # On Linux the Python server closes itself to its user's other processes, hands
-    # the host a secret and vouches for each answer under it, so its live messages
-    # and its workspace are believed. A server that does not (the Rust build, any
-    # server elsewhere) is believed nothing: its turns can never be the owner's.
+    # Each build hands the host a secret and vouches for each answer under it, so its
+    # live messages and its workspace are believed.
     checks["inbound_proven"] = [list(g["proven"]) for g in got]
-    hands_secret = sys.platform == "linux" and not os.environ.get("SERVER_COMMAND")
-    believed = ("true", TEAM, True) if hands_secret else ("false", "", False)
-    checks["inbound_proven_ok"] = bool(got) and all(g["proven"] == believed for g in got)
+    checks["inbound_proven_ok"] = bool(got) and all(
+        g["proven"] == ("true", TEAM, True) for g in got
+    )
 
     # Slack's Stop button on the session: queued as kind "stop", in the thread.
     fake_request(base, "/stop", {"conversation": "C-proj", "user": "alice", "thread": mid})
