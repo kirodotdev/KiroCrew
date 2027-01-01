@@ -458,7 +458,8 @@ async def test_a_stop_that_hangs_is_cut_and_the_next_look_finishes_it(
     looking = asyncio.ensure_future(gateway.look())
     await await_until(daemon.asked, what="the stop")
     ahead[0] += browser_idle_fabric.PRE_EXEC_STOP_TIMEOUT_SECS
-    await await_until(looking, what="the cut")
+    with pytest.raises(asyncio.TimeoutError):
+        await await_until(looking, what="the cut")
     assert not gateway.sup._ensure_lock.locked(), "a use would wait for the stop that hangs"
     assert gateway.sup._connection == supervisor.DISCONNECTED and stopped == []
 
@@ -503,7 +504,8 @@ async def test_a_call_that_comes_during_the_stop_runs_in_a_fresh_browser(
     daemon.answers.set()
 
     answer = await await_until(calling, what="the call")
-    await await_until(looking, what="the look")
+    (cut,) = await await_until(asyncio.gather(looking, return_exceptions=True), what="the look")
+    assert isinstance(cut, asyncio.TimeoutError) == hangs
     fresh = gateway.sup._handle
     assert fresh is not None and fresh is not old and answer == [fresh.worker]
     assert at_start == [_children(old)], "the fresh browser started beside the old one"

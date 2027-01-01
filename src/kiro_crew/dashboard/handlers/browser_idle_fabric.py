@@ -155,19 +155,15 @@ async def look(state: Any, sup: HarnessSupervisor, in_use_at: float) -> float:
 
     Returns when a look last found it in use: now, or *in_use_at* as the look before gave it.
     A use that comes during the stop waits for the supervisor's lock and then starts a fresh
-    browser. A stop that outlasts the time the gateway's exit gives the same stop is cut, and
-    the next use or the next look finishes it.
+    browser. A stop that outlasts the time the gateway's exit gives the same stop is cut with a
+    ``TimeoutError``, and the next use or the next look finishes it.
     """
     if sup._handle is None and sup._cut_handle is None:
         return in_use_at  # none of ours: a daemon that answers on the socket is not ours to stop
     running_cron = await asyncio.to_thread(browser_windows._running_cron_keys)
     async with sup._ensure_lock:
         stopping = _stop_unused(state, sup, running_cron, in_use_at)
-        try:
-            return await asyncio.wait_for(stopping, PRE_EXEC_STOP_TIMEOUT_SECS)
-        except asyncio.TimeoutError:
-            logger.warning("browser: the stop of the unused browser hung and was cut")
-            return in_use_at
+        return await asyncio.wait_for(stopping, PRE_EXEC_STOP_TIMEOUT_SECS)
 
 
 async def _look_forever(app: web.Application) -> None:
