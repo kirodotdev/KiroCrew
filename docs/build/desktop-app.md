@@ -2082,16 +2082,19 @@ time when that limit is unbounded, as it is in many containers.
   gateway child this app spawned without reading its command line first: the
   child is still alive and the app holds its handle, so its pid cannot have
   been reused, and a read that times out on a busy machine must not shrink the
-  tree kill to the parent alone. Every other Windows kill (a port holder, an
-  adopted gateway, the graceful stop's bounded tree kill) still goes through
+  tree kill to the parent alone. The graceful stop (quit, update) ends the same
+  child the same way, within 5 seconds. Neither runs for a child that has an
+  exit code or a signal code. Every other Windows kill (a port holder, an
+  adopted gateway) still goes through
   `windowsTaskkill`, which refuses unless the command line is trusted. When the
   graceful stop's tree kill rejects, the launch log gets `gateway tree kill
   failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
   kill, which can leave the gateway's children running. `<code>` is taskkill's
   exit code, its spawn error code, the signal its own 5 second bound sent, or
-  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  `refused` when the kill was refused before running taskkill; never the
   error's message, which carries taskkill's path and output. Pinned by
-  `website/electron/test/gateway-stop.test.js`.
+  `website/electron/test/gateway-stop.test.js` and
+  `website/electron/test/wedge-tree-kill.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS

@@ -805,20 +805,28 @@ async function stopGatewayGracefully(
     // while the kill was still in flight and the auto-update caller would swap the
     // app's files underneath a live gateway.
     //
-    // A REJECTION still falls back to the single-pid kill. windowsTaskkill fails
-    // closed by design when its identity probe cannot run or the pid was recycled,
-    // and a swallowed rejection would leave no kill attempted at all — strictly
-    // worse than what it replaced. Losing the descendants is a leak; losing the
-    // parent as well is corruption, so the floor is unconditional.
+    // A REJECTION still falls back to the single-pid kill. taskkill can fail to
+    // start, time out or exit non-zero, and a swallowed rejection would leave no
+    // kill attempted at all — strictly worse than what it replaced. Losing the
+    // descendants is a leak; losing the parent as well is corruption, so the
+    // floor is unconditional.
     const killWith = (signal) => {
       const killPid = () => {
         if (proc.exitCode === null) { try { proc.kill(signal); } catch {} }
       };
       if (useTreeKill) {
+        // A child a signal killed keeps exitCode null, and its pid may already
+        // belong to another process.
+        if (proc.signalCode) {
+          clearTimeout(killTimer);
+          clearTimeout(hardTimer);
+          done();
+          return;
+        }
         treeKillInFlight = killTreeFn(proc.pid).catch((err) => {
           // The code only: an exec error's message carries taskkill's path and
           // output. A rejection with neither code nor signal was refused before
-          // taskkill ran, as windowsTaskkill's identity check does.
+          // taskkill ran.
           const code = (err && (err.code ?? err.signal)) ?? "refused";
           log(`gateway tree kill failed for pid=${proc.pid}: ${code}; falling back to a single-pid kill`);
           killPid();

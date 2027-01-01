@@ -403,8 +403,8 @@ on this platform, so it takes the same no-backend path as the other harnesses
 below. It can read your home directory, including `.aws` and `.ssh`. A saved
 `"acp_backend": "kiro"` runs on that same engine, so it now runs unconfined on
 KAS too: no kiro-cli sandbox applies to a chat, and the one-time removal notice
-says so. Refusing these chats is tracked in
-[#55680](https://github.com/kirodotdev/KiroCrew/issues/55680). A fresh desktop install still needs no config
+says so. Kiro Crew does not refuse these chats, because that would block normal
+use. A fresh desktop install still needs no config
 edit before the first chat. With the opt-out below declared, a KAS chat is refused
 with a message naming `sandbox_allow_unsandboxed_exec`. To keep agent chat from
 running unconfined on Windows, declare that opt-out, which refuses chat instead of

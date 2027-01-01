@@ -5355,6 +5355,8 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # wedge-tree-kill.test.js ends a real gateway and its child through the quit
+  # stop; it needs only the stdlib.
   # pyspy-dump.test.js pins the Windows branch of the py-spy lookup (bare PATH
   # name, no folder probed); it needs only the stdlib.
   electron-test-windows:
@@ -5378,7 +5380,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/pyspy-dump.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/wedge-tree-kill.test.js test/pyspy-dump.test.js
 
   frontend-test:
     name: Frontend Tests
