@@ -301,7 +301,8 @@ def _publish_lib_path_for_import(libs_dir: Path | None) -> None:
     Registers a module under :data:`_LIB_PATH_SEAM` in ``sys.modules`` carrying
     ``LIBS_DIR``; ``_vendor/llama_cpp/llama_cpp.py`` reads it when it is first
     imported, before it consults ``LLAMA_CPP_LIB_PATH``. ``None`` removes the
-    seam, so an operator override in the environment is what the loader sees.
+    seam; the loader then reads ``LLAMA_CPP_LIB_PATH``. :func:`_load_llama_class`
+    passes the bundled directory or the operator override as checked, never None.
 
     Deliberately not the environment variable, not even for the duration of
     the import: the import runs on the embedder's loader thread while the
