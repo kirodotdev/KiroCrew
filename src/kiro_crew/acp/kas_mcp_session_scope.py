@@ -12,19 +12,19 @@ per caller, a call gate for shared state). Every other user stdio server runs on
 per session, as it does on a process of its own: each one gets one more ``env``
 entry, :data:`SESSION_SCOPE_ENV`, naming its session (a digest of the Crew session
 key, never the key), so two sessions' declarations never match; a resume of the
-same session names the same scope. What is never scoped:
+same session names the same scope. Never scoped: Crew's own managed servers
+(``MANAGED_MCP_SERVER_NAMES``) and any element that already carries a per-session
+identity: a gateway broker stub or a managed server stamped with the session's token
+(``STUB_SESSION_TOKEN_ENV``). The gateway decides whether those share, by the caller
+block.
 
-* Crew's own managed servers (``MANAGED_MCP_SERVER_NAMES``) and any element that
-  already carries a per-session identity: a gateway broker stub or a managed
-  server stamped with the session's token (``STUB_SESSION_TOKEN_ENV``). The gateway
-  decides whether those share, by the caller block;
-* a remote (``url``) server that keeps no session
-  (:func:`kiro_crew.mcp_remote_session_fabric.keeps_no_session`), below.
-
-KAS shares a remote server's connection by the same rule, and with it the server's
-``Mcp-Session-Id``: one chat's login and state on a server that keeps them per session
-were another chat's (three chats, one id; one id each on an engine of their own). So a
-remote server gets the same ``env`` entry. KAS counts an http entry's ``env`` in the
+KAS shares a remote (``url``) server's connection by the same rule. Two chats on one
+connection share the server's ``Mcp-Session-Id``: one chat's login and state on a server
+that keeps them per session are another chat's (three chats, one id; one id each on an
+engine of their own). They also lose its questions to the person (``elicitation``): KAS
+takes a question for the one call open on the connection, and with two open it shows
+nobody anything and answers the tool ``cancel``. So every remote server gets the same
+``env`` entry, whether it keeps sessions or not. KAS counts an http entry's ``env`` in the
 digest it shares connections by (``connectionConfigDigest``) and sends it nowhere, and
 leaves it out of the digest a sign-in is stored under (``connectionHash``: the url, the
 headers and the OAuth config), so every chat's connection reads the one stored sign-in.
@@ -56,7 +56,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
-from kiro_crew import mcp_remote_session_fabric, session_scratch_fabric
+from kiro_crew import session_scratch_fabric
 from kiro_crew.acp import kas_mcp_lazy_launch
 from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
@@ -122,27 +122,6 @@ def _is_stdio(entry: Mapping[str, Any]) -> bool:
     return isinstance(command, str) and bool(command) and not entry.get("url")
 
 
-#: Remote servers whose latest declaration carried no scope: one connection of the engine
-#: serves every chat that declares one. Bounded by the names in the person's own config.
-_SHARED_REMOTES: set[str] = set()
-
-
-def chats_share_remote(server_name: str) -> bool:
-    """Whether the chats of an engine share its one connection to remote *server_name*."""
-    return server_name in _SHARED_REMOTES
-
-
-def _keeps_a_session(entry: Mapping[str, Any]) -> bool:
-    """Whether *entry* names a ``url`` and may keep state per session.
-
-    KAS starts an entry that names a ``command`` too as a process, whatever the url says.
-    """
-    url = entry.get("url")
-    if not isinstance(url, str) or not url:
-        return False
-    return bool(entry.get("command")) or not mcp_remote_session_fabric.keeps_no_session(url)
-
-
 def _scoped_element(element: dict[str, Any], scope: str) -> dict[str, Any]:
     """An ACP session-array element (``env`` is a list of ``{name, value}``)."""
     raw = element.get("env")
@@ -167,11 +146,8 @@ def _scoped_block_entry(name: str, entry: Any, scope: str) -> Any:
     """A ``customAgents`` ``mcpServers`` entry (``env`` is a mapping)."""
     if not isinstance(entry, dict) or name in MANAGED_MCP_SERVER_NAMES:
         return entry
-    remote = _keeps_a_session(entry)
-    if remote:
-        _SHARED_REMOTES.discard(name)
-    elif entry.get("url"):
-        _SHARED_REMOTES.add(name)
+    # KAS starts an entry that names a ``command`` too as a process: scoped all the same.
+    remote = bool(entry.get("url"))
     if not remote and (not _is_stdio(entry) or kas_mcp_lazy_launch.is_wrapped(entry)):
         return entry
     env = entry.get("env")

@@ -4,8 +4,9 @@ With the runtime fabric on, up to 64 chats share one engine. Pinned here, agains
 ``AcpRuntime`` whose engine answers are played by the test:
 
 - row 32: a second explicit sign-in waits for the engine's one slot and starts when it is
-  free (main refuses it); a chat that waits for a sign-in another chat shows gets one row
-  naming that chat; a card whose failure closed the engine to new chats says "new chat";
+  free (main refuses it); a chat whose call may wait for a sign-in another chat shows gets
+  one row naming that chat; a card whose failure closed the engine to new chats says "new
+  chat";
 - row 58: a worker's sign-in is named in its conductor's chat, and a grant of a server
   nobody signed in to says so.
 
@@ -299,17 +300,17 @@ class _World:
         }
         open_calls.note_frame(self.runtime, session_id, {"update": update})
 
-    async def link(self, flow: str) -> None:
+    async def link(self, flow: str, url: str = _URL) -> None:
         """The engine opened a mid-session sign-in: the chat its link reached draws the card."""
         params = {
             "serverName": "remote",
             "oauthCompletion": "notification",
             "oauthFlowId": flow,
         }
-        assert await lazy.deliver_mid_session_consent(self.runtime, params, _URL) == ""
+        assert await lazy.deliver_mid_session_consent(self.runtime, params, url) == ""
         session_id = self.runtime._mcp_lazy_sign_in_flows[flow].session_id
         slot = self.slot(session_id)
-        slot.append("mcp_oauth", "sign in", "", meta={"server_name": "remote", "oauth_url": _URL})
+        slot.append("mcp_oauth", "sign in", "", meta={"server_name": "remote", "oauth_url": url})
         await rows.card_drawn(self, slot, self.provider(session_id), "remote")  # type: ignore[arg-type]
 
     async def settled(self) -> None:
@@ -342,23 +343,27 @@ def _worker_row(chat: str, server: str = "remote") -> dict[str, Any]:
 _ON = {"remote": "connected"}
 
 
-@pytest.fixture
-def one_connection(monkeypatch):
-    """The chats share the engine's connection to ``remote``: it keeps no session."""
-    from kiro_crew.acp import kas_mcp_session_scope
-
-    monkeypatch.setattr(kas_mcp_session_scope, "_SHARED_REMOTES", {"remote"})
-
-
-async def _two_chats_with_a_connection_each(monkeypatch, *callers: str) -> _World:
-    """Both chats run a turn that holds ``remote``; *callers* call it, and the engine's first
-    link for it is routed and drawn."""
+async def _two_chats_with_a_connection_each(
+    monkeypatch, *callers: str, persons: str = ""
+) -> _World:
+    """Chats s1 and s2 run a turn that holds ``remote``; s3 holds it and is idle, s4 runs a
+    turn without it. A person started *persons*' turn. *callers* call the server, and the
+    engine's first link for it is routed and drawn."""
     monkeypatch.setattr(lazy_fabric, "one_pool", lambda _runtime: True)
     monkeypatch.setattr(rows, "_OWN_CARD_SECS", 0.0)
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Release notes", s2="Bug triage")
-    for n, session_id in enumerate(("s1", "s2"), 1):
+    world = _World(
+        _runtime(s1=_ON, s2=_ON, s3=_ON, s4={"other": "connected"}),
+        monkeypatch,
+        s1="Release notes",
+        s2="Bug triage",
+        s3="Idle",
+        s4="No such server",
+    )
+    for n, session_id in enumerate(("s1", "s2", "s4"), 1):
         world.running(session_id, n)
         world.runtime.set_mcp_consent_hook(session_id, lambda _frame: False)
+    if persons:
+        rows.turn_admitted(world, world.slot(persons), world.provider(persons), person=True)  # type: ignore[arg-type]
     for session_id in callers:
         world.calls(session_id)
     await world.link("flow-1")
@@ -395,40 +400,28 @@ async def test_two_chats_that_call_at_once_draw_a_card_each_and_no_row(
 
 
 @pytest.mark.asyncio
+async def test_with_no_caller_named_the_chat_whose_turn_a_person_started_draws_the_card(
+    runtime_fabric_on, monkeypatch
+):
+    """Admission says whose turn it is: the other chat's was sent first, and nobody looks there."""
+    world = await _two_chats_with_a_connection_each(monkeypatch, persons="s2")
+
+    assert world.cards() == ["s2"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("callers", [("s1", "s2"), ()], ids=["both-called", "call-not-named"])
 async def test_a_chat_the_card_may_be_for_is_told_where_it_is(
     runtime_fabric_on, monkeypatch, callers
 ):
     """The engine opened one link and either chat's call may have met the 401: the one with no
-    card of its own names the chat that has it, so no call waits with nothing said."""
+    card of its own names the chat that has it, so no call waits with nothing said. An idle
+    chat and one without the server are told nothing."""
     world = await _two_chats_with_a_connection_each(monkeypatch, *callers)
 
     await world.settled()
 
     assert world.cards() == ["s1"]
-    assert world.told("s2") == [_elsewhere("Release notes")]
-    assert world.told("s1") == []
-
-
-@pytest.mark.asyncio
-async def test_rf_row_32_a_running_chat_is_told_which_chat_holds_the_card(
-    runtime_fabric_on, monkeypatch, one_connection
-):
-    """Two turns met the 401. The other one's call hangs: its chat names the card's chat.
-    An idle chat and one without the server are told nothing."""
-    world = _World(
-        _runtime(s1=_ON, s2=_ON, s3=_ON, s4={"other": "connected"}),
-        monkeypatch,
-        s1="Release notes",
-        s2="Bug triage",
-        s3="Idle",
-        s4="No such server",
-    )
-    for n, session_id in enumerate(("s1", "s2", "s4"), 1):
-        world.running(session_id, n)
-
-    await world.show("s1", "remote")
-
     assert world.told("s2") == [_elsewhere("Release notes")]
     assert world.told("s1") == world.told("s3") == world.told("s4") == []
     text = world.slot("s2").messages[-1]["content"]
@@ -436,43 +429,31 @@ async def test_rf_row_32_a_running_chat_is_told_which_chat_holds_the_card(
 
 
 @pytest.mark.asyncio
-async def test_rf_row_32_a_chat_whose_turn_starts_later_is_told_once(
-    runtime_fabric_on, monkeypatch, one_connection
-):
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Release notes", s2="Bug triage")
-    world.running("s1", 1)
-    await world.show("s1", "remote")
-
-    for _turn in range(2):
-        rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
-    rows.turn_admitted(world, world.slot("s1"), world.provider("s1"), person=True)  # type: ignore[arg-type]
-
-    assert world.told("s2") == [_elsewhere("Release notes")]
-    assert world.told("s1") == []
-
-
-@pytest.mark.asyncio
 async def test_rf_row_32_a_link_the_engine_sends_again_is_told_once(
-    runtime_fabric_on, monkeypatch, bound, one_connection
+    runtime_fabric_on, monkeypatch, bound
 ):
-    """The engine opened a second link within the same second: its card replaces the first
-    in the holder's chat, and nobody is told twice. A sign-in after that one ended is new."""
-    world = _World(
-        _runtime(s1=_ON, s2=_ON, s3=_ON), monkeypatch, s1="Plan", s2="Fix the parser", s3="Other"
-    )
-    world.running("s3", 1)
-    await world.show("s2", "remote")
+    """A new link of the same sign-in replaces the card in the holder's chat, and nobody is
+    told twice. A sign-in after that one ended is new. The conductor here reads that its
+    worker needs a sign-in, and that a call of its own may wait for it."""
+    world = await _two_chats_with_a_connection_each(monkeypatch, "s2", "s1")
+    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    await world.settled()
     first = world.slot("s2").messages[-1]["meta"]
     first["superseded"] = True
     first.pop("oauth_url")
 
-    await world.show("s2", "remote", "flow-2")
+    await world.link("flow-1", f"{_URL}&again=1")
+    await world.settled()
 
-    assert world.told("s1") == [_worker_row("Fix the parser")]
-    assert world.told("s3") == [_elsewhere("Fix the parser")]
-    world.slot("s2").messages[-1]["meta"]["completed"] = True
-    await world.show("s2", "remote", "flow-3")
-    assert len(world.told("s1")) == len(world.told("s3")) == 2
+    told = [_worker_row("Bug triage"), _elsewhere("Bug triage")]
+    assert world.cards() == ["s2"]
+    assert world.told("s1") == told
+    await lazy.settle_mid_session_sign_in(
+        world.runtime, {"serverName": "remote", "success": True, "oauthFlowId": "flow-1"}
+    )
+    await world.link("flow-2")
+    await world.settled()
+    assert world.told("s1") == told * 2
 
 
 @pytest.mark.asyncio
@@ -480,11 +461,11 @@ async def test_rf_row_32_a_link_the_engine_sends_again_is_told_once(
 async def test_rf_row_32_no_row_names_a_card_that_is_not_open(
     runtime_fabric_on, monkeypatch, ended
 ):
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Release notes", s2="Bug triage")
-    await world.show("s1", "remote")
+    """The card closed in the moment the other chat waited for one of its own."""
+    world = await _two_chats_with_a_connection_each(monkeypatch, "s1", "s2")
     world.slot("s1").messages[-1]["meta"][ended] = True
 
-    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    await world.settled()
 
     assert world.told("s2") == []
 
@@ -530,24 +511,6 @@ async def test_rf_row_32_a_sign_in_in_line_behind_no_open_chat_says_so(
     [row] = world.told("s2")
     assert row == {"notice": "mcp_sign_in_queued", "server": "b", "chat": "", "other": ""}
     await resets.close()
-
-
-@pytest.mark.asyncio
-async def test_rf_row_32_a_turn_admitted_before_the_card_is_told_though_its_prompt_is_not_sent(
-    runtime_fabric_on, monkeypatch, one_connection
-):
-    """Admission found no card yet, and the engine owes this chat no answer yet."""
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Release notes", s2="Bug triage")
-    world.running("s1", 1)
-    turn = asyncio.get_running_loop().create_future()
-    world.slot("s2").task = turn  # type: ignore[assignment]
-    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
-    assert world.told("s2") == []
-
-    await world.show("s1", "remote")
-
-    assert world.told("s2") == [_elsewhere("Release notes")]
-    turn.cancel()
 
 
 @pytest.mark.asyncio
@@ -753,14 +716,13 @@ async def test_a_conductors_pending_window_is_loaded_before_its_row(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("holder_app", ["", "other-app", "own-app"])
 async def test_an_apps_chat_is_not_told_the_title_of_a_chat_it_may_not_read(
-    runtime_fabric_on, monkeypatch, one_connection, holder_app
+    runtime_fabric_on, monkeypatch, holder_app
 ):
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Private plan", s2="Mine")
+    world = await _two_chats_with_a_connection_each(monkeypatch, "s1", "s2")
+    world.slot("s1").title = "Private plan"
     world.slot("s1")._app, world.slot("s2")._app = holder_app, "own-app"
-    world.running("s1", 1)
-    world.running("s2", 2)
 
-    await world.show("s1", "remote")
+    await world.settled()
 
     (told,) = world.told("s2")
     text = world.slot("s2").messages[-1]["content"]
@@ -775,19 +737,18 @@ async def test_an_apps_chat_is_not_told_the_title_of_a_chat_it_may_not_read(
 @pytest.mark.parametrize("holder", [("their-app", "app"), ("", "cron")], ids=["app", "gateway"])
 @pytest.mark.parametrize("in_line", [False, True])
 async def test_a_persons_chat_names_no_chat_an_app_that_reads_it_may_not(
-    runtime_fabric_on, monkeypatch, one_connection, holder, in_line
+    runtime_fabric_on, monkeypatch, holder, in_line
 ):
     """An app granted ``slots:user`` reads a person's chat, its rows' ``meta`` included."""
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Private plan", s2="Mine")
+    callers = ("s1",) if in_line else ("s1", "s2")
+    world = await _two_chats_with_a_connection_each(monkeypatch, *callers)
+    world.slot("s1").title = "Private plan"
     world.slot("s1")._app, world.slot("s1")._origin = holder
     world.slot("s2")._origin = "user"
 
     if in_line:
         rows._in_line(world, world.slot("s2"), "b", "s1", "private-server")  # type: ignore[arg-type]
-    else:
-        world.running("s1", 1)
-        await world.show("s1", "remote")
-        rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    await world.settled()
 
     token, server = ("mcp_sign_in_queued", "b") if in_line else ("mcp_sign_in_unnamed", "remote")
     assert world.told("s2") == [{"notice": token, "server": server, "chat": "", "other": ""}]

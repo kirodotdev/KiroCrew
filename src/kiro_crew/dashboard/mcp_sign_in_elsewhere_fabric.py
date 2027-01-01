@@ -1,17 +1,14 @@
 """The rows that tell a chat an MCP sign-in waits in another chat (runtime fabric on).
 
-Chats share one engine with the ``runtime_fabric`` preview on, and the engine opens one
-sign-in per connection, not per chat: one chat draws the Authorize card, and every other
-chat's call to that server waits for it with nothing on screen that says so. A second
-sign-in a person asks for waits for the first. A worker's sign-in shows only in the
+Chats share one engine with the ``runtime_fabric`` preview on, and the engine's link to a
+sign-in names no chat: with two chats that called the server, one draws the Authorize card
+and the other's call may be the one that waits for it, with nothing on screen that says so.
+A second sign-in a person asks for waits for the first. A worker's sign-in shows only in the
 worker's chat, which a person may never open. So each of those chats gets one row naming
 the chat to go to:
 
-- a chat whose running turn holds the server when the card is drawn, or that starts a
-  turn while the sign-in is open (:func:`card_drawn`, :func:`turn_admitted`), when the
-  chats share one connection to the server;
-- a chat with a connection of its own whose call may be the one the card is for, once it
-  still has no card of its own after :data:`_OWN_CARD_SECS` (:func:`_tell_passed_over`);
+- a chat whose call may be the one the card is for, once it still has no card of its own
+  after :data:`_OWN_CARD_SECS` (:func:`_tell_passed_over`);
 - a chat whose own sign-in is in line behind another (:func:`turn_admitted`'s hook);
 - the conductor of a worker whose chat drew the card (:func:`card_drawn`) or that started
   with a server nobody signed in to (:func:`worker_needs`), one row per worker: each one
@@ -174,19 +171,14 @@ def _tell_elsewhere(state: DashboardState, slot: _ChatSlot, server: str, holder:
 
 
 def turn_admitted(state: DashboardState, slot: _ChatSlot, client: Any, *, person: bool) -> None:
-    """A turn of *slot* starts on *client*: record whose it is, and name each open sign-in
-    another chat shows for a server this one holds."""
+    """A turn of *slot* starts on *client*: record whose it is, and be told when a sign-in it
+    asked for waits in line or one whose card it shows ends."""
     try:
         waiting = functools.partial(_in_line, state, slot)
         ended = functools.partial(_ended, state, slot)
-        for server, session_id in engine.note_turn(
-            client, person=person, on_waiting=waiting, on_ended=ended
-        ):
-            holder = _chat_of(state, session_id)
-            if holder is not None and holder is not slot:
-                _tell_elsewhere(state, slot, server, holder)
+        engine.note_turn(client, person=person, on_waiting=waiting, on_ended=ended)
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn
-        logger.warning("Failed to name a sign-in another chat shows", exc_info=True)
+        logger.warning("Failed to follow a chat's MCP sign-ins", exc_info=True)
 
 
 def _in_line(
@@ -217,19 +209,13 @@ def _ended(state: DashboardState, slot: _ChatSlot, server: str, success: bool, e
 
 
 async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server: str) -> None:
-    """*slot* drew the card of a sign-in a call opened: tell its conductor and the chats
-    whose running turn waits for it too."""
+    """*slot* drew the card of a sign-in a call opened: tell its conductor, and a moment later
+    each other chat whose call it may be for."""
     try:
         card = _card(slot, server)
         if not card or not engine.is_mid_session(client, server):
             return
-        conductor = await _tell_conductor(state, slot, server, card)
-        for other in list(state._slots.values()):
-            if other is slot or other is conductor:
-                continue
-            provider = _provider(state, other)
-            if engine.waits_on_card(provider, server, client, admitted=other.turn_running):
-                _tell_elsewhere(state, other, server, slot)
+        await _tell_conductor(state, slot, server, card)
         if _passed_over(state, slot, client, server):
             task = asyncio.get_running_loop().create_task(
                 _tell_passed_over(state, slot, client, server)

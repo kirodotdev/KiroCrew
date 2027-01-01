@@ -20,7 +20,6 @@ from kiro_crew.acp import kas_mcp_lazy_launch
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.kas_mcp_session_scope import (
     SESSION_SCOPE_ENV,
-    chats_share_remote,
     scope_stdio_servers,
     session_scope,
 )
@@ -447,38 +446,12 @@ def test_a_child_joins_its_chats_remote_session(_parent_scopes):
     assert _remote_entry("subagent:a1") != _remote_entry("dashboard:chat-b")
 
 
-def test_a_remote_server_that_keeps_no_session_is_shared():
-    """Its ``initialize`` answer named no session, so no request tells two chats apart on
-    any engine: they share its connection. The next handshake that names one ends that."""
-    from kiro_crew import mcp_remote_session_fabric as sessions
-
-    sessions.note_handshake(_REMOTE["url"], "")
-    assert _remote_entry("dashboard:chat-a") == _REMOTE == _remote_entry("dashboard:chat-b")
-    assert chats_share_remote("shop")
-    sessions.note_handshake(_REMOTE["url"], "sess-1")
-    assert _remote_entry("dashboard:chat-a") != _remote_entry("dashboard:chat-b")
-    assert not chats_share_remote("shop")
-
-
 def test_an_entry_with_a_command_and_a_url_is_scoped_as_the_process_kas_starts():
-    from kiro_crew import mcp_remote_session_fabric as sessions
-
-    sessions.note_handshake(_REMOTE["url"], "")
     agents = [{"id": "w", "mcpServers": {"both": {**_REMOTE, "command": "npx"}}}]
     a, _ = scope_stdio_servers(agents, [], "dashboard:chat-a")
     assert a[0]["mcpServers"]["both"]["env"] == {
         SESSION_SCOPE_ENV: session_scope("dashboard:chat-a")
     }
-
-
-def test_the_record_of_servers_without_a_session_is_bounded(monkeypatch):
-    from kiro_crew import mcp_remote_session_fabric as sessions
-
-    monkeypatch.setattr(sessions, "_SESSIONLESS_MAX", 2)
-    urls = [f"https://example.invalid/{n}" for n in range(3)]
-    for url in urls:
-        sessions.note_handshake(url, "")
-    assert [sessions.keeps_no_session(url) for url in urls] == [False, True, True]
 
 
 @pytest.mark.asyncio
@@ -492,18 +465,14 @@ async def test_with_the_fabric_off_a_remote_server_goes_as_declared(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fabric", [True, False], ids=["on", "off"])
-async def test_crews_probe_tells_which_servers_keep_no_session(monkeypatch, fabric):
-    """Crew's own handshake with a real loopback server decides: the one that issues an
-    ``Mcp-Session-Id`` is declared per chat, the one that issues none is shared. With the
-    fabric off the probe records nothing."""
+@pytest.mark.parametrize("session_id", ["sess-1", ""], ids=["keeps-sessions", "keeps-none"])
+async def test_chats_declare_a_remote_server_apart_after_crews_own_check_of_it(session_id):
+    """The engine cancels a server's question to the person while two calls are open on one
+    connection, so two chats never share one, not even to a server whose ``initialize``
+    answer names no ``Mcp-Session-Id``, which Crew's own check has just read."""
     from aiohttp import web
 
-    from kiro_crew import edition_locks
-    from kiro_crew import mcp_remote_session_fabric as sessions
     from kiro_crew.mcp_discovery import McpServerInfo, probe_server
-
-    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: fabric)
 
     async def answer(request: web.Request) -> web.Response:
         body = await request.json()
@@ -513,23 +482,28 @@ async def test_crews_probe_tells_which_servers_keep_no_session(monkeypatch, fabr
         headers = {}
         if body["method"] == "initialize":
             result = {"protocolVersion": body["params"]["protocolVersion"], "capabilities": {}}
-            if request.path == "/stateful":
-                headers["Mcp-Session-Id"] = "sess-1"
+            if session_id:
+                headers["Mcp-Session-Id"] = session_id
         reply = {"jsonrpc": "2.0", "id": body["id"], "result": result}
         return web.json_response(reply, headers=headers)
 
     app = web.Application()
-    app.router.add_post("/{kind}", answer)
+    app.router.add_post("/mcp", answer)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        base = f"http://127.0.0.1:{runner.addresses[0][1]}"
-        for kind in ("stateful", "stateless"):
-            probed = await probe_server(McpServerInfo(name=kind, url=f"{base}/{kind}"))
-            assert probed.status == "ok", probed.error
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}/mcp"
+        probed = await probe_server(McpServerInfo(name="shop", url=url))
+        assert probed.status == "ok", probed.error
     finally:
         await runner.cleanup()
-    assert not sessions.keeps_no_session(f"{base}/stateful")
-    assert sessions.keeps_no_session(f"{base}/stateless") is fabric
+
+    def declared(key: str) -> dict:
+        agents = [{"id": "w", "mcpServers": {"shop": {"url": url}}}]
+        return scope_stdio_servers(agents, [], key)[0][0]["mcpServers"]["shop"]
+
+    keys = ["dashboard:chat-a", "dashboard:chat-b"]
+    assert [declared(key) for key in keys] == [
+        {"url": url, "env": {SESSION_SCOPE_ENV: session_scope(key)}} for key in keys
+    ]

@@ -13,7 +13,7 @@ OAuth-gated remote server is the ordinary case: after the authorization server
 forgets its tokens, every re-sign-in is refused, the chat that needs it is shown no
 card, and its tool call fails with "more than one session may hold that MCP server".
 
-On an engine the fabric placed, every session shares the engine's connections: every
+On an engine the fabric placed, every session shares the engine's sign-ins: every
 lease on it was taken under a ``ChatRuntimeKey`` whose ``trust_scope`` names the
 gateway's one sharing pool (``chat_runtime_sharing_fabric.share_principal_of``), and a
 child, a workflow step or a chat's background session joins its own chat's process.
@@ -345,28 +345,6 @@ def close_after_failed_sign_in(self: AcpRuntime, flow: LazySignInFlow) -> bool:
     return closed > 0 or table.leases_on_runtime(self) > 0
 
 
-def elsewhere(self: AcpRuntime, session_id: str) -> list[tuple[str, str]]:
-    """``(server, session shown its link)`` of each open sign-in *session_id* shares but was
-    not shown: a call it makes to that server waits until that sign-in ends.
-
-    Only a server the chats share a connection to (``chats_share_remote``): a call over a
-    chat's own connection opens a sign-in of its own, whose card goes to the chat that
-    called (:func:`turn_holder`; :func:`might_wait` for one it may have passed over)."""
-    from kiro_crew.acp.kas_mcp_session_scope import chats_share_remote
-
-    report = self._mcp_reports().get(session_id)
-    flows = getattr(self, "_mcp_lazy_sign_in_flows", None) or {}
-    return [
-        (flow.server_name, flow.session_id)
-        for flow in flows.values()
-        if flow.session_id != session_id
-        and chats_share_remote(flow.server_name)
-        and self._session_queues.get(flow.session_id) is flow.queue
-        and report is not None
-        and report.server_claim(sanitize_sink_text(flow.server_name, NAME_CAP)) == "held"
-    ]
-
-
 def might_wait(self: AcpRuntime, session_id: str, holder: str, server_name: str) -> bool:
     """Whether the open sign-in *holder* was shown for *server_name* may be *session_id*'s.
 
@@ -400,7 +378,6 @@ def one_pool(self: AcpRuntime) -> bool:
 __all__ = [
     "SIGN_IN_IN_NEW_CHAT",
     "close_after_failed_sign_in",
-    "elsewhere",
     "might_wait",
     "note_turn",
     "one_pool",

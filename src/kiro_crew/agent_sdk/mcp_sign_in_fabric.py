@@ -31,40 +31,23 @@ def note_turn(
     person: bool,
     on_waiting: Callable[[str, str, str], None],
     on_ended: Callable[[str, bool, str], None],
-) -> list[tuple[str, str]]:
+) -> None:
     """At a turn's admission: whose turn it is, and who to tell when a sign-in waits or ends.
 
     *on_waiting* is told ``(server, the session whose sign-in runs, that sign-in's
     server)``, *on_ended* ``(server, whether it signed in, the failure's text)`` of a
-    sign-in whose card this chat shows. Returns the open sign-ins this chat's servers wait for:
-    ``(server, the session shown the card)``.
+    sign-in whose card this chat shows.
     """
     from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric as lazy
     from kiro_crew.acp import kas_mcp_sign_in_line_fabric as line
 
     found = session_of(provider)
     if found is None:
-        return []
+        return
     runtime, session_id = found
     lazy.note_turn(runtime, session_id, person=person)
     lazy.set_ended_hook(runtime, session_id, on_ended)
     line.set_waiting_hook(runtime, session_id, on_waiting)
-    return lazy.elsewhere(runtime, session_id)
-
-
-def waits_on_card(provider: Any, server_name: str, holder: Any, *, admitted: bool) -> bool:
-    """Whether *provider*'s running turn shares the sign-in whose card *holder*'s chat shows.
-
-    *admitted*: the chat runs a turn, whose prompt the engine may not have been sent yet."""
-    from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric as lazy
-
-    mine, theirs = session_of(provider), session_of(holder)
-    if mine is None or theirs is None or mine[0] is not theirs[0]:
-        return False
-    runtime, session_id = mine
-    return (admitted or runtime.session_prompt_unanswered(session_id)) and (
-        (server_name, theirs[1]) in lazy.elsewhere(runtime, session_id)
-    )
 
 
 def might_wait_on_card(provider: Any, server_name: str, holder: Any) -> bool:

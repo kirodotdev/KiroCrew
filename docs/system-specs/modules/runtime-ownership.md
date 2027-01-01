@@ -463,13 +463,12 @@ not reach a person's chat. An engine founded for people's starts still holds up 
 chats of the gateway's one pool, the owner's and every teammate's alike, so its death
 interrupts each of them that has a turn in flight, and each recovers as above. Each
 chat has its own connection to a remote MCP server, and so its own `Mcp-Session-Id`
-([acp-client](acp-client.md), "A remote server that keeps a session keeps one per
-chat"), and the OAuth client that connection registered. When the server has forgotten
+([acp-client](acp-client.md), "A chat has its own connection to every remote
+server"), and the OAuth client that connection registered. When the server has forgotten
 that client, a mid-session re-sign-in over that connection reuses it and is refused
 (seen against a stand-in sign-in server; the link's routing is acp-client.md's
 mid-session sign-in), while a chat that joins the engine later registers again, as on
-an engine of its own (run on the same stand-in). Chats share the connection and its
-client only to a server that keeps no session. With the fabric off a chat whose own
+an engine of its own (run on the same stand-in). With the fabric off a chat whose own
 engine outlived the server's memory meets the same refusal (read, not run).
 
 Who shares: every caller of the gateway takes the one pool (`share_principal_of`
@@ -1890,8 +1889,8 @@ session once one has left it (`chat_closes_on_departure`).
   session uses, a teammate's on a Shared Crew gateway included.
 - **One sign-in at a time per engine.** A second one waits for the first and then starts by
   itself; the waiting chat is told which chat holds the card.
-- **The card goes to the chat that called.** A remote server that keeps a session has one
-  connection per chat, so each chat meets its own 401. Where the engine names no caller (a
+- **The card goes to the chat that called.** Each chat has its own connection to a remote
+  server, so each chat meets its own 401. Where the engine names no caller (a
   sub-agent called), a chat of the same pool that can draw the card gets it, a teammate's
   possibly ([acp-client](acp-client.md), "KAS MCP OAuth sign-in").
 - **A failed sign-in closes the engine to new sessions**, when a live chat was shown its

@@ -1090,11 +1090,7 @@ one (`test/test_mcp_probe_stale_error.py`).
   legitimately serve results up to their TTL, and an undated "Online" reads as
   "now". A remote result may additionally carry **`authChallenge`** and, when
   the grant lookup produced a verdict, **`authGrantPresent`**. Both ride the
-  same cache and are described with `needs_auth` below. With the Runtime Fabric
-  preview on, a remote handshake also tells `mcp_remote_session_fabric` whether the
-  server issued an `Mcp-Session-Id`: chats on one KAS engine share a connection only to
-  a server that issued none ([acp-client](../system-specs/modules/acp-client.md), "A
-  remote server that keeps a session keeps one per chat").
+  same cache and are described with `needs_auth` below.
 - Timeout is `dashboard.mcp_probe_timeout_secs` (default 15s;
   `_PROBE_TIMEOUT_SECS` is the fallback if config is not loaded yet), widened
   for a local server as described above. Results

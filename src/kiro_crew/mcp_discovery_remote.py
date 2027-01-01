@@ -702,13 +702,6 @@ async def _probe_remote(
                     await _finish_probe(server)
                     return server
 
-            from kiro_crew.edition_locks import runtime_fabric_on
-
-            if runtime_fabric_on():
-                # Chats on one engine share a connection only to a server with no session.
-                from kiro_crew import mcp_remote_session_fabric
-
-                mcp_remote_session_fabric.note_handshake(server.url, mcp_session_id)
             if mcp_session_id:
                 hdrs = {**hdrs, "Mcp-Session-Id": mcp_session_id}
             negotiated = negotiated_protocol_version(data, protocol_version)

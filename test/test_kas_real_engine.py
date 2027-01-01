@@ -43,6 +43,7 @@ sys.path.insert(0, str(KAS_REAL))
 import engine_root  # noqa: E402
 import fake_service  # noqa: E402
 import scenario_oauth  # noqa: E402
+import scenario_question  # noqa: E402
 import scenario_registry  # noqa: E402
 
 #: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
@@ -137,6 +138,8 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
         "KAS_E2E_SCENARIO": scenario,
         engine_root.ENGINE_ROOT_ENV: configured,
     }
+    if scenario == "question":
+        env["KIROCREW_RUNTIME_FABRIC"] = "1"
     driver = subprocess.Popen(
         [sys.executable, str(KAS_REAL / "drive_kas.py"), "kas", str(root)],
         env=env,
@@ -361,5 +364,22 @@ def test_registry_mode_keeps_a_session_to_the_catalog(tmp_path_factory):
     assert run["node_guard_loaded"] > 0, "the Node guard never loaded in the engine"
     assert run["placeholder_bearer_everywhere"], "a call was signed with something else"
     assert run["stop_reason"] == "end_turn", run
+    assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
+    assert run["unexpected"] == [], run["unexpected"]
+
+
+@pytest.mark.real_adapter
+def test_two_chats_a_remote_server_asks_at_once_each_see_their_own_question(tmp_path_factory):
+    """Scenario e: two chats share one engine and call one remote server that keeps no
+    session. It asks both at once; each chat sees its own question and its answer
+    reaches its own tool call."""
+    run = _run(tmp_path_factory, "question")
+    chats = scenario_question.CHATS
+    assert run["ok"], run.get("traceback") or run.get("error")
+    assert run["servers_ready"], "the engine never reported the remote server ready in both chats"
+    assert run["questions_shown"] == {c: [scenario_question.question(c)] for c in chats}, run
+    assert run["answer_heard"] == dict.fromkeys(chats, True), run["answer_heard"]
+    assert run["ask_handshakes"] == len(chats), run["ask_handshakes"]
+    assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
     assert run["unexpected"] == [], run["unexpected"]
