@@ -10,6 +10,7 @@ own turns, browser requests and every other tool are unchanged.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -1045,3 +1046,37 @@ async def test_a_native_turn_opened_by_the_owners_button_press_keeps_the_mark(
     )
     (key,) = opened
     assert shared_session_marked(key) is marked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", ["readable", "malformed"])
+async def test_the_middleware_never_reads_the_marks_file_on_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, audit: MagicMock, record: str
+) -> None:
+    path = turn_requester._marks_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    marks = '{"version": 1, "sessions": ["%s"]}' % SHARED_KEY
+    path.write_text(marks if record == "readable" else "{", encoding="utf-8")
+    # A gateway that has not read its record yet.
+    monkeypatch.setattr(turn_requester, "_shared_sessions", None)
+    loop_thread = threading.get_ident()
+    readers: list[int] = []
+    real_path = turn_requester._marks_path
+
+    def spy() -> Any:
+        readers.append(threading.get_ident())
+        return real_path()
+
+    monkeypatch.setattr(turn_requester, "_marks_path", spy)
+    shared, _ = await _call(
+        _app(),
+        "GET",
+        "/api/knowledge",
+        **{"X-Session-Key": SHARED_KEY, "X-Session-Token": "not-a-token"},
+    )
+    assert shared == 403
+    assert readers and loop_thread not in readers
+    owner, _ = await _call(_app(), "GET", "/api/knowledge", **{"X-Session-Key": OWNER_KEY})
+    # An unreadable record counts every session as marked.
+    assert owner == (200 if record == "readable" else 403)
+    assert loop_thread not in readers

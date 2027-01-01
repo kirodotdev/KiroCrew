@@ -157,7 +157,6 @@ def test_a_library_with_no_bot_sources_hides_nothing(tmp_path):
     store.add_source("Global docs", "local_folder", "/g")
     try:
         assert audience.scope_for(audience.GLOBAL_ONLY).source_ids(store.db) == frozenset()
-        assert not audience.any_bot_source(store.db)
     finally:
         store._close_all_for_tests()
 
@@ -167,7 +166,6 @@ def test_a_library_before_the_audience_column_hides_nothing():
 
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE sources (id TEXT)")
-    assert not audience.any_bot_source(db)
     assert audience.source_audiences(db) == {}
 
 
@@ -1108,7 +1106,7 @@ def test_a_shared_turn_is_refused_by_the_agent_scope_not_read_as_global_only(lib
         patch.object(mcp_core, "dedup_sweep", sweep),
     ):
         text = mcp_core._call_tool_inner(tool, args)
-    assert text == SHARED_TURN_REFUSAL
+    assert text == f"Error: {SHARED_TURN_REFUSAL}"
     assert swept == []
 
 
@@ -1147,7 +1145,7 @@ def test_a_shared_turn_is_refused_even_when_the_library_has_only_global_sources(
         patch.object(mcp_core, "dedup_sweep", lambda *_a, **_k: swept.append(1) or []),
     ):
         text = mcp_core._call_tool_inner(tool, args)
-    assert text == SHARED_TURN_REFUSAL
+    assert text == f"Error: {SHARED_TURN_REFUSAL}"
     assert swept == []
 
 
@@ -1227,5 +1225,72 @@ def test_a_refused_shared_turn_never_opens_the_store(library, tool, args):
         patch.object(mcp_core, "KnowledgeStore", store_class),
     ):
         text = mcp_core._call_tool_inner(tool, args)
-    assert text == SHARED_TURN_REFUSAL
+    assert text == f"Error: {SHARED_TURN_REFUSAL}"
     assert store_class.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("local_knowledge_search", {"query": WORD}),
+        ("knowledge_list_sources", {}),
+        ("knowledge_dedup", {}),
+    ],
+    ids=["search", "list sources", "dedup"],
+)
+def test_a_refused_knowledge_call_is_logged_as_failed(library, tool, args):
+    from unittest.mock import MagicMock
+
+    from kiro_crew import mcp_core, mcp_shared_calls
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    _store, _ids, home = library
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    log = MagicMock()
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get", return_value=refused),
+        patch.object(mcp_core, "_post", return_value=refused),
+        patch.object(mcp_shared_calls, "sel", lambda: log),
+    ):
+        text = mcp_core._call_tool(tool, args)
+    assert [c.kwargs["outcome"] for c in log.log_tool_invocation.call_args_list] == ["failed"]
+    assert text == f"Error: {SHARED_TURN_REFUSAL}"
+
+
+def _search_in(home, reply):
+    from kiro_crew import mcp_core
+
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_post", return_value=reply),
+    ):
+        return mcp_core._call_tool_inner("local_knowledge_search", {"query": WORD})
+
+
+@pytest.mark.parametrize("has_library", [True, False], ids=["library", "no library"])
+def test_a_shared_turn_search_does_not_say_whether_a_library_exists(tmp_path, has_library):
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    if has_library:
+        db = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+        db.parent.mkdir(parents=True)
+        db.touch()
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    assert _search_in(tmp_path, refused) == f"Error: {SHARED_TURN_REFUSAL}"
+
+
+@pytest.mark.parametrize(
+    ("has_library", "expected"),
+    [
+        (True, "No relevant knowledge found."),
+        (False, "Knowledge Library is not configured. Ingest documents via the dashboard first."),
+    ],
+    ids=["library", "no library"],
+)
+def test_an_owner_search_keeps_its_answer(tmp_path, has_library, expected):
+    if has_library:
+        db = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+        db.parent.mkdir(parents=True)
+        db.touch()
+    assert _search_in(tmp_path, {"available": True, "results": []}) == expected
