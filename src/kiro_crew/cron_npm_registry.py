@@ -49,6 +49,7 @@ from typing import Mapping
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from kiro_crew import platform_compat
+from kiro_crew.bounded_read import bounded_read
 
 logger = logging.getLogger("kiro_crew.cron_script")
 
@@ -317,7 +318,7 @@ def _read_npmrc(path: Path) -> str | None:
         return None
     try:
         with fh:
-            data = fh.read(_MAX_BYTES + 1)
+            data = bounded_read(fh, _MAX_BYTES + 1)
     except OSError as exc:
         logger.debug("cron npm registry: could not read the user npmrc (%s)", type(exc).__name__)
         return None
