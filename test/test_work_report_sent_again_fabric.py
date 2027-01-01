@@ -25,6 +25,7 @@ from kiro_crew.crew_log import projection
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_ledger_worker, work_report_turns_fabric
 from kiro_crew.mcp_shared_calls import drive_deferred
+from kiro_crew.probes.work_ledger import person_wait_asked
 from kiro_crew.testing.wait import default_timeout
 
 _isolated = helpers._isolated
@@ -37,6 +38,8 @@ DONE: dict[str, Any] = {
     "artifacts": {"commit": "abc1234"},
 }
 PR_ALONE = {"status": "done", "summary": "built and tested", "pr": 12}
+DECIDE = {"action": "decide", "decision": "show me the output of the tests"}
+ASK = {"action": "ask", "what": "ship this design?"}
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +74,11 @@ async def _report_ok(report: dict[str, Any]) -> dict[str, Any]:
     status, body = await _report(WORKER, dict(report))
     assert status == 200, body
     return body
+
+
+async def _record_ok(write: dict[str, Any]) -> None:
+    status, body = await _record(CONDUCTOR, write)
+    assert status == 200, body
 
 
 def _item(item_id: str) -> wl.WorkItem:
@@ -195,6 +203,24 @@ async def test_the_acceptance_of_a_done_lands_when_that_done_is_sent_again(
 
 
 @pytest.mark.asyncio
+async def test_a_done_sent_again_leaves_the_question_to_the_person_standing(
+    tmp_path, monkeypatch
+) -> None:
+    """The conductor's ``ask`` says why the item waits on the person. It tells the worker
+    nothing, so the same words after it are no answer."""
+    item_id = await _board(tmp_path)
+    await _report_ok(DONE)
+    await _record_ok({**ASK, "item_id": item_id})
+
+    await _report_ok(DONE)
+
+    assert _stored(item_id) == _logged(item_id) == ["create", "bind", "report", "ask"]
+    assert person_wait_asked(CONDUCTOR), "the patrol goes on holding for the person"
+    doc = await _settle(monkeypatch, at_check=lambda: _report_ok(DONE))
+    assert doc["settled"] == {"accepted": 1} and "write_failed" not in doc, doc
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "said",
     [
@@ -238,25 +264,26 @@ async def test_a_done_that_names_the_same_file_again_is_a_new_report(tmp_path) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("answer", "kind"),
+    ("answers", "kinds"),
     [
-        ({"action": "decide", "decision": "show me the output of the tests"}, "decision"),
-        ({"action": "verdict", "verdict": "fail"}, "verdict"),
-        ({"action": "verdict", "verdict": "pending"}, "verdict"),
+        ([DECIDE], ["decision"]),
+        ([DECIDE, ASK], ["decision", "ask"]),
+        ([{"action": "verdict", "verdict": "fail"}], ["verdict"]),
+        ([{"action": "verdict", "verdict": "pending"}], ["verdict"]),
     ],
-    ids=["decision", "fail", "pending"],
+    ids=["decision", "decision-then-ask", "fail", "pending"],
 )
 async def test_the_same_done_after_the_conductor_answered_it_is_a_new_report(
-    tmp_path, answer, kind
+    tmp_path, answers, kinds
 ) -> None:
     item_id = await _board(tmp_path)
     await _report_ok(DONE)
-    status, body = await _record(CONDUCTOR, {**answer, "item_id": item_id})
-    assert status == 200, body
+    for answer in answers:
+        await _record_ok({**answer, "item_id": item_id})
 
     await _report_ok(DONE)
 
-    assert _stored(item_id)[2:] == ["report", kind, "report"]
+    assert _stored(item_id)[2:] == ["report", *kinds, "report"]
     # A ``done`` after a ``fail`` asks for its acceptance once more.
     assert _item(item_id).verdict != "fail"
 
@@ -323,8 +350,7 @@ async def test_a_done_that_is_refused_stays_refused_when_it_is_sent_again(
         {"action": "verdict", "verdict": "pass"},
         {"action": "close", "state": "accepted"},
     ):
-        status, body = await _record(CONDUCTOR, {**write, "item_id": item_id})
-        assert status == 200, body
+        await _record_ok({**write, "item_id": item_id})
     await refused(DONE, 409, "item_closed")
     assert _stored(item_id) == ["create", "bind", "report", "verdict", "close"]
 

@@ -50,15 +50,21 @@ def report_identity(row: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(held, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+#: The event of a passed acceptance: its kind and its text.
+_PASSED = ("verdict", "pass")
+
+
 def held_done(item: Any, events: Sequence[Any], report: Mapping[str, Any]) -> Any | None:
     """The event of the ``done`` *item* holds, when *report*, a ``done`` as the route checked
     it, is that one sent again; else ``None``.
 
-    It is when it would leave the item as it is and nothing but a ``pass`` was written on it
-    since: after a decision, a steer or a ``fail`` the same words are a new answer. Never
-    with deliverables, each report of which wakes the conductor.
+    It is when it would leave the item as it is and nothing was written on it since but a
+    ``pass`` or an ``ask``, which answer no worker: after a decision, a steer or a ``fail``
+    the same words are a new answer. Never with deliverables, each report of which wakes the
+    conductor.
     """
-    newest = next((e for e in reversed(events) if (e.kind, e.text) != ("verdict", "pass")), None)
+    said = (e for e in reversed(events) if e.kind != "ask" and (e.kind, e.text) != _PASSED)
+    newest = next(said, None)
     same = (
         item.status == report["status"]
         and item.summary == report["summary"]
