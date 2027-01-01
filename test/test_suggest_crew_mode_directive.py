@@ -24,10 +24,10 @@ KEY = "dashboard:crew-offer"
 
 
 @pytest.fixture(autouse=True)
-def _conductor_mode_offered(monkeypatch):
+def _conductor_mode_offered(_floor_monkeypatch):
     from kiro_crew.slack import features
 
-    monkeypatch.setattr(features, "conductor_mode_offered", lambda: True)
+    _floor_monkeypatch.setattr(features, "conductor_mode_offered", lambda: True)
 
 
 @pytest.fixture(autouse=True)
