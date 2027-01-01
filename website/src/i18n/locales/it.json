@@ -3780,6 +3780,8 @@
       "member_pinned_hint": "Legato a questo membro. Il job viene eseguito come quel membro.",
       "approval": "Approvazione",
       "approval_normal_desc": "I comandi di sola lettura vengono eseguiti da soli. Gli strumenti che apportano modifiche chiedono un'approvazione su una scheda. Un job creato da un Bot con il profilo su Fiducia viene eseguito senza chiedere finché quel profilo resta su Fiducia.",
+      "approval_normal_asks_desc": "I comandi di sola lettura vengono eseguiti da soli. Gli strumenti che apportano modifiche chiedono un'approvazione su una scheda.",
+      "approval_normal_bot_trust_desc": "Gli strumenti vengono eseguiti senza chiedere finché il profilo di {{bot}} è su Fiducia. Le regole di sicurezza restano valide. Scegli Letture perché le modifiche chiedano.",
       "approval_reads_desc": "Esegue comandi di sola lettura e cerca in memoria, chat precedenti, skill e conoscenze senza chiedere. Le modifiche chiedono.",
       "approval_trust_desc": "Tutti gli strumenti vengono eseguiti senza chiedere. Le regole di sicurezza restano valide.",
       "approval_afm_unavailable": "Non per le esecuzioni pianificate",

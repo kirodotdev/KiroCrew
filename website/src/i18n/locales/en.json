@@ -1628,6 +1628,8 @@
       "member_pinned_hint": "Bound to this member. The job runs as that member.",
       "approval": "Approval",
       "approval_normal_desc": "Read-only commands run on their own. Tools that make changes ask on an approval card. A job a Bot made while its Profile was on Trust runs without asking while that Profile stays on Trust.",
+      "approval_normal_asks_desc": "Read-only commands run on their own. Tools that make changes ask on an approval card.",
+      "approval_normal_bot_trust_desc": "Tools run without asking while {{bot}}'s Profile is on Trust. Safety rules still apply. Pick Reads to make changes ask.",
       "approval_reads_desc": "Runs read-only commands and searches memory, past chats, skills and knowledge without asking. Changes ask.",
       "approval_trust_desc": "Every tool runs without asking. Safety rules still apply.",
       "approval_afm_unavailable": "Not for scheduled runs",

@@ -3780,6 +3780,8 @@
       "member_pinned_hint": "Vinculada a este miembro. La tarea se ejecuta como ese miembro.",
       "approval": "Aprobación",
       "approval_normal_desc": "Los comandos de solo lectura se ejecutan solos. Las herramientas que hacen cambios piden aprobación en una tarjeta. Un trabajo que un Bot creó con su perfil en Confianza se ejecuta sin preguntar mientras ese perfil siga en Confianza.",
+      "approval_normal_asks_desc": "Los comandos de solo lectura se ejecutan solos. Las herramientas que hacen cambios piden aprobación en una tarjeta.",
+      "approval_normal_bot_trust_desc": "Las herramientas se ejecutan sin preguntar mientras el perfil de {{bot}} esté en Confianza. Las reglas de seguridad siguen vigentes. Elige Lecturas para que los cambios pregunten.",
       "approval_reads_desc": "Ejecuta comandos de solo lectura y busca en la memoria, chats anteriores, skills y conocimiento sin preguntar. Los cambios preguntan.",
       "approval_trust_desc": "Todas las herramientas se ejecutan sin preguntar. Las reglas de seguridad siguen vigentes.",
       "approval_afm_unavailable": "No disponible en ejecuciones programadas",

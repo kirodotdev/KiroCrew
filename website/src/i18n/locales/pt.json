@@ -3780,6 +3780,8 @@
       "member_pinned_hint": "Vinculado a este membro. O job roda como esse membro.",
       "approval": "Aprovação",
       "approval_normal_desc": "Comandos somente leitura rodam sozinhos. Ferramentas que fazem alterações pedem aprovação em um cartão. Um trabalho que um Bot criou com o perfil em Confiança roda sem perguntar enquanto esse perfil continuar em Confiança.",
+      "approval_normal_asks_desc": "Comandos somente leitura rodam sozinhos. Ferramentas que fazem alterações pedem aprovação em um cartão.",
+      "approval_normal_bot_trust_desc": "As ferramentas rodam sem perguntar enquanto o perfil de {{bot}} estiver em Confiança. As regras de segurança continuam valendo. Escolha Leituras para que as alterações peçam aprovação.",
       "approval_reads_desc": "Roda comandos somente leitura e pesquisa memória, chats anteriores, skills e conhecimento sem perguntar. Alterações pedem aprovação.",
       "approval_trust_desc": "Todas as ferramentas rodam sem perguntar. As regras de segurança continuam valendo.",
       "approval_afm_unavailable": "Não disponível em execuções agendadas",

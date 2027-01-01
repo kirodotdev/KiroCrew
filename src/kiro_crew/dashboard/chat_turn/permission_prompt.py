@@ -1283,6 +1283,9 @@ async def _on_permission_prompt(
         # What only a person could answer is answered: a further rule meets the mode the
         # chat is on now, and only a card's turn still takes none.
         turn._no_auto_approve = turn._card_origin
+        from kiro_crew.cron_service import run_mode
+
+        await run_mode.refresh(turn.session_key)
         turn._grant = turn_grant(state, slot, turn)
         _still_denied, _next_offer = await _judge_past_rules(
             turn,
