@@ -1,5 +1,6 @@
 ---
 title: Computer Use refuses terminals and OS permission prompts by default
+summary: "Nothing built; a maintainer decision is requested (its section 6). Answers [#55733](https://github.com/kirodotdev/KiroCrew/issues/55733): verified at `b1f3211dbc`, `policy._DENIED_BUNDLE_PREFIXES` in `computer_use/policy.py` holds only `kirocrew_self`, so `check_app` allows an open terminal and an OS sign-in or consent prompt, while the per-OS launch lists refuse to start the terminals they recognise."
 status: draft
 author: inariku
 created: 2026-12-19
