@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
 
 from kiro_crew.mcp_gateway import claim
 
