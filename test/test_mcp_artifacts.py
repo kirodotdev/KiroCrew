@@ -633,9 +633,8 @@ class TestArtifactGet:
 
     @pytest.mark.parametrize("args", [{"slug": "x"}, {"slug": "x", "version": 1}])
     def test_one_read_waits_for_a_large_body_to_mask(self, args) -> None:
-        """The gateway masks a large body in a child, which can take longer than the
-        client's usual 10 s; one read must wait for it rather than fail and retry."""
-        from kiro_crew.artifact_mask_child import CHILD_TIMEOUT_SECS
+        """The gateway masks a large body once, one body at a time, which can take longer
+        than the client's usual 10 s; one read must wait for it rather than fail and retry."""
         from kiro_crew.mcp_tools.artifacts import ARTIFACT_BODY_READ_TIMEOUT_SECS
 
         with patch(
@@ -645,7 +644,7 @@ class TestArtifactGet:
             _call_tool_inner("artifact_get", args)
         assert get.call_count == 1
         assert get.call_args.kwargs["timeout"] == ARTIFACT_BODY_READ_TIMEOUT_SECS
-        assert 10 < ARTIFACT_BODY_READ_TIMEOUT_SECS <= CHILD_TIMEOUT_SECS
+        assert ARTIFACT_BODY_READ_TIMEOUT_SECS > 10
 
     def test_redacts_credentials_in_content(self) -> None:
         with patch(

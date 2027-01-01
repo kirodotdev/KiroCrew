@@ -89,10 +89,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # host.
         "pinned_memory.py",
         "chat_names.py",  # judges the name of a new chat; it emits nothing
-        # The masking child runs the same two passes `_serialize` runs on an artifact
-        # body and hands the masked text back to the gateway through its pipe; the
-        # artifact route that sends it on is the egress.
-        "artifact_mask_child.py",
         # The Event service's resource source redacts a server's update text before it
         # stores the owed window on disk; the wake it sends is built by the registered
         # `dashboard/resource_wakes.py` sink, so this module emits nothing of its own.

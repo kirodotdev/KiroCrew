@@ -276,8 +276,8 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
 
 
 #: How long a read of one artifact's body may take. The gateway masks a body of many
-#: megabytes in a child, one body at a time, which can take a minute or more; the
-#: 10 s default made every read of such a body fail while its masking ran on.
+#: megabytes once, one body at a time, which can take a minute or more behind another
+#: body; the 10 s default made every read of such a body fail while its masking ran on.
 ARTIFACT_BODY_READ_TIMEOUT_SECS = 300.0
 
 

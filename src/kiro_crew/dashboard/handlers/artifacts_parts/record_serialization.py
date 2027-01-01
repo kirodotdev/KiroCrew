@@ -89,10 +89,15 @@ def _redact_audit_metadata(obj: Any) -> Any:
     return obj
 
 
-def _mask_content(text: str) -> str:
-    """The two passes on a body in this thread, as ``_serialize`` has always run them."""
-    cleaned, _ = redact_exfiltration_urls(text)
-    cleaned, _ = redact_credentials(cleaned)
+def _mask_content(text: str, token_param_prefixes: tuple[str, ...] | None = None) -> str:
+    """The two passes on a body, as ``_serialize`` has always run them. ``None`` reads
+    the live companion prefix set; a tuple is the set the caller read."""
+    if token_param_prefixes is None:
+        cleaned, _ = redact_exfiltration_urls(text)
+        cleaned, _ = redact_credentials(cleaned)
+        return cleaned
+    cleaned, _ = redact_exfiltration_urls(text, token_param_prefixes=token_param_prefixes)
+    cleaned, _ = redact_credentials(cleaned, token_param_prefixes=token_param_prefixes)
     return cleaned
 
 

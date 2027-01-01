@@ -506,8 +506,8 @@ def redact_exfiltration_urls(
     ``(text, warnings)``; a warning counts a value and never carries one.
 
     ``token_param_prefixes`` is :func:`~kiro_crew.security.redaction.redact_credentials`'s
-    keyword of that name: a snapshot of the companion prefix set, for a process that has
-    no platform context of its own (``artifact_mask_child``). ``None`` reads the live set.
+    keyword of that name: a snapshot of the companion prefix set, so a pass masks with
+    the set its caller read (``artifact_body_masking``). ``None`` reads the live set.
 
     The BLOCKING decisions over URLs (:func:`scan_exfiltration_urls` over a command,
     :func:`oauth_url_contains_credential`) are separate and unchanged.
