@@ -196,7 +196,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
     setRevealId(focused)
     clearTaskFocus(slot)
   }, [focused, slot])
-  const { stop, pendingId, failed, reset } = useStopTask(slot ?? '')
+  const { stop, pendingIds, failed, reset } = useStopTask(slot ?? '')
   const dockRestore = useDockRestore(slot ?? '')
   const wakeRunning = useWakeRunning(slot ?? '', messages)
   const client = useBgQueryClient()
@@ -254,7 +254,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
     if (!t?.can_cancel) return
     e.preventDefault()
     // As the card's own Stop button: a repeat while the first is pending sends nothing.
-    if (pendingId !== t.id) stop(t.id)
+    if (!pendingIds.has(t.id)) stop(t.id)
   }
   const card = (t: BackgroundTask) => (
     <TaskCard
@@ -271,7 +271,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
       onStop={stop}
       onJump={jump}
       cardLoaded={!!t.tool_call_id && loadedCalls.has(t.tool_call_id)}
-      stopping={pendingId === t.id}
+      stopping={pendingIds.has(t.id)}
     />
   )
   return (

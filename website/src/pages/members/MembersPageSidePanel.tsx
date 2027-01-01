@@ -418,6 +418,9 @@ export function useMembersPageSidePanel({
     setActionError(message)
     if (!besideRef.current) setOverlayOpen(false)
   }, [setOverlayOpen])
+  const showStopFailed = useCallback((message: string, slot: string) => {
+    if (slot === activeSlotRef.current) showActionError(message)
+  }, [showActionError])
   // Every caller just opened a tab for the person to look at, so an open reply
   // thread, drawn opaque over the whole panel, steps aside for it.
   const revealPanelAfterOpen = useCallback(() => {
@@ -713,7 +716,7 @@ export function useMembersPageSidePanel({
     openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
-    sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
+    sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, showStopFailed, revealPanelAfterOpen, openArtifact,
     openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
     openSessionGuarded, closedSessionActions, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
     panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
@@ -759,7 +762,7 @@ export function MembersPageSidePanel({
   const {
     panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
-    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
+    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError, showStopFailed,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
@@ -871,13 +874,13 @@ export function MembersPageSidePanel({
       title: t('pages.membersPage.profile_sessions_tab'),
       icon: <Route className="lucide-inline" aria-hidden="true" />,
       badge: needsYou > 0 ? needsYou
-        : runningNow > 0 ? <span className="text-[12px] font-normal text-muted" aria-label={t('pages.chat.backgroundTasks.count_running', { count: runningNow })}>{runningNow}</span> : undefined,
+        : runningNow > 0 ? <span className="text-[12px] font-normal text-muted"><span aria-hidden="true">{runningNow}</span><span className="sr-only">{t('pages.chat.backgroundTasks.count_running', { count: runningNow })}</span></span> : undefined,
       render: () => (
         <BotSessionsPanelTab
           key={activeMemberKey}
           root={activeMemberKey}
           taskSlot={confirmedSlot || ''}
-          onStopFailed={showActionError}
+          onStopFailed={showStopFailed}
           mateName={crewDisplayName(activeView ?? active)}
           header={(activeView ?? active) && <BotSessionListSwitches member={(activeView ?? active)!} displayName={crewDisplayName(activeView ?? active)} />}
           liveSlots={drivingSessions}

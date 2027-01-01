@@ -588,7 +588,7 @@ export function MembersPageProfileCard({
   const { isRunning, activeView } = rosterView
   const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
-    profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel, showActionError,
+    profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel, showStopFailed,
   } = sidePanel
   const {
     schedAgentField, profileGoalsQuery, schedulesCountQuery, schedulesForActive, setSchedDraftDirty,
@@ -720,7 +720,7 @@ export function MembersPageProfileCard({
         key={activeMemberKey}
         root={activeMemberKey}
         taskSlot={confirmedSlot || ''}
-        onStopFailed={showActionError}
+        onStopFailed={showStopFailed}
         mateName={crewDisplayName(active)}
         liveSlots={drivingSessions}
         slotsLoaded={slotsLoaded}

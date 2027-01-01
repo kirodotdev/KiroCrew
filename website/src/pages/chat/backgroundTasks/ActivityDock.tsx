@@ -83,7 +83,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   const reduceMotion = useReducedMotion()
   const now = useTick(running > 0)
   const commands = useTaskCommands(slot, tasks)
-  const { stop, pendingId, failed, reset } = useStopTask(slot)
+  const { stop, pendingIds, failed, reset } = useStopTask(slot)
   const stoppable = allTasks.filter(t => t.can_cancel)
   // The active chat's turn state lives outside `slotRun`; this selector reads both.
   const slotRunning = useAppSelector(s => selectSlotTurnRunning(s, slot))
@@ -233,7 +233,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
                   <FileText size={11} /> {i18nT('pages.chat.backgroundTasks.view_output')}
                 </Btn>
               )}
-              <StopTaskBtn task={t} onStop={stop} pending={pendingId === t.id} />
+              <StopTaskBtn task={t} onStop={stop} pending={pendingIds.has(t.id)} />
             </div>
           ))}
           {/* Hide is here while the header holds Stop all (see hideBtn). */}

@@ -31,8 +31,8 @@ function runTime(ms: number): string {
  *  own first line as the name: the row then says what it is, "Shell command". */
 export function botTaskName(task: BackgroundTask, command: string | null): { name: string; unnamed: boolean } {
   const label = taskLabel(task)
-  const first = command?.split('\n', 1)[0].trim()
-  const unnamed = !!first && first.startsWith(label.replace(/…$/, '').trim())
+  const first = command?.split('\n', 1)[0].trim().replace(/\s+/g, ' ')
+  const unnamed = !!first && (label === first || (label.endsWith('…') && first.startsWith(label.slice(0, -1))))
   return { name: unnamed ? i18nT('pages.chat.backgroundTasks.kind_shell') : label, unnamed }
 }
 

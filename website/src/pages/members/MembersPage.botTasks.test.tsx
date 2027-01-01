@@ -3,7 +3,7 @@
  * Sessions list, and a Stop that failed after the list was closed. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { resetSidePanelCase } from '../../test/MembersPageSidePanelSetup'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { sseConnected, sseSlots } from '../../store/dashboardSlice'
 import { api } from '../../api/client'
 import type { BackgroundTask } from '../../api/client/backgroundTasks'
@@ -26,9 +26,9 @@ const list = (tasks: BackgroundTask[]) => ({
 })
 
 /** Open the Bot's thread with *tasks* in its list. */
-async function openBot(tasks: BackgroundTask[]) {
-  Object.assign(api, { backgroundTasks: vi.fn(() => Promise.resolve(list(tasks))), backgroundTaskCancel: vi.fn(() => Promise.resolve({ ok: true })) })
-  const view = await renderPage([row({ bound: true, slot_key: SLOT })])
+async function openBot(tasks: BackgroundTask[], others: ReturnType<typeof row>[] = []) {
+  vi.mocked(api.backgroundTasks).mockResolvedValue(list(tasks))
+  const view = await renderPage([row({ bound: true, slot_key: SLOT }), ...others])
   fireEvent.click(await rosterRow('oncall'))
   await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
   return view
@@ -38,6 +38,7 @@ const pill = () => screen.getByTestId('member-pill-activity').textContent
 
 beforeEach(() => {
   resetSidePanelCase()
+  Object.assign(api, { backgroundTasks: vi.fn(), backgroundTaskCancel: vi.fn(() => Promise.resolve({ ok: true })) })
   // A case may refuse the thread open; `renderPage` sets each case's own answer.
   vi.mocked(api.memberThread).mockReset()
 })
@@ -55,10 +56,11 @@ describe('MembersPage: a Bot\'s running background tasks', () => {
     const thread = { key: SLOT, mode: 'member', running: false, messages: 1 }
     const worker = { key: 'chat-w1', mode: '', running: true, messages: 1, mate_root: SLOT }
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseSlots([thread, worker] as never)) })
-    await waitFor(() => expect(within(screen.getByTestId(`${CHIP}-badge`)).getByLabelText('3 running')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Sessions' })).toHaveAccessibleDescription('3 running'))
+    expect(screen.getByTestId(CHIP)).toHaveAccessibleName('Sessions')
     act(() => { store.dispatch(sseSlots([thread, { ...worker, pending_approval: true }] as never)) })
     expect(screen.getByTestId(`${CHIP}-badge`).textContent).toBe('1')
-    expect(screen.queryByLabelText('3 running')).toBeNull()
+    expect(screen.getByTestId(CHIP)).toHaveAccessibleDescription('1')
   })
 
   it('lists them with Stop, and withholds both on a thread whose reopen was refused', async () => {
@@ -83,6 +85,22 @@ describe('MembersPage: a Bot\'s running background tasks', () => {
     await waitFor(() => expect(screen.queryByTestId('bot-task-row')).toBeNull())
     await act(async () => { answer({ timed_out: true }) })
     expect(await screen.findByTestId('member-panel-action-error')).toHaveTextContent('Couldn\'t stop "Task a"')
+  })
+
+  it.each(['profile', 'panel'] as const)('drops a late Stop failure after switching Bots from the %s', async host => {
+    if (host === 'profile') localStorage.setItem(PANEL_OPEN_KEY, '0')
+    const { queryClient } = await openBot([task('a')], [row({ name: 'scout', slug: 'scout', bound: true, slot_key: 'member-scout' })])
+    let answer: (v: unknown) => void = () => {}
+    Object.assign(api, { backgroundTaskCancel: vi.fn(() => new Promise(r => { answer = r })) })
+    fireEvent.click(await screen.findByTestId(host === 'profile' ? 'member-identity-pill' : CHIP))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop Task a' }))
+    await waitFor(() => expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'a'))
+    fireEvent.click(await rosterRow('scout'))
+    await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scout'), PANE_READY)
+    await act(async () => { answer({ timed_out: true }) })
+    // An absent notice is meaningful only after the Stop request has settled.
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    expect(screen.queryByTestId('member-panel-action-error')).toBeNull()
   })
 
   it('a task that ends leaves the list and the counts', async () => {

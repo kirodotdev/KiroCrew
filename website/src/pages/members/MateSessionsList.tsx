@@ -44,8 +44,8 @@ import { isBrowsingNow, useBrowserLiveCurrent } from '../../hooks/useBrowserLive
 import { timeAgo } from '../../utils/timeAgo'
 import { Btn } from '../../components/ui'
 import { useBackgroundTasksRead } from '../chat/backgroundTasks/backgroundTasksData'
-import { smallBtn, useStopTask, useTaskCommands, useTick } from '../chat/backgroundTasks/BackgroundTaskParts'
-import BotTaskRow, { botTaskName, useRunningBotTasks } from './BotTaskRows'
+import { smallBtn, taskLabel, useStopTask, useTaskCommands, useTick } from '../chat/backgroundTasks/BackgroundTaskParts'
+import BotTaskRow, { useRunningBotTasks } from './BotTaskRows'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { parseSourceLinkUrl } from '../../utils/pullRequestLinks'
 
@@ -100,7 +100,7 @@ export interface MateSessionsListProps {
   /** The list is mounted but not on screen (a hidden side panel). */
   hidden?: boolean
   /** A Stop that failed once this list is closed or hidden: the page says it. */
-  onStopFailed?: (message: string) => void
+  onStopFailed?: (message: string, slot: string) => void
   /** The mate's display name, for "With <name>". */
   mateName: string
   /** The mate's open sessions from the store. */
@@ -143,16 +143,26 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
   const taskRead = useBackgroundTasksRead(taskSlot)
   const commands = useTaskCommands(taskSlot, tasks)
   const now = useTick(tasks.length > 0)
-  const [stopFailed, setStopFailed] = useState('')
+  const [stopFailed, setStopFailed] = useState<Record<string, string>>({})
   // Read when the answer comes: the person may have closed the list by then.
   const away = useRef(hidden)
   useEffect(() => { away.current = hidden; return () => { away.current = true } }, [hidden])
-  const { stop, pendingId } = useStopTask(taskSlot, id => {
-    const task = tasks.find(x => x.id === id)
-    const message = t('pages.membersPage.sessions_task_stop_failed', { name: task ? botTaskName(task, commands.get(id) ?? null).name : id })
-    if (away.current) onStopFailed?.(message)
-    else setStopFailed(message)
+  const { stop, pendingIds } = useStopTask(taskSlot)
+  const clearStopFailed = (id: string) => setStopFailed(prev => {
+    const next = { ...prev }
+    delete next[id]
+    return next
   })
+  const stopTask = (id: string) => {
+    if (pendingIds.has(id)) return
+    clearStopFailed(id)
+    const task = tasks.find(x => x.id === id)
+    const message = t('pages.membersPage.sessions_task_stop_failed', { name: task ? taskLabel(task) : id })
+    stop(id, () => {
+      if (away.current) onStopFailed?.(message, taskSlot)
+      else setStopFailed(prev => ({ ...prev, [id]: message }))
+    })
+  }
   // Running tasks sit in Working, after the sessions, also when no session works.
   const groups = useMemo(() => {
     const out = groupCrewWorkers(workers)
@@ -164,7 +174,7 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
     <>
       {taskRead.failed && <ErrorNotice message={t('pages.chat.backgroundTasks.list_failed')} read impact={taskRead.list ? 'partial' : undefined}
         actions={<Btn className={smallBtn} onClick={taskRead.refetch}>{t('pages.chat.backgroundTasks.retry')}</Btn>} testId="bot-task-list-error" />}
-      {stopFailed && <ErrorNotice variant="inline" message={stopFailed} onDismiss={() => setStopFailed('')} testId="bot-task-stop-error" />}
+      {Object.entries(stopFailed).map(([id, message]) => <ErrorNotice key={id} variant="inline" message={message} onDismiss={() => clearStopFailed(id)} testId="bot-task-stop-error" />)}
     </>
   )
   const [finishedOpen, setFinishedOpen] = useState(false)
@@ -216,7 +226,7 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
               <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch && !w.woken_by ? () => onWatch(w) : undefined} />
             ))}
             {group === 'working' && tasks.map(task => (
-              <BotTaskRow key={task.id} task={task} command={commands.get(task.id) ?? null} now={now} stopping={pendingId === task.id} onStop={id => { setStopFailed(''); stop(id) }} />
+              <BotTaskRow key={task.id} task={task} command={commands.get(task.id) ?? null} now={now} stopping={pendingIds.has(task.id)} onStop={stopTask} />
             ))}
           </ul>
         )

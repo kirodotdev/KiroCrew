@@ -61,7 +61,7 @@ export interface BotSessionsPanelTabProps {
   /** See `MateSessionsListProps.taskSlot`. */
   taskSlot?: string
   /** See `MateSessionsListProps.onStopFailed`. */
-  onStopFailed?: (message: string) => void
+  onStopFailed?: (message: string, slot: string) => void
   /** Whether the open session's pane holds focus, so the host can hand it the
    *  page's one dictation key and take it from the Bot thread. */
   onPaneFocusChange?: (focused: boolean) => void
