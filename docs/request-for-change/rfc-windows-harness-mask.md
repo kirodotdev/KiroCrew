@@ -102,6 +102,8 @@ plan, one predicate and the three harnesses' declarations.
   and #21928 stay parked.
 - The other enforced harnesses (goose, Pi, Strands, DeepSeek Harness, MiMo Code,
   Antigravity). They stay refused until each has its own live capture (section 6).
+  Strands has joined the mask since; the note under R4 (section 8) covers its
+  provider keys.
 - Hiding Windows Credential Manager or DPAPI (section 8, S5).
 - The session masks an edition asks for (`resolve_session_masks` in `acp/launch.py`).
   They keep refusing on Windows.
@@ -409,6 +411,18 @@ Residuals this design adds:
 | R7 | A hidden file that sits directly in a folder the harness may write (a masked path inside the project folder) cannot be read or renamed from Low, but can be deleted or replaced through the folder's own delete right (measured). The keeper hides the replacement | The mask promises that a credential is not read. A project folder that holds one is the owner's choice |
 | R8 | One data-home leaf on the mask, `browser-harness`, is left unlabelled (`WINDOWS_MASK_UNHIDDEN_LEAVES`). It holds program files (the Browser Harness venv and its Chromium), and a hide label refuses every sub-Medium process of the user, which is what a browser's sandboxed helper is | A Low process cannot write an unlabelled folder, so nothing becomes writable. Whether Chromium's helpers do fail under the label was not settled by the probes; the leaf is left out as a precaution |
 | R6 | The read-only seals a tier applies on Linux and macOS are not reproduced by name. Outside the write set the child cannot write at all, which covers them. Inside it, the project's MCP files are writable, where the other platforms seal them | The harness's edits still reach the permission gate; a shell write does not, on Windows as for Kiro CLI today |
+
+> **R4 and the Strands provider keys.** R4's answer says Crew secrets stay hidden
+> from every masked harness. There is one exception: the provider keys Kiro Crew
+> hands a Strands chat reach its worker in a one-time file in the session's scratch
+> window (`acp/harness/strands_keys.py`), which carries a Low label, so another
+> masked session of the same user can read the file until the worker removes it.
+> A file the worker never removed stays as long as its scratch directory stays,
+> and nothing puts an end to that (the Windows notes of
+> `docs/system-specs/modules/security.md` list the known cases).
+> Row R4 stays as the decision that was accepted. A handoff only the worker
+> can read is tracked in [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
+> Open question 5 (section 11) is not answered by this.
 
 ## 9. Alternatives considered
 

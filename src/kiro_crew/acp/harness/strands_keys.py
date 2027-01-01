@@ -7,20 +7,30 @@ the agent's shells are children of that worker, so a key in either of their laun
 environments is one ``cat /proc/$PPID/environ`` away from the model. So no provider
 key Kiro Crew holds for this harness is ever put in a launch environment.
 
-Instead the keys are written to a file only this session can read, and the child is
+Instead the keys are written to a one-time file, and the child is
 told its path. The gate module (``agent_sdk/gate_extensions/strands``) reads the file
 into the worker's own ``os.environ`` (a runtime change, which ``/proc/<pid>/environ``
 does not show), removes it before any tool can run, and refuses to start on a file
-that is missing, a link, not a regular file, owned by someone else, or readable by
-anyone but its owner. The Node CLI never reads the keys: in project mode the model is
-called from the Python worker alone.
+that is missing, a link, not a regular file, or, on POSIX only, owned by someone else
+or readable by anyone but its owner. The Node CLI never reads the keys: in project
+mode the model is called from the Python worker alone.
 
 The file lives in a fresh owner-only directory inside the session's private scratch
 window, the one directory the sandboxed child can both read and remove a file in, and
-which no other session sees. A file the gate never loaded (the spawn died first) is
-removed by the next spawn of the session before its child starts, and that spawn is
-refused when the removal cannot be proven (``strands._sweep_keys_dirs``). The gate
-likewise refuses to start when it cannot remove the file it read.
+which no other session sees on Linux and macOS. On Windows that window carries a Low
+integrity label, which is not per session: another masked session of the same user,
+and any program that user runs, can read the file until the gate removes it
+(https://github.com/kirodotdev/KiroCrew/issues/56055). A file the gate never loaded
+(the spawn ended first) stays as long as the scratch directory it sits in stays, and
+nothing here puts an end to that. A later spawn of the session sweeps its own new
+window and its shared window before its child starts, and is refused when the
+removal cannot be proven (``strands._sweep_keys_dirs``), so it removes such a file
+only when the file sits in that shared window. Anywhere else the file goes when the
+scratch sweep takes its directory (``agent_scratch``); the Windows notes of
+``docs/system-specs/modules/security.md`` list the known cases. While it stays it is
+hidden from sandboxed processes on Linux and macOS; on Windows any program of the
+user can read it, and a masked session can wherever the directory carries the Low
+label. The gate likewise refuses to start when it cannot remove the file it read.
 """
 
 from __future__ import annotations

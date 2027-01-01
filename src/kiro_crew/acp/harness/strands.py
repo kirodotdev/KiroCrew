@@ -44,7 +44,6 @@ import stat
 import subprocess as subprocess_mod
 import tempfile
 import time
-import urllib.parse
 import uuid
 from contextlib import suppress
 from importlib import metadata as importlib_metadata
@@ -95,7 +94,6 @@ from kiro_crew.config.sections_agent_env import (
     STRANDS_ENV_NAMES,
     STRANDS_ENV_URL_NAMES,
     STRANDS_PROVIDER_CHOICES,
-    _is_loopback_host,
     strands_base_url_issue,
 )
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
@@ -1270,61 +1268,6 @@ def _refuse(issue: str, remedy: str = "") -> None:
     raise AcpToolGateUnroutable(issue)
 
 
-#: Provider settings that carry no credential: where the server is, and its region.
-_NO_CREDENTIAL_NAMES = STRANDS_ENV_URL_NAMES | {"AWS_REGION", "AWS_DEFAULT_REGION"}
-
-
-def _url_carries_credential(value: str, name: str = "") -> bool:
-    """True unless *value* is a plain address on this machine.
-
-    Read as ``strands_base_url_issue`` reads it: a bare ``host:port`` under
-    ``OLLAMA_HOST`` is ``http``.
-
-    A user, a password, a query or a fragment can carry a token, and so can the
-    path of a remote server, which nothing here can read; a loopback server is the
-    owner's own. Fail-closed on a bad URL.
-    """
-    value = value.strip()
-    if name == "OLLAMA_HOST" and "://" not in value:
-        value = f"http://{value}"
-    try:
-        parts = urllib.parse.urlsplit(value)
-        if parts.username or parts.password or parts.query or parts.fragment:
-            return True
-        return not _is_loopback_host(parts.hostname or "")
-    except ValueError:
-        return True
-
-
-def _refuse_windows_provider_keys(settings: dict[str, str]) -> None:
-    """Refuse on Windows when *settings* (key-file name -> value) carry a credential.
-
-    Every name counts but a server address, a region, and the placeholder key a
-    keyless local server launches with, so an unknown name fails closed. An address
-    with a user, password, query or fragment counts too. Preset
-    flags are never passed here: they name a wire or a header, not a secret.
-    """
-    from kiro_crew.config.strands_providers import NO_KEY_PLACEHOLDER
-
-    if not platform_compat.IS_WINDOWS:
-        return
-    if not any(
-        (name not in _NO_CREDENTIAL_NAMES and value != NO_KEY_PLACEHOLDER)
-        or (name in STRANDS_ENV_URL_NAMES and _url_carries_credential(value, name))
-        for name, value in settings.items()
-    ):
-        return
-    # shortcut: the Windows mask has one integrity level, so another masked session
-    # could read the key file in this session's Low scratch window; lift once a
-    # worker-only key handoff exists (the refusal links it).
-    _refuse(
-        "on Windows a Strands chat cannot be given provider keys yet: another masked "
-        "session could read the file that carries them. Use a provider that needs no "
-        "key (such as a local model) until "
-        "https://github.com/kirodotdev/KiroCrew/issues/56055 adds a private key handoff"
-    )
-
-
 async def launch_mcp_servers(session: ProcessSession) -> list[Any]:
     """The session's projected MCP array this launch mounts, startable entries only.
 
@@ -1468,19 +1411,6 @@ class StrandsLaunch(ProcessAdapter):
                 model_args = ["--model", f"{wire_prefix}/{picked.partition('/')[2]}"]
         except ValueError as exc:
             raise AcpError(str(exc), transient=False, user_worded=True) from None
-        # Before the masked read-back, which labels the project writable: a launch
-        # that is refused for its keys starts no masked child at all.
-        settings = dict(self._entry_names)
-        if not settings and vault_env_names and platform_compat.IS_WINDOWS:
-            # A vault-held base URL is judged by its value, so it is read here too.
-            try:
-                settings = await asyncio.to_thread(_strands_vault_env)
-            except ValueError as exc:
-                raise AcpError(str(exc), transient=False, user_worded=True) from None
-        try:
-            _refuse_windows_provider_keys(settings or dict.fromkeys(vault_env_names, ""))
-        finally:
-            settings.clear()
         sdk_issue = await asyncio.to_thread(
             _strands_provider_sdk_issue, project_dir, strands_launched_model(model_args)
         )
@@ -1676,8 +1606,10 @@ class StrandsLaunch(ProcessAdapter):
         private scratch window, which the gate module reads and removes before any
         tool can run (``acp/harness/strands_keys.py``). No private window means
         nowhere safe to put them, so the session is refused. On Windows the scratch
-        window is not private from other masked sessions, so a launch that needs
-        provider settings is refused there too.
+        window is not private from other masked sessions: one of the same user can
+        read the file until the gate removes it. A file the gate never removed stays
+        as long as its scratch directory does (``acp/harness/strands_keys.py``;
+        https://github.com/kirodotdev/KiroCrew/issues/56055).
         """
         self.apply_spawn_env(env)
         try:
@@ -1720,9 +1652,6 @@ class StrandsLaunch(ProcessAdapter):
                     "directories and start a new chat"
                 )
             if vault_env or self._preset_flags:
-                # resolve_spawn refused the same names before the read-back; this is
-                # the check on the values actually resolved.
-                _refuse_windows_provider_keys(vault_env)
                 if scratch is None:
                     _refuse(
                         "the provider keys in agent.strands_env have nowhere private to "

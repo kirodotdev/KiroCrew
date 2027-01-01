@@ -204,8 +204,8 @@ def test_the_launch_writes_header_values_to_the_key_file_and_withholds_them(
 ) -> None:
     """The values reach only the one-time key file, under names the key-route proof
     expects; the launch environment carries neither the value nor its name."""
-    # The key-file handoff as Linux and macOS run it; Windows refuses keys
-    # (test_acp_strands_windows_mask.py).
+    # The key-file handoff with the platform flag off; test_acp_strands_windows_mask.py
+    # runs the key file's write with the flag on.
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     import asyncio
     from types import SimpleNamespace

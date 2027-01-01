@@ -588,12 +588,36 @@ What to know before you rely on it:
   reports that its gate did not load. Take that label off once, in PowerShell:
   `icacls "$env:USERPROFILE\.kiro\crew\pi-gate" /setintegritylevel M /T` (use
   your data folder's path if you moved it). Kiro Crew no longer labels this folder.
-- A Strands chat cannot be given provider keys on Windows yet, from Kiro Crew's
-  vault or a provider preset: another masked session could read the file that
-  carries them. Use a provider that needs no key, such as a local model. For the
-  same reason a Strands chat on Windows starts without its remote (URL) MCP
-  servers and those whose headers or environment carry values, which can include Kiro Crew's own; its MCP
-  report names each one. A private handoff for both is tracked in
+- A Strands chat on Windows gets its provider keys as it does on Linux and
+  macOS: in a one-time file in the session's scratch folder, which the Strands
+  worker reads and removes as it starts. The scratch folder is under the Kiro
+  Crew data folder, or under `KIROCREW_SCRATCH_ROOT` when you set that. It is
+  not private on Windows. Each time the chat's process starts, from that start
+  until the worker has removed the file, another masked session of your account
+  (Codex, OpenCode, Copilot CLI or another Strands chat) and any program you run
+  can read the keys in it. If a start ends before the worker removes the file
+  (the worker stops, or the start is cancelled or fails), the file stays for as
+  long as its scratch folder stays, and Kiro Crew sets no limit on that. While
+  it stays, any program you run can read it, and so can another masked session
+  and the same chat's own agent shells after a restart, wherever the folder
+  carries the Low label. The next start of the chat removes the file only when
+  it sits in the folder the chat's starts share. Otherwise it goes when the
+  folder goes. The cases known so far, which may not be all of them: a folder
+  recorded as the stopped process's is removed by Kiro Crew's hourly scratch
+  clean-up, an hour or more after the folder was last written, or 7 days or
+  more after it when Kiro Crew still records the folder as a chat's work
+  folder, and for every such folder when that record cannot be read; a folder
+  that also holds a git repository is moved aside with the file in it and deleted 14
+  days later; a folder left by a start that was cancelled or failed before its
+  process was recorded is kept while the Kiro Crew gateway keeps running; a
+  folder whose owner record could not be written is kept a week after its last
+  write and then 14 days more, and under `KIROCREW_SCRATCH_ROOT` it is not
+  removed at all. Once the worker has read the file the keys are in its memory,
+  which Windows does not let it close to other programs of your account. A
+  Strands chat on Windows starts without its remote (URL) MCP servers and those
+  whose headers or environment carry values, which can include Kiro Crew's own,
+  because another masked session could read the launch file that carries them;
+  its MCP report names each one. A private handoff for both is tracked in
   [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
 - OpenCode's own mask exposes no file in `%USERPROFILE%\.aws`, so do not rely on an
   AWS profile there for its Amazon Bedrock provider. Use a Bedrock API key: run
