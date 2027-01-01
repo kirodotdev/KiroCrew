@@ -166,8 +166,9 @@ so the default 4096 MiB is 256 GiB for an engine of 64 chats.
 
 **A session whose close went unconfirmed goes back to its engine.** The engine may still
 hold it, and KAS refuses a prompt for a session another engine process holds ("loaded in
-another program"), so a wake placed elsewhere would fail every turn until the old engine's
-last lease went. `close_after_unconfirmed_close` records the session key and id on the
+another program"), so a wake placed elsewhere would have its first send refused and wait
+([error-handling](../common/error-handling.md#a-session-another-program-holds)).
+`close_after_unconfirmed_close` records the session key and id on the
 engine's entry (`FabricRuntimeOwnership.note_unconfirmed_close`), and `_pick` sends that
 key's next start back there first, whatever closed the engine to joins, its start burst, its
 age or its class, a new conversation included. The cap and the pool key still hold, a second

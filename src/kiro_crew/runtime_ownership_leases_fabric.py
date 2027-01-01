@@ -1245,7 +1245,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         A runtime is declared dead on a stalled stdin write with its process
         unreaped. Forgetting its entry drops every lease, so no last release hands
         it back for teardown, and the live engine kept owning its sessions: a new
-        engine asked to load one refused it ("loaded in another program").
+        engine that loaded one had its prompts refused ("loaded in another program").
         Each of *session_keys* waits for this reap before it is placed again
         (:meth:`_await_reap`). Needs a running loop; without one nothing is done.
         """
