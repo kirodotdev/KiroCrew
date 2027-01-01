@@ -346,7 +346,11 @@ def _put(gen: _Generation, doc: IndexDoc) -> None:
 
 
 def _build_generation(
-    root: Path | None, space: EmbeddingSpace, source: Iterable[IndexDoc], build_seq: int
+    root: Path | None,
+    space: EmbeddingSpace,
+    source: Iterable[IndexDoc],
+    build_seq: int,
+    pause: Any = None,
 ) -> tuple[_Generation, str | None]:
     """Write a complete generation (under *root*, or in memory) and return it open."""
     name = None
@@ -362,6 +366,10 @@ def _build_generation(
             _put(gen, doc)
             if count % 512 == 0:
                 gen.db.commit()
+                if pause is not None:
+                    pause()  # arm d: between steps, after a commit, no lock held
+        if pause is not None:
+            pause()
         gen.db.execute("INSERT INTO words_terms (words_terms) VALUES ('optimize')")
         gen.set_meta(
             built_seq=build_seq,
@@ -401,14 +409,18 @@ def _remove_generation(root: Path | None, path: Path) -> None:
 
 
 def build_generation(
-    root: str, space: EmbeddingSpace, source: Iterable[IndexDoc], build_seq: int
+    root: str,
+    space: EmbeddingSpace,
+    source: Iterable[IndexDoc],
+    build_seq: int,
+    pause: Any = None,
 ) -> str:
     """Write a generation under *root* and close it; the owner adopts it by name.
 
     For a build in another process: it never touches ``current`` or the live
     generation, so only the process holding the index swaps.
     """
-    gen, name = _build_generation(Path(root), space, source, build_seq)
+    gen, name = _build_generation(Path(root), space, source, build_seq, pause)
     gen.close()
     assert name is not None
     return name

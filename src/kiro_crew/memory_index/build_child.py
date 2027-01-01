@@ -49,8 +49,30 @@ def _lower_priority(kernel32: Any = None) -> None:
         pass
 
 
+#: A/B arm d: the build pauses between its steps while a gateway recall is in flight,
+#: for at most this long in all.
+BUILD_YIELD_MAX_SECS = 60.0
+
+
+def _pauser(quiet: Any) -> Any:
+    """A step hook that waits for *quiet* (set = no recall in flight), capped in total."""
+    import time
+
+    spent = [0.0]
+
+    def pause() -> None:
+        if quiet is None or spent[0] >= BUILD_YIELD_MAX_SECS:
+            return
+        start = time.monotonic()
+        quiet.wait(BUILD_YIELD_MAX_SECS - spent[0])
+        spent[0] += time.monotonic() - start
+
+    pause.spent = spent  # type: ignore[attr-defined]
+    return pause
+
+
 def run_child(
-    db_path: str, index_root: str, signature: str, dim: int, conn: Any = None
+    db_path: str, index_root: str, signature: str, dim: int, conn: Any = None, quiet: Any = None
 ) -> None:  # pragma: no cover - exercised through run_build_in_child
     """Spawn target: build a generation and send ``(name, build_seq)``."""
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -60,12 +82,14 @@ def run_child(
     from kiro_crew.memory_index.local import build_generation
     from kiro_crew.memory_index.store_index import snapshot_docs
 
+    pause = _pauser(quiet)
+    pause()
     docs, seq = snapshot_docs(db_path, dim)
     name = build_generation(
-        index_root, EmbeddingSpace(signature=signature, dim=dim), iter(docs), seq
+        index_root, EmbeddingSpace(signature=signature, dim=dim), iter(docs), seq, pause=pause
     )
     if conn is not None:
-        conn.send((name, seq))
+        conn.send((name, seq, round(pause.spent[0], 1)))
 
 
 def _stop(proc: Any) -> None:
@@ -81,14 +105,20 @@ def run_build_in_child(
 ) -> tuple[str, int] | None:
     """``(generation name, build_seq)`` from a spawned child, or ``None`` with one
     WARNING saying why; the caller then builds in process."""
+    from kiro_crew import recall_pool_v2
+
     reason = ""
     result = None
+    quiet = None
     try:
         ctx = multiprocessing.get_context("spawn")
         receiver, sender = ctx.Pipe(duplex=False)
+        quiet = ctx.Event() if hasattr(ctx, "Event") else None  # a test's fake has none
+        if quiet is not None:
+            recall_pool_v2.mirror_quiet(quiet)
         proc = ctx.Process(
             target=run_child,
-            args=(db_path, index_root, signature, dim, sender),
+            args=(db_path, index_root, signature, dim, sender, quiet),
             name="kirocrew-memory-index-build",
             daemon=True,
         )
@@ -111,8 +141,12 @@ def run_build_in_child(
                 result = None
     except Exception as exc:  # noqa: BLE001 - no child is a degraded mode, not a crash
         reason = f"could not start ({type(exc).__name__}: {exc})"
+    finally:
+        if quiet is not None:
+            recall_pool_v2.unmirror_quiet(quiet)
     if reason:
         logger.warning("Memory index build child %s; building in process", reason)
         return None
-    name, seq = result  # type: ignore[misc]
+    name, seq, *paused = result  # type: ignore[misc]
+    logger.warning("PROBE index build paused_s=%s", paused)
     return str(name), int(seq)
