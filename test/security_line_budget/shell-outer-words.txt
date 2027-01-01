@@ -1,0 +1,4 @@
++100
+`shell_outer_words.outer_readings` gives a shell line again with each unquoted word the
+shell fills in kept in its command, for a check that says yes when either reading does.
+It is a module of its own so `read_commands` and its readers stay as they are (#31979).
