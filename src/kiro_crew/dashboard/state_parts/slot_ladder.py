@@ -530,6 +530,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In
     # memory only, as `_others_wrote` is.
     self._wake_foreign_wrote = False
+    # The ``cron:<job id>`` key of the script cron that minted this chat in this process:
+    # its own sends leave the wake mark as it is (`deny_override.note_turn_opener`).
+    # Never restored: ``created_by`` is read back from an editable file.
+    self._cron_opener = ""
     # True only from a restore (`metadata_codec`) until a writer marks the chat
     # (`deny_override.mark_wake_foreign`): the boot restore of a kept Trust may then
     # give back the clean mark its signed kept-grant record holds
