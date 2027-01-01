@@ -2073,7 +2073,10 @@ still holds until a restart, the chat says that it is not saved, and another Sto
 again. The debt ends with the Resume however that ends; a session whose Continue is refused
 (live sub-agents, say) stays paused with its queue kept. While memory is still being prepared,
 Resume all waits for it, and answers `memory_preparing` when it is not ready in time, only if
-a turn is still owed (`stopped` without `ended`); a crew that owes none resumes at once.
+a turn is still owed (`stopped` without `ended`); a crew that owes none resumes at once. With
+Runtime Fabric on, each turn handed back starts as background work
+(`START_BACKGROUND_META_KEY`): one press sends the whole crew on, so nobody waits for any one
+of them.
 
 **What Pause all stops.** Each session's turn, and the commands it runs in the background
 (`crew_pause_jobs.py`): a command that runs past about a minute outlives its turn, so a

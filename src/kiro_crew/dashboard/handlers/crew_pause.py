@@ -35,6 +35,7 @@ from aiohttp import web
 
 from kiro_crew import crew_pause
 from kiro_crew.dashboard import crew_pause_jobs, pause_cut_note
+from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY
 from kiro_crew.dashboard.handlers.crew_workers import (
     ROOT_KIND_CREW,
     ROOT_KIND_MATE,
@@ -46,6 +47,7 @@ from kiro_crew.dashboard.handlers.crew_workers import (
     _tree_workers,
 )
 from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -538,6 +540,8 @@ async def _hand_back(
             allow_restored_queue=True,
             past_automatic_queue=True,
             before_dispatch=partial(_refuse_stopped, slot),
+            # One press sends the whole crew on: nobody waits on any one of these starts.
+            extra_meta={START_BACKGROUND_META_KEY: True} if runtime_fabric_on() else None,
         )
         return "continued"
     except chat_handlers.SlotContinueRefusal as exc:

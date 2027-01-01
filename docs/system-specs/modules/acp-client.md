@@ -7050,13 +7050,14 @@ flight. The rules below apply while it is on.
   the chat's rows show a decision card's answer, which is a person's too, and whose words a
   turn answers that goes on after an interruption. Such a turn is interactive when a person
   wrote in the turn that was cut: the message that opened it, or one that joined it while it
-  ran. It is interactive too when a person pressed Resume, with one exception. "Resume N
-  sessions" in the sidebar sends many chats on with one press, at most four at a time, and
-  marks their turns (`START_BACKGROUND_META_KEY`): a worker's turn among them is interactive
-  only when a person wrote in it. A worker's turn whose message is not among the loaded rows
-  stays background. A sub-agent's run has the priority of the chat it works for: background
-  under a worker, unless a person asked for it there, and normal anywhere else. The level
-  holds for the turn's own task, until that task claims a session for its next turn.
+  ran. It is interactive too when a person pressed Resume, with one exception. Two buttons
+  send many chats on with one press and mark their turns (`START_BACKGROUND_META_KEY`):
+  "Resume N sessions" in the sidebar, at most four at a time, and "Resume all" on the Board,
+  a whole crew at once. A worker's turn among them is interactive only when a person wrote
+  in it. A worker's turn whose message is not among the loaded rows stays background. A
+  sub-agent's run has the priority of the chat it works for: background under a worker,
+  unless a person asked for it there, and normal anywhere else. The level holds for the
+  turn's own task, until that task claims a session for its next turn.
 - **Switch read.** The gate reads `agent.request_limit_gate` and
   `agent.request_limit_wait_secs` from the config watcher's snapshot
   (`config.live.snapshot`), an attribute read with no file access on the event loop.
@@ -7777,7 +7778,9 @@ applies it.
   and carries `START_BACKGROUND_META_KEY` (`dashboard/chat_delivery.py`); the
   drain passes `_turn_start_background` only when every entry it consumes
   carries it, so a typed message drained in the same batch keeps FOREGROUND, and
-  `_turn_start_priority` then answers BACKGROUND. The eager respawn that turn arms takes its priority, and so does the
+  `_turn_start_priority` then answers BACKGROUND. With Runtime Fabric on, the turns that the
+  Board's "Resume all" hands back carry it too (`handlers/crew_pause._hand_back`).
+  The eager respawn that turn arms takes its priority, and so does the
   poisoned-conversation canary inside it. An eager spawn from the dashboard
   owner's own slot create, agent switch, project switch, tab-menu Reload or summon of
   the desktop agent panel; the

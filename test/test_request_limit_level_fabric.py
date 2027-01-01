@@ -13,9 +13,11 @@ import asyncio
 import random
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from channel_turn_fakes import FakeSessions, ScriptedProvider
 from channel_turns_helpers import (  # noqa: F401 -- three autouse stubs of a channel turn
     _answer,
@@ -26,6 +28,7 @@ from channel_turns_helpers import (  # noqa: F401 -- three autouse stubs of a ch
     spooled_fixture,
 )
 from chat_runner_coverage_helpers import _complete, _runner_state, _slot
+from crew_pause_store import isolate_pause_store
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 from test_chat_resume_all import _cut_long_turn
 from work_ledger_helpers import (  # noqa: F401 -- _isolated_home is an autouse data-home pin
@@ -35,12 +38,13 @@ from work_ledger_helpers import (  # noqa: F401 -- _isolated_home is an autouse 
     _new_item,
 )
 
-from kiro_crew import agent_budget, claims_fabric, turn_class
+from kiro_crew import agent_budget, claims_fabric, crew_mode, crew_pause, turn_class
 from kiro_crew import work_ledger as wl
 from kiro_crew.acp import request_limit_gate as rlg
 from kiro_crew.agent_budget import PRIORITY_CONDUCTOR, AgentBudget
 from kiro_crew.dashboard.chat_turn import request_limit_notice as notice
 from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+from kiro_crew.dashboard.handlers import crew_pause as crew_pause_handler
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY, HUMAN_TURN_META_KEY
 from kiro_crew.start_priority import StartPriority
@@ -317,16 +321,18 @@ async def test_a_dashboard_turn_has_the_level_of_the_message_it_belongs_to(
 def desk(tmp_path, monkeypatch):
     """A dashboard whose turns claim their session for real and whose engine asks the gate
     before each prompt. ``levels``: what each chat's prompts asked with, its retries
-    included."""
+    included. ``starts``: the class of each chat's start."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state, client = _runner_state(tmp_path)
     state.subagents = None
     chats: dict[Any, str] = {}
     levels: dict[str, set[int]] = {}
+    starts: dict[str, set[StartPriority]] = {}
 
     async def claim(key: str, *, start_priority: Any = AUTOMATION, **_kw: Any) -> Any:
         async with claims_fabric._budget_claim(key, start_priority, cold_start=lambda: False):
             chats[asyncio.current_task()] = key.partition(":")[2]
+            starts.setdefault(chats[asyncio.current_task()], set()).add(start_priority)
             return client, True, False
 
     async def stream(*_args: Any, **_kw: Any) -> Any:
@@ -336,7 +342,7 @@ def desk(tmp_path, monkeypatch):
 
     state.sessions.get_or_create = claim
     client.stream = MagicMock(side_effect=stream)
-    return SimpleNamespace(state=state, levels=levels)
+    return SimpleNamespace(state=state, levels=levels, starts=starts)
 
 
 @pytest.mark.asyncio
@@ -457,6 +463,35 @@ async def test_a_turn_the_gateway_goes_on_with_has_its_messages_level(
     slot = _chat(desk, chat, rows)
     await _resume_all(desk, slot, pressed=False)
     assert desk.levels == {chat: {on if fabric_off_and_on else MIDDLE}}
+
+
+@pytest.mark.asyncio
+async def test_resume_all_on_the_board_puts_the_workers_last(
+    desk, fabric_off_and_on, tmp_path, monkeypatch
+):
+    """One press sends the whole crew on. Nobody waits for any one worker's turn, so each
+    starts as background work and waits at the gate behind the people and the jobs."""
+    isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
+    monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {})
+    monkeypatch.setattr(crew_pause_handler, "_gate", AsyncMock(return_value=None))
+    asked, typed = [f"chat-{n}-w" for n in range(20, 24)], "chat-30-w"
+    for name in (*asked, typed):
+        _bind(name)
+    slots = [_chat(desk, name, [FROM_CONDUCTOR, STARTED]) for name in asked]
+    slots += [_chat(desk, name, [TYPED, STARTED]) for name in (typed, CONDUCTOR)]
+    crew_pause.pause(CONDUCTOR, [*asked, typed], [*asked, typed, CONDUCTOR])
+
+    app = web.Application()
+    app["state"] = desk.state
+    press = make_mocked_request("POST", "/x", app=app, match_info={"slot": CONDUCTOR})
+    assert (await crew_pause_handler.api_crew_resume(press)).status == 200
+    await async_wait_until(lambda: len(desk.levels) == len(slots))
+    await _ended(*slots)
+
+    worker = LAST if fabric_off_and_on else FIRST
+    assert desk.levels == {**dict.fromkeys(asked, {worker}), typed: {FIRST}, CONDUCTOR: {FIRST}}
+    start = AUTOMATION if fabric_off_and_on else PERSON
+    assert desk.starts == dict.fromkeys((*asked, typed, CONDUCTOR), {start})
 
 
 # ── A sub-agent: the chat it works for ────────────────────────────────────
