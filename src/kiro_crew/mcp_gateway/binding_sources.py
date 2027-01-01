@@ -8,8 +8,9 @@ A Bot's pinned row (``events.bot_bindings``) polls through a holder of its own, 
    server: that stub's Register, as today's holder would register with it.
 2. Else the Register the approver's holder saved (a row pinned before bindings had a
    holder of their own, after a restart).
-3. Else, only for a server the Bot's chat does not have, the launch the owner defined in
-   the shared, user-level MCP configuration (:func:`user_launch`).
+3. Else, only for a binding bound to a server the Bot's chat does not have (its pin says
+   ``via: "user"``, or the subscribe in flight is such a call), the launch the owner
+   defined in the shared, user-level MCP configuration (:func:`user_launch`).
 
 Each answer is a Register the daemon already accepts from the gateway's holder: its pool
 key is checked against the approved launch at the daemon, as for any holder. Nothing
@@ -17,7 +18,7 @@ here approves a launch or grants a tool.
 
 :func:`user_launch` is the only door to a server the Bot's chat does not have. It answers
 only for a name the owner defined in ``~/.kiro/crew/mcp.json`` or kiro-cli's
-``settings/mcp.json``, as one stdio entry, not disabled, not remote, not a server the
+``settings/mcp.json`` (:func:`sealed_user_mcp_files`), as one stdio entry, not disabled, not remote, not a server the
 gateway owns, with no secret in its env, and whose stub an overlay of a user-level agent
 holds with exactly that command, args and env, shared, with one launch across those
 overlays. A name only another Bot's, agent's, app's, worker kit's or project's definition
@@ -36,12 +37,17 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kiro_crew.events.bot_bindings import bot_of_key
+from kiro_crew.mcp_gateway.holder_launch import UNSERVED
 from kiro_crew.mcp_gateway.resource_holder import HolderSpec
 
 logger = logging.getLogger(__name__)
 
+#: :func:`_user_flags`' answer for a name still defined whose overlay has not caught up.
+SETTLING = "settling"
 #: ``(binding key, server) -> approver session key``, or None. Blocking.
 ApproverOf = Callable[[str, str], Optional[str]]
+#: ``(binding key, server) -> whether it is bound to a server its chat lacks``. Blocking.
+ApproverVia = Callable[[str, str], bool]
 Describe = Callable[[Path, str, str], Awaitable[dict[str, Any]]]
 
 
@@ -59,25 +65,35 @@ def _described(register: dict[str, Any], initialize: dict[str, Any]) -> dict[str
     }
 
 
+def sealed_user_mcp_files() -> list[Path]:
+    """The user-level MCP files a Bot's source may come from: those of
+    ``mcp_sources.user_mcp_files`` that the sandbox seals against writes, Kiro Crew's
+    ``mcp.json`` store (``sandbox_leaves``) and kiro-cli's ``settings/mcp.json``
+    (``sandbox_seals``). An edition's provider-global file (such as another tool's own
+    settings) is left out: nothing seals it, so an agent could write a server into it."""
+    from kiro_crew.agent import _kiro_mcp_json, user_mcp_files
+    from kiro_crew.config.paths import config_dir
+
+    sealed = {config_dir() / "mcp.json", _kiro_mcp_json()}
+    return [path for path in user_mcp_files() if path in sealed]
+
+
 def _user_entry(server: str) -> Optional[dict[str, Any]]:
-    """The one entry of *server* in the user-level MCP files, or None (none, or two that
-    differ). Raises :class:`Unreadable`. Blocking."""
-    from kiro_crew.agent import _kiro_mcp_json
-    from kiro_crew.config.paths import data_home
+    """The one entry of *server* in the sealed user-level MCP files, or None (none, or
+    two that differ). Raises :class:`Unreadable`. Blocking."""
     from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.user_json import loads_mcp_config
 
     found: list[dict[str, Any]] = []
-    for path in (_kiro_mcp_json(), data_home() / "mcp.json"):
+    for path in sealed_user_mcp_files():
         try:
-            raw = json.loads(read_mcp_text(path))
+            raw = loads_mcp_config(read_mcp_text(path), jsonc=True, blank_ok=True)
         except FileNotFoundError:
             continue
         except Exception as exc:  # noqa: BLE001 - unreadable is a no
             raise Unreadable(str(path)) from exc
-        servers = raw.get("mcpServers") if isinstance(raw, dict) else None
-        if not isinstance(servers, dict):
-            continue
+        servers = raw.get("mcpServers") or {}
         for name, entry in servers.items():
             if name == server or mcp_server_alias(str(name)) == server:
                 if not isinstance(entry, dict):
@@ -102,22 +118,18 @@ def _agents(overlay_dir: Path) -> list[str]:
     return names
 
 
-def user_launch(
-    server: str, overlay_dir: Optional[Path]
-) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
-    """The Register and ``initialize`` a binding holder of *server* sends when the Bot's
-    chat does not have it, or None when *server* is not such a source (see the module
-    docstring). Raises :class:`Unreadable`. Blocking."""
+def _user_flags(server: str, overlay_dir: Optional[Path]) -> Any:
+    """The stub flags of *server*'s one user-level launch, or None when *server* is not
+    a source a Bot's chat may lack (see the module docstring). Raises
+    :class:`Unreadable`. Blocking."""
     from kiro_crew.mcp_cleanup import mcp_entry_is_remote
     from kiro_crew.mcp_gateway import owned_targets
     from kiro_crew.mcp_gateway.hashing import is_secret_env_key
     from kiro_crew.mcp_gateway.holder_launch import declared_pairs
-    from kiro_crew.mcp_gateway.rewriter_env import _normalized_env
-    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command, _spec_args
+    from kiro_crew.mcp_gateway.rewriter import _normalized_env, _resolve_target_command, _spec_args
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
     from kiro_crew.mcp_gateway.session_servers import pooled_session_servers
-    from kiro_crew.mcp_gateway.stub import current_launch, read_stub_flags
-    from kiro_crew.mcp_gateway.stub_register import _resolve_target_args
+    from kiro_crew.mcp_gateway.stub import _resolve_target_args, current_launch, read_stub_flags
 
     if overlay_dir is None or server in owned_targets.OWNED_TARGETS:
         return None
@@ -131,7 +143,9 @@ def user_launch(
         return None
     env = {str(k): str(v) for k, v in _normalized_env(entry).items()}
     if secret_reference_keys(env) or any(is_secret_env_key(k) for k in env):
-        return None
+        # Its backend would run with a secret the gateway cannot compare: answered as a
+        # server the gateway does not run for the Bot (``holder_launch.UNSERVED``).
+        return UNSERVED
     command = _resolve_target_command(entry["command"], dict(env), None)
     if not command:
         return None
@@ -153,17 +167,51 @@ def user_launch(
         ):
             matched.append(flags)
     launches = {json.dumps(current_launch(f), sort_keys=True) for f in matched}
-    if len(launches) != 1:
+    if not launches:
+        # Still defined, but no overlay runs that launch yet: the rewriter has not caught
+        # up with an edit. A wait, never "left the configuration".
+        return SETTLING
+    return matched[0] if len(launches) == 1 else None
+
+
+def user_launch(
+    server: str, overlay_dir: Optional[Path]
+) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
+    """The Register and ``initialize`` a binding holder of *server* sends when the Bot's
+    chat does not have it, or None when *server* is not such a source. Raises
+    :class:`Unreadable`. Blocking."""
+    from kiro_crew.mcp_gateway import owned_targets
+
+    flags = _user_flags(server, overlay_dir)
+    if flags is None or flags in (UNSERVED, SETTLING):
         return None
-    return binding_register(matched[0]), owned_targets.owned_initialize()
+    return binding_register(flags), owned_targets.owned_initialize()
+
+
+def user_pin(server: str, overlay_dir: Optional[Path]) -> Optional[dict[str, str]]:
+    """The pin (``bot_bindings.launch_pin``: command and env fingerprints) of *server*'s
+    user-level launch now, as ``holder_launch.pin_now`` makes one; ``{"unserved": "1"}``
+    when its env holds a secret, as ``pin_now`` answers for such a server;
+    ``{"settling": "1"}`` while the owner's edit has not reached the overlays yet; None
+    when *server* is not such a source. A row bound to it compares this with its own pin, so another
+    launch under the same name pauses it. Raises :class:`Unreadable`. Blocking."""
+    from kiro_crew.events.bot_bindings import launch_pin
+    from kiro_crew.mcp_gateway.holder_launch import _declared_env
+    from kiro_crew.mcp_gateway.stub import current_launch
+
+    flags = _user_flags(server, overlay_dir)
+    if flags is None:
+        return None
+    if flags in (UNSERVED, SETTLING):
+        return {flags: "1"}
+    return launch_pin({**current_launch(flags), "declared_env_hash": _declared_env(flags)[0]})
 
 
 def binding_register(flags: Any) -> dict[str, Any]:
     """The Register of the stub *flags* describe, as a holder sends it: the stub's own
     fields (``stub_register.build_register_payload``) with the launch the server has now,
     and no identity of the process building it (the holder sets the caller)."""
-    from kiro_crew.mcp_gateway.stub import current_launch
-    from kiro_crew.mcp_gateway.stub_register import build_register_payload
+    from kiro_crew.mcp_gateway.stub import build_register_payload, current_launch
 
     # The one definition of a stub's Register. Its env reads (caller, token, priority)
     # name a stub's own process; in the gateway they find nothing the holder keeps.
@@ -186,6 +234,7 @@ class BindingSpecs:
         overlay_dir: Callable[[], Optional[Path]],
         current: Callable[[HolderSpec], HolderSpec],
         user_ok: Callable[[str], bool],
+        via_user_of: ApproverVia = lambda key, server: False,
     ) -> None:
         self._describe = describe
         #: A stored Register of (session, server), under today's conditions. Blocking.
@@ -195,6 +244,9 @@ class BindingSpecs:
         self._current = current
         #: Whether the user-level door may be used for a server now (the switch). Blocking.
         self._user_ok = user_ok
+        #: Whether the binding was bound to a server its Bot's chat does not have: only
+        #: then is the user-level launch its Register. Blocking.
+        self._via_user_of = via_user_of
 
     async def describe(self, path: Path, session_key: str, server: str) -> dict[str, Any]:
         if not bot_of_key(session_key):
@@ -213,6 +265,7 @@ class BindingSpecs:
             found = (
                 await asyncio.to_thread(user_launch, server, self._overlay_dir())
                 if await asyncio.to_thread(self._user_ok, server)
+                and await asyncio.to_thread(self._via_user_of, session_key, server)
                 else None
             )
         except Unreadable:

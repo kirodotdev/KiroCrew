@@ -48,6 +48,10 @@ class SourceReads:
 
         def _let_finish(self, tasks: Iterable["asyncio.Future[Any]"]) -> None: ...
 
+        def _approve(self, key: str, server: str, session: str, via: bool) -> object: ...
+
+        def _unapprove(self, key: str, server: str, call: object) -> None: ...
+
     async def _listing(
         self,
         session_key: str,
@@ -113,6 +117,27 @@ class SourceReads:
         another's. *held_as* maps a server to the holder it is read on when that is not
         this session's own (``_listing``)."""
         held = held_as or {}
+        # A server read on a binding's holder is the owner's user-level source, proved by
+        # the caller: each is noted for this call alone, so its Register can be built.
+        calls = [
+            (key, server, self._approve(key, server, session_key, True))
+            for server, key in held.items()
+        ]
+        try:
+            return await self._sources(session_key, servers, after, events_after, binding, held)
+        finally:
+            for key, server, call in calls:
+                self._unapprove(key, server, call)
+
+    async def _sources(
+        self,
+        session_key: str,
+        servers: Iterable[str],
+        after: Optional[str],
+        events_after: Optional[str],
+        binding: Binding,
+        held: dict[str, str],
+    ) -> dict[str, Any]:
         names = sorted(s for s in set(servers) if after is None or s > after)
         if not names:
             return {"servers": [], "next": None}
@@ -210,8 +235,14 @@ class SourceReads:
         binding: Binding = None,
         held_as: str = "",
     ) -> dict[str, Any]:
-        """One event's description, delivery and ``inputSchema``, bounded."""
-        entry = await self._entry(session_key, server, event, binding, held_as=held_as)
+        """One event's description, delivery and ``inputSchema``, bounded. *held_as*, the
+        holder of a Bot's binding, marks the owner's user-level source for this call."""
+        call = self._approve(held_as, server, session_key, True) if held_as else None
+        try:
+            entry = await self._entry(session_key, server, event, binding, held_as=held_as)
+        finally:
+            if call is not None:
+                self._unapprove(held_as, server, call)
         return {
             "server": server,
             "event": event,

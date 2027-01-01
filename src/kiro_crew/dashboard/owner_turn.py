@@ -80,3 +80,31 @@ async def call_asker(
     if op in _CHANGES and tool == op and owners_own_turn(slot, task) and await its_call():
         return asker(slot, task)
     return never
+
+
+#: The reads that may reach a server a Bot's chat does not have
+#: (``mcp_event_sink._unmounted``): they start its binding's holder, so they are the
+#: owner's alone, as a change is. Listing a Bot's rows reaches no server and stays open.
+_DISCOVERY_KINDS = ("sources", "event")
+
+
+async def read_asker(
+    slot: Any,
+    task: Any,
+    call: dict[str, Any],
+    tool: object,
+    its_call: Callable[[], Awaitable[bool]],
+) -> Callable[[], bool]:
+    """The ``owner_turn`` of one discovery ``list`` *call* of *tool*, proved as
+    :func:`call_asker` proves a change (the op's own tool, the owner's turn now, and this
+    call among that turn's own open calls), else :func:`never`. It changes nothing; it
+    only lets the read look at the owner's user-level sources."""
+    if (
+        call.get("op") == "list"
+        and call.get("kind") in _DISCOVERY_KINDS
+        and tool == "list"
+        and owners_own_turn(slot, task)
+        and await its_call()
+    ):
+        return asker(slot, task)
+    return never

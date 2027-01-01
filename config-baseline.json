@@ -7065,7 +7065,8 @@
         },
         "event_subscriptions": {
           "enabled": false,
-          "bot_bindings": false
+          "bot_bindings": false,
+          "bot_user_servers": false
         }
       }
     },
@@ -7670,7 +7671,8 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
-        "bot_bindings": false
+        "bot_bindings": false,
+        "bot_user_servers": false
       }
     },
     {
@@ -7697,6 +7699,20 @@
       "tags": [],
       "label": "Bot event source approvals",
       "help": "While on, a subscription a Bot owns is made only from its owner's own turn with the owner's approval of that server as the Bot's event source, which that subscribe call gives: the subscription pins the server's command and env (as fingerprints, never env values) and its event type's events/list schema, and a change of any of them pauses it with zero wakes. It protects only subscriptions made or renewed while it is on. The approval gives the Bot no tool of the server. Off (the default), a Bot's subscriptions behave as before. Read at each use, so no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions.bot_user_servers",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bot events from user-level servers",
+      "help": "With bot_bindings also on, a Bot may list, describe and subscribe to the events of a server its own chat does not have, when its owner defined it in the user-level MCP files, each source only in the owner's own turn in the Bot's chat. The Bot listens through its own binding and gets none of the server's tools. Off (the default), such a server reads as one that does not exist, and a subscription already made on one waits with zero wakes until this is on again. Read at each use, so no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

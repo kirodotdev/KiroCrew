@@ -39,7 +39,10 @@ class BoundRows:
     _events: "LocalEvents"
     _checked: dict[str, tuple[float, Optional[bool]]]
     #: ``(holder key, server) -> session`` of each subscribe in flight through a binding.
-    _approving: dict[tuple[str, str], str]
+    #: ``(holder key, server) -> [(call, session, via_user)]`` of each call in flight
+    #: through a binding: a subscribe, or an owner-proved read of a server the chat lacks.
+    #: Each call adds and removes only its own entry.
+    _approving: dict[tuple[str, str], list[tuple[object, str, bool]]]
     holders: Optional["Holders"]
 
     if TYPE_CHECKING:
@@ -51,32 +54,78 @@ class BoundRows:
     def _binds(self) -> bool:
         return self._bindings is not None and self._bindings.on()
 
-    async def may_bind_unmounted(self, server: str) -> bool:
-        """Whether a Bot may bind *server* although its chat does not have it: the switch
-        is on and it is its owner's user-level source now. Unreadable is a no."""
-        if not self._binds():
-            return False
+    def reaches_users(self) -> bool:
+        """Whether a Bot may reach a user-level server its chat does not have now: both
+        switches on (``bot_bindings`` and ``bot_user_servers``)."""
+        return self._binds() and bool(self._bindings and self._bindings.users_on())
+
+    async def may_bind_unmounted(self, server: str) -> str:
+        """``"yes"`` when a Bot may bind *server* although its chat does not have it (both
+        switches are on and it is its owner's user-level source now), ``"unserved"`` when
+        it is one whose env holds a secret, else ``""``. Unreadable is a no."""
+        if not self.reaches_users():
+            return ""
         assert self._bindings is not None
-        return await self._bindings.user_source(server) is True
+        user = await self._bindings.user_source(server)
+        if not isinstance(user, dict) or user.get("settling"):
+            return ""
+        return "unserved" if user.get("unserved") else "yes"
 
     def _home(self, row: dict[str, Any]) -> str:
         """The session key *row*'s holder is keyed by: its binding's own while the switch
         is on (``bot_bindings.holder_of``), else the session that made it. A switch change
         moves a row at its next start."""
-        return bot_bindings.holder_of(row) if self._binds() else str(row["made_by"])
+        if self._binds() or bot_bindings.via_user(row):
+            # A row on a server its Bot's chat lacks could never poll through that chat:
+            # it stays on its binding, waiting while a switch is off (``_pin_gate``).
+            return bot_bindings.holder_of(row)
+        return str(row["made_by"])
+
+    async def _registers_needed(self, row: dict[str, Any]) -> set[str]:
+        """The session keys whose saved Register *row* may still need: its holder's, and,
+        for a Bot's row that moved to its binding's holder, the session that made it, whose
+        saved Register the binding registers with (``binding_sources.BindingSpecs``) until
+        the binding has saved one of its own. A failed read keeps it."""
+        home, made_by = self._home(row), str(row["made_by"])
+        if home == made_by:
+            return {home}
+        assert self._bindings is not None
+        try:
+            saved = await self._bindings.register_saved(home, row["source"]["server"])
+        except Exception:  # noqa: BLE001 - unknown: the approver's Register stays
+            saved = False
+        return {home} if saved else {home, made_by}
 
     def _held_as(self, session_key: str, owner: str) -> str:
         """The holder a subscribe for *owner* (a ``bot_id``, or ``""``) from *session_key*
         lists and polls through."""
         return bot_bindings.holder_key(owner) if owner and self._binds() else session_key
 
-    def approver_of(self, key: str, server: str) -> Optional[str]:
-        """The session a binding holder's overlay reads are made as: the caller of a
-        subscribe in flight, else the maker of the Bot's newest live pinned row on
-        *server*; None for a key that is no binding's. Blocking."""
-        hint = self._approving.get((key, server))
-        if hint:
-            return hint
+    def _approve(self, key: str, server: str, session: str, via: bool) -> object:
+        """Note one call in flight through binding *key* on *server*; its token."""
+        call = object()
+        self._approving.setdefault((key, server), []).append((call, session, via))
+        return call
+
+    def _unapprove(self, key: str, server: str, call: object) -> None:
+        """Remove exactly *call*'s entry (:meth:`_approve`), never another call's."""
+        calls = [c for c in self._approving.get((key, server), []) if c[0] is not call]
+        if calls:
+            self._approving[(key, server)] = calls
+        else:
+            self._approving.pop((key, server), None)
+
+    def via_user_of(self, key: str, server: str) -> bool:
+        """Whether the binding *key* holds on *server* was bound to a server its Bot's chat
+        does not have: the subscribe in flight says so, else the Bot's newest live pinned
+        row there. Blocking."""
+        calls = self._approving.get((key, server))
+        if calls:
+            return any(via for _call, _session, via in calls)
+        row = self._newest_pinned(key, server)
+        return row is not None and bot_bindings.via_user(row)
+
+    def _newest_pinned(self, key: str, server: str) -> Optional[dict[str, Any]]:
         bot = bot_bindings.bot_of_key(key)
         if not bot:
             return None
@@ -88,7 +137,17 @@ class BoundRows:
             and bot_bindings.pin_of(row) is not None
             and not _facade()._terminal(row)
         ]
-        return str(rows[-1]["made_by"]) if rows else None
+        return rows[-1] if rows else None
+
+    def approver_of(self, key: str, server: str) -> Optional[str]:
+        """The session a binding holder's overlay reads are made as: the caller of a
+        subscribe in flight, else the maker of the Bot's newest live pinned row on
+        *server*; None for a key that is no binding's. Blocking."""
+        calls = self._approving.get((key, server))
+        if calls:
+            return calls[-1][1]
+        row = self._newest_pinned(key, server)
+        return str(row["made_by"]) if row is not None else None
 
     async def _pin_now(
         self, session_key: str, server: str, entry: dict[str, Any]
@@ -136,9 +195,9 @@ class BoundRows:
         """Whether *row* may poll as far as its owner's pin says: True for a row with no
         pin, or while the switch is off. Asked before every poll, never cached."""
         pin = bot_bindings.pin_of(row)
-        if not self._binds():
-            return True
         if pin is None:
+            if not self._binds():
+                return True
             # shortcut: a remote server cannot be pinned, so a Bot's remote row made with
             # the switch off waits while it is on; pinning a url server is a later PR.
             if await self._waits_remote(row):
@@ -147,6 +206,14 @@ class BoundRows:
                     [row], "it waits: " + bot_bindings.REMOTE.format(server=server)
                 )
                 return False
+            return True
+        if bot_bindings.via_user(row) and not self.reaches_users():
+            # Its Bot's chat does not have the server and either switch is off: a wait
+            # with zero wakes, from its cursor, never a pause; it goes on once both are
+            # on again. Asked before the switch-off return, as a live holder outlasts it.
+            await self._say_retrying([row], bot_bindings.REACH_OFF)
+            return False
+        if not self._binds():
             return True
         return await self._pin_holds(row, pin, fresh=fresh)
 
@@ -193,14 +260,30 @@ class BoundRows:
         if launch is not None:
             part = bot_bindings.differs(pin, launch)
         if not part and bot_bindings.via_user(row):
-            # Its Bot's chat does not have the server: it must still be the owner's
-            # user-level source. Unreadable waits.
+            # Its Bot's chat does not have the server: the owner's user-level launch now
+            # must still be the pinned one, which the holder's was compared with above. A
+            # name gone from that configuration, or another launch under it, pauses.
+            # Unreadable waits.
             user = await self._bindings.user_source(server)
             if user is None:
                 await self._say_retrying([row], "its user-level source cannot be read now")
                 return False
-            if user is False:
-                part = bot_bindings.USER_PART
+            if isinstance(user, dict) and user.get("settling"):
+                # The owner's edit has not reached the overlays yet: a wait, no pause; the
+                # next check names the part that differs once it settles.
+                await self._say_retrying(
+                    [row], "it waits: a change to its server's settings is being applied"
+                )
+                return False
+            if isinstance(user, dict) and user.get("unserved"):
+                # A secret in its env now: the same wait, with the same reason, as for a
+                # server the chat has (below), never a pause.
+                await self._say_retrying(
+                    [row], "it waits: the gateway does not run its server for this Bot now"
+                )
+                return False
+            part = bot_bindings.differs(pin, user) if isinstance(user, dict) else ""
+            part = part or ("" if isinstance(user, dict) else bot_bindings.USER_PART)
         if not part:
             if launch is not None and launch.get("unserved"):
                 # Fail closed, and no pause: the stub may be missing only for a moment.

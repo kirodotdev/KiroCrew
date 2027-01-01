@@ -44,3 +44,16 @@ class McpEventSubscriptionsConfig:
             "subscriptions behave as before. Read at each use, so no restart.",
         ),
     )
+    bot_user_servers: bool = field(
+        default=False,
+        metadata=_meta(
+            "Bot events from user-level servers",
+            "With bot_bindings also on, a Bot may list, describe and subscribe to the "
+            "events of a server its own chat does not have, when its owner defined it in "
+            "the user-level MCP files, each source only in the owner's own turn in the "
+            "Bot's chat. The Bot listens through its own binding and gets none of the "
+            "server's tools. Off (the default), such a server reads as one that does not "
+            "exist, and a subscription already made on one waits with zero wakes until "
+            "this is on again. Read at each use, so no restart.",
+        ),
+    )
