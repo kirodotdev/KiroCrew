@@ -2715,7 +2715,8 @@ measures, never above.
   prefix-free). MEASURED by replaying one Windows shard's file list with a probe on
   every `os.mkdir` of a per-test home: this thread was the only off-main-thread
   creator of a home that was not the running test's own. The rootdir teardown hook
-  joins it (`_join_telemetry_consent_worker`, bounded by `_EXECUTOR_JOIN_SECS`) beside
+  waits until it is over, by its in-flight flag (`_join_telemetry_consent_worker`,
+  bounded by `_EXECUTOR_JOIN_SECS`), beside
   the receipt-worker join, and fails the test that left one wedged past the bound.
   The first rule closes the rest: `_schedule_consent_check_locked` resolves the home
   and the thread runs through `config.paths.run_with_data_home` (and
@@ -2734,7 +2735,8 @@ measures, never above.
   `unittest.TestCase`, the same pin is `pytest.MonkeyPatch()` with its `undo` in
   `addCleanup`; it restores with one write.
   When you see a per-test directory appear with no test writing it, list the threads
-  first: `threading.enumerate()` names the lazy resolver, the filesystem never will.
+  first: `threading.enumerate()` names the lazy resolver (`sys._current_frames()` shows
+  one that `_thread` started, as this worker), the filesystem never will.
 
 - **A cwd-relative default in a constructor is a write into the checkout.**
   `TaskRunner(work_dir=None)` falls back to `Path.cwd()`, which under pytest is the repo
