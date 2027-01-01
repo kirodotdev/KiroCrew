@@ -1439,6 +1439,9 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+    """
+    On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says.
+    """
 
 
 class Env(BaseModel):
