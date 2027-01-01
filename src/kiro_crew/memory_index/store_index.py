@@ -592,6 +592,8 @@ class StoreIndex:
                     backend = None if self._closed else self._open_backend()
                 if backend is None:
                     return
+                probe_t0 = time.monotonic()
+                logger.warning("PROBE index build start follower=%s", self.follower)
                 handle = self._rebuilt(backend)
                 seq = handle.build_seq  # type: ignore[attr-defined]
                 with self._lock:
@@ -601,6 +603,11 @@ class StoreIndex:
                     backend.swap(handle)
                     self._catch_up(backend)
                     self._ready = True
+                    logger.warning(
+                        "PROBE index ready follower=%s build_ms=%.0f",
+                        self.follower,
+                        (time.monotonic() - probe_t0) * 1000,
+                    )
                     self._log_reinstalled = False
                     self._failed = ""
                 self._trim(seq)

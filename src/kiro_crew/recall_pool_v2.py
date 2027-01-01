@@ -324,6 +324,8 @@ class StorePool:
         conn: _Conn | None = None
         closed = False
         refused = False
+        probe_t0 = time.monotonic()
+        logger.warning("PROBE child spawn start")
         try:
             conn = recall_pool.spawn_child(
                 CHILD_MAX_RSS_MB,
@@ -361,6 +363,7 @@ class StorePool:
                     self._backoff_locked(f"could not start: {exc}")
                 self._cond.notify_all()
             return
+        logger.warning("PROBE child warm warm_ms=%.0f", (time.monotonic() - probe_t0) * 1000)
         child = _Child(conn)
         with self._cond:
             self._warming.discard(conn)
@@ -910,15 +913,34 @@ async def answer(
     task = asyncio.ensure_future(attempt_in_child())
     # Registered first: whoever stops waiting, a late outcome is read and dropped.
     task.add_done_callback(_drop_late)
+    probe_t0 = time.monotonic()
+
+    async def probe_here(via: str) -> dict:
+        # PROBE: where this recall was answered, and how long each part took.
+        child_ms = (time.monotonic() - probe_t0) * 1000
+        here_t0 = time.monotonic()
+        try:
+            return await run_here()
+        finally:
+            logger.warning(
+                "PROBE answer via=%s child_ms=%.0f here_ms=%.0f",
+                via,
+                child_ms,
+                (time.monotonic() - here_t0) * 1000,
+            )
+
     if attempt is None:
         candidate = await task
     else:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, attempt.deadline - time.monotonic()))
         if not done:
-            return await run_here()
+            return await probe_here("here-late")
         candidate = task.result()
     if candidate is None:
-        return await run_here()
+        return await probe_here("here-none")
+    logger.warning(
+        "PROBE answer via=child child_ms=%.0f here_ms=0", (time.monotonic() - probe_t0) * 1000
+    )
     if on_accept is not None:
         on_accept()
     return accept(tier, candidate)
