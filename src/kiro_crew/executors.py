@@ -1632,6 +1632,7 @@ async def run_with_recall_deadline(awaitable: Awaitable[_T]) -> _T:
         raise
     finally:
         if inherited is None:
+            logger.info("PROBE recall phases: %s", work.phase_report())
             work.cancelled.set()
         embedding_work.reset(token)
 

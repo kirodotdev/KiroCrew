@@ -531,6 +531,22 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
                 line = {"tool": tool, "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
                 report["rows"].append(line)
                 print(json.dumps(line), flush=True)
+        # PROBE: keep only timing lines of the gateway log (no question text).
+        kept = [
+            line
+            for line in (gateway.home / "gateway.log")
+            .read_text(encoding="utf-8", errors="replace")
+            .splitlines()
+            if "PROBE" in line
+            or "Embed timing" in line
+            or "timed out" in line
+            or "backfill" in line.lower()
+            or "repair" in line.lower()
+            or "PROBE-MARK" in line
+        ]
+        args.out.with_suffix(".gateway-timing.log").write_text(
+            "\n".join(kept) + "\n", encoding="utf-8"
+        )
     args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
     return 0
 
@@ -538,7 +554,9 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
+    warm_at = time.time()
     _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    report.setdefault("warm_at", {})[tool] = [round(warm_at, 3), round(time.time(), 3)]
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
         # Time no recall while the gateway still builds its index: the single calls
@@ -557,9 +575,12 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             # At least 20 single calls, so the single-call p95 the ratios divide by
             # is not the maximum of a handful.
             rounds = max(args.rounds, -(-20 // level)) if level == 1 else args.rounds
+            rounds_at = []  # PROBE: wall clock of each round
             for number in range(rounds):
                 tag = f"{tool}-{shape}-{level}-{number}"
+                started_at = time.time()
                 rows.extend(_round(client, slots, tool, shape, level, work, tag, asked))
+                rounds_at.append([round(started_at, 3), round(time.time(), 3)])
                 asked += level
             ms = [row["ms"] for row in rows]
             line = {
@@ -574,6 +595,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
+                "rounds_at": rounds_at,
             }
             if tool == "local_knowledge_search":
                 # Only this tool says when it answered from keywords alone.

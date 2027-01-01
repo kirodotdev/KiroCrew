@@ -332,7 +332,7 @@ def _emit_embed_timing(
     # would otherwise emit thousands of INFO lines and bury the interactive ones
     # this log exists to surface.
     reportable = wait_ms >= _EMBED_WAIT_LOG_MS and priority != PRIORITY_BULK
-    level = logging.INFO if reportable else logging.DEBUG
+    level = logging.INFO if reportable or True else logging.DEBUG  # PROBE: every embed
     logger.log(
         level,
         "Embed timing: wait=%.0fms infer=%.0fms n=%d chars=%d prio=%d%s",
@@ -1045,6 +1045,14 @@ class LlamaCppEmbedder(EmbeddingBackend):
                     job.started = job.started or started
                     if jobs is None:
                         job.result = self._infer(job.llm, job.texts, job.work)
+                        logger.info(
+                            "PROBE infer prio=%d n=%d chars=%d threads=%s ms=%.0f",
+                            prio,
+                            len(job.texts),
+                            sum(len(t) for t in job.texts),
+                            self._applied_threads,
+                            (time.monotonic() - started) * 1000,
+                        )
                         return
                     if stops and job.llm is not self._llm:
                         raise RuntimeError("embedding backend retired during a bulk job")
@@ -1118,6 +1126,15 @@ class LlamaCppEmbedder(EmbeddingBackend):
                         out = self._infer_bulk_text(jobs, job, text, stops)
                         # The stopped attempt counts too: it is model time all the same.
                         busy += time.monotonic() - started
+                        logger.info(
+                            "PROBE bulk-text prio=%d batch=%d chars=%d threads=%s ms=%.0f stop=%s",
+                            prio,
+                            len(job.texts),
+                            len(text),
+                            self._applied_threads,
+                            (time.monotonic() - started) * 1000,
+                            out is _STOPPED,
+                        )
                     if out is not _STOPPED:
                         break
                     stops += 1

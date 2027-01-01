@@ -77,11 +77,23 @@ def _serve_embed(vector_store: "VectorMemoryStore") -> Callable[[dict[str, Any]]
     from kiro_crew.vector_memory_runtime.embedding import query_is_instructed
 
     def serve(frame: dict[str, Any]) -> dict[str, Any]:
+        import logging
+        import time
+
         priority = frame.get("priority")
+        _probe_t0 = time.monotonic()
         vector = vector_store._try_embed(
             str(frame.get("text", "")),
             priority if isinstance(priority, int) else PRIORITY_NORMAL,
             query=frame.get("query") is True,
+        )
+        logging.getLogger("kiro_crew.probe").info(
+            "PROBE child-embed prio=%s query=%s chars=%d ok=%s ms=%.0f",
+            priority,
+            frame.get("query") is True,
+            len(str(frame.get("text", ""))),
+            vector is not None,
+            (time.monotonic() - _probe_t0) * 1000,
         )
         reply: dict[str, Any] = {"vector": None, "generation": vector_store.space_generation}
         if vector is not None:
