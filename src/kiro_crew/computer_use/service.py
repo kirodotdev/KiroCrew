@@ -64,6 +64,7 @@ from kiro_crew.computer_use import (
     lookup_drift,
     policy,
     render,
+    served_call,
     walk_stop,
     what_changed,
 )
@@ -310,9 +311,15 @@ class ComputerUseService:
         return self.backend.window_bounds(app)
 
     def check_point_frame(
-        self, app: AppRef, request: "ClickRequest | DragRequest", *, session_key: str
+        self,
+        app: AppRef,
+        request: "ClickRequest | DragRequest",
+        *,
+        session_key: str,
+        snap: "Snapshot | None" = None,
     ) -> None:
-        """Refuse a coordinate gesture whose window is not where this session read it.
+        """Refuse a coordinate gesture whose window is not where this session read it, in *snap*
+        or by default in its snapshot at this moment.
 
         Only on a backend that sets ``binds_points_to_snapshot``, and only for a request
         aimed at a screen point: a click at x/y, a point ``point_click`` resolved to a
@@ -332,7 +339,7 @@ class ComputerUseService:
         point = _aim_point(request)
         if point is None:
             return
-        snap = self.cached(app, session_key=session_key)
+        snap = snap or self.cached(app, session_key=session_key)
         live = self.backend.window_bounds(app)
         refusal = floors.check_window_unmoved(app, snap.window_bounds, live, point)
         if live is None:
@@ -450,8 +457,10 @@ class ComputerUseService:
             raise AlreadyRunning(result.text, fact=result.fact, running=result.running)
         self._require_ok(result)
         launched = result.app
-        if launched is not None and focus_guard.watch_launch(
-            lambda: self.frontmost(launched), self._wait
+        if (
+            launched is not None
+            and not result.was_front
+            and focus_guard.watch_launch(lambda: self.frontmost(launched), self._wait)
         ):
             # The app came to the front as it finished starting, which a background
             # launch does not prevent: said here, and recorded by the dispatcher as a
@@ -731,6 +740,7 @@ class ComputerUseService:
         *,
         budget: "SnapshotRequest | None" = None,
         session_key: "str | None",
+        snap: "Snapshot | None" = None,
     ) -> str:
         """Click *rec* or *req*'s point, by the method *req* already resolved to.
 
@@ -746,15 +756,27 @@ class ComputerUseService:
         dispatcher always names: the point is checked against that snapshot once the
         call holds the pointer lane (:meth:`_aimed`). It has no default, so a caller that
         names none says so: ``None`` keeps only the bounds floor and the driver's own
-        point checks.
+        point checks. *snap* is that snapshot when the call was judged in one and asked
+        nobody (:meth:`_commits_now`): then a control that was judged alone is pressed alone.
         """
-        with self._aimed(app, req, "click", session_key=session_key):
+        if snap is not None and rec is not None:
+            from kiro_crew.computer_use import commit_rule  # most calls need no rule
+
+            req = replace(req, for_it_alone=commit_rule.takes_it_itself(rec))
+        with self._aimed(app, req, "click", session_key=session_key, snap=snap):
             result = self.backend.click(app, rec, req, budget=budget)
         return self._act(result, moves_pointer=req.moves_pointer)
 
-    def drag(self, app: AppRef, req: DragRequest, *, session_key: "str | None") -> str:
+    def drag(
+        self,
+        app: AppRef,
+        req: DragRequest,
+        *,
+        session_key: "str | None",
+        snap: "Snapshot | None" = None,
+    ) -> str:
         """Drag between *req*'s two screen points inside *app*, checked as :meth:`click` is."""
-        with self._aimed(app, req, "drag", session_key=session_key):
+        with self._aimed(app, req, "drag", session_key=session_key, snap=snap):
             result = self.backend.drag(app, req)
         return self._act(result, moves_pointer=req.moves_pointer)
 
@@ -926,6 +948,7 @@ class ComputerUseService:
         verb: str,
         *,
         session_key: "str | None",
+        snap: "Snapshot | None" = None,
     ) -> Iterator[None]:
         """Hold the pointer lane *req* needs, then check its points, then let the driver send.
 
@@ -940,9 +963,39 @@ class ComputerUseService:
         """
         with self._pointer_lane(req, verb):
             if session_key is not None:
-                self.check_point_frame(app, req, session_key=session_key)
+                self.check_point_frame(app, req, session_key=session_key, snap=snap)
             self._confine(app, _posted_points(req))
-            yield
+            if snap is None:
+                yield
+                return
+            # Last of all, since whatever is waited for leaves the app time to change. A driver
+            # that waits itself, or presses twice, asks again right before each press.
+            why_not = partial(self._commits_now, app, req, snap)
+            if refusal := why_not():
+                raise snapshot_index.ReadAgain(refusal, budget=snap.walk_budget)
+            call = served_call.current()
+            # That look takes time too, in which a person can press Stop.
+            with served_call.serving(replace(call, press=lambda: why_not() or call.refusal())):
+                yield
+
+    def _commits_now(
+        self, app: AppRef, req: "ClickRequest | DragRequest", snap: Snapshot
+    ) -> "str | None":
+        """Why the press of *req*, which asked nobody and was judged in *snap*, may not be sent:
+        what is at its point now is known to commit something (``commit_rule.may_go_to``).
+
+        The one rule for every route, so none of them can press what the person was not asked
+        about. An element click has no point.
+        """
+        point = _aim_point(req)
+        if point is None:
+            return None
+        # Imported here: most calls need no rule, and it reads the whole window.
+        from kiro_crew.computer_use import card_control, commit_rule
+
+        if commit_rule.may_go_to(self, app, point, snap):
+            return None
+        return card_control.OTHER_CONTROL.format(app=app.name)
 
     @contextmanager
     def _pointer_lane(self, req: "ClickRequest | DragRequest", verb: str) -> Iterator[None]:

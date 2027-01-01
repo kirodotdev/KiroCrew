@@ -158,6 +158,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         _asked, skill_context = _detach_appended_context(_asked, expanded_message)
         _request_prefix_context += skill_context
         turn._request_prefix_context = _request_prefix_context
+        turn.skill_expanded = bool(_n_skills)
         if _n_skills:
             sel().log_tool_invocation(
                 session_key=session_key,

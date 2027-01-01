@@ -19,6 +19,7 @@ from kiro_crew.config.paths import data_home
 from kiro_crew.weixin.client import (
     ILINK_BASE_URL,
     ContextTokenStore,
+    SyncCursorStore,
     TypingTicketCache,
     WeixinClient,
     _resolve_proxy,
@@ -84,6 +85,10 @@ async def maybe_start_weixin(orch: "GatewayOrchestrator") -> "WeixinClient | Non
             allowed_user_ids=allowed,
             dm_policy=dm_policy,
             dispatch=dispatcher.handle_message,
+            cursor_store=SyncCursorStore(home),
+            # A steered message is answered once the session it was folded into
+            # is idle; the session manager counts every channel's turns.
+            session_busy=orch.sessions.is_busy,
         )
         # The dispatcher's config applier pushes reloaded authorization fields at
         # the transport; wired after construction, like ``client``, and BEFORE

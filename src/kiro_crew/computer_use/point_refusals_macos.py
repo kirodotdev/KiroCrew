@@ -11,8 +11,11 @@ the order its comments give, and returns the first refusal with nothing sent:
 * :func:`under_own_window`: an ``app_post`` point another window of the same app
   covers (``apps_macos.window_above_target``);
 * :func:`on_other_space`: a ``global`` gesture at a window on another Space;
-* :func:`point_not_owned`: the wording of a ``global`` gesture the real-pointer guard
-  refused, built from the guard's own verdict (``apps_macos.point_verdict``).
+* :func:`not_ours`: a ``global`` gesture that the real-pointer guard refuses
+  (``apps_macos.point_verdict``), worded from its verdict by :func:`point_not_owned`.
+  The driver asks it again right before each press of a call that asked nobody;
+* :func:`under_another_app`: a later press of a ``global`` click that another app's window
+  would take now (``apps_macos.no_other_app_at``), in every mode.
 
 Every read goes through :mod:`apps_macos`, whose window reads never raise. The first
 three answer ``None`` when the gesture may go on, so the driver chains them with
@@ -94,7 +97,7 @@ def modal_dialog(app: AppRef) -> "str | None":
 ERR_POINT_UNDER_OWN_WINDOW = (
     "the point ({x}, {y}) was not sent to the '{app}' window this call targets with "
     "click_method '{method}': {reason}. The app gives a posted click to its topmost "
-    "window at the point. Nothing was sent; close that window first, or address an "
+    "window at the point. Close that window first, or address an "
     "element_index from computer_get_state"
 )
 
@@ -176,6 +179,19 @@ def on_other_space(app: AppRef) -> "str | None":
     return ERR_POINTER_OTHER_SPACE.format(app=app.name) if app.other_space else None
 
 
+def not_ours(app: AppRef, points: "Sequence[tuple[float, float]]") -> "str | None":
+    """Why a ``global`` gesture at *points* does not go out now, or ``None`` when it may."""
+    verdict = apps_macos.point_verdict(app.pid, points, app.window_id)
+    return None if verdict.granted else point_not_owned(app, verdict, points[0])
+
+
+def under_another_app(app: AppRef, point: "tuple[float, float]") -> "str | None":
+    """Why a later press of a ``global`` click at *point* does not follow the first one, or
+    ``None`` when it may."""
+    verdict = apps_macos.no_other_app_at(app.pid, point)
+    return None if verdict.granted else point_not_owned(app, verdict, point)
+
+
 def point_not_owned(
     app: AppRef, verdict: "apps_macos.PointVerdict", fallback: "tuple[float, float]"
 ) -> str:
@@ -204,9 +220,11 @@ __all__ = [
     "ERR_WINDOW_RETITLED",
     "ERR_WINDOW_UNCONFIRMED",
     "modal_dialog",
+    "not_ours",
     "on_other_space",
     "outside_target_window",
     "point_not_owned",
+    "under_another_app",
     "under_own_window",
     "window_changed",
 ]

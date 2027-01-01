@@ -50,7 +50,8 @@ Starred filter off, since Home itself ignores that filter.
 Both draw the same equal-height cards as Home (`ArtifactCardGrid`), not the
 masonry, in page flow; each card fetches its content only near the viewport. New
 doc, Import and New folder (the quick-create tiles and the side list's +) file
-into the selected folder in either view, whatever the search or Starred filter. A phone keeps the folder-card browse
+into the selected folder in either view, whatever the search or Starred filter. The filter box and a provider's own one ignore
+a space before or behind the typed words. A phone keeps the folder-card browse
 layout below, with no side list and no Home.
 
 ### Library scrolling
@@ -3344,6 +3345,8 @@ and opens no other session in place of the active one it discards: the user is o
 another page, so a landing would open, and mark read, a session they never chose.
 That route refuses with 409 `turn_in_flight` when the slot holds a reservation,
 `slot_not_empty` when it has a transcript row or a queued prompt,
+`workflow_run_held` when a Kiro Workflows run belongs to it, finished ones included,
+or the gateway's runs cannot be read ([kas-workflows](kas-workflows.md#the-dashboard)),
 `automation_active` when a goal loop or monitor is bound to it, paused included as
 the idle sweep counts it (another window can arm one the page has not seen yet, and
 the close would retire it), `automation_unknown` when the auto-nudge service is

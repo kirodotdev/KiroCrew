@@ -1,5 +1,6 @@
 ---
 title: Recall at the user's message, shipped only after it passes a local bar
+summary: "Nothing built. Verified at `958f020e279`: a bot's facts and experiences are never searched automatically (`context_assembly/member.py`), and the per-message lessons block (`turn_message.py` → `store_admission.turn_lessons_block`) is off by default and keyword-only. Proposes one recall on each message a person writes. Phase 1 is local evaluation only and ships nothing: raise retrieval recall, then a blind replay test on real chats. Phase 2 ships injection (`memory.recall_on_message: on`) only after one frozen setting passes the bar on the test split. No tested dev gate has met it yet. Tracks [#43083](https://github.com/kirodotdev/KiroCrew/issues/43083)"
 status: draft
 author: buluoray
 created: 2026-11-27

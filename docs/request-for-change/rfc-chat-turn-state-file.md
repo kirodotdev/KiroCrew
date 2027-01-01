@@ -1,5 +1,6 @@
 ---
 title: Chat turn state file -- what changes on every turn leaves the transcript's first line, so an ordinary turn only appends
+summary: "Accepted 2026-12-27 by maintainer bolichen97 in [the decision on #60617](https://github.com/kirodotdev/KiroCrew/pull/60617#issuecomment-8125034285); the two sentences on a turn that starts in an empty chat were accepted 2026-12-28 in [a second decision](https://github.com/kirodotdev/KiroCrew/pull/60617#issuecomment-8141724839). Its first rollout step ships in [#60617](https://github.com/kirodotdev/KiroCrew/pull/60617), the change that sets this row; queued messages and unfinished tool rows are open. Answers [#57490](https://github.com/kirodotdev/KiroCrew/issues/57490). Verified at `aabdf93f9d8`: a running turn, `last_user_at` and participants' `last_at` are on a transcript's first line, so every turn replaces the whole file."
 status: accepted
 author: buluoray
 created: 2026-12-26

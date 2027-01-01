@@ -141,7 +141,7 @@ def test_a_restart_carries_the_streak_on(tmp_path):
     clock = _Clock()
     assert _ticks(_shadow(tmp_path, clock, running=lambda _k: True), clock, 6) == []
     again = _shadow(tmp_path, clock, running=lambda _k: True)
-    assert again.next_delay() == TICK_SECS
+    assert ShadowStore(tmp_path / "shadow.db").boards()[CONDUCTOR].next_due == clock.now + TICK_SECS
     assert [r.reason for r in _ticks(again, clock, 4)] == ["floor"]
 
 
@@ -338,6 +338,9 @@ def test_the_report_pairs_within_one_tick_and_lists_the_rest():
         "only_old": 1,
         "only_shadow": 2,
         "old_stopped": 0,
+        "fixed_before_look": 0,
+        "old_quiet_ticks": 0,
+        "old_refused_ticks": 0,
         "max_gap_secs": 200.0,
     }
     assert "only shadow: 2" in ledger_report.render(result)
@@ -388,14 +391,14 @@ def test_a_new_waking_report_ticks_the_board_at_once(tmp_path):
     clock = _Clock()
     shadow = _shadow(tmp_path, clock, running=lambda _k: True)
     _ticks(shadow, clock, 1)
-    assert shadow.pushed(ACTIVE) == [], "the first look is a baseline"
+    assert shadow.poll(ACTIVE) == [], "the first look is a baseline"
     work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="on it")
-    assert shadow.pushed(ACTIVE) == [], "progress wakes nobody"
+    assert shadow.poll(ACTIVE) == [], "progress wakes nobody"
     work_ledger.apply_worker_report(CONDUCTOR, item_id, status="done", summary="merged")
     clock.now += 10
-    rows = [r for r in shadow.pushed(ACTIVE) if not r.reason.startswith("state:")]
+    rows = [r for r in shadow.poll(ACTIVE) if not r.reason.startswith("state:")]
     assert [(r.item, r.reason) for r in rows] == [(item_id, "report:done")]
-    assert shadow.pushed(ACTIVE) == [], "nothing new since"
+    assert shadow.poll(ACTIVE) == [], "nothing new since"
 
 
 def test_an_ended_board_starts_over_when_its_resumed_loop_has_new_work(tmp_path):
@@ -411,7 +414,266 @@ def test_an_ended_board_starts_over_when_its_resumed_loop_has_new_work(tmp_path)
     clock.now += TICK_SECS
     assert [r.reason for r in shadow.tick(looped)] == ["state:active"], "no open work yet"
     second = _item()
-    assert shadow.pushed(looped) != [], "the resumed loop's new work starts the board over"
+    assert shadow.poll(looped) != [], "the resumed loop's new work starts the board over"
     work_ledger.apply_worker_report(CONDUCTOR, second, status="question", summary="which?")
     clock.now += TICK_SECS
     assert [(r.item, r.reason) for r in shadow.tick(looped)] == [(second, "report:question")]
+
+
+# -- the turn-end clock (S1) -------------------------------------------------------
+
+
+def _worker_only(key: str) -> bool:
+    return key == WORKER
+
+
+def _board(tmp_path) -> ledger_shadow_store.Board:
+    return ShadowStore(tmp_path / "shadow.db").boards()[CONDUCTOR]
+
+
+def _at(shadow: LedgerShadow, clock: _Clock, when: float, patrols=None) -> list[Wake]:
+    clock.now = when
+    rows = shadow.poll(ACTIVE if patrols is None else patrols)
+    return [row for row in rows if not row.reason.startswith("state:")]
+
+
+def test_after_a_wake_the_next_tick_counts_from_the_conductors_turn_end(tmp_path):
+    item_id = _item()
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="question", summary="which?")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock, running=_worker_only)
+    assert [r.reason for r in _at(shadow, clock, T0)] == ["report:question"]
+    assert (_board(tmp_path).next_due, _board(tmp_path).await_end) == (T0 + TICK_SECS, True)
+    clock.now = T0 + 200
+    shadow.note_turn_end(CONDUCTOR)
+    _at(shadow, clock, T0 + 499)
+    assert _board(tmp_path).last_tick == T0, "not due yet: one interval after the turn end"
+    _at(shadow, clock, T0 + 500)
+    assert _board(tmp_path).last_tick == T0 + 500
+    clock.now = T0 + 700
+    shadow.note_turn_end(CONDUCTOR)
+    assert _board(tmp_path).next_due == T0 + 800, "a quiet tick waits on no turn"
+
+
+def test_the_floor_comes_ten_ticks_after_the_turn_end(tmp_path):
+    """The old patrol's floor lands 3001 to 3009 s after the turn end (F1): ten quiet
+    ticks counted from the turn end, not from the wake."""
+    item_id = _item(decision="budget: 600m")
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="on it")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock, running=_worker_only)
+    failing = {CONDUCTOR: OldPatrol(state="active", streak=9, failures=1)}
+    assert [r.reason for r in _at(shadow, clock, T0, failing)] == ["floor"]
+    clock.now = T0 + 240
+    shadow.note_turn_end(CONDUCTOR)
+    end = T0 + 240
+    rows: list[Wake] = []
+    for k in range(1, 10):
+        rows += _at(shadow, clock, end + k * TICK_SECS, failing)
+    rows += _at(shadow, clock, end + 10 * TICK_SECS - 1, failing)
+    assert rows == []
+    assert [(r.reason, r.ts - end) for r in _at(shadow, clock, end + 3000, failing)] == [
+        ("floor", 3000.0)
+    ]
+
+
+def test_a_due_tick_waits_while_the_conductor_is_mid_turn(tmp_path):
+    _item(decision="budget: 600m")
+    clock = _Clock()
+    busy = {"on": False}
+    shadow = _shadow(
+        tmp_path, clock, running=lambda _k: True, turn=lambda key: key == CONDUCTOR and busy["on"]
+    )
+    _at(shadow, clock, T0)
+    _at(shadow, clock, T0 + TICK_SECS)
+    assert _board(tmp_path).last_tick == T0 + TICK_SECS, "background work holds no tick"
+    busy["on"] = True
+    _at(shadow, clock, T0 + 2 * TICK_SECS)
+    _at(shadow, clock, T0 + 4 * TICK_SECS)
+    assert _board(tmp_path).last_tick == T0 + TICK_SECS, "no tick into a running turn"
+    busy["on"] = False
+    _at(shadow, clock, T0 + 4 * TICK_SECS + 10)
+    assert _board(tmp_path).last_tick == T0 + 4 * TICK_SECS + 10, "it runs once the turn ended"
+
+
+def test_news_does_not_wait_for_a_running_turn(tmp_path):
+    item_id = _item()
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock, turn=lambda _k: True)
+    _at(shadow, clock, T0)
+    _at(shadow, clock, T0 + 10)
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="done", summary="merged")
+    assert [(r.item, r.reason) for r in _at(shadow, clock, T0 + 20)] == [(item_id, "report:done")]
+
+
+def test_a_turn_end_before_the_wake_is_not_the_one_it_waits_on(tmp_path):
+    item_id = _item()
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="question", summary="which?")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock, running=_worker_only)
+    _at(shadow, clock, T0)
+    clock.now = T0 - 5
+    shadow.note_turn_end(CONDUCTOR)
+    assert (_board(tmp_path).next_due, _board(tmp_path).await_end) == (T0 + TICK_SECS, True)
+    _at(shadow, clock, T0 + TICK_SECS)
+    assert _board(tmp_path).last_tick == T0 + TICK_SECS, "no turn end: one interval out"
+
+
+# -- two clocks are never compared ----------------------------------------------------
+
+
+_GRID_SCHEMA = """
+CREATE TABLE wake(seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
+  board TEXT NOT NULL, side TEXT NOT NULL, item TEXT NOT NULL, reason TEXT NOT NULL,
+  token TEXT NOT NULL DEFAULT '');
+CREATE TABLE board(board TEXT PRIMARY KEY, created REAL NOT NULL,
+  streak INTEGER NOT NULL DEFAULT 0, last_wake REAL, delivered_rev TEXT NOT NULL DEFAULT '',
+  seen_fp TEXT NOT NULL DEFAULT '', last_tick REAL, old_state TEXT NOT NULL DEFAULT '',
+  old_loop TEXT NOT NULL DEFAULT '', ended INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+def _grid_file(path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(str(path))) as db, db:
+        db.executescript(_GRID_SCHEMA)
+        db.execute(
+            "INSERT INTO wake(ts, board, side, item, reason) VALUES (?, ?, 'old', '', 'floor')",
+            (T0, CONDUCTOR),
+        )
+        db.execute(
+            "INSERT INTO board(board, created, streak, last_tick, old_state)"
+            " VALUES (?, ?, 7, ?, 'active')",
+            (CONDUCTOR, T0, T0),
+        )
+
+
+def test_a_file_of_the_grid_clock_reads_as_that_clock(tmp_path):
+    path = tmp_path / "shadow.db"
+    _grid_file(path)
+    assert [r.clock for r in ledger_shadow_store.read_wakes(path)] == [
+        ledger_shadow_store.CLOCK_GRID
+    ], "read-only, before any open by this build"
+    board = ShadowStore(path).boards()[CONDUCTOR]
+    assert (board.clock, board.streak, board.next_due) == (ledger_shadow_store.CLOCK_GRID, 7, None)
+
+
+def test_a_board_of_the_grid_clock_starts_over_on_the_turn_end_clock(tmp_path):
+    _item(decision="budget: 600m")
+    _grid_file(tmp_path / "shadow.db")
+    clock = _Clock()
+    clock.now = T0 + TICK_SECS
+    shadow = _shadow(tmp_path, clock, running=_worker_only)
+    rows = shadow.poll(ACTIVE)
+    assert [(r.side, r.reason, r.clock) for r in rows] == [
+        (SIDE_SHADOW, "state:started", ledger_shadow_store.CLOCK_TURN_END)
+    ]
+    board = _board(tmp_path)
+    assert (board.clock, board.streak) == (ledger_shadow_store.CLOCK_TURN_END, 1)
+
+
+def test_the_report_pairs_each_clock_apart():
+    grid, turn_end = ledger_shadow_store.CLOCK_GRID, ledger_shadow_store.CLOCK_TURN_END
+    rows = [
+        Wake(T0, CONDUCTOR, SIDE_OLD, "it_aaaa1111", "report:done", clock=grid),
+        Wake(T0 + 5, CONDUCTOR, SIDE_SHADOW, "it_aaaa1111", "report:done", clock=turn_end),
+        Wake(T0 + 900, CONDUCTOR, SIDE_OLD, "", "floor", clock=turn_end),
+        Wake(T0 + 950, CONDUCTOR, SIDE_SHADOW, "", "floor", clock=turn_end),
+    ]
+    assert ledger_report.pair(rows).summary()["paired"] == 1, "never across two clocks"
+    results = ledger_report.by_clock(rows)
+    assert {c: r.summary()["paired"] for c, r in results.items()} == {turn_end: 1, grid: 0}
+    text = ledger_report.render_clocks(results)
+    assert text.index("clock turn-end:") < text.index("clock grid:")
+
+
+# -- what the old side did that the shadow only records (S2, S3) -----------------------
+
+
+def _old_stale(shadow: LedgerShadow, item_id: str, at: float) -> None:
+    from kiro_crew.probes import work_ledger as ledger_probe
+
+    token = f"{ledger_probe._STALL_KEY}:progress::::open"
+    shadow.note_old_charge(CONDUCTOR, item_id, token, at - 1)
+    shadow.note_old_fire(OldFire(CONDUCTOR, at, T0, frozenset({"wake"})))
+
+
+def test_an_old_stale_wake_answered_before_the_shadow_looked_is_counted_apart(tmp_path):
+    item_id = _item()
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="on it")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock)
+    _at(shadow, clock, T0)
+    _old_stale(shadow, item_id, T0 + 60)
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="back")
+    late = T0 + 4 * TICK_SECS  # the look waited out a long conductor turn
+    fixed = [r for r in _at(shadow, clock, late) if r.reason.startswith("fixed:")]
+    assert [(r.side, r.item, r.reason) for r in fixed] == [(SIDE_SHADOW, item_id, "fixed:stale")]
+    result = ledger_report.pair(ledger_shadow_store.read_wakes(tmp_path / "shadow.db"))
+    assert [(r.item, r.reason) for r in result.fixed_before_look] == [(item_id, "stale")]
+    assert result.only_old == [], "not read as a wake the shadow missed"
+
+
+def test_an_old_stale_wake_still_open_at_the_shadows_look_stays_a_miss(tmp_path):
+    item_id = _item()
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="on it")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock)
+    _at(shadow, clock, T0)
+    _old_stale(shadow, item_id, T0 + 60)
+    rows = _at(shadow, clock, T0 + TICK_SECS)
+    assert [r for r in rows if r.reason.startswith("fixed:")] == []
+    result = ledger_report.pair(ledger_shadow_store.read_wakes(tmp_path / "shadow.db"))
+    assert [(r.item, r.reason) for r in result.only_old] == [(item_id, "stale")]
+
+
+def test_the_old_sides_quiet_and_refused_ticks_are_recorded_not_paired(tmp_path):
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock)
+    shadow.note_old_tick(CONDUCTOR, "quiet")
+    clock.now += 15
+    shadow.note_old_tick(CONDUCTOR, "refused")
+    result = ledger_report.pair(ledger_shadow_store.read_wakes(tmp_path / "shadow.db"))
+    summary = result.summary()
+    assert (summary["old_quiet_ticks"], summary["old_refused_ticks"]) == (1, 1)
+    assert (summary["only_old"], summary["paired"]) == (0, 0)
+    assert "old refused ticks: 1" in ledger_report.render(result)
+    only_ticks = ledger_report.by_clock(ledger_shadow_store.read_wakes(tmp_path / "shadow.db"))
+    assert [r.summary()["old_refused_ticks"] for r in only_ticks.values()] == [1]
+
+
+def test_an_item_missing_from_a_partial_read_is_not_answered(tmp_path):
+    item_id = _item()
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="on it")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock)
+    _at(shadow, clock, T0)
+    _old_stale(shadow, item_id, T0 + 60)
+    (work_ledger.items_dir(CONDUCTOR) / f"{item_id}.json").write_text("{", encoding="utf-8")
+    rows = _at(shadow, clock, T0 + TICK_SECS)
+    assert [r for r in rows if r.reason.startswith("fixed:")] == []
+
+
+@pytest.mark.parametrize("fails_at", ["the old wake", "the look"])
+def test_a_failed_event_read_is_not_an_answer(tmp_path, monkeypatch, fails_at):
+    """The store answers an unreadable event log with no events, so an empty read at
+    either look must not count as a changed report."""
+    item_id = _item()
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="on it")
+    clock = _Clock()
+    shadow = _shadow(tmp_path, clock)
+    _at(shadow, clock, T0)
+    real = work_ledger.read_events
+
+    def empty(*_args, **_kwargs):
+        return []
+
+    if fails_at == "the old wake":
+        monkeypatch.setattr(work_ledger, "read_events", empty)
+    _old_stale(shadow, item_id, T0 + 60)
+    monkeypatch.setattr(work_ledger, "read_events", empty if fails_at == "the look" else real)
+    rows = _at(shadow, clock, T0 + TICK_SECS)
+    monkeypatch.setattr(work_ledger, "read_events", real)
+    assert [r for r in rows if r.reason.startswith("fixed:")] == []
