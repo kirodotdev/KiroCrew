@@ -12,6 +12,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 
 from conftest import requires_symlinks
+from kiro_crew import sandbox
+from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import api_file_raw
 
 
@@ -28,6 +30,30 @@ def mock_sel():
         instance = MagicMock()
         m.return_value = instance
         yield instance
+
+
+@pytest.fixture
+def only_the_test_home(tmp_path, monkeypatch):
+    # The alias check also walks the default homes under ``Path.home()``, which
+    # the suite does not redirect, so a large real ``~/.kiro/crew`` on the host
+    # can push the scan past its deadline and turn the symlink refusal into a
+    # 503. Point HOME at an empty folder and narrow the masked roots to the
+    # test's own data home, as in
+    # test_dashboard_file_read_hardlinked_credential.py.
+    monkeypatch.setattr(sandbox, "_masked_crew_home_roots", lambda: [str(config_dir())])
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    # The host's own WSL mounts stay out; a WSL case supplies its own listing.
+    from kiro_crew.security import paths as gate_paths
+
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: ((), (), ()))
+    # Nor the host's own /mnt/c/Users: a WSL case turns WSL on itself.
+    from kiro_crew import sandbox_probe
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
+    return home
 
 
 # --- Magic bytes: accepted formats ---
@@ -158,7 +184,7 @@ async def test_rejects_missing_file(tmp_path, mock_sel):
 
 @pytest.mark.asyncio
 @requires_symlinks
-async def test_rejects_symlink(tmp_path, mock_sel):
+async def test_rejects_symlink(tmp_path, mock_sel, only_the_test_home):
     real = tmp_path / "real.png"
     real.write_bytes(_PNG_HEADER)
     link = tmp_path / "link.png"
@@ -368,7 +394,7 @@ def test_both_endpoints_route_through_the_shared_envelope():
 
 
 @pytest.mark.asyncio
-async def test_the_envelope_still_rejects_a_symlink_for_both(tmp_path):
+async def test_the_envelope_still_rejects_a_symlink_for_both(tmp_path, only_the_test_home):
     """The boundary's most load-bearing guard, exercised through both endpoints
     now that only one implementation of it exists."""
     from kiro_crew.dashboard.handlers import api_file_download
