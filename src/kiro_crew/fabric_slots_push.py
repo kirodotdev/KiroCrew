@@ -120,27 +120,34 @@ async def _sliced_slots_pass(self: DashboardState) -> None:
         self._slots_pass_patched = self._slots_pass_subagents = None
 
 
+def _list_stamp(self: DashboardState) -> tuple[object, ...]:
+    """What the rows of one list have in common: the display redaction, and the revision of
+    each sidebar order. A page takes every row's place by the highest revision in a list."""
+    from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp  # noqa: PLC0415
+
+    return display_redaction_stamp(), self._pinned_order_rev, self.manual_session_order.rev
+
+
 async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
     """``serialize_slots()``'s rows, built :data:`SLOT_PASS_SLICE_S` at a time; and the busy seconds.
 
     Sent, the list is the slots registered then, in their order: a row is built again
-    when its slot was created, replaced, re-stated or its turn flipped meanwhile, every row when the
-    display redaction moved. Parents, stamps and work summaries follow the last slice.
+    when its slot was created, replaced, re-stated or its turn flipped meanwhile, every row when
+    what they have in common moved (:func:`_list_stamp`). Parents, stamps and work summaries
+    follow the last slice.
     """
-    from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp  # noqa: PLC0415
-
     out: list[dict] = []
     saved: dict[str, str] = {}
     busy, started = 0.0, _slots_push._pass_clock()
     flags = {"include_check_status": False, "dashboard_user": False}
-    first, before = dict(self._slots), display_redaction_stamp()
+    first, before = dict(self._slots), _list_stamp(self)
     for _ in _build_rows(self, list(first.values()), out, saved, **flags):
         if _slots_push._pass_clock() - started >= SLOT_PASS_SLICE_S:
             busy += _slots_push._pass_clock() - started
             await person_frame_wait()  # and at most 2 s a round, while a person's turn has no frame
             started = _slots_push._pass_clock()
     patched = self._slots_pass_patched or set()
-    whole = display_redaction_stamp() != before
+    whole = _list_stamp(self) != before
     rows_of = {row["key"]: row for row in out}
     # A turn that started or ended since its row was built re-states that row: an
     # idle row sent after a turn started would finalize the live reply.

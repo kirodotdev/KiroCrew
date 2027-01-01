@@ -4460,8 +4460,10 @@ The owners, lowest layer first:
   gives it: a row is built again when its slot was created, replaced, or re-stated
   by another frame or an answer during the pass, or its turn started or
   ended since the row was built (its `running` no longer matches), and every row when the
-  display redaction moved; a sub-agent patch due meanwhile has its two counts copied
-  onto the rows already built, whether or not a page is connected to receive it. A row
+  display redaction or one of the two sidebar orders moved: a page takes every row's place
+  by the highest `pin_rev` and `manual_rev` in a list, so a list carries one revision of
+  each (`fabric_slots_push._list_stamp`). A sub-agent patch due meanwhile has its two counts
+  copied onto the rows already built, whether or not a page is connected to receive it. A row
   is re-stated by a `slot_patch` and by the frames
   `fabric_slots_push.note_frame` names, those a page puts on one chat's row or, for an
   agent switch, reads the list again for: `slot_title`, `todo_update`,
@@ -4475,9 +4477,11 @@ The owners, lowest layer first:
   joins that table. What a person changes on the page itself (a chat's color, model,
   effort, agent, project, channel link or chip switch) stands on that page's row from the
   click or from the answer, and the next list is a window away. So the answer to a
-  request that changes one chat notes that chat too (`fabric_slots_push.note_answer`, a
+  request whose address names the chat (`{slot}`, as every change of one chat under
+  `/api/chat/slots/` does) notes that chat too (`fabric_slots_push.note_answer`, a
   response hook `_register_mcp_routes` adds only with the fabric on); a read and a
-  refused request note nothing. A sliced pass that an inline pass overtook never sends
+  refused request note nothing. A drag in the sidebar names its chats in the body, and the
+  revision of its order covers it. A sliced pass that an inline pass overtook never sends
   the rows it built: it builds again and sends once. So no frame carries a row older
   than one an earlier frame carried. Its failure is logged, as a trailing
   flush's is, because the push that started it has returned. Off the serving loop,

@@ -1282,6 +1282,48 @@ async def test_the_list_never_undoes_a_change_the_person_made_while_it_was_built
     assert _slots_lists(sent)[0]["data"][0][field] == newer[field]
 
 
+def _orders_the_pins(state: DashboardState, keys: list[str]) -> None:
+    state._pinned_session_order = keys
+    state.bump_pinned_order_rev()
+
+
+def _orders_the_chats(state: DashboardState, keys: list[str]) -> None:
+    state.manual_session_order.adopt(keys, True, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "drag, place, revision",
+    [
+        (_orders_the_pins, "pin_rank", "pin_rev"),
+        (_orders_the_chats, "manual_rank", "manual_rev"),
+    ],
+    ids=["pinned", "manual"],
+)
+async def test_the_list_never_undoes_a_drag_made_while_it_was_built(
+    monkeypatch, built, clock, drag, place, revision
+):
+    """A page takes every row's place by the highest revision in a list, so a list has one."""
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    for key in ("chat-0", "chat-1"):
+        state._slots[key].pinned = True
+    drag(state, ["chat-0", "chat-1"])
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert "chat-1" in built and f"chat-{SLOTS - 1}" not in built, "not between two slices"
+    drag(state, ["chat-1", "chat-0"])
+    state.push_slots_update()
+    places = {row["key"]: (row[place], row[revision]) for row in state.serialize_slots()}
+    assert [places[key][0] for key in ("chat-0", "chat-1")] == [1, 0], "the drag moved no chat"
+    await _settle(state)
+    listed = _slots_lists(sent)[0]["data"]
+    assert {row["key"]: (row[place], row[revision]) for row in listed} == places
+
+
 @pytest.mark.asyncio
 async def test_a_read_and_a_refused_change_build_no_row_again(monkeypatch, built, clock):
     """An open chat is read all the time, and a refused request changed nothing."""
@@ -1305,8 +1347,11 @@ async def test_an_answer_leaves_whatever_state_its_app_carries() -> None:
     await _answer(SimpleNamespace(), "POST", "/model")  # type: ignore[arg-type]
 
 
-def test_every_route_that_changes_one_chat_names_it_slot() -> None:
-    """``note_answer`` finds the chat by that name, and the first route that matches answers."""
+def test_every_change_under_a_chats_own_address_names_the_chat_slot() -> None:
+    """``note_answer`` finds the chat by that name, and the first route that matches answers.
+
+    A drag names its chats in the body: the revision of its order covers it.
+    """
     from test_dashboard_route_table import _slice_routes
 
     from kiro_crew.dashboard import routes
