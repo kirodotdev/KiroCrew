@@ -620,6 +620,8 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
     # The watch service belongs to one dashboard state: each boot builds a new one.
     ("kiro_crew.event_watch.service", "_service"): "rebuilt by each boot",
+    # The clock of the short polls reads one dashboard state: each boot hands its own over.
+    ("kiro_crew.poll_clock_fabric", "_gateway"): "rebuilt by each boot",
     # The hold on background chat starts and its deadline: every boot takes a new
     # one before its dashboard starts, so no earlier boot's hold carries over.
     ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY"): "rebuilt by each boot",

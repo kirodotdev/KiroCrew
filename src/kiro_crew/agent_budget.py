@@ -159,6 +159,7 @@ from kiro_crew.fabric_engine_capacity import (
     _is_agent,
 )
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.poll_clock_fabric import happened
 from kiro_crew.start_waits_fabric import StartWaits, bounded, budget_wait
 
 if TYPE_CHECKING:
@@ -1087,6 +1088,7 @@ class AgentBudget(ThrottleLine):
         return True
 
     def _grant(self, key: str, held: _Held) -> None:
+        happened()
         self._throttle_granted(key, held)
         if not held.overdraft:
             self._in_use += held.slots * held.weight

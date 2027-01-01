@@ -927,6 +927,7 @@ class ConfigWatch:
 
     async def _run(self) -> None:
         from kiro_crew.config import bots_missing, config_history_writes
+        from kiro_crew.edition_locks import runtime_fabric_on
 
         assert self._wake is not None
         # The version the gateway started with, before a cycle can keep a newer one. Here, not
@@ -938,7 +939,13 @@ class ConfigWatch:
         await asyncio.to_thread(config_history_writes.keep_loaded_config, *booted, at_start=True)
         while True:
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
+                if runtime_fabric_on():
+                    from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
+
+                    secs = next_look(self._interval, self._wake)
+                    await asyncio.wait_for(self._wake.wait(), timeout=secs)
+                else:
+                    await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
             except asyncio.TimeoutError:
                 pass
             self._wake.clear()

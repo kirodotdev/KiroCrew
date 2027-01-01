@@ -1743,11 +1743,13 @@ async def start_dashboard(
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
     if runtime_fabric_on():
+        from kiro_crew import poll_clock_fabric  # noqa: PLC0415 -- on only
         from kiro_crew.dashboard.tab_index_warm_fabric import (  # noqa: PLC0415 -- on only
             kick_tool_lists_warm,
         )
         from kiro_crew.gateway_rest_fabric import watch  # noqa: PLC0415 -- on only
 
+        poll_clock_fabric.watch(state)
         kick_tool_lists_warm(state, cfg.agent)
         watch(state)
 

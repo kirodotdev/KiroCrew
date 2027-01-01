@@ -3969,6 +3969,9 @@ re-stats only the entries whose `stat` failed and logs one warning per process,
 path and errno when `lstat` or the folder listing still finds the entry and a
 second `stat` still fails. The fingerprint value
 is unchanged, and the on-loop read in `replay()` does no extra I/O.
+With the runtime fabric on, a gateway nobody uses compares every 5 seconds, and at once
+when a request or an agent turn ends that rest (`poll_clock_fabric.py`; "One clock for the
+short polls" in [learn-cron-dashboard](learn-cron-dashboard.md)).
 
 **One kick.** An in-process writer does not wait for the tick: it calls
 `live.notify_config_written()`, which sets a force flag and wakes the poll

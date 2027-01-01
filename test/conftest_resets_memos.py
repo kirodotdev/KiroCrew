@@ -109,6 +109,7 @@ _NONE_AT_IMPORT = (
     ("kiro_crew.dashboard.chat_eager_spawn_fabric", "_SEM"),
     ("kiro_crew.gateway_rest_fabric", "_gateway"),
     ("kiro_crew.limits_off", "_DEFAULTS"),
+    ("kiro_crew.poll_clock_fabric", "_gateway"),
 )
 
 #: ``(module, name)``: a count that product code rebinds through ``global`` and that is

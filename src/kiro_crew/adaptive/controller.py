@@ -46,6 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import (
     ADAPTIVE_DECISIONS,
     LOOP_LAG_MS,
@@ -529,6 +530,11 @@ class AdaptiveController:
         # Read the period once: a hot-reload of controller_sample_secs that
         # lands during the sleep must not be measured as loop lag.
         secs = self._sample_secs
+        if runtime_fabric_on():
+            from kiro_crew.poll_clock_fabric import TICK_SECS, next_look  # noqa: PLC0415 -- on only
+
+            if secs >= TICK_SECS:  # never later than it was told to look: it watches the memory
+                secs = next_look(secs)
         sampler = self._busy_sampler
         if sampler is not None:
             # Look at the loop only once it is late by as much as counts as

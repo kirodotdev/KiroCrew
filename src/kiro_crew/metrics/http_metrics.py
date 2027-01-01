@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Callable, FrozenSet, Literal, Optional, get_ar
 
 from aiohttp import web
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.metrics.recorder_peek import recorder_if_built
 
@@ -229,6 +230,10 @@ def make_route_latency_middleware(
         if templates is None:
             templates = collect_route_templates(request.app)
             _cache["known"] = templates
+        if runtime_fabric_on():
+            from kiro_crew.poll_clock_fabric import happened  # noqa: PLC0415 -- on only
+
+            happened()
         start = time.monotonic()
         output_size_before = request.writer.output_size
         status: object = 500

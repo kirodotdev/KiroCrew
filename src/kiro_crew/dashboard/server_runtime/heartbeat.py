@@ -205,10 +205,15 @@ def _start_loop_heartbeat(
         from kiro_crew.config import live
         from kiro_crew.config.service_sections import normalize_low_battery_pct
         from kiro_crew.dashboard.handlers import config_pending
+        from kiro_crew.edition_locks import runtime_fabric_on
 
         interval = 5.0
         battery: LowBatteryNotifier | None = None
         while True:
+            if runtime_fabric_on():
+                from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
+
+                interval = next_look(5.0)
             t0 = platform_compat.awake_now()
             await asyncio.sleep(interval)
             lag = platform_compat.awake_now() - t0 - interval

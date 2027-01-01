@@ -5348,6 +5348,21 @@ specified compatibility change.
   call at the end of the file and to `_BASE_OWNERS` in
   `test/dashboard_server_composition_contract_helpers.py`.
 
+  **One clock for the short polls** (runtime fabric on, `poll_clock_fabric.py`): seven loops
+  look at something every 2 or 5 seconds for as long as the gateway lives: the configuration
+  watch, the per-chat YOLO sweep, the loop heartbeat, the save of changed chats, the search
+  index's supervisor, the watch for a stopped tool daemon and the adaptive controller. While
+  the gateway rests they look together, once in 5 seconds, and one pool worker takes their
+  calls one after another (`enqueue_only_pool_fabric._Round`). It rests while no agent turn
+  holds a claim, no page or other client is connected, no channel's member works and no
+  request came for 5 seconds. Only a pause shorter than 5 seconds gets longer by this, and
+  never longer than that: an edit of a configuration file is applied up to 3 seconds later
+  than at work, or at once when a request or a turn ends the rest. A YOLO grant keeps its
+  sweep at 2 seconds, and a `controller_sample_secs` below 5 keeps the controller's pace.
+  Scheduled jobs, watches, loops, terminals and developer-mode apps wait for no clock but
+  their own. A new loop that looks every 5 seconds or more often asks `next_look` for its
+  pause, and its name goes on the list in `test/test_poll_clock_fabric.py`.
+
 ### Security
 
 - **Network binding**: both entrypoints bind the address `urls.bind_address_for(local_only)` returns: `127.0.0.1` for a local-only dashboard (the default), `0.0.0.0` only when the operator turned local-only off, and the address `KIROCREW_BIND` names when it is set to a valid IP (containers set `0.0.0.0`; anything else is ignored and the `local_only` rule applies). Both reserve that address and port with `_reserve_dashboard_port` and serve the reserved socket with `web.SockSite`, so on Windows both listeners hold the port with `SO_EXCLUSIVEADDRUSE` and no other process can bind `127.0.0.1` on it beside a `0.0.0.0` primary. A wider bind exposes no unauthenticated surface beyond the `PROBE_PATHS` liveness probes and the token-auth bypass set (`token_auth._BYPASS_PREFIXES`/`_BYPASS_EXACT`, whose handlers either serve public static content or authenticate themselves), because token auth is mounted on both chains. A loopback or wildcard primary also holds the other loopback family on the same port (`::1` beside `127.0.0.1` or `0.0.0.0`, `127.0.0.1` beside `::1` or `::`; `_start_secondary_loopback_site`), so `localhost` cannot reach a co-resident listener. When that one attempt fails for any reason but the host lacking the family, the gateway serves on its primary, logs a WARNING and records the literal it holds in `run/gateway-<port>.login-host`, and every login link names that literal instead of `localhost` (`urls.login_link_host`; [instances](instances.md) section 12.1); a family the host does not have changes nothing. A POSIX gateway also serves a 0600 Unix socket at `dashboard_socket_path(port)` (`_start_unix_site`), on the same runner and chain.

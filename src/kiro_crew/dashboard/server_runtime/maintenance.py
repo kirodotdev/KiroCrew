@@ -390,6 +390,7 @@ def _kick_session_search_index(state: DashboardState) -> None:
             return
         # Deferred import, per ``no-new-work-on-gateway-boot-path``: this module
         # is reached only once the listener is already serving.
+        from kiro_crew.edition_locks import runtime_fabric_on
         from kiro_crew.history_index_worker import EXIT_GRACE_SECS, SessionIndexWorkerSupervisor
         from kiro_crew.pre_exec_stops import register_pre_exec_stop
 
@@ -426,6 +427,10 @@ def _kick_session_search_index(state: DashboardState) -> None:
                 fill_task = asyncio.create_task(_session_vector_fill())
             while not supervisor.gave_up:
                 wait_secs = await asyncio.to_thread(supervisor.poll)
+                if runtime_fabric_on():
+                    from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
+
+                    wait_secs = next_look(wait_secs)
                 await asyncio.sleep(wait_secs)
         except asyncio.CancelledError:
             raise

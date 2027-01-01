@@ -15,6 +15,7 @@ import asyncio
 from typing import Any
 
 from kiro_crew.platform_compat_stopped import process_is_stopped
+from kiro_crew.poll_clock_fabric import next_look
 
 #: The pause between two readings of the daemon's state, and how many in a row must read
 #: stopped. A count, not a time: a gateway that was itself paused or starved between two
@@ -31,11 +32,12 @@ async def wait_watching(self: Any, secs: float) -> str:
     finished before the next ping, whose own deadlines would hold it up.
     """
     clock = asyncio.get_running_loop().time
-    end = clock() + secs
+    end = clock() + next_look(secs)
     pid = getattr(self._process, "pid", None)
     seen = 0
     while True:
-        await asyncio.sleep(_CHECK_SECS if seen else max(0.0, min(_CHECK_SECS, end - clock())))
+        secs = _CHECK_SECS if seen else max(0.0, min(_CHECK_SECS, end - clock()))
+        await asyncio.sleep(next_look(secs))
         seen = seen + 1 if await asyncio.to_thread(process_is_stopped, pid) else 0
         if seen >= _READINGS:
             silent = await self._ping_payload() is None
