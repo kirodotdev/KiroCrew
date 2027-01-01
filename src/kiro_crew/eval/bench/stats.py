@@ -288,7 +288,8 @@ def bootstrap_ci(
     rng = random.Random(seed)
     n = len(values)
     means = sorted(sum(values[rng.randrange(n)] for _ in range(n)) / n for _ in range(resamples))
-    return (means[int(0.025 * resamples)], means[min(resamples - 1, int(0.975 * resamples))])
+    # The same rank from each end, so negated values give this interval negated and swapped.
+    return (means[int(0.025 * resamples)], means[resamples - 1 - int(0.025 * resamples)])
 
 
 def sign_test(a: Sequence[float], b: Sequence[float]) -> float | None:
