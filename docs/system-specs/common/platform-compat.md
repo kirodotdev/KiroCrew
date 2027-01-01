@@ -740,7 +740,9 @@ its `submit` runs on the `-inline` pool, which has two workers more than the poo
 children, one per app-row listing kind (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
-waits on it. Its `shutdown()` shuts both down. Seven more take the loop's work, and the
+waits on it. Its `shutdown()` shuts both down. With Runtime Fabric on, the reaper of a pool
+whose idle children it has stopped waits for the next request or the shutdown instead of
+waking every half second. Seven more take the loop's work, and the
 first call that needs one builds it on a `subprocess_executor()` worker, so the loop
 starts none of their threads: `cron_tools_pool.cron_tools_executor()` (each
 `POST /api/crons/tools` call, whose start wait covers the build),

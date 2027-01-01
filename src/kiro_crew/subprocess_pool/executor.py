@@ -935,8 +935,12 @@ class SubprocessPoolExecutor(Executor):
         neither the fork/exec nor the reap of a wedged process lands inside a caller's
         budget.  Runs every 0.5 s and at once when woken.
         """
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
+        fabric = runtime_fabric_on()
         while True:
-            self._wake.wait(0.5)
+            # A dormant pool has no child to watch: the next lease, or the shutdown, wakes it.
+            self._wake.wait(None if fabric and self._dormant else 0.5)
             self._wake.clear()
             if self._shutdown.is_set():
                 break  # never respawn a child ``shutdown`` has just killed
