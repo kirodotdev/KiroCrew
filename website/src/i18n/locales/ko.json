@@ -3621,7 +3621,7 @@
       "organization_lookup_failed": "Kiro가 조직을 조회할 수 없었습니다. 1분 후 다시 시도하세요.",
       "work_account_code_not_offered": "회사의 로그인 서비스에서 코드로 로그인하는 기능을 제공하지 않습니다. {{productName}}이(가) 브라우저가 있는 컴퓨터에서 실행된다면 그 컴퓨터에서 열어 로그인하세요. 그렇지 않으면 다른 로그인 방법을 선택하세요.",
       "work_account_code_not_offered_code_only": "회사의 로그인 서비스에서 코드로 로그인하는 기능을 제공하지 않습니다. 다른 로그인 방법을 선택하세요.",
-      "work_account_code_not_enabled": "회사의 로그인 서비스에서 Kiro가 코드로 로그인하는 것을 허용하지 않습니다. 관리자에게 Kiro 앱의 디바이스 코드 로그인을 켜 달라고 요청하세요.",
+      "work_account_code_not_enabled": "회사의 로그인 서비스에서 Kiro가 코드로 로그인하는 것을 허용하지 않습니다. 관리자에게 Kiro 앱의 디바이스 코드 로그인을 켜 달라고 요청하세요. Microsoft Entra에서는 이 설정을 “Allow public client flows”라고 합니다.",
       "open_sign_in_page": "로그인 페이지 열기",
       "finish_in_browser": "브라우저에서 완료하세요",
       "or_divider": "<line/><or>또는</or><line/>",

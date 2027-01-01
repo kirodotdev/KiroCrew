@@ -2108,7 +2108,7 @@
       "organization_lookup_failed": "Kiro couldn't look up your organization. Try again in a minute.",
       "work_account_code_not_offered": "Your company's sign-in service doesn't offer sign-in with a code. If {{productName}} runs on a computer with a browser, open it there and sign in. Otherwise, choose another way to sign in.",
       "work_account_code_not_offered_code_only": "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to sign in.",
-      "work_account_code_not_enabled": "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app.",
+      "work_account_code_not_enabled": "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app. In Microsoft Entra, this setting is called \"Allow public client flows\".",
       "open_sign_in_page": "Open sign-in page",
       "finish_in_browser": "Finish in your browser",
       "or_divider": "<line/><or>or</or><line/>",

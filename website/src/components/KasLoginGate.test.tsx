@@ -1628,7 +1628,7 @@ describe('KasLoginGate', () => {
     ['organization_not_found', "Kiro couldn't find your organization. Check your work email or start URL, and the Region if you entered one."],
     ['organization_lookup_failed', "Kiro couldn't look up your organization. Try again in a minute."],
     ['work_account_code_not_offered', "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to sign in."],
-    ['work_account_code_not_enabled', "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app."],
+    ['work_account_code_not_enabled', "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app. In Microsoft Entra, this setting is called \"Allow public client flows\"."],
   ])('says why a Work account code did not start (%s), and keeps the form', async (code, sentence) => {
     kasLoginBeginDevice.mockRejectedValue(new ApiError(400, 'gateway sentence', JSON.stringify({ code })))
     renderWithProviders(<KasLoginGate />)
@@ -1663,7 +1663,7 @@ describe('KasLoginGate', () => {
     const form = await openWorkAccountForm()
     fireEvent.change(within(form).getByLabelText(LOOKUP_BY_CODE), { target: { value: 'example.com' } })
     fireEvent.submit(form)
-    await expectCodedProblem("Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app.")
+    await expectCodedProblem("Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app. In Microsoft Entra, this setting is called \"Allow public client flows\".")
   })
 
   it('names the company page, and copies the code, in a card', async () => {

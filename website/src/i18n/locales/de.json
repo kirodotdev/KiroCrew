@@ -3697,7 +3697,7 @@
       "organization_lookup_failed": "Kiro konnte deine Organisation nicht nachschlagen. Versuche es in einer Minute erneut.",
       "work_account_code_not_offered": "Der Anmeldedienst deiner Firma bietet keine Anmeldung mit einem Code an. Wenn {{productName}} auf einem Computer mit Browser läuft, öffne es dort und melde dich an. Wähle sonst eine andere Anmeldeart.",
       "work_account_code_not_offered_code_only": "Der Anmeldedienst deiner Firma bietet keine Anmeldung mit einem Code an. Wähle eine andere Anmeldeart.",
-      "work_account_code_not_enabled": "Der Anmeldedienst deiner Firma lässt Kiro keine Anmeldung mit einem Code verwenden. Bitte deinen Admin, die Anmeldung per Gerätecode für die Kiro-App zu aktivieren.",
+      "work_account_code_not_enabled": "Der Anmeldedienst deiner Firma lässt Kiro keine Anmeldung mit einem Code verwenden. Bitte deinen Admin, die Anmeldung per Gerätecode für die Kiro-App zu aktivieren. In Microsoft Entra heißt diese Einstellung „Allow public client flows“.",
       "open_sign_in_page": "Anmeldeseite öffnen",
       "finish_in_browser": "Im Browser abschließen",
       "or_divider": "<line/><or>oder</or><line/>",

@@ -3621,7 +3621,7 @@
       "organization_lookup_failed": "Kiro は組織を検索できませんでした。1 分ほど待ってからもう一度お試しください。",
       "work_account_code_not_offered": "会社のサインインサービスは、コードによるサインインに対応していません。{{productName}} がブラウザーのあるコンピューターで動いている場合は、そこで開いてサインインしてください。それ以外の場合は、別のサインイン方法を選んでください。",
       "work_account_code_not_offered_code_only": "会社のサインインサービスは、コードによるサインインに対応していません。別のサインイン方法を選んでください。",
-      "work_account_code_not_enabled": "会社のサインインサービスは、Kiro にコードによるサインインを許可していません。Kiro アプリのデバイスコードサインインをオンにするよう管理者に依頼してください。",
+      "work_account_code_not_enabled": "会社のサインインサービスは、Kiro にコードによるサインインを許可していません。Kiro アプリのデバイスコードサインインをオンにするよう管理者に依頼してください。Microsoft Entra では、この設定は「Allow public client flows」と呼ばれます。",
       "open_sign_in_page": "サインインページを開く",
       "finish_in_browser": "ブラウザーで完了してください",
       "or_divider": "<line/><or>または</or><line/>",

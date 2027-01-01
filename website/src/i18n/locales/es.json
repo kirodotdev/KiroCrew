@@ -3773,7 +3773,7 @@
       "organization_lookup_failed": "Kiro no pudo buscar tu organización. Vuelve a intentarlo en un minuto.",
       "work_account_code_not_offered": "El servicio de inicio de sesión de tu empresa no ofrece iniciar sesión con un código. Si {{productName}} se ejecuta en un equipo con navegador, ábrelo allí e inicia sesión. Si no, elige otra forma de iniciar sesión.",
       "work_account_code_not_offered_code_only": "El servicio de inicio de sesión de tu empresa no ofrece iniciar sesión con un código. Elige otra forma de iniciar sesión.",
-      "work_account_code_not_enabled": "El servicio de inicio de sesión de tu empresa no permite que Kiro inicie sesión con un código. Pide a tu administrador que active el inicio de sesión con código de dispositivo para la aplicación de Kiro.",
+      "work_account_code_not_enabled": "El servicio de inicio de sesión de tu empresa no permite que Kiro inicie sesión con un código. Pide a tu administrador que active el inicio de sesión con código de dispositivo para la aplicación de Kiro. En Microsoft Entra, esta opción se llama «Allow public client flows».",
       "open_sign_in_page": "Abrir la página de inicio de sesión",
       "finish_in_browser": "Termina en tu navegador",
       "or_divider": "<line/><or>o</or><line/>",

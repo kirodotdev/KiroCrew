@@ -453,9 +453,8 @@ and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to differe
 the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
 "Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
-released: the sign-in takes the device code, with no "couldn't come back" line. Only the
-organization sign-in has none: it says to sign in another way, and names a Kiro API key
-only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
+released: the sign-in takes the device code, with no "couldn't come back" line, including
+Work accounts when the organization's identity provider supports sign-in with a code.
 A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
@@ -925,7 +924,9 @@ issuer_url, profile_arn}}` (the public default returns `{}`; an entry missing sc
 grant types or an issuer is dropped, and a contributor that raises reads as `{}`).
 An Identity Center sign-in on one of those start URLs always registers its own
 SSO-OIDC client with that form, reusing no stored registration, and takes the pinned
-`profile_arn` instead of calling `ListAvailableProfiles`. While the stored sign-in is on
+`profile_arn` instead of calling `ListAvailableProfiles`. A sign-in made with a code
+reads that profile's effective code-sign-in setting before saving it, through the same
+setting reader used for listed profiles. While the stored sign-in is on
 such a start URL (`stored_sign_in_registered`), no local agent runs: the KAS spawn
 raises `LOCAL_AGENT_UNAVAILABLE` before any route is chosen, the turn gate refuses the
 turn (`kiro_readiness.kas_turn_verdict`), and the usage poll makes no call. The sign-in
@@ -1058,7 +1059,8 @@ POST {control plane}/GetLoginMetadata {domainName | startUrl}    (no token)
 
 Kiro is sent only the e-mail's domain. A start URL is sent without its scheme, with a lowercase
 host and an uppercase `K-` part. Every address is HTTPS, never an IP literal or a local name,
-and no redirect is followed. The complete address is shown only when it is on the same site
+and no redirect is followed, including when a sign-in made with a code is renewed.
+Browser sign-in renewals keep their existing redirect behavior. The complete address is shown only when it is on the same site
 as the plain one. The pace is the provider's `interval` (5 s when it names none) held to 1 to 60 s,
 plus 5 s after each `slow_down`; a poll that comes earlier, the first one included, asks nobody. The code lives as
 long as the provider says, one hour at most. An outage, a 429 or a 5xx during the wait stays
@@ -1070,7 +1072,7 @@ long as the provider says, one hour at most. An outage, a 429 or a 5xx during th
 | `organization_not_found` | no Region knows it |
 | `organization_lookup_failed` | a Region failed to answer |
 | `work_account_code_not_offered` | the provider's document names no usable device endpoint |
-| `work_account_code_not_enabled` | the provider refuses the app (`unauthorized_client`, `unsupported_grant_type`, `invalid_client`), at the begin or at a poll |
+| `work_account_code_not_enabled` | the provider refuses the app (`unauthorized_client`, `unsupported_grant_type`, or `invalid_client` with integer `7000218` in an `error_codes` list), at the begin or at a poll |
 | `device_code_sign_in_off` | the organization turned codes off for its Kiro profile |
 | `device_authorization_failed` | any other failure to get a code |
 

@@ -14,6 +14,7 @@ so KAS classifies it as enterprise governance and emits the EXTERNAL_IDP TokenTy
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import urllib.parse
@@ -196,7 +197,7 @@ async def discover(
     async with session.get(
         url,
         headers={"User-Agent": USER_AGENT},
-        proxy=resolve_proxy(url),
+        proxy=await asyncio.to_thread(resolve_proxy, url),
         allow_redirects=False,
     ) as resp:
         if resp.status != 200:

@@ -3621,7 +3621,7 @@
       "organization_lookup_failed": "Kiro 无法查询你的组织。请一分钟后重试。",
       "work_account_code_not_offered": "你公司的登录服务不支持使用代码登录。如果 {{productName}} 运行在有浏览器的电脑上，请在那台电脑上打开并登录。否则，请选择其他登录方式。",
       "work_account_code_not_offered_code_only": "你公司的登录服务不支持使用代码登录。请选择其他登录方式。",
-      "work_account_code_not_enabled": "你公司的登录服务不允许 Kiro 使用代码登录。请让管理员为 Kiro 应用开启设备代码登录。",
+      "work_account_code_not_enabled": "你公司的登录服务不允许 Kiro 使用代码登录。请让管理员为 Kiro 应用开启设备代码登录。在 Microsoft Entra 中，此设置名为“Allow public client flows”。",
       "open_sign_in_page": "打开登录页面",
       "finish_in_browser": "在浏览器中完成",
       "or_divider": "<line/><or>或</or><line/>",

@@ -17,6 +17,7 @@ from aiohttp import web
 from test_kas_login_api import _FakeRequest, _mute_sel  # noqa: F401 - autouse here too
 
 from kiro_crew import cli_kas_login
+from kiro_crew.auth import refresh
 from kiro_crew.auth import service as auth_service
 from kiro_crew.auth.login import control_plane, external_idp, external_idp_device
 from kiro_crew.auth.login.device_code_setting import CODE_SIGN_IN_EXTRA_KEY
@@ -203,6 +204,14 @@ async def test_a_profile_that_turned_codes_off_is_refused_here_too(tmp_path):
 # --- finding the organization -----------------------------------------------------------
 
 
+def test_lookup_regions_cover_each_cps_host_once_in_table_order():
+    regions = external_idp_device._LOOKUP_REGIONS
+    table = external_idp_device.kiro_cps_hosts.CPS_ENDPOINTS
+    assert regions == ("us-east-1", "eu-central-1", "us-gov-west-1", "us-gov-east-1")
+    assert [table[region] for region in regions] == list(dict.fromkeys(table.values()))
+    assert all(f".{region}." in table[region] for region in regions)
+
+
 @pytest.mark.parametrize("missing", [400, 403, 404])
 @pytest.mark.asyncio
 async def test_a_4xx_means_try_the_next_region(tmp_path, missing):
@@ -281,21 +290,42 @@ async def test_a_provider_without_a_usable_code_address_says_so(tmp_path, endpoi
 
 
 @pytest.mark.parametrize(
-    "name", ["unauthorized_client", "unsupported_grant_type", "invalid_client"]
+    "answer",
+    [
+        {"error": "unauthorized_client"},
+        {"error": "unsupported_grant_type"},
+        {"error": "invalid_client", "error_codes": [7000218]},
+    ],
 )
 @pytest.mark.asyncio
-async def test_an_app_that_may_not_use_codes_sends_the_person_to_the_admin(tmp_path, name):
-    world = _World(code=(400, {"error": name, "error_description": "secret detail"}))
+async def test_an_app_that_may_not_use_codes_sends_the_person_to_the_admin(tmp_path, answer):
+    world = _World(code=(400, {**answer, "error_description": "secret detail"}))
     with pytest.raises(external_idp_device.CodeSignInError) as refused:
         await _begin(tmp_path, world)
     assert refused.value.code == "work_account_code_not_enabled"
     # Another provider says it only when the code is polled.
-    world = _World(polls=[(400, {"error": name})])
+    world = _World(polls=[(400, answer)])
     service, begun = await _begin(tmp_path, world)
     assert await service.poll_device(begun["login_id"]) == {
         "status": "error",
         "code": "work_account_code_not_enabled",
     }
+
+
+@pytest.mark.parametrize(
+    "codes", [None, [], [700016], ["7000218"], [7000218.0], 7000218, {"code": 7000218}]
+)
+@pytest.mark.asyncio
+async def test_other_invalid_clients_are_plain_failures(tmp_path, caplog, codes):
+    answer = {"error": "invalid_client", "error_codes": codes, "error_description": "secret detail"}
+    with pytest.raises(external_idp.ExternalIdpAuthError) as refused:
+        await _begin(tmp_path, _World(code=(400, answer)))
+    assert type(refused.value) is external_idp.ExternalIdpAuthError
+    assert "invalid_client" in str(refused.value) and "secret" not in str(refused.value)
+    service, begun = await _begin(tmp_path, _World(polls=[(400, answer)]))
+    assert await service.poll_device(begun["login_id"]) == {"status": "error"}
+    assert TokenStore(tmp_path).resolve() is None
+    assert "secret" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -311,6 +341,8 @@ async def test_an_app_that_may_not_use_codes_sends_the_person_to_the_admin(tmp_p
         {"expires_in": -5},
         {"user_code": "AB\x1b[2J"},
         {"interval": "NaN"},
+        {"interval": -1},
+        {"interval": "not a number"},
     ],
 )
 @pytest.mark.asyncio
@@ -388,7 +420,7 @@ async def test_slow_down_makes_the_wait_longer_and_early_polls_ask_nobody(tmp_pa
     assert pending.auth.interval_secs == 60
 
 
-@pytest.mark.parametrize("asked, kept", [(0.2, 1), (3, 3), (600, 60), (None, 5)])
+@pytest.mark.parametrize("asked, kept", [(0, 1), (0.2, 1), (3, 3), (600, 60), (None, 5)])
 @pytest.mark.asyncio
 async def test_the_providers_pace_is_kept_within_bounds(tmp_path, asked, kept):
     world = _World(code=(200, {**_CODE, "interval": asked}))
@@ -420,6 +452,7 @@ async def test_an_outage_while_waiting_keeps_the_sign_in(tmp_path, answer):
     "answer",
     [
         (400, {"error": "access_denied", "error_description": "secret-detail"}),
+        (400, {"error": "authorization_declined", "error_description": "secret-detail"}),
         (302, {}),
         (200, {"access_token": 5}),
         (200, {**_TOKEN, "expires_in": 10**30}),
@@ -436,6 +469,9 @@ async def test_a_refusal_or_an_unusable_token_ends_it_and_stores_and_logs_nothin
     assert await service.poll_device(begun["login_id"]) == {"status": "error"}
     assert TokenStore(tmp_path).resolve() is None
     assert "secret" not in caplog.text
+    if isinstance(answer, tuple) and isinstance(answer[1], dict):
+        if answer[1].get("error") == "authorization_declined":
+            assert "authorization_declined" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -467,6 +503,7 @@ async def test_a_renewal_does_not_follow_a_redirect(tmp_path):
         client_id="app-1",
         token_endpoint=f"http://127.0.0.1:{port}/token",
         scopes="offline_access",
+        extra={CODE_SIGN_IN_EXTRA_KEY: True},
     )
     try:
         async with aiohttp.ClientSession() as session:
@@ -475,6 +512,32 @@ async def test_a_renewal_does_not_follow_a_redirect(tmp_path):
     finally:
         await runner.cleanup()
     assert hits == []
+
+
+@pytest.mark.parametrize("mark", [True, False, None, "true", 1])
+@pytest.mark.asyncio
+async def test_renewal_redirects_depend_on_the_code_sign_in_mark(monkeypatch, manual_clock, mark):
+    manual_clock.install(monkeypatch, refresh, datetime=True)
+    monkeypatch.setattr(refresh, "resolve_proxy", lambda _url: None)
+    calls = []
+
+    class Session:
+        def post(self, url, **options):
+            calls.append(options)
+            return _Resp(200, _TOKEN)
+
+    token = KasToken(
+        access_token="old",
+        expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+        provider="ExternalIdp",
+        identity="external_idp",
+        refresh_token="secret-refresh",
+        token_endpoint=_DOC["token_endpoint"],
+        extra={} if mark is None else {CODE_SIGN_IN_EXTRA_KEY: mark},
+    )
+    renewed = await _refresh_external_idp(token, scope="", session=Session())
+    assert calls[0]["allow_redirects"] is (mark is not True)
+    assert renewed.extra == token.extra
 
 
 # --- the dashboard's route and the terminal -------------------------------------------------------

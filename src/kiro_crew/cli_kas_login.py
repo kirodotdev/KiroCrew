@@ -100,7 +100,8 @@ _FAILURE_TEXT = {
     ),
     "work_account_code_not_enabled": (
         "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin "
-        "to turn on device code sign-in for the Kiro app."
+        "to turn on device code sign-in for the Kiro app. "
+        'In Microsoft Entra, this setting is called "Allow public client flows".'
     ),
     "device_code_sign_in_off": (
         "Your organization turned off sign-in with a code. If Kiro Crew runs on a computer with "

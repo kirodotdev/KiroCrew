@@ -38,6 +38,7 @@ from kiro_crew.auth.login.device_code_setting import (
     CODE_SIGN_IN_EXTRA_KEY,
     CODE_SIGN_IN_OFF_CHANGE_TEXT,
     CODE_SIGN_IN_OFF_CODE,
+    _setting,
     usable_profiles,
 )
 from kiro_crew.auth.login.endpoints import (
@@ -893,8 +894,11 @@ class KasLoginService:
             else None
         )
         if pinned is not None and pinned.profile_arn:
-            # The start URL's registered profile ARN: no control plane is asked.
+            # The registered profile needs its setting checked, but no profile list.
             token.profile_arn = pinned.profile_arn
+            if await _setting(token, pinned.profile_arn, session, "") is False:
+                await self._forget(login_id)
+                return {"status": "error", "code": CODE_SIGN_IN_OFF_CODE}
         elif pending.resolve_profile:
             # An IdC token is unusable without a profile ARN (the store itself drops
             # it), so resolution failures must end the login loudly, not save junk.

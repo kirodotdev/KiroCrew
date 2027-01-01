@@ -33,8 +33,10 @@ from kiro_crew.dashboard.upstream_read import read_capped_response
 from kiro_crew.http_proxy import resolve_proxy
 
 _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
-# Where an organization is looked up when no Region was typed, in this order.
-_LOOKUP_REGIONS = ("us-east-1", "eu-central-1", "us-gov-west-1", "us-gov-east-1")
+# Ask each CPS host in table order, using its own Region rather than an alias.
+_LOOKUP_REGIONS = tuple(
+    region for region, host in kiro_cps_hosts.CPS_ENDPOINTS.items() if f".{region}." in host
+)
 _MAX_ANSWER_BYTES = 1024 * 1024
 _MAX_CODE_SECS = 3600
 _MIN_INTERVAL_SECS, _MAX_INTERVAL_SECS, _DEFAULT_INTERVAL_SECS = 1.0, 60.0, 5.0
@@ -44,6 +46,7 @@ _KIRO_START_PATH_RE = re.compile(r"/start/(K-[A-Z0-9]+)/?", re.IGNORECASE)
 _KNOWN_ERRORS = frozenset(
     {
         "access_denied",
+        "authorization_declined",
         "authorization_pending",
         "expired_token",
         "invalid_client",
@@ -59,7 +62,7 @@ _KNOWN_ERRORS = frozenset(
 )
 # How a provider says that this app, or any, may not sign in with a code. Some say it only
 # on the poll, after the person approved.
-_NOT_ENABLED = frozenset({"unauthorized_client", "unsupported_grant_type", "invalid_client"})
+_NOT_ENABLED = frozenset({"unauthorized_client", "unsupported_grant_type"})
 
 
 class CodeSignInError(external_idp.ExternalIdpAuthError):
@@ -74,11 +77,20 @@ class CodeExpiredError(external_idp.ExternalIdpAuthError):
     """The provider says the code expired before it was approved."""
 
 
-def _not_enabled() -> CodeSignInError:
+def _not_enabled(data: dict[str, Any] | None) -> CodeSignInError | None:
+    name = _error_name(data)
+    codes = (data or {}).get("error_codes")
+    if name not in _NOT_ENABLED and not (
+        name == "invalid_client"
+        and isinstance(codes, list)
+        and any(type(code) is int and code == 7000218 for code in codes)
+    ):
+        return None
     return CodeSignInError(
         "work_account_code_not_enabled",
         "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to "
-        "turn on device code sign-in for the Kiro app.",
+        "turn on device code sign-in for the Kiro app. "
+        'In Microsoft Entra, this setting is called "Allow public client flows".',
     )
 
 
@@ -181,8 +193,8 @@ async def request_code(
     status, data = await _post(session, meta.device_authorization_endpoint, data=form)
     if status != 200 or data is None:
         name = _error_name(data)
-        if name in _NOT_ENABLED:
-            raise _not_enabled()
+        if refusal := _not_enabled(data):
+            raise refusal
         raise external_idp.ExternalIdpAuthError(
             f"the company's sign-in service gave no code: HTTP {status} {name}".rstrip()
         )
@@ -202,7 +214,11 @@ async def request_code(
         if not shown.isprintable():
             raise ValueError("an address that cannot be shown")
         expires_in = _seconds(data.get("expires_in"), _MAX_CODE_SECS)
-        interval = _seconds(data.get("interval"), _DEFAULT_INTERVAL_SECS)
+        interval = (
+            _DEFAULT_INTERVAL_SECS if data.get("interval") is None else float(data["interval"])
+        )
+        if not interval >= 0:
+            raise ValueError("not a length of time")
     except (TypeError, ValueError, OverflowError) as err:
         raise external_idp.ExternalIdpAuthError(
             "the company's sign-in service gave a code that cannot be used"
@@ -241,8 +257,8 @@ async def poll_once(
         return None
     if name == "expired_token":
         raise CodeExpiredError("the code expired before it was approved")
-    if name in _NOT_ENABLED:
-        raise _not_enabled()
+    if refusal := _not_enabled(data):
+        raise refusal
     if name == "authorization_pending" or status == 429 or status >= 500:
         # The code's own expiry bounds how long an outage is waited out.
         return None
