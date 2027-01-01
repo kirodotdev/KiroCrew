@@ -64,6 +64,7 @@ describe('Conductor mode row state word', () => {
     expect(crewRowOwnState('subagents_waiting', '')?.kind).toBe('waiting')
     expect(crewRowOwnState('structured_monitor_passive', '')?.kind).toBe('waiting')
     expect(crewRowOwnState('needs_input', '')?.kind).toBe('needs_you')
+    expect(crewRowOwnState('workflow_needs_you', '')?.kind).toBe('needs_you')
     expect(crewRowOwnState('interrupted', '')?.kind).toBe('paused')
     expect(crewRowOwnState('goal_loop', '', true)?.kind).toBe('stalled')
     expect(crewRowOwnState('unread', '')).toBeNull()

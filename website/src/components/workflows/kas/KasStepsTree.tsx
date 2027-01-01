@@ -421,7 +421,7 @@ function TreeNode({
           <ErrorNotice message={secondary.text} variant="inline" impact="minor" />
         </span>
       ) : secondary && !secondary.failure ? (
-        <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn' : 'text-muted'}`} data-testid={secondary.testid}>
+        <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn-text' : 'text-muted'}`} data-testid={secondary.testid}>
           {secondary.text}
         </span>
       ) : null}

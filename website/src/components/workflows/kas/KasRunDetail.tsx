@@ -159,7 +159,7 @@ export function KasRunDetail({
 
       {/* A request drawn below says who asks in its own title. */}
       {live?.kind === 'blocking' && !(row.blocking?.kind === 'permission' && asks.length > 0) ? (
-        <p className="m-0 text-[12px] text-warn flex items-center gap-1.5" data-testid="kas-detail-blocking">
+        <p className="m-0 text-[12px] text-warn-text flex items-center gap-1.5" data-testid="kas-detail-blocking">
           <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
           <span className="min-w-0">{live.text}</span>
         </p>
@@ -197,6 +197,10 @@ export function KasRunDetail({
           stepStatus={step?.status ?? null}
           canReply={awaitsReply}
           needsYou={needsYou}
+          needsApproval={step?.waitingFor === 'approval'}
+          // The view follows the step that waits; once a reply is begun it stays on
+          // that reply's step, or the draft would go when another step starts to wait.
+          onDraft={chosenPath == null && stepId && stepPath ? () => onSelectStep(stepId, stepPath) : undefined}
           chatTitle={chatTitle}
           agent={step?.agent ?? null}
           stepLabel={step?.label ?? null}

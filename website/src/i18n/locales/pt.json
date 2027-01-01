@@ -1262,7 +1262,7 @@
         "open_run": "Abrir {{name}}",
         "open_run_in_panel": "Abrir {{name}} no painel de fluxos de trabalho",
         "open_workflows_panel": "Abrir o painel de fluxos de trabalho",
-        "workflows_off_note": "O Kiro Workflows está desativado. Esta execução pode ser visualizada, mas não controlada.",
+        "workflows_off_note": "O Kiro Workflows está desativado. Até ser ativado de novo, você só pode parar uma execução.",
         "workflows_off_settings": "Abrir a configuração de Workflows",
         "panel_description": "Cada execução abre um chat na pasta Workflows, e o Kiro Agent publica um resumo lá quando ela termina.",
         "pause": "Pausar",
@@ -1373,7 +1373,6 @@
         "tool_inspect": "Fluxo de trabalho verificado",
         "tool_update": "Plano do fluxo de trabalho revisado",
         "tool_save": "Definição do fluxo de trabalho salva",
-        "tool_report": "Informado ao fluxo de trabalho",
         "tool_valid": "válido",
         "tool_invalid": "inválido",
         "tool_open_run": "Abrir execução",
@@ -1425,6 +1424,7 @@
         "composer_placeholder_agent": "Responder a {{agent}}…",
         "composer_placeholder": "Enviar uma mensagem…",
         "composer_running_hint": "Você poderá responder quando esta etapa solicitar sua entrada.",
+        "composer_request_hint": "Responda primeiro à solicitação desta etapa.",
         "composer_idle_hint": "Esta etapa não está aguardando uma resposta.",
         "reply_open": "Responder"
       }
@@ -14089,7 +14089,6 @@
         "kas_workflows_off_backend": "Não tem efeito até que o backend de agentes seja o Kiro Agent.",
         "kas_workflows_failed": "Não foi possível salvar esta configuração.",
         "kas_dock_mode": "Vários fluxos de trabalho em um chat",
-        "kas_dock_mode_desc": "Como um chat mostra mais de um fluxo de trabalho acima da caixa de resposta: uma pilha de cartões ou um único cartão que lista todos. Salvo neste dispositivo.",
         "kas_dock_stack": "Pilha",
         "kas_dock_combined": "Um cartão",
         "session_harness": "Harness do agente para chats de trabalho",

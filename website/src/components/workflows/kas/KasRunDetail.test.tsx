@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 
 import { api } from '../../../api/client'
 import type { KasRunNode } from '../../../api/client'
@@ -495,6 +496,54 @@ describe('KasStepChat: how the step ended, and what ran it', () => {
       if (word === effort) expect(form).toHaveTextContent(new RegExp(word, 'i'))
       else expect(form).not.toHaveTextContent(new RegExp(word, 'i'))
     }
+  })
+})
+
+describe('KasRunDetail: a reply the person has begun', () => {
+  const twoSteps = (asks: 'first' | 'second', over: Partial<KasRunNode> = {}) => {
+    const node = { ...kasRow().nodes[0], children: [], status: 'paused' as const, ...over }
+    return kasRow({
+      activeSteps: [],
+      blocking: { kind: 'question', nodeId: asks, sessionId: `s-${asks}` } as never,
+      nodes: [
+        { ...node, id: 'first', path: 'first', label: 'First', sessionId: 's-first' },
+        { ...node, id: 'second', path: 'second', label: 'Second', sessionId: 's-second' },
+      ],
+    })
+  }
+  const Detail = ({ row }: { row: ReturnType<typeof kasRow> }) => {
+    const [selected, setSelected] = useState<{ id: string; path: string }>()
+    return <KasRunDetail row={row} approvals={[]} slotKey="chat-abc" selectedNodeId={selected?.id} selectedPath={selected?.path} onSelectStep={(id, path) => setSelected({ id, path })} onBack={() => {}} />
+  }
+  const box = () => screen.findByLabelText<HTMLTextAreaElement>('Reply to this step')
+  beforeEach(() => {
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
+  })
+
+  it('stays, with its step, when an earlier step starts to wait', async () => {
+    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    const { rerender } = renderWithProviders(<Detail row={twoSteps('second')} />)
+    fireEvent.change(await box(), { target: { value: 'use the small one' } })
+    rerender(<Detail row={twoSteps('first')} />)
+    expect((await box()).value).toBe('use the small one')
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    expect(send.mock.calls[0].slice(0, 2)).toEqual(['wf-1', 'second'])
+  })
+
+  it('with no reply begun, the view follows the step that waits', async () => {
+    const read = vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
+    const { rerender } = renderWithProviders(<Detail row={twoSteps('second')} />)
+    await box()
+    rerender(<Detail row={twoSteps('first')} />)
+    await waitFor(() => expect(read.mock.calls.some(call => call[1] === 'first')).toBe(true))
+  })
+
+  it("a step whose request waits says so in place of 'In progress' and a reply hint that is not true", async () => {
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'running' }))
+    renderWithProviders(<Detail row={twoSteps('second', { status: 'running', waitingFor: 'approval' })} />)
+    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(/Needs approval$/)
+    expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent("Answer this step's request first.")
   })
 })
 

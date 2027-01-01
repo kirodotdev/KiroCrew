@@ -1346,7 +1346,7 @@
         "open_run": "Ouvrir {{name}}",
         "open_run_in_panel": "Ouvrir {{name}} dans le panneau Workflows",
         "open_workflows_panel": "Ouvrir le panneau Workflows",
-        "workflows_off_note": "Kiro Workflows est désactivé. Cette exécution peut être consultée mais pas contrôlée.",
+        "workflows_off_note": "Kiro Workflows est désactivé. Tant qu'il n'est pas réactivé, tu peux seulement arrêter une exécution.",
         "workflows_off_settings": "Ouvrir le réglage Workflows",
         "panel_description": "Chaque exécution ouvre un chat dans le dossier Workflows, et Kiro Agent y publie un résumé à la fin.",
         "pause": "Mettre en pause",
@@ -1457,7 +1457,6 @@
         "tool_inspect": "Workflow vérifié",
         "tool_update": "Plan du workflow révisé",
         "tool_save": "Définition du workflow enregistrée",
-        "tool_report": "Signalé au workflow",
         "tool_valid": "valide",
         "tool_invalid": "non valide",
         "tool_open_run": "Ouvrir l'exécution",
@@ -1509,6 +1508,7 @@
         "composer_placeholder_agent": "Répondre à {{agent}}…",
         "composer_placeholder": "Envoyer un message…",
         "composer_running_hint": "Tu pourras répondre lorsque cette étape demandera ta saisie.",
+        "composer_request_hint": "Réponds d'abord à la demande de cette étape.",
         "composer_idle_hint": "Cette étape n'attend pas de réponse.",
         "reply_open": "Répondre"
       }
@@ -14089,7 +14089,6 @@
         "kas_workflows_off_backend": "Sans effet tant que le backend d'agents n'est pas Kiro Agent.",
         "kas_workflows_failed": "Impossible d'enregistrer ce réglage.",
         "kas_dock_mode": "Plusieurs workflows dans un chat",
-        "kas_dock_mode_desc": "Comment un chat affiche plusieurs workflows au-dessus de la zone de réponse : une pile de cartes, ou une seule carte qui les liste tous. Enregistré sur cet appareil.",
         "kas_dock_stack": "Pile",
         "kas_dock_combined": "Une carte",
         "session_harness": "Harness de l’agent pour les chats de travail",

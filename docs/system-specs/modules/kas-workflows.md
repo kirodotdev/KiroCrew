@@ -1390,7 +1390,8 @@ went off stays visible and stoppable in its chat: its inline card shows it
 read-only, with Stop only, and while the probe answers `kas_held_runs`
 (`useKasLiveRuns`) the dock keeps its row, with Stop alone and nothing that opens
 the Workflows tab, and the edit of an earlier message stays refused. Those two
-read the live state alone, not the chat's run history. A workflow tool's line
+read the live state alone, not the chat's run history, and say that a run can only
+be stopped until the switch is on again. A workflow tool's line
 draws as the plain tool line with the switch off, since the tab its Open run
 leads to shows no run then.
 
@@ -1479,7 +1480,9 @@ leads to shows no run then.
   already draws above itself (`useApprovalsAboveComposer`; where the panel covers
   the composer, on a phone, in a window too narrow for both and in the Bots page's
   drawer, the view keeps it: `SidePanel`'s `coversChat`), and the selected step's chat
-  with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
+  with its reply composer (`KasStepChat.tsx`). With no step picked the view follows the
+  step that waits (`defaultStep`); the first words of a reply pick that reply's step, so
+  the draft stays when another step starts to wait. Mark done and Mark failed are in a
   row of their own under it; while the step waits for a reply that row says
   ending the step this way sends no reply. Each mark first asks for a confirm
   (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`) that names the step and
@@ -1627,6 +1630,8 @@ line (`Needs you: {{step}}`), the pause line of a run parked on that answer
 all use it. A step that is only paused, because the person paused the run or Kiro
 Agent parked it for another reason, reads Paused on its row and on that last line;
 its reply box stays open (`stepAwaitsReply`), since a reply still drives it on.
+A step whose request waits (`waitingFor: 'approval'`) reads Needs approval on both, and
+the line under its closed reply box asks for that request's answer first.
 
 The dock sits on the composer and opens and closes as one element. The card
 that holds its toggle (the stacked dock's front card with its "+2 more" line,

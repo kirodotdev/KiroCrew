@@ -1192,7 +1192,7 @@
         "open_run": "打开 {{name}}",
         "open_run_in_panel": "在工作流面板中打开 {{name}}",
         "open_workflows_panel": "打开工作流面板",
-        "workflows_off_note": "Kiro Workflows 已关闭。此运行可查看但无法控制。",
+        "workflows_off_note": "Kiro Workflows 已关闭。重新开启前，你只能停止运行。",
         "workflows_off_settings": "打开 Workflows 设置",
         "panel_description": "每次运行都会在 Workflows 文件夹里打开一个对话，运行结束时 Kiro Agent 会在那里发布总结。",
         "pause": "暂停",
@@ -1303,7 +1303,6 @@
         "tool_inspect": "已检查工作流",
         "tool_update": "已修订工作流计划",
         "tool_save": "已保存工作流定义",
-        "tool_report": "已向工作流报告",
         "tool_valid": "有效",
         "tool_invalid": "无效",
         "tool_open_run": "打开运行",
@@ -1347,6 +1346,7 @@
         "composer_placeholder_agent": "回复 {{agent}}…",
         "composer_placeholder": "发送消息…",
         "composer_running_hint": "当此步骤请求你输入时即可回复。",
+        "composer_request_hint": "请先回应此步骤的请求。",
         "composer_idle_hint": "此步骤未在等待回复。",
         "reply_open": "回复"
       }
@@ -13387,7 +13387,6 @@
         "kas_workflows_off_backend": "在智能体后端变为 Kiro Agent 之前不会生效。",
         "kas_workflows_failed": "无法保存此设置。",
         "kas_dock_mode": "一个对话中的多个工作流",
-        "kas_dock_mode_desc": "对话在回复框上方显示多个工作流的方式：卡片堆叠，或一张列出全部工作流的卡片。保存在此设备上。",
         "kas_dock_stack": "堆叠",
         "kas_dock_combined": "一张卡片",
         "session_harness": "为工作对话选择代理运行框架",

@@ -1262,7 +1262,7 @@
         "open_run": "Abrir {{name}}",
         "open_run_in_panel": "Abrir {{name}} en el panel de flujos de trabajo",
         "open_workflows_panel": "Abrir el panel de flujos de trabajo",
-        "workflows_off_note": "Kiro Workflows está desactivado. Esta ejecución se puede ver pero no controlar.",
+        "workflows_off_note": "Kiro Workflows está desactivado. Hasta que se vuelva a activar, solo puedes detener una ejecución.",
         "workflows_off_settings": "Abrir el ajuste de Workflows",
         "panel_description": "Cada ejecución abre un chat en la carpeta Workflows, y Kiro Agent publica allí un resumen cuando termina.",
         "pause": "Pausar",
@@ -1373,7 +1373,6 @@
         "tool_inspect": "Flujo de trabajo revisado",
         "tool_update": "Plan del flujo de trabajo revisado",
         "tool_save": "Definición del flujo de trabajo guardada",
-        "tool_report": "Informado al flujo de trabajo",
         "tool_valid": "válido",
         "tool_invalid": "no válido",
         "tool_open_run": "Abrir ejecución",
@@ -1425,6 +1424,7 @@
         "composer_placeholder_agent": "Responder a {{agent}}…",
         "composer_placeholder": "Enviar un mensaje…",
         "composer_running_hint": "Podrás responder cuando este paso solicite tu información.",
+        "composer_request_hint": "Responde primero a la solicitud de este paso.",
         "composer_idle_hint": "Este paso no está esperando una respuesta.",
         "reply_open": "Responder"
       }
@@ -14089,7 +14089,6 @@
         "kas_workflows_off_backend": "No tiene efecto hasta que el backend de agentes sea Kiro Agent.",
         "kas_workflows_failed": "No se pudo guardar este ajuste.",
         "kas_dock_mode": "Varios flujos de trabajo en un chat",
-        "kas_dock_mode_desc": "Cómo muestra un chat más de un flujo de trabajo encima del cuadro de respuesta: una pila de tarjetas o una sola tarjeta que los enumera todos. Se guarda en este dispositivo.",
         "kas_dock_stack": "Pila",
         "kas_dock_combined": "Una tarjeta",
         "session_harness": "Harness del agente para chats de trabajo",

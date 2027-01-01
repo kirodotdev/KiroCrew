@@ -1274,7 +1274,7 @@
         "open_run": "{{name}} を開く",
         "open_run_in_panel": "{{name}} をワークフローパネルで開く",
         "open_workflows_panel": "ワークフローパネルを開く",
-        "workflows_off_note": "Kiro Workflows はオフです。この実行は表示できますが操作はできません。",
+        "workflows_off_note": "Kiro Workflows はオフです。もう一度オンにするまで、実行に対してできるのは停止だけです。",
         "workflows_off_settings": "Workflows 設定を開く",
         "panel_description": "実行ごとに Workflows フォルダーにチャットが開き、終了時に Kiro Agent がそこに概要を投稿します。",
         "pause": "一時停止",
@@ -1385,7 +1385,6 @@
         "tool_inspect": "ワークフローを確認しました",
         "tool_update": "ワークフローのプランを修正しました",
         "tool_save": "ワークフロー定義を保存しました",
-        "tool_report": "ワークフローに報告しました",
         "tool_valid": "有効",
         "tool_invalid": "無効",
         "tool_open_run": "実行を開く",
@@ -1429,6 +1428,7 @@
         "composer_placeholder_agent": "{{agent}} に返信…",
         "composer_placeholder": "メッセージを送信…",
         "composer_running_hint": "このステップが入力を求めたら返信できます。",
+        "composer_request_hint": "先にこのステップのリクエストに答えてください。",
         "composer_idle_hint": "このステップは返信を待っていません。",
         "reply_open": "返信"
       }
@@ -13387,7 +13387,6 @@
         "kas_workflows_off_backend": "エージェントのバックエンドが Kiro Agent になるまで効果はありません。",
         "kas_workflows_failed": "この設定を保存できませんでした。",
         "kas_dock_mode": "1 つのチャットに複数のワークフロー",
-        "kas_dock_mode_desc": "返信欄の上に複数のワークフローを表示する方法です。カードを重ねて表示するか、すべてをまとめた 1 枚のカードで表示します。このデバイスに保存されます。",
         "kas_dock_stack": "重ねて表示",
         "kas_dock_combined": "1 枚のカード",
         "session_harness": "作業チャットのエージェントハーネス",

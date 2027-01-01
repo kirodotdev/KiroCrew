@@ -106,6 +106,10 @@ describe('gap 26 — workflow tool line', () => {
     expect(kasWorkflowToolKind(msg({ content: '🔧 Run Workflow' }))).toBeNull()
     expect(kasWorkflowToolKind(msg({ content: '🔧 Execute Bash' }))).toBeNull()
     expect(kasWorkflowToolKind(msg({ content: '🔧 Validate Workflow', role: 'assistant' }))).toBeNull()
+    expect(kasWorkflowToolKind(msg({ content: 'Tool: update_workflow' }))).toBe('update')
+    // A shell call's title is its command, which may name one of the tools
+    expect(kasWorkflowToolKind(msg({ content: 'Tool: python validate_workflow.py' }))).toBeNull()
+    expect(kasWorkflowToolKind(msg({ content: 'Tool: git commit -m "inspect workflow"' }))).toBeNull()
   })
 
   it('the chat page draws Tool:-led rows as the run card and the workflow tool line', () => {

@@ -146,7 +146,7 @@ const ROW_ICON_PX = 10
 const LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['running', 'subagents', 'snapshot_live_work'])
 /** The row states that are a decision the session itself owes the person: a crew
  *  member's waiting approval never takes the line from one of them. */
-const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'loop_waiting'])
+const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'workflow_needs_you', 'needs_input', 'loop_waiting'])
 
 /** Branches that also mean "working right now" but that a full card names on
  *  its own secondary line (a loop, a workflow run, a monitor wake). A title-only

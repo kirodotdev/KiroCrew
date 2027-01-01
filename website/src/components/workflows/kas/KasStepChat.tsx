@@ -288,12 +288,14 @@ function Footer({
   running,
   waiting,
   needsYou,
+  needsApproval,
   endedAs,
 }: {
   transcript: KasStepTranscript
   running: boolean
   waiting: boolean
   needsYou: boolean
+  needsApproval: boolean
   /** The step's end when it is not a success, in the steps tree's own word. */
   endedAs: string | null
 }) {
@@ -303,15 +305,17 @@ function Footer({
   const elapsed = spanMs(transcript.startedAt, running ? null : transcript.updatedAt, now)
   if (elapsed != null) parts.push(fmtElapsed(elapsed, { wholeSeconds: true }))
   // A step parked for the person's reply is neither in progress nor done: it
-  // needs them, or it is only paused.
+  // needs them, or it is only paused. One whose request waits says so, as its row does.
   parts.push(
-    waiting
-      ? needsYou
-        ? i18nT('apps.workflows.kas.state_needs_you')
-        : i18nT('apps.workflows.kas.state_paused')
-      : running
-        ? i18nT('apps.workflows.kas.in_progress')
-        : endedAs ?? i18nT('apps.workflows.kas.done'),
+    needsApproval
+      ? i18nT('apps.workflows.kas.needs_approval')
+      : waiting
+        ? needsYou
+          ? i18nT('apps.workflows.kas.state_needs_you')
+          : i18nT('apps.workflows.kas.state_paused')
+        : running
+          ? i18nT('apps.workflows.kas.in_progress')
+          : endedAs ?? i18nT('apps.workflows.kas.done'),
   )
   return (
     <p className="m-0 pt-2 border-t border-border text-[11px] text-muted tabular-nums" data-testid="kas-step-footer">
@@ -335,6 +339,8 @@ function StepComposer({
   path,
   canReply,
   stepRunning,
+  needsApproval,
+  onDraft,
   agent,
   model,
   effort,
@@ -345,6 +351,8 @@ function StepComposer({
   path: string | null
   canReply: boolean
   stepRunning: boolean
+  needsApproval: boolean
+  onDraft?: () => void
   agent: string | null
   model: string | null
   effort: string | null
@@ -372,7 +380,7 @@ function StepComposer({
 
   return (
     <form
-      className="sticky bottom-0 z-[1] bg-card pt-2"
+      className="sticky bottom-0 z-[1] bg-bg pt-2"
       data-testid="kas-step-reply"
       data-can-reply={canReply ? 'true' : 'false'}
       onSubmit={e => {
@@ -388,7 +396,10 @@ function StepComposer({
           id={inputId}
           className="w-full min-h-[2.75rem] resize-y rounded-t-lg bg-transparent text-text text-[12.5px] px-2.5 py-2 border-none focus-visible:outline-none disabled:opacity-60"
           value={draft}
-          onChange={e => setDraft(e.target.value)}
+          onChange={e => {
+            if (!draft && e.target.value) onDraft?.()
+            setDraft(e.target.value)
+          }}
           onKeyDown={onKeyDown}
           disabled={!canReply || reply.isPending}
           // A reader who opened a waiting step via "Reply" lands in the box.
@@ -440,7 +451,11 @@ function StepComposer({
         />
       ) : !canReply ? (
         <p className="m-0 mt-1 text-[11px] text-muted" data-testid="kas-step-reply-hint">
-          {stepRunning ? i18nT('apps.workflows.kas.composer_running_hint') : i18nT('apps.workflows.kas.composer_idle_hint')}
+          {needsApproval
+            ? i18nT('apps.workflows.kas.composer_request_hint')
+            : stepRunning
+              ? i18nT('apps.workflows.kas.composer_running_hint')
+              : i18nT('apps.workflows.kas.composer_idle_hint')}
         </p>
       ) : null}
     </form>
@@ -455,6 +470,8 @@ export function KasStepChat({
   stepStatus = null,
   canReply = false,
   needsYou = false,
+  needsApproval = false,
+  onDraft,
   chatTitle,
   agent,
   stepLabel = null,
@@ -476,6 +493,10 @@ export function KasStepChat({
   /** The step waits on the person (`stepNeedsYou`), not only paused: the last
    *  line says "Needs you" instead of "Paused". */
   needsYou?: boolean
+  /** A request of the step waits for an answer, given on its own card. */
+  needsApproval?: boolean
+  /** The person began a reply. */
+  onDraft?: () => void
   /** The parent chat's title, for the breadcrumb; null when unknown. */
   chatTitle: string | null
   /** The step's agent from the run tree, until the transcript names one. */
@@ -572,16 +593,18 @@ export function KasStepChat({
             path={path}
             canReply={canReply}
             stepRunning={!!running}
+            needsApproval={needsApproval}
+            onDraft={onDraft}
             agent={agentName}
             model={transcript.model ?? model}
             effort={transcript.model ? transcript.effort ?? null : effort}
             actions={stepActions}
           />
           {/* The existing credits · elapsed · state line sits UNDER the composer. */}
-          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} needsYou={needsYou} endedAs={stepStatus && UNSUCCESSFUL_ENDS.has(stepStatus) ? stepStatusLabel(stepStatus) : null} />
+          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} needsYou={needsYou} needsApproval={needsApproval} endedAs={stepStatus && UNSUCCESSFUL_ENDS.has(stepStatus) ? stepStatusLabel(stepStatus) : null} />
         </>
       ) : stepActions ? (
-        <div className="sticky bottom-0 z-[1] bg-card flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>
+        <div className="sticky bottom-0 z-[1] bg-bg flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>
       ) : null}
     </section>
   )

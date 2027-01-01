@@ -220,12 +220,12 @@ describe('gap 26 — an MCP-served lookalike is never drawn as a KAS workflow to
   const tool = (over: Partial<ChatMessage>): ChatMessage => ({ role: 'tool', content: '', cls: '', ...over }) as ChatMessage
   it('a GitHub-style "Check Workflow" or "Run Workflow" MCP call keeps the generic line', () => {
     const output = JSON.stringify({ workflowId: 'wf_0123abcd', status: 'running' })
-    expect(kasWorkflowToolKind(tool({ content: '🔧 Check Workflow Status', meta: { mcp_server: 'github' } }))).toBeNull()
+    expect(kasWorkflowToolKind(tool({ content: '🔧 Inspect Workflow', meta: { mcp_server: 'github' } }))).toBeNull()
     expect(extractKasWorkflowId(tool({ content: '🔧 Run Workflow', meta: { mcp_server: 'github', output } }))).toBeNull()
   })
   it('the same rows with no MCP identity still classify as KAS tools', () => {
     const output = JSON.stringify({ workflowId: 'wf_0123abcd', status: 'running' })
-    expect(kasWorkflowToolKind(tool({ content: '🔧 Check Workflow Status', meta: {} }))).toBe('inspect')
+    expect(kasWorkflowToolKind(tool({ content: '🔧 Inspect Workflow', meta: {} }))).toBe('inspect')
     expect(extractKasWorkflowId(tool({ content: '🔧 Run Workflow', meta: { output } }))).toBe('wf_0123abcd')
   })
 })

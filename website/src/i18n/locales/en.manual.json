@@ -469,7 +469,7 @@
         "open_run": "Open {{name}}",
         "open_run_in_panel": "Open {{name}} in the Workflows panel",
         "open_workflows_panel": "Open Workflows panel",
-        "workflows_off_note": "Kiro Workflows is off. This run can be viewed but not controlled.",
+        "workflows_off_note": "Kiro Workflows is off. Until it is on again, you can only stop a run.",
         "workflows_off_settings": "Open the Workflows setting",
         "panel_description": "Each run opens a chat in the Workflows folder, and Kiro Agent posts a summary there when the run ends.",
         "pause": "Pause",
@@ -580,7 +580,6 @@
         "tool_inspect": "Checked workflow",
         "tool_update": "Revised workflow plan",
         "tool_save": "Saved workflow definition",
-        "tool_report": "Reported to workflow",
         "tool_valid": "valid",
         "tool_invalid": "invalid",
         "tool_open_run": "Open run",
@@ -628,6 +627,7 @@
         "composer_placeholder_agent": "Reply to {{agent}}…",
         "composer_placeholder": "Send a message…",
         "composer_running_hint": "You can reply once this step asks for your input.",
+        "composer_request_hint": "Answer this step's request first.",
         "composer_idle_hint": "This step isn't waiting for a reply.",
         "reply_open": "Reply"
       }
@@ -12385,7 +12385,6 @@
         "kas_workflows_off_backend": "It has no effect until the agent backend is Kiro Agent.",
         "kas_workflows_failed": "Couldn't save this setting.",
         "kas_dock_mode": "Several workflows in one chat",
-        "kas_dock_mode_desc": "How a chat shows more than one workflow above the reply box: a stack of cards, or one card that lists them all. Saved on this device.",
         "kas_dock_stack": "Stack",
         "kas_dock_combined": "One card",
         "session_harness": "Agent Harness for worker chats",

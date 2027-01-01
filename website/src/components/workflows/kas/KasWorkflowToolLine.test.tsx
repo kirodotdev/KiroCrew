@@ -27,7 +27,6 @@ describe('KasWorkflowToolLine', () => {
     ['inspect', 'Checked workflow'],
     ['update', 'Revised workflow plan'],
     ['save', 'Saved workflow definition'],
-    ['report', 'Reported to workflow'],
   ] as const)('names what a %s call did, and opens the run it acted on', (kind, label) => {
     const store = draw(kind, { workflowId: 'wf_1a2b' })
     expect(screen.getByTestId('kas-tool-row')).toHaveTextContent(label)

@@ -16,7 +16,6 @@ export function KasDockModeSetting() {
   return (
     <SettingsButtonGroup
       label={i18nT('pages.developer.featurePreviewsTab.kas_dock_mode')}
-      description={i18nT('pages.developer.featurePreviewsTab.kas_dock_mode_desc')}
       value={mode}
       options={[
         { value: 'stack', label: i18nT('pages.developer.featurePreviewsTab.kas_dock_stack') },

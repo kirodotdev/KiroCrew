@@ -162,7 +162,7 @@ export function KasRunCardCompact({
       ) : null}
       {parked ? (
         <span
-          className={`flex items-center gap-1.5 text-[12px] min-w-0 ${parked.kind === 'blocking' ? 'text-warn' : 'text-text'}`}
+          className={`flex items-center gap-1.5 text-[12px] min-w-0 ${parked.kind === 'blocking' ? 'text-warn-text' : 'text-text'}`}
           data-testid="kas-inline-status"
         >
           <KasRunStatusIcon display={row.controls.display} attention={parked.kind === 'blocking'} size={12} />

@@ -1274,7 +1274,7 @@
         "open_run": "{{name}} 열기",
         "open_run_in_panel": "워크플로 패널에서 {{name}} 열기",
         "open_workflows_panel": "워크플로 패널 열기",
-        "workflows_off_note": "Kiro Workflows가 꺼져 있습니다. 이 실행은 볼 수 있지만 제어할 수는 없습니다.",
+        "workflows_off_note": "Kiro Workflows가 꺼져 있습니다. 다시 켤 때까지 실행은 중지만 할 수 있습니다.",
         "workflows_off_settings": "Workflows 설정 열기",
         "panel_description": "실행할 때마다 Workflows 폴더에 채팅이 열리고, 실행이 끝나면 Kiro Agent가 그곳에 요약을 올립니다.",
         "pause": "일시 중지",
@@ -1385,7 +1385,6 @@
         "tool_inspect": "워크플로 확인함",
         "tool_update": "워크플로 계획 수정함",
         "tool_save": "워크플로 정의 저장함",
-        "tool_report": "워크플로에 보고함",
         "tool_valid": "유효",
         "tool_invalid": "유효하지 않음",
         "tool_open_run": "실행 열기",
@@ -1429,6 +1428,7 @@
         "composer_placeholder_agent": "{{agent}}에게 답장…",
         "composer_placeholder": "메시지 보내기…",
         "composer_running_hint": "이 단계가 입력을 요청하면 답장할 수 있습니다.",
+        "composer_request_hint": "먼저 이 단계의 요청에 답하세요.",
         "composer_idle_hint": "이 단계는 답장을 기다리고 있지 않습니다.",
         "reply_open": "답장"
       }
@@ -13387,7 +13387,6 @@
         "kas_workflows_off_backend": "에이전트 백엔드가 Kiro Agent가 되기 전까지는 아무 효과가 없습니다.",
         "kas_workflows_failed": "이 설정을 저장하지 못했습니다.",
         "kas_dock_mode": "한 채팅의 여러 워크플로",
-        "kas_dock_mode_desc": "채팅이 답장 상자 위에 여러 워크플로를 표시하는 방식입니다. 카드를 쌓아서 보여 주거나, 모두를 나열하는 카드 하나로 보여 줍니다. 이 기기에 저장됩니다.",
         "kas_dock_stack": "쌓기",
         "kas_dock_combined": "카드 하나",
         "session_harness": "작업 채팅의 에이전트 하네스",

@@ -1262,7 +1262,7 @@
         "open_run": "Apri {{name}}",
         "open_run_in_panel": "Apri {{name}} nel pannello Workflow",
         "open_workflows_panel": "Apri il pannello Workflow",
-        "workflows_off_note": "Kiro Workflows è disattivato. Questa esecuzione è visibile ma non controllabile.",
+        "workflows_off_note": "Kiro Workflows è disattivato. Finché non viene riattivato, puoi solo interrompere un'esecuzione.",
         "workflows_off_settings": "Apri l'impostazione Workflows",
         "panel_description": "Ogni esecuzione apre una chat nella cartella Workflows, e Kiro Agent vi pubblica un riepilogo quando termina.",
         "pause": "Metti in pausa",
@@ -1373,7 +1373,6 @@
         "tool_inspect": "Workflow controllato",
         "tool_update": "Piano del workflow rivisto",
         "tool_save": "Definizione del workflow salvata",
-        "tool_report": "Segnalato al workflow",
         "tool_valid": "valido",
         "tool_invalid": "non valido",
         "tool_open_run": "Apri esecuzione",
@@ -1425,6 +1424,7 @@
         "composer_placeholder_agent": "Rispondi a {{agent}}…",
         "composer_placeholder": "Invia un messaggio…",
         "composer_running_hint": "Potrai rispondere quando questo passaggio richiederà il tuo input.",
+        "composer_request_hint": "Rispondi prima alla richiesta di questo passaggio.",
         "composer_idle_hint": "Questo passaggio non è in attesa di una risposta.",
         "reply_open": "Rispondi"
       }
@@ -14089,7 +14089,6 @@
         "kas_workflows_off_backend": "Nessun effetto finché il backend degli agenti non è Kiro Agent.",
         "kas_workflows_failed": "Impossibile salvare questa impostazione.",
         "kas_dock_mode": "Più workflow in una chat",
-        "kas_dock_mode_desc": "Come una chat mostra più workflow sopra la casella di risposta: una pila di schede o una sola scheda che li elenca tutti. Salvato su questo dispositivo.",
         "kas_dock_stack": "Pila",
         "kas_dock_combined": "Una scheda",
         "session_harness": "Harness dell’agente per le chat di lavoro",

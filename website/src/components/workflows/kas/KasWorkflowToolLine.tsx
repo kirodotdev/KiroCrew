@@ -82,8 +82,6 @@ function kindLabel(kind: KasWorkflowToolKind): string {
       return i18nT('apps.workflows.kas.tool_update')
     case 'save':
       return i18nT('apps.workflows.kas.tool_save')
-    case 'report':
-      return i18nT('apps.workflows.kas.tool_report')
   }
 }
 

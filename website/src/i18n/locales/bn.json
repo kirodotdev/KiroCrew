@@ -1227,7 +1227,7 @@
         "open_run": "{{name}} খোলো",
         "open_run_in_panel": "{{name}} ওয়ার্কফ্লো প্যানেলে খোলো",
         "open_workflows_panel": "ওয়ার্কফ্লো প্যানেল খোলো",
-        "workflows_off_note": "Kiro Workflows বন্ধ আছে। এই রানটি দেখা যায় কিন্তু নিয়ন্ত্রণ করা যায় না।",
+        "workflows_off_note": "Kiro Workflows বন্ধ আছে। আবার চালু না হওয়া পর্যন্ত তুমি শুধু একটি রান থামাতে পারবে।",
         "workflows_off_settings": "Workflows সেটিং খোলো",
         "panel_description": "প্রতিটি রান Workflows ফোল্ডারে একটি চ্যাট খোলে, আর রান শেষ হলে Kiro Agent সেখানে একটি সারাংশ পোস্ট করে।",
         "pause": "বিরতি দাও",
@@ -1338,7 +1338,6 @@
         "tool_inspect": "ওয়ার্কফ্লো দেখা হয়েছে",
         "tool_update": "ওয়ার্কফ্লো পরিকল্পনা সংশোধিত",
         "tool_save": "ওয়ার্কফ্লো সংজ্ঞা সংরক্ষিত",
-        "tool_report": "ওয়ার্কফ্লোতে রিপোর্ট করা হয়েছে",
         "tool_valid": "বৈধ",
         "tool_invalid": "অবৈধ",
         "tool_open_run": "রান খোলো",
@@ -1386,6 +1385,7 @@
         "composer_placeholder_agent": "{{agent}}-কে উত্তর দিন…",
         "composer_placeholder": "একটি বার্তা পাঠান…",
         "composer_running_hint": "এই ধাপটি তোমার ইনপুট চাইলে তুমি উত্তর দিতে পারবে।",
+        "composer_request_hint": "আগে এই ধাপের অনুরোধের উত্তর দাও।",
         "composer_idle_hint": "এই ধাপটি কোনো উত্তরের জন্য অপেক্ষা করছে না।",
         "reply_open": "উত্তর দিন"
       }
@@ -13738,7 +13738,6 @@
         "kas_workflows_off_backend": "এজেন্ট ব্যাকএন্ড Kiro Agent না হওয়া পর্যন্ত এর কোনো প্রভাব নেই।",
         "kas_workflows_failed": "এই সেটিংটি সেভ করা যায়নি।",
         "kas_dock_mode": "একটি চ্যাটে একাধিক ওয়ার্কফ্লো",
-        "kas_dock_mode_desc": "চ্যাট উত্তরের বাক্সের উপরে একাধিক ওয়ার্কফ্লো কীভাবে দেখাবে: কার্ডের স্তূপ হিসেবে, নাকি সবগুলোর তালিকাসহ একটি কার্ডে। এই ডিভাইসে সেভ থাকে।",
         "kas_dock_stack": "স্তূপ",
         "kas_dock_combined": "একটি কার্ড",
         "session_harness": "কাজের চ্যাটের জন্য এজেন্ট হারনেস",

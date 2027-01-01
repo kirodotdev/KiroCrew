@@ -182,7 +182,7 @@ export function KasEventMarkerRow({ marker }: { marker: KasEventMarker }) {
     const failed = marker.status === 'failed'
     return (
       <div
-        className={`flex items-start gap-2 my-1 text-[12px] ${failed ? 'text-warn' : 'text-muted'}`}
+        className={`flex items-start gap-2 my-1 text-[12px] ${failed ? 'text-warn-text' : 'text-muted'}`}
         data-testid="kas-event-marker"
         data-kind="outcome"
         data-status={marker.status}

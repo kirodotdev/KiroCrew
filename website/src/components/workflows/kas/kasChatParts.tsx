@@ -150,16 +150,15 @@ export function parseKasEventMarker(message: Pick<ChatMessage, 'meta'>): KasEven
   return null
 }
 
-export type KasWorkflowToolKind = 'validate' | 'inspect' | 'update' | 'save' | 'report'
+export type KasWorkflowToolKind = 'validate' | 'inspect' | 'update' | 'save'
 
-/** Title/name tokens KAS uses for each workflow tool, matched case-insensitively
- *  with either spaces or underscores. Ordered: the first hit wins. */
-const KIND_TOKENS: { kind: KasWorkflowToolKind; tokens: RegExp }[] = [
-  { kind: 'validate', tokens: /validate[ _]workflow/i },
-  { kind: 'save', tokens: /save[ _]workflow(_definition| definition)?/i },
-  { kind: 'update', tokens: /(update|revise)[ _]workflow( plan)?/i },
-  { kind: 'inspect', tokens: /(inspect|check)[ _]workflow/i },
-  { kind: 'report', tokens: /report[ _]to[ _]workflow|workflow[ _]send[ _-]?message/i },
+/** The whole title Kiro Agent gives a call of each workflow tool, in words or as the
+ *  tool's name. Part of a title never counts: a shell call's is the command it runs. */
+const KIND_TITLES: { kind: KasWorkflowToolKind; title: RegExp }[] = [
+  { kind: 'validate', title: /^validate[ _]workflow$/i },
+  { kind: 'save', title: /^save[ _]workflow[ _]definition$/i },
+  { kind: 'update', title: /^update[ _]workflow$/i },
+  { kind: 'inspect', title: /^inspect[ _]workflow$/i },
 ]
 
 /** Which KAS workflow tool this tool row is, or null (not one, or run_workflow).
@@ -171,11 +170,8 @@ const KIND_TOKENS: { kind: KasWorkflowToolKind; tokens: RegExp }[] = [
 export function kasWorkflowToolKind(message: ChatMessage): KasWorkflowToolKind | null {
   if (message.role !== 'tool') return null
   if (servedByMcp(message)) return null
-  const title = typeof message.content === 'string' ? message.content : ''
-  for (const { kind, tokens } of KIND_TOKENS) {
-    if (tokens.test(title)) return kind
-  }
-  return null
+  const called = stripToolCallLead(typeof message.content === 'string' ? message.content : '').trim()
+  return KIND_TITLES.find(({ title }) => title.test(called))?.kind ?? null
 }
 
 const title = () => i18nT('apps.workflows.kas.runs_read_failed')

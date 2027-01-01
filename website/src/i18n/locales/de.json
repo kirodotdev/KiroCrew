@@ -1310,7 +1310,7 @@
         "open_run": "{{name}} öffnen",
         "open_run_in_panel": "{{name}} im Workflows-Bereich öffnen",
         "open_workflows_panel": "Workflows-Bereich öffnen",
-        "workflows_off_note": "Kiro Workflows ist aus. Dieser Lauf lässt sich ansehen, aber nicht steuern.",
+        "workflows_off_note": "Kiro Workflows ist aus. Bis es wieder an ist, kannst du einen Lauf nur stoppen.",
         "workflows_off_settings": "Workflows-Einstellung öffnen",
         "panel_description": "Jeder Lauf öffnet einen Chat im Ordner Workflows, und Kiro Agent postet dort am Ende eine Zusammenfassung.",
         "pause": "Pausieren",
@@ -1421,7 +1421,6 @@
         "tool_inspect": "Workflow geprüft",
         "tool_update": "Workflow-Plan überarbeitet",
         "tool_save": "Workflow-Definition gespeichert",
-        "tool_report": "An Workflow gemeldet",
         "tool_valid": "gültig",
         "tool_invalid": "ungültig",
         "tool_open_run": "Lauf öffnen",
@@ -1469,6 +1468,7 @@
         "composer_placeholder_agent": "An {{agent}} antworten…",
         "composer_placeholder": "Nachricht senden…",
         "composer_running_hint": "Du kannst antworten, sobald dieser Schritt deine Eingabe anfordert.",
+        "composer_request_hint": "Beantworte zuerst die Anfrage dieses Schritts.",
         "composer_idle_hint": "Dieser Schritt wartet nicht auf eine Antwort.",
         "reply_open": "Antworten"
       }
@@ -13738,7 +13738,6 @@
         "kas_workflows_off_backend": "Ohne Wirkung, bis das Agent-Backend Kiro Agent ist.",
         "kas_workflows_failed": "Diese Einstellung konnte nicht gespeichert werden.",
         "kas_dock_mode": "Mehrere Workflows in einem Chat",
-        "kas_dock_mode_desc": "Wie ein Chat mehr als einen Workflow über dem Antwortfeld zeigt: als Kartenstapel oder als eine Karte, die alle auflistet. Auf diesem Gerät gespeichert.",
         "kas_dock_stack": "Stapel",
         "kas_dock_combined": "Eine Karte",
         "session_harness": "Agent-Harness für Worker-Chats",

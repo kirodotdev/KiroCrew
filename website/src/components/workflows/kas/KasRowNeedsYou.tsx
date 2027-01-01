@@ -24,7 +24,7 @@ export function KasRowNeedsYou({ count, name, className, iconPx }: {
   return (
     <div className={className} title={label} data-testid="row-workflow-needs-you">
       <Workflow size={iconPx} className="shrink-0 text-warn" aria-hidden />
-      <span className="truncate font-medium text-warn">{label}</span>
+      <span className="truncate font-medium text-warn-text">{label}</span>
     </div>
   )
 }

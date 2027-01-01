@@ -121,7 +121,7 @@ function DockRow({ row, mark, slotKey, now, stopOnly }: { row: KasRunRow; mark: 
       {mark ? <span className="shrink-0 text-[11px] text-muted tabular-nums" data-testid="kas-run-mark">{mark}</span> : null}
       <span className="sr-only">{badge.label}</span>
       {live ? (
-        <span className={`text-[12px] truncate min-w-0 ${live.kind === 'blocking' ? 'text-warn' : 'text-muted'}`}>{live.text}</span>
+        <span className={`text-[12px] truncate min-w-0 ${live.kind === 'blocking' ? 'text-warn-text' : 'text-muted'}`}>{live.text}</span>
       ) : null}
       <span className="ml-auto shrink-0 text-[11px] text-muted tabular-nums">
         {[
@@ -237,7 +237,7 @@ export function KasChatDockView({
             data-testid="kas-dock-combined-head"
           >
             <KasRunStatusIcon display="running" attention={summary.needsYou > 0} size={13} />
-            <span className={`font-semibold text-[12.5px] truncate min-w-0 ${summary.needsYou > 0 ? 'text-warn' : 'text-text-strong'}`}>{headline}</span>
+            <span className={`font-semibold text-[12.5px] truncate min-w-0 ${summary.needsYou > 0 ? 'text-warn-text' : 'text-text-strong'}`}>{headline}</span>
             <span className="ml-auto shrink-0 text-[11px] text-muted tabular-nums">
               {[
                 summary.stepsTotal > 0 ? i18nT('apps.workflows.kas.dock_steps', { done: summary.stepsDone, total: summary.stepsTotal }) : null,
