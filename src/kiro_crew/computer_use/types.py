@@ -17,6 +17,7 @@ beside the dataclasses means a caller needs exactly one import.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -421,6 +422,7 @@ AX_PRESS_ACTION = "AXPress"
 # answer ``AXOpen``, and a right-click target answers ``AXShowMenu`` and nothing
 # else. Trying the siblings costs one AX round-trip each (~1ms) and converts a
 # refusal — which the model can only answer by guessing coordinates — into a click.
+# A text field is never sent ``AXConfirm`` by a click: there it submits the text.
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
@@ -1241,6 +1243,10 @@ class ElementRec:
     #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
     #: tool's text shows this.
     described: bool = False
+    #: Linux: the title can be what a person typed, since some fields give their text as their
+    #: name. So it is for a field whose text did not answer, or whose name changed while the
+    #: two were read, and for what says that it can be edited and offers no text to edit.
+    unread: bool = False
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
@@ -1337,6 +1343,9 @@ class Snapshot:
     #: The text the selection lies in, when the walk could read it: read with the rest for
     #: credentials (``render.cleaned``), and not kept.
     selected_from: str = ""
+    #: Where the selection starts in the focused element and its length, 0 for a caret alone.
+    #: ``None`` where the walk did not read it, as in a password field. Only compared.
+    caret: "tuple[int, int] | None" = None
     #: The tree budget this snapshot was actually WALKED at, stamped by
     #: ``service.snapshot``. The drift-verification re-walk reads it so it re-walks
     #: the same tree the model was shown: verifying a snapshot taken at
@@ -1366,6 +1375,9 @@ class Snapshot:
     #: how many others there were.
     rows: "ListRows | None" = None
     rows_unread: int = 0
+    #: Which walk this is. What is left of one, cleaned or cut to a reply, keeps its number; the
+    #: time does not tell two apart where the clock moves in steps.
+    walk: int = field(default_factory=itertools.count(1).__next__, repr=False, compare=False)
     #: The app's name, its bundle id and the window title as a reply shows them, once no
     #: credential is left in them, the rows and the selection (``render.cleaned``).
     heading: "tuple[str, str, str] | None" = None
@@ -1451,6 +1463,9 @@ class DriverResult:
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
     unsupported: bool = False
+    #: A launch's result: the app read as in front before it was launched (a running
+    #: app with no window), so its being in front afterwards is not a focus take.
+    was_front: bool = False
 
 
 @dataclass(frozen=True)
@@ -1558,6 +1573,9 @@ class ClickRequest:
     #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
     #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
     resolved_from: "tuple[float, float] | None" = None
+    #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
+    #: state has it, so it is sent as an event and the result says to read the window again.
+    another_there: bool = False
 
     @property
     def moves_pointer(self) -> bool:

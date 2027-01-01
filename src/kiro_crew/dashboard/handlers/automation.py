@@ -14,6 +14,7 @@ outside turn that calls it still sets only an untrusted wake-up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sqlite3
 import time
@@ -134,6 +135,7 @@ async def _answer(
     args: dict[str, Any],
     *,
     lends: Callable[[], bool],
+    agents_of: Callable[[str], tuple[str, ...]] | None = None,
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
     call was checked. *lends* says whether the turn that calls still has the right *follows*."""
@@ -154,7 +156,9 @@ async def _answer(
         if chat is None:
             return _NOT_SAVED
         try:
-            made = await wakes.schedule(chat, text, when, follows=follows, lends=lends)
+            made = await wakes.schedule(
+                chat, text, when, follows=follows, lends=lends, agents_of=agents_of
+            )
         except ValueError as exc:
             return f"Not set: {exc}"
         nxt = utc(made["next"]) if made["next"] else "never (check the time rule)"
@@ -317,7 +321,12 @@ async def api_automation(request: web.Request) -> web.Response:
                     # Text of someone else may enter the turn while the schedule is made.
                     return caller.task is turn and wake_rights.setter_follows(caller) == follows
 
-                text = await _answer(wakes, chat, follows, op, args, lends=lends)
+                from kiro_crew.dashboard.cron_creator_agents import creating_agents
+
+                agents_of = functools.partial(creating_agents, state)
+                text = await _answer(
+                    wakes, chat, follows, op, args, lends=lends, agents_of=agents_of
+                )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)

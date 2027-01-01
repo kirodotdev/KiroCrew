@@ -263,7 +263,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         onStart: () => noteAudible(spoken),
         // Speech the webview stopped short of its end: the reply was not
         // heard to its end either.
-        onCut: noteVoiceCut,
+        onCut: () => noteVoiceCut(true),
         onError: failCode => reportVoiceFailure({ slot, code: failCode }),
         rate: voiceSpeedMultiplier(speechRateRef.current),
         queue: entry.queue,
@@ -283,13 +283,13 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     // Tears down all output and in-flight requests, leaving the playback
     // context (spoken requests, speech progress) intact.
     const silenceVoice = () => {
-      noteVoiceCut()
+      noteVoiceCut(true)
       voiceMutedRef.current = true
       voiceEpochRef.current++
       playAttemptRef.current++
-      // Any client-side fallback speech shares the one output channel, so Stop,
-      // a new manual request, and a new turn must silence it too.
-      stopClientSpeech()
+      // Any client-side fallback speech of a chat shares the one output channel, so Stop,
+      // a new manual request, and a new turn must silence it too. The live voice ends its own.
+      if (clientSpeakingRef.current) stopClientSpeech()
       clientSpeakingRef.current = false
       const stopped = interruptDuplex()
       for (const [requestId, slot] of voiceRequestsRef.current) {
@@ -441,7 +441,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           if (epoch !== voiceEpochRef.current) return
           if (how !== 'tts') {
             lastAskedRef.current = { id: request_id, duplex: true }
-            if (how === 'cut') noteVoiceCut()
+            if (how === 'cut') noteVoiceCut(true)
             playback.onVoiceComplete({ slot, request_id })
             return
           }

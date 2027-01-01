@@ -39,6 +39,8 @@ export interface PermissionsCardProps {
   compact?: boolean
   /** Each row's last answer and the relaunch, held by a host that takes the card off the screen. */
   kept?: { answers: KeptGrantAnswers; relaunch: ReturnType<typeof useAppRelaunch> }
+  /** A voice speaks: what the card says is no alert over it. */
+  quiet?: boolean
   className?: string
 }
 
@@ -126,7 +128,7 @@ function GrantAction({ arm, act, held, primary, testId, children }: { arm: Press
   return arm ? <ArmFade arm={arm}>{button}</ArmFade> : button
 }
 
-function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: AskableGrant; view: GrantRowView; handoff: boolean; onAsked: () => void; arm: PressArm | null; kept: PermissionsCardProps['kept'] }) {
+function GrantRow({ grant, view, handoff, onAsked, arm, kept, quiet }: { grant: AskableGrant; view: GrantRowView; handoff: boolean; quiet: boolean; onAsked: () => void; arm: PressArm | null; kept: PermissionsCardProps['kept'] }) {
   const compact = arm !== null
   const { asking, answer, ask } = useGrantRequest(grant, onAsked, kept?.answers)
   // A grant that waits for a restart: macOS applies it only to an app started
@@ -183,6 +185,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
             variant="inline"
             askAgent={handoff}
             askAgentTone="neutral"
+            announce={!quiet}
             message={relaunch.isError ? i18nT('desktopAgent.permissions.restart_failed') : null}
             testId={`permissions-restart-error-${grant}`}
             className={line}
@@ -190,7 +193,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
         </>
       )}
       {view === 'allow' && answer && (
-        <GrantAnswerLine answer={answer} handoff={handoff} button={allowLabel} testId={`permissions-answer-${grant}`} className={line} />
+        <GrantAnswerLine answer={answer} handoff={handoff} quiet={quiet} button={allowLabel} testId={`permissions-answer-${grant}`} className={line} />
       )}
     </>
   )
@@ -208,7 +211,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
  * window renders nothing here. A read that fails, where the bridge is there,
  * shows the card's error line and Retry in place of the rows, in the panel too.
  */
-export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordingRestart = false, onAsked, handoff = false, compact = false, kept, className = '' }: PermissionsCardProps) {
+export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordingRestart = false, onAsked, handoff = false, compact = false, kept, quiet = false, className = '' }: PermissionsCardProps) {
   const { bridged, grants } = useGrantState()
   const queryClient = useQueryClient()
   // The panel's card leaves them to its page, whose orb shows no card.
@@ -225,7 +228,7 @@ export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordin
       <div ref={compact ? arm.ref : undefined} className={className} data-testid="permissions-card" data-state="error" data-compact={compact ? 'true' : undefined}>
         {title}
         <div className={`flex flex-wrap items-center gap-2 py-1.5 ${compact ? 'pr-2 pl-3.5' : ''}`}>
-          <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={i18nT('desktopAgent.permissions.read_failed')} testId="permissions-read-error" className="min-w-0" />
+          <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" announce={!quiet} message={i18nT('desktopAgent.permissions.read_failed')} testId="permissions-read-error" className="min-w-0" />
           <Btn onClick={() => { void grants.refetch() }} disabled={grants.isFetching} busy={grants.isFetching} className={compact ? CARD_BUTTON_SM : undefined} data-testid="permissions-retry">
             {i18nT('pages.settings.computerUsePanel.retry')}
           </Btn>
@@ -254,6 +257,7 @@ export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordin
           onAsked={asked}
           arm={compact ? arm : null}
           kept={kept}
+          quiet={quiet}
         />
       ))}
     </div>

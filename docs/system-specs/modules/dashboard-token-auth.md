@@ -3293,6 +3293,24 @@ Note: Loopback is accepted by `origin.check_origin()`'s no-Origin CSRF branch, s
 - `Secure`: conditional on `is_https_request(request)`, same rule as the access cookie
 - `max_age`: remaining seconds from the refresh `session_exp`, bounded by refresh-token validation (`test_tr_u_04_session_exp_within_max`).
 
+### Cookies shared across ports
+
+Opening a valid renewable `?token=` link sets both sign-in cookies on the HTML
+GET response. Sign-in and rotation expire each visible foreign cookie whose
+`session_exp` has passed, even when the cookie jar is small.
+
+Above 6 KiB of visible per-port Crew auth cookies, idle ports go oldest first,
+ordered by each port's newest token. Ports issued within `MAX_SESSION_TTL_SECS`
+keep their remaining cookies under both size limits. Other apps' cookies count
+toward the 8190-byte projected Cookie header limit. This limit triggers eviction
+only when removing idle ports can bring the header within budget.
+
+The projection uses the incoming wire length and the cookies the response will
+replace. On a page outside the refresh cookie's path, each visible foreign
+access cookie supplies a size estimate for its hidden partner. Evicting the port
+expires the access cookie at `/` and the refresh cookie at the configured refresh
+path. A sibling with only a hidden refresh cookie contributes no estimate.
+
 ## Error Handling
 
 | Scenario | HTTP Status | Response Format |

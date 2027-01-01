@@ -433,7 +433,7 @@ describe('KiroSignInCard', () => {
   })
 
   it.each([
-    ['shown', '', 'Choose another way to sign in, or use a Kiro API key.'],
+    ['shown', '', 'Use a Kiro API key instead, or choose another way to sign in.'],
     ['hidden by a saved key', 'env_file', 'Choose another way to sign in.'],
   ])('a Work account on another computer, API key button %s: names the key only beside the button', async (_label, source, ending) => {
     kasLoginStatus.mockResolvedValue({ ...SIGNED_OUT, transport: 'loopback' })

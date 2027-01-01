@@ -11,6 +11,7 @@ import {
   noteVoiceIdle,
   onReplyPlayed,
   personPauses,
+  linesSince,
   playedSince,
   setPersonSpeaks,
   type ReplyPlayed,
@@ -65,6 +66,19 @@ describe('spokenLines: what plays', () => {
     noteAudible('Only line.', 1_000)
     noteAudible('Only line.', 1_200)
     expect(playedSince(1_000)).toEqual(['Only line.'])
+  })
+
+  it('a line was heard whole when it played to its end, before the words came', () => {
+    noteAudible('Line 1.', 1_000)
+    noteVoiceCut() // another line failed
+    noteAudible('Line 2.', 2_000)
+    noteVoiceCut(true)
+    noteAudible(null, 2_500)
+    noteAudible('Line 3.', 3_000)
+    noteAudible('Line 4.', 4_000)
+    const whole = (until?: number) => linesSince(0, until).filter(line => line.whole).flatMap(line => line.forms)
+    expect(whole()).toEqual(['Line 1.', 'Line 3.'])
+    expect(whole(3_900)).toEqual(['Line 1.'])
   })
 })
 

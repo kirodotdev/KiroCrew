@@ -16,6 +16,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { clearTopOverlay, holdPinnedPromptAside } from './browserLiveClearance'
 import { BrowserLiveAllowView, BrowserLiveDoneRow, BrowserLiveLiveView, BrowserLiveStagedRow, hostOf } from './BrowserLiveCardViews'
+import { QuickAskLapsedRow } from './quickAsk/QuickAskLapsedRow'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
@@ -274,6 +275,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             onOpenLive={openLive}
           />
         )}
+        {!staged && isCurrent && turn.askLapsed && <QuickAskLapsedRow key={turn.askLapsed.id} lapsed={turn.askLapsed} sessionKey={sessionKey} />}
         {!staged && isCurrent && <VaultUnsavedNotice sessionKey={sessionKey} />}
       </motion.div>
       {/* The sheet surface of the stage, for this card's turn. */}

@@ -80,6 +80,9 @@ class Step:
     decision: MonitorDecision | None = None
     #: Lines for the chat's transcript, written once the step is stored.
     notices: list[str] = field(default_factory=list)
+    #: The loop's tick outcomes this step decided (``metrics.monitor_loops``), counted
+    #: once the step is stored.
+    ticks: list[str] = field(default_factory=list)
 
 
 def new_state(monitor: MonitorState) -> dict[str, Any]:
@@ -230,6 +233,8 @@ def on_provider_error(state: Mapping[str, Any], kind: str, reason: str = "", *, 
     monitor = watch_of(kept)
     if monitor is None or monitor.outcome is not None:
         return Step(kept)
+    if expired := _expire_wake(kept, monitor, now=now):
+        return expired
     try:
         error = ProviderErrorKind(kind)
     except ValueError:
@@ -413,19 +418,22 @@ def flight_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     return flight if isinstance(flight, dict) else None
 
 
+def _expire_wake(state: dict[str, Any], monitor: MonitorState, *, now: float) -> Step | None:
+    if monitor.wake_in_flight and 0 < monitor.completion_evidence_deadline <= now:
+        state.pop(FLIGHT, None)
+        transitions.completion_unavailable(monitor, now=now)
+        state[STATE] = _dumped(monitor)
+        return Step(state, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
+    return None
+
+
 def _tick(state: dict[str, Any], *, now: float) -> Step:
     monitor = watch_of(state)
     if monitor is None or monitor.outcome is not None:
         return Step(state)
+    if expired := _expire_wake(state, monitor, now=now):
+        return expired
     if monitor.wake_in_flight:
-        deadline = monitor.completion_evidence_deadline
-        if deadline > 0 and now >= deadline:
-            # The turn the wake started never reported: fail closed, as a monitor
-            # loop's wake with no completion evidence does.
-            state.pop(FLIGHT, None)
-            transitions.completion_unavailable(monitor, now=now)
-            state[STATE] = _dumped(monitor)
-            return Step(state, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
         return Step(state)
     observed = state.get(OBSERVED)
     if not isinstance(observed, dict):

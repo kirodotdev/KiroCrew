@@ -1500,7 +1500,7 @@ def _split_push_command_segments(text: str) -> list[str]:
 #   - BRACE expansion         {a,b} / {1..5}  -- bash expands ``ma{i,i}n`` to
 #     ``main`` and ``{main,x}`` to ``main x`` BEFORE git sees the token, so a
 #     brace group containing a comma or ``..`` must be treated as ambiguous.
-_AMBIGUOUS_EXPANSION_RE = re.compile(r"\$\(|\$\{|`|\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_AMBIGUOUS_EXPANSION_RE = re.compile(r"\$\(|\$\{|`|\{(?:[^{},.]|\.(?!\.))*+(?:,|\.\.)[^{}]*\}")
 
 
 #: Process substitution, which the shell replaces with a ``/dev/fd`` path WORD.

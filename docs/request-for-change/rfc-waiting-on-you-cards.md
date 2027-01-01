@@ -1,5 +1,6 @@
 ---
 title: Waiting-on-you cards — an agent pins what it needs from the person above the composer, and the card stays until it is answered, cleared or replaced
+summary: "Nothing built; it changes no code. Answers [#20961](https://github.com/kirodotdev/KiroCrew/issues/20961); acceptance requested from a maintainer. Proposes an agent tool that pins what the agent needs from the person (an action, or a decision with options) above the composer as an \"Action for you\" card, kept in a MAC'd gateway store until the owner answers or writes, the agent clears it, or 7 days pass. Verified at `640338acb1`."
 status: draft
 author: unstablebrainiac (drafted with an agent session)
 created: 2026-11-18

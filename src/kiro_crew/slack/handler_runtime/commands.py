@@ -82,6 +82,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         resolve_bot_name,
         run_config_write,
+        safety_override,
         sel,
         shared_user_refused_for_session,
         slack_title_text,
@@ -105,6 +106,8 @@ async def _handle_slash_command(
     """Dispatch owner-only ``!commands``.  Returns a string (even empty) if handled, None if not."""
 
     cmd = cmd_text.split()[0].lower()
+    # Before the notice below is posted: an ``!yolo on`` never outlives a later off.
+    off_fence = safety_override().off_epoch
 
     # ── Deprecation warning for all bang commands ──
     slash_equiv = _BANG_TO_SLASH.get(cmd)
@@ -114,7 +117,6 @@ async def _handle_slash_command(
         await slack.post_blocks(channel, [warn_block], f"{cmd} is deprecated", reply_ts)
 
     handler = {
-        "!yolo": _bang_yolo,
         "!stop": _bang_stop,
         "!voice": _bang_voice,
         "!agent": _bang_agent,
@@ -129,6 +131,19 @@ async def _handle_slash_command(
         "!trust": _bang_trust,
         "!jobs": _bang_jobs,
     }.get(cmd)
+    if cmd == "!yolo":
+        return await _bang_yolo(
+            cmd_text,
+            slack,
+            sessions,
+            channel,
+            reply_ts,
+            msg_ts,
+            session_key,
+            user_id,
+            conversation_log,
+            off_fence=off_fence,
+        )
     if handler is not None:
         return await handler(
             cmd_text,

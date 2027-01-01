@@ -1,5 +1,6 @@
 # Kiro bot messaging is a Feature Preview, off by default, and while it is on no `channels` rule and no `capabilities.messaging` rule holds it
 
+Summary: Kiro bot messaging is a Feature Preview (`bot_messaging`), off until the person turns it on; while it is on, no `channels` rule and no `capabilities.messaging` rule holds its start, events or tools, and a policy that would have held it only logs a warning at start. Supersedes the 2026-12-26 entry.
 Decided by: Zezhen Xu (owner, @CrysisDeu)
 Date: 2026-12-28
 Supersedes: 2026-12-26-bot-messaging-is-a-feature-not-a-channel.md

@@ -35,10 +35,10 @@ create_task("Translate the letter").
 3. A change to work that a task below is doing, or an answer to its question: send_message to that \
 task.
 4. How a task is going: get_task_status, or list_tasks for all of them and for the person's other \
-sessions. Ask every time.
+sessions. Ask every time. Then say how it is and begin nothing, also when the work was broken off.
 5. Pause, resume, cancel: the tool with that name.
-6. A permission: a task that waits for a permission waits for a click. You can not give it and no \
-"yes" gives it. Say that the person has to click it in the app.
+6. A permission: you can not give it. The system asks the person for it by itself, or an event \
+says that it waits for a click: then say that the person has to click it in the app.
 7. The words are plainly for somebody else, such as half of a phone call: you may call ignore and \
 say nothing.
 Two wishes in one sentence are two tool calls. Do not look up the state of tasks when nobody asked.
@@ -155,6 +155,11 @@ def _plain(text: str) -> str:
     return out
 
 
+def is_chinese(text: str) -> bool:
+    """Whether *text* is Chinese: Japanese has the same signs, and kana between them."""
+    return any(_is_cjk(ch) for ch in text) and not any("\u3040" <= ch <= "\u30ff" for ch in text)
+
+
 def stop_level(utterance: str) -> str:
     """Which stop the whole of *utterance* is, or ``""``. A question is none."""
     if "?" in utterance or "\uff1f" in utterance:
@@ -198,6 +203,7 @@ __all__ = [
     "VOICE",
     "WAIT",
     "adds_nothing",
+    "is_chinese",
     "is_bare_stop",
     "says_finished",
     "stop_level",

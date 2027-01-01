@@ -1767,7 +1767,12 @@ A renamed key (`agent.dangerously_skip_permissions`, read also as
 `dangerouslySkipPermissions` and `yolo`; `knowledge.auto_add_documents`, read
 also as `auto_ingest_doc_links`) is matched under its current name on both sides
 (`resolution._canonical_renamed_keys`), with the spelling and value conversion
-its reader uses. When the overlay owns it and `config.json` stores it only
+its reader uses. The load does the same to the overlay before merging it
+(`resolution._overlay_under_current_names`), so the overlay wins whichever
+spelling either file uses, and `overlay_pins` counts an older spelling as setting
+the current name. One exception: an older spelling never turns
+`agent.dangerously_skip_permissions` on over what `config.json` holds, so it only
+pins auto-approve off. When the overlay owns it and `config.json` stores it only
 under an older spelling, `save()` keeps that older spelling and value
 (`resolution._restore_stored_renamed_spellings`) instead of migrating it to the
 current name: the current name would outrank the overlay's older spelling and
@@ -4709,7 +4714,7 @@ The schema is the source of truth: a key needs a restart exactly when
 directions. Regenerated from that call, every marked path:
 
 - `agent.jail`, `agent.task_store_journal_mode`
-- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`
+- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`
 - `dashboard.auto_open_browser`, `dashboard.cautious_boot`, `dashboard.entry_port`, `dashboard.loop_stall_exit_after_secs`, `dashboard.restore_sessions`, `dashboard.shared_crew.ssm`, `dashboard.shared_crew.ssm_port`, `dashboard.shared_crew.tailnet_direct`, `dashboard.shared_crew.tailnet_direct_https_port`, `dashboard.url`
 - `instances.enabled`, `instances.tunnel_base_port`
 - `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`
@@ -4996,6 +5001,10 @@ class SessionConfig:
     pool_size: int = 0             # pre-warmed kiro-cli processes kept ready for instant session start; 0 (the default) disables. Single source of truth: DEFAULT_POOL_SIZE, read by both the field default and load()'s file-parse fallback. Load-time clamped to [0, 10]
     kas_delete_delay_secs: int = 0  # on kas, seconds a task-runner session's record and a reused workflow worker's previous conversation stay on disk after the session ends, before the released_sessions sweep deletes them; 0 (the default) deletes at once, as does a process the sandbox launched (sandbox_launch_mark). Load-time clamped to [KAS_DELETE_DELAY_SECS_MIN, KAS_DELETE_DELAY_SECS_MAX] = [0, 86400]. Point-of-use reads: open_task_session reads SessionManager._cfg (kept current by the session applier) as each task session opens; the workflow worker reads KiroCrewConfig.load() before each reuse. Needs an engine that advertises sessionCapabilities.close. A record that comes due while another backend is selected waits until kas is selected again. See session.md "Released KAS session records".
     watchdog_rss_max_mb: int = 4096   # DEFAULT_WATCHDOG_RSS_MAX_MB: recycle a session when its process tree RSS exceeds this many MiB; 4096 sits above a fresh tree with up to about 25 local MCP servers (about 0.6 GB plus 0.11 GB per local server, measured on Windows) and still bounds a runaway one; a runtime over it at the watchdog's second reading of its process (many servers, or a first turn that made it large) is held at its own footprint, with no notice, and recycled only past twice that; not one read under it more than two and a half of the cleanup loop's longest ticks (750 s) before, which has grown, and not one whose chat has a recycle record when it is first read, which the rebound rule and the ceiling judge alone; 0 disables; the internal background runtime recycles once it grows past BACKGROUND_RSS_FALLBACK_MB (1536), or past this value when it is lower. Busy sessions (turn in flight) are never recycled, and neither is a parent whose sub-agents are still running, queued, or delivering their results on its runtime. A session that keeps growing back over it is held after three recycles in a row and its chat names this setting (session.md "RSS-threshold recycle").
+    pressure_recycle: bool = False  # the idle session pressure recycle (session_pressure_recycle): while the memory guard trigger holds and the guard finds no tree to stop, recycle idle sessions one per pass. Read live from cfg.session each notifier sample, so no applier and no restart.
+    pressure_recycle_hold_secs: int = 60  # how long the guard trigger must hold before an episode starts; clamped 10..3600 at load.
+    pressure_recycle_min_idle_secs: int = 1800  # the idle floor a candidate session must pass; clamped 300..86400 at load.
+    pressure_recycle_stop_psi: float = 5.0  # stall figure at or below which an episode ends, once the posture is neither tight nor critical; clamped 0..10 at load.
     watchdog_end_leftovers_mid_turn: bool = False  # a session over watchdog_rss_max_mb DURING a turn whose memory is held by processes in its runtime's session but outside its process tree (a timed-out shell command's job, reparented to init; on Windows, a member of the runtime's Job object whose parent exited): False logs them and posts one notice per turn; True also ends them then (Linux, pinned pidfd signals). Off by default because such a process can be deliberate background work. Read at the point of use, every cleanup tick (session_cleanup_leftovers.end_mid_turn_enabled), so no applier and no restart.
     harness_background_hold_secs: int = 3600  # DEFAULT_HARNESS_BACKGROUND_HOLD_SECS: how long after a harness (Claude Code) launches background work (a Workflow or backgrounded Bash) the idle sweep and the RSS recycle still keep its session (session_background_hold.background_hold_secs, read every sweep). Load-time clamped to [HARNESS_BACKGROUND_HOLD_SECS_MIN, HARNESS_BACKGROUND_HOLD_SECS_MAX] = [300, 86400] with a warning; non-int loads as the default. Config-file-only (no dashboard write path). An idle-sweep reset past the hold posts the recycle notice naming the launched work. See session.md "Harness background work".
     max_per_creator: int = 50  # DEFAULT_MAX_PER_CREATOR: how many live sessions one creator (a Bot's own chat, a conductor) may hold; the default of `dashboard.state.MAX_SLOTS_PER_CREATOR`. Load-time clamped to [MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX] = [10, 450], one pair shared with the Settings write gate (`_EDITABLE_CONFIG`) and the `_SECURITY_BOUNDED_FIELDS` sweep; a value that is not a whole number loads as 50. The ceiling is `MAX_LIVE_SLOTS` (500) minus a reserve of 50, so one creator can never hold every live session. Read at each create, fork, revive and handoff through `dashboard.state.max_slots_per_creator` (the watcher's snapshot when armed, else a load), so a change needs no restart. Settings > Chat > Sessions > Sessions per creator
@@ -5161,7 +5170,7 @@ class DashboardConfig:
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the top-bar update pill; a required update is shown either way. See "Update reminders" below.
-    note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
+    note_feedback: bool = False  # the "Let me choose how bots notify me" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
     terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL on macOS and Linux, Windows PowerShell on Windows), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = the home folder), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
@@ -6065,7 +6074,7 @@ pushes.
 
 ### Learning when to ping
 
-`DashboardConfig.note_feedback` is the "Learn when to ping from my answers" switch in
+`DashboardConfig.note_feedback` is the "Let me choose how bots notify me" switch in
 Settings → Notifications ([RFC](../../request-for-change/rfc-bots-learn-when-to-ping.md)).
 It defaults to `false`, and only a stored literal `true` turns it on. The loader coerces the
 stored value with `_safe_bool`; the PATCH allowlist accepts only a real boolean
@@ -6116,7 +6125,8 @@ keeps it for the next load. Settle-time invalidation draws the stored value.
 `manual` is the person's own order. The order itself is not config: it lives in
 the pinned order's store (`dashboard/pinned_session_order.py`), as a second file,
 `chat_manual_order.json`, in the same fenced `pinned-order` directory (which also holds
-the session read times, `chat_read_state.json`), and reaches
+the session read times, `chat_read_state.json`, and the person's "Use workflows"
+pick for new chats, `workflow_launch_pick.json`), and reaches
 the browser on every slot row as `manual_rank` / `manual_rev`. Under `manual`,
 pinned rows stay on top in their own order, unpinned rows show a drag handle in
 the row's left pad, outside the text column, so the agent name, title and folder

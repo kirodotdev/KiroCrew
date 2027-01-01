@@ -1,5 +1,6 @@
 # A workflow result tab keeps a closed chat's saved title and folder unless the run names them
 
+Summary: A workflow result for a closed chat lands in a tab that takes the chat's saved title and folder where the run names neither; the run's own `title` and `folder` still win, and only a conversation with none gets `Workflow: <name>`, unfiled.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

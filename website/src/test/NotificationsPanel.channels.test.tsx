@@ -106,12 +106,11 @@ describe('NotificationsPanel channels section', () => {
     expect(screen.queryByText('update')).toBeNull()
   })
 
-  it('keeps only the mute consequence under the Sources heading; what the section is sits in its tip', async () => {
+  it('keeps only the mute consequence under the Sources heading', async () => {
     renderPanel()
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
     expect(screen.getByText('Muted notifications stay in history but never badge, sound, or banner.')).toBeTruthy()
-    expect(screen.queryByText(/Mute notification sources or override their priority/)).toBeNull()
-    expect(screen.getByTitle(/^Mute notification sources or override their priority\./)).toBeTruthy()
+    expect(screen.queryByTitle(/^Mute notification sources/)).toBeNull()
   })
 
   it('renders protected channels locked without controls', async () => {
@@ -125,10 +124,9 @@ describe('NotificationsPanel channels section', () => {
     renderPanel()
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
     const tips = screen.getAllByRole('button', { name: 'More information' })
-    // Six system rows in the fixture, each with a tip, plus the Sources section's
-    // own hint (#31472), the App sessions section's hint, the Smart notification
-    // row's hint and the Learned rules switch's hint; the two app rows get none.
-    expect(tips).toHaveLength(10)
+    // Six system rows in the fixture, each with a tip, and the Learned rules
+    // switch's hint; the two app rows get none.
+    expect(tips).toHaveLength(7)
     const cronRow = screen.getByText('cron').closest('div') as HTMLElement
     const cronTip = within(cronRow).getByRole('button', { name: 'More information' })
     expect(cronTip.getAttribute('title')).toBe(

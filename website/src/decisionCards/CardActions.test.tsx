@@ -31,9 +31,12 @@ describe('a card with two answers', () => {
     expect(onAnswer).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'a', SHIP.label)
   })
 
-  it('stands the recommended one last, filled, and says so', () => {
-    const box = show([{ ...SHIP, recommended: true }, WAIT])
-    expect(names(box)).toEqual([WAIT.label, SHIP.label])
+  it.each([[true, false], [false, true]])('keeps its Bot\u2019s order, whichever is recommended (%s, %s)', (first, last) => {
+    expect(names(show([{ ...SHIP, recommended: first }, { ...WAIT, recommended: last }]))).toEqual([SHIP.label, WAIT.label])
+  })
+
+  it('fills the recommended one, and says so', () => {
+    show([{ ...SHIP, recommended: true }, WAIT])
     expect(button(SHIP.label)).toHaveAttribute('data-decision-send')
     expect(button(SHIP.label)).toHaveAttribute('aria-description', 'Recommended')
     expect(button(WAIT.label)).not.toHaveAttribute('data-decision-send')

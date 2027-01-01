@@ -375,7 +375,7 @@ describe('WhatsAppPanel — pairing', () => {
     const button = await screen.findByRole('button', { name: /Show pairing code/ })
     await waitFor(() => expect(button).toBeDisabled())
     expect(screen.getByTestId('whatsapp-pairing-unavailable')).toHaveTextContent(
-      /pairing begins when the channel starts/i,
+      'Enable the channel below, then click Show pairing code. If it stays grey for a minute, restart the gateway.',
     )
     fireEvent.click(button)
     expect(start).not.toHaveBeenCalled()

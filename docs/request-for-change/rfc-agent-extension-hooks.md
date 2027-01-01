@@ -1,5 +1,6 @@
 ---
 title: Agent extension hooks for editions
+summary: "Nothing built; it changes no code. Answers [#45681](https://github.com/kirodotdev/KiroCrew/issues/45681); acceptance requested from a maintainer. Verified at `701ae210`: no `PlatformContext` field sees an agent notification, request or error frame, and `_raise_acp_error` (`acp/transport_errors.py`) words every error frame from its text whatever its `data.errorType`. Proposes one `agent_extensions` slot with scoped notification hooks, requests and error hooks, and, as its own Phase 0, showing a typed error the core does not know in the agent's own words."
 status: draft
 author: jguoamz
 created: 2026-11-30

@@ -1297,7 +1297,7 @@ async def _start_kiro_runtime_impl(
                 if getattr(self, "_kas_shutdown_unconfirmed", False):
                     raise KasStartHung(
                         "This chat could not start: the engine that was to load it got no answer "
-                        "from Kiro, and it has not ended yet. Send again in a moment."
+                        "from Kiro, and it has not ended yet. Try again in a moment."
                     )
                 # F2 load-recovery: retry past a stale "active in another
                 # process" lock (Phase 1); on persistent failure fall through

@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew import person_ask
 from kiro_crew.agent_sdk.tool_input import stated_reason
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
@@ -392,6 +393,7 @@ async def _ask_owner(
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,
                 deny_override=card,
+                **person_ask.flagged_mark(ask.event),
             )
         answered_by = card.get("by", "") if approved else ""
         if approved and answered_by in ("yolo", answering_mode.SESSION):

@@ -486,7 +486,7 @@ async def test_a_fire_after_a_late_end_takes_its_outcome_and_judges_nothing(
         done = f"sch_{job.id}_{int(at)}"
         _put(wakes, job.id, pending.Row(ended=done, outcome={"error": "the chat is gone"}))
 
-        def judged(*_a: Any) -> str:
+        def judged(*_a: Any, **_k: Any) -> str:
             raise AssertionError("an occurrence that ran is not judged again")
 
         monkeypatch.setattr(chat_wakes, "governance_refusal", judged)

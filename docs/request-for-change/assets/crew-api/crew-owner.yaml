@@ -4771,6 +4771,30 @@ components:
           $ref: ./components.yaml#/components/schemas/ApprovalOptions
         options_truncated:
           $ref: ./components.yaml#/components/schemas/ApprovalOptionsTruncated
+        marks:
+          type:
+          - object
+          - 'null'
+          description: 'Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it
+            before you ask for an answer. Null when the card warns of nothing. A gateway from before this field
+            leaves it out, so read its absence as null.'
+          required:
+          - safety_flagged
+          - aws_first_use
+          - cannot_be_undone
+          properties:
+            safety_flagged:
+              type: boolean
+              description: The engine's own safety check found the call unsafe and left it to the person. Why is only
+                on the chat's own card, since those words quote the call.
+            aws_first_use:
+              type: boolean
+              description: The first use of an AWS account and role, which `arguments.input` names.
+            cannot_be_undone:
+              type:
+              - string
+              - 'null'
+              description: Why the cloud command cannot be undone. Null for any other call.
         chat:
           type:
           - string

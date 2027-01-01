@@ -21,6 +21,7 @@ import {
   SpeechStart,
   tokens,
   withoutAddress,
+  withoutLines,
 } from './handsFree'
 
 const NAME = 'Kiro Crew'
@@ -109,6 +110,28 @@ describe('the self-echo guard', () => {
     expect(isEcho('weather Seattle rainy open mail', said)).toBe(true)
     // 2 of 5.
     expect(isEcho('weather Seattle open my mail', said)).toBe(false)
+  })
+})
+
+describe('withoutLines', () => {
+  const line = (...forms: string[]) => ({ forms, whole: true })
+  const [opened, pages, read] = [line('I opened it.'), line('It has 2 pages.', 'It has two pages'), line('Read them?')]
+  const played = [opened, pages, read]
+
+  it('takes whole lines off the front, in the order they played', () => {
+    expect(withoutLines('I opened it. It has two pages. Read them? No.', played)).toEqual({ rest: 'No.', off: played, left: [] })
+    expect(withoutLines('i opened it! Read them? -5', played)).toEqual({ rest: '-5', off: [opened, read], left: [] })
+    expect(withoutLines('Read them? I opened it.', played)).toEqual({ rest: 'I opened it.', off: [read], left: [] })
+    expect(withoutLines('It has 2 pages. Read it', played)).toEqual({ rest: 'Read it', off: [pages], left: [opened, read] })
+    expect(withoutLines('I opened it. Opened it.', [opened, { ...opened }])).toEqual({ rest: 'Opened it.', off: [opened], left: [opened] })
+    expect(withoutLines('我打开了。好的', [line('我打开了。')])).toMatchObject({ rest: '好的', left: [] })
+  })
+
+  it('takes nothing from the middle or the end, no part of a line, and none the sentence goes on after', () => {
+    for (const heard of ['Please say: I opened it.', 'I opened.', 'I opened it and closed it.', 'It has 2 pages, read them', 'It has -2 pages. Go on.']) {
+      expect(withoutLines(heard, played)).toBeNull()
+    }
+    expect(withoutLines('I opened it. Go on.', [{ ...opened, whole: false }])).toBeNull()
   })
 })
 

@@ -85,7 +85,7 @@ export function StopButton({ panel, busy, queued = false }: { panel: DesktopAgen
  *  never does the other's as the reply ends. */
 export function VoiceStop({ panel }: { panel: DesktopAgentPanel }) {
   const { speaking } = panel
-  const label = i18nT(speaking ? 'desktopAgent.panel.stop_voice' : 'desktopAgent.panel.stop_listening')
+  const label = i18nT(speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.stop_talking' : 'desktopAgent.panel.stop_voice') : 'desktopAgent.panel.stop_listening')
   return (
     <IconButton
       key={speaking ? 'stop-reading' : 'stop-listening'}

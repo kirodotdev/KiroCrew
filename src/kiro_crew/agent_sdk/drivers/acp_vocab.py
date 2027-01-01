@@ -63,6 +63,9 @@ from kiro_crew.acp.raw_sdk_tasks import (
     expect_dashboard_turn,
 )
 from kiro_crew.acp.raw_sdk_tasks import live_card_ids as live_background_card_ids
+from kiro_crew.acp.raw_sdk_tasks import (
+    live_workflow_ids,
+)
 from kiro_crew.acp.raw_sdk_tasks import on_agent_end as on_background_agent_end
 from kiro_crew.acp.raw_sdk_tasks import on_cards_lost as on_background_cards_lost
 from kiro_crew.acp.raw_sdk_tasks import (
@@ -237,6 +240,7 @@ __all__ = [
     "end_running_background_agents",
     "expect_dashboard_turn",
     "live_background_card_ids",
+    "live_workflow_ids",
     "on_background_agent_end",
     "on_background_cards_lost",
     "running_agent_ids",

@@ -12,7 +12,7 @@
 import { useEffect, useState } from 'react'
 import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from '../../pages/chat/BrowserLiveCard'
 import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from '../../pages/chat/ComputerUseLiveCard'
-import { CREWMATE_MCP_APP_ROLE, endsRunTurn, isRecoveryInjection, isTurnEnd, opensRunTurn } from '../../pages/chat/groupDisplayItems'
+import { CREWMATE_MCP_APP_ROLE, endsRunTurn, isRecoveryInjection, isTurnEnd, opensRunTurn, startsNewTurnPart } from '../../pages/chat/groupDisplayItems'
 import McpAppSlot from '../../pages/chat/McpAppSlot'
 import { showsTurn } from '../../hooks/useComputerUseFrame'
 import { isAppPlacedInline, placeAppInline, useAllAppTabs } from '../../hooks/usePanelTabs'
@@ -64,6 +64,8 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
   const cards = CARD_KINDS.map(() => -1)
   // The desktop card of a turn a `recovery` may still take up again.
   let resumable = -1
+  // The newest browser card since the last prompt, over or not: a reply cut short ends it too.
+  let browserCard = -1
   const mark = (at: number, cardTurnOver: boolean) => { out[at] = { ...out[at], meta: { ...out[at].meta, cardTurnOver } } }
   const endTurn = (kind: number) => {
     if (cards[kind] >= 0) mark(cards[kind], true)
@@ -72,8 +74,10 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
   for (const m of withoutFailedWakeRetries(messages)) {
     if (opensRunTurn(m)) {
       cards.forEach((_, kind) => endTurn(kind))
-      resumable = -1
+      resumable = browserCard = -1
     }
+    // The turn goes on after a cut, and its next `browser` call has a record of its own.
+    if (startsNewTurnPart(m)) endTurn(BROWSER)
     if (isRecoveryInjection(m) && resumable >= 0 && cards[DESKTOP] < 0) {
       mark(resumable, false)
       cards[DESKTOP] = resumable
@@ -82,6 +86,10 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
     const kind = m.meta?.mcp_app === true ? -1 : CARD_KINDS.findIndex(k => k.isCall(m))
     if (kind >= 0) {
       if (cards[kind] < 0) {
+        if (kind === BROWSER) {
+          if (browserCard >= 0) out[browserCard] = { ...out[browserCard], meta: { ...out[browserCard].meta, cardReplaced: true } }
+          browserCard = out.length
+        }
         cards[kind] = out.length
         out.push({ ...m, role: CARD_KINDS[kind].role })
       }
@@ -162,7 +170,10 @@ export function crewmateLiveCardRenderers(sessionKey: string, appHost: CrewmateA
       render: (m, ctx) => {
         const anchor = browserLiveAnchor(m)
         const running = ctx.running && !m.meta?.cardTurnOver
-        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />)
+        // A replaced card keeps the record it has. Time 0 fits no record, so after a reload
+        // it leaves the newest one to the card below, however close the two calls are.
+        const anchorTs = m.meta?.cardReplaced ? 0 : anchor.ts
+        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchorTs} running={running} />)
       },
     },
     {

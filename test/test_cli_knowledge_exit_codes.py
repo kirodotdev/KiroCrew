@@ -54,3 +54,32 @@ def test_unknown_sub_action_exits_two(tmp_path, monkeypatch, capsys) -> None:
     rc = _run(tmp_path, monkeypatch, knowledge_action=None)
     assert rc == 2
     assert "usage" in capsys.readouterr().out.lower()
+
+
+def test_dedup_prints_file_names_with_no_live_control_codes(tmp_path, monkeypatch, capsys) -> None:
+    from unittest.mock import MagicMock
+
+    from kiro_crew import cli as cli_facade
+    from kiro_crew import cli_knowledge
+
+    home = tmp_path / "home"
+    (home / "workspace" / "knowledge").mkdir(parents=True)
+    (home / "workspace" / "knowledge" / "knowledge.db").write_bytes(b"")
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setattr(cli_knowledge.KnowledgeStore, "open_read_only", MagicMock())
+    title = "notes\x1b]0;owned\x07.md"
+    # Through the facade, which routes the patch to every member that binds the name.
+    monkeypatch.setattr(
+        cli_facade,
+        "dedup_sweep",
+        lambda store, apply: [
+            {"loser": title, "winner": "b\x1b[2J.md", "reason": "exact", "items_deleted": 1}
+        ],
+    )
+
+    rc = _knowledge(argparse.Namespace(knowledge_action="dedup", apply=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Would delete: notes" in out and "keep: b" in out
+    assert "\x1b" not in out and "\x07" not in out

@@ -789,7 +789,7 @@ none and goes in the next arm's save. At start, each running
 plain dashboard loop of `autonudge.json` with a saved transcript is carried there, with its
 id, text, quiet time, caps, count, start and deadline; its row stays, stopped
 `moved_to_schedule`, which an older build shows as paused and this build reads around; it
-goes when its job is removed. A carried loop keeps `self_armed` only when its trust record
+goes when its job is removed. The row's stop shares the job's id, so the carry tells the service's watchers the job last (`ScheduleBridge.carry`): an open dashboard shows the carried loop running, not Paused; a job that ended or went meanwhile gets no running frame. A carried loop keeps `self_armed` only when its trust record
 confirms it, as the old fire reads both. A row a person, a fire or a bound watch changes while it is
 copied keeps that change and stays (the copy goes, the row's trust record with it stays), and
 a loop waking at start moves at the next one. A row whose stop did not land wakes nothing
@@ -873,9 +873,9 @@ probe.
 #### Two API budgets, not one
 
 GitHub meters GraphQL in points and REST in requests, and the two budgets are
-SEPARATE. A probe bound to one bucket therefore retires on
-`max_provider_errors` whenever that bucket is spent, while the other bucket is
-untouched and answering — a healthy subject reported as a provider outage. The
+SEPARATE. A probe bound to one bucket therefore learns nothing whenever that
+bucket is spent, while the other bucket is untouched and answering — a healthy
+subject reported as a provider outage. The
 GitHub pull-request adapter answers a **rate limit, and only a rate limit**, by
 re-reading the subject on the other bucket:
 
@@ -910,7 +910,7 @@ Without a sign-in GitHub answers 60 REST requests an hour and no GraphQL one, an
 refusal is a rate limit that says "Authenticated requests get a higher rate limit". Both
 GitHub monitors keep it as a retryable rate limit, so a public pull request is still read
 on REST, and give it the reason `provider_authentication`
-(`github_provider_errors.cli_failure`), which names what to repair when the watch stops.
+(`github_provider_errors.cli_failure`), which names what to repair while the watch retries.
 
 Rules:
 
@@ -1073,8 +1073,8 @@ close to `BLOCKED`/`pull_request_closed` and `STOP_BLOCKED`, and the owner is
 told only by the terminal notice (`_notify_nudge_expired`): a passive feed note
 with no bell for a merge, a note at the `system.monitor` channel's priority for a
 close (see [app-notifications](app-notifications.md)). A watch that ends as
-`provider_setup` or `provider_authentication` (the provider's tool or sign-in can't be
-used) also leaves the notice's words, without the address, as one line in its chat, when
+`provider_setup`, `provider_authentication`, `provider_authorization` or `provider_not_found`
+(a read no retry can fix) also leaves the notice's words, without the address, as one line in its chat, when
 that chat is open on the dashboard with its rows loaded. It waits, unsaved, until no reply runs
 there. If the gateway or the watch is restarted meanwhile, only the notice has it. Only a GitHub
 or GitLab watch leaves it, and none set from Slack or Discord, or on MCP events. The session that
@@ -1198,7 +1198,7 @@ a gated one retries at its next tick and counts a start failure. A wake that wai
 chat is asked again when the chat takes it (`dashboard.mcp_wake_held`, from
 `channel_host.wake_batch`): one that is not its row's wake in flight now (the row ended,
 its budget stopped it, or a newer wake replaced it) is dropped with no turn, as a loop's
-queued fire is once its loop ended. While the source is starting, away or has not read its rows,
+queued fire is once its loop ended. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
 or the question fails, the wake waits; with MCP event subscriptions off it runs as before. A turn
 running in this gateway process holds the row however long it runs; a turn started in a
 process that is gone (a restart mid-turn), or one this process no longer knows
@@ -1216,17 +1216,57 @@ row's failed write stops no other row's fact. A turn's end not yet stored on its
 kept in the file `mcp-watch-turn-ends.jsonl` beside `events.db`, one end per line and
 every kept end written (written atomically, off the event loop, under the HIDDEN `events`
 leaf), and replayed at the next bind; a torn, overlong or unknown line is passed over on
-its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A turn that
-errors or times out counts toward the five-in-a-row stand-down (one the owner stops counts
-neither way), with the cause the chat turn tells (`slot._last_turn_cause`), as the loop reads
-it: a turn that never got a model session counts toward its own five-in-a-row stand-down
-(`session_start_failures`), a spent usage limit stands the watch down at once
-(`consecutive_failures`), and a refused one stops it as `model_refused`; a cause counts only
-on a failed turn, so one the owner stopped or one held for an approval counts neither way.
+its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A wake
+turn counts only by the cause its exception arm leaves (`slot._last_turn_cause`), and the
+loop's own report reads the same predicate (`recovery.cycle_failure_kind`, asked by
+`_note_cycle_failure` and by both terminal arms of `turn_failures`), so the two cannot count differently: a turn that
+reached a session and then died (`failed`: a backend error after retries, a prompt timeout)
+counts toward the five-in-a-row stand-down (`consecutive_failures`), a turn that never got a
+model session toward its own (`session_start_failures`), a spent usage limit stands the watch
+down at once, a structural rejection stops it at once (`structural_terminal`, as the loop's
+fire guard stops a loop), and a refused one stops it as `model_refused`. A fault before
+dispatch (`memory_unavailable`, `materialization_changed`, read from the error row's meta)
+counts neither way, and so does a turn with no cause, whatever its stop reason: one the
+owner stopped, one held for an approval, and one left for an empty-response retry or a
+recovery. Both streaks start again only from the branch of
+`stop_recovery._turn_persist_and_settle` that tells the loop a turn landed
+(`notify_cycle_landed`), which no turn with a cause reaches except a refused one, so no turn
+both clears and counts. That branch leaves a mark for the turn's conversation
+(`mcp_watch_turns.landed`); any landed turn there counts, a person's too, and a tab that
+shows another conversation now clears none of the first's. While MCP event subscriptions
+are on (read as the broker reads them, `config_in_force`) and a live gated row (the kind
+with streaks) wakes that conversation, the turn waits for the mark to be in the kept-ends
+file, at most `LANDED_WRITE_SECS` (2 s); it never waits for a row lock or a row write,
+which the next flush makes. Past the limit, or when the write fails, the turn goes on, a
+warning is logged, and the mark stays in memory for the next flush to write. The file has
+one writer task, which every caller awaits shielded, so a waiter timed out or cancelled
+never cuts a write short and no second write can start beside it. No other wait of a
+chat turn reaches that file: a turn's admission (`mcp_watch_turns.admitted`) stores only a
+wake turn's own start on its rows, and leaves every other kept fact, and the file, to the
+background flush, which keeps their order; a turn that took no wake waits for nothing
+there. Each conversation keeps
+its turn ends and marks in one list, in the order they happened
+(`mcp_watch_turns._FACTS`, numbered by one process counter, `mcp_watch_rows.next_seq`, never
+by a clock), applied strictly in that order and only up to the first entry that cannot be
+stored yet; two marks merge only when no end lies between them, the newer as a new entry,
+so a flush still applying the older one cannot take the newer away. A refusal counted under
+the sender's row lock applies the newest mark of its chat first (a row that refuses has no
+end waiting: its flight would still be held). The list is kept in
+`mcp-watch-turn-ends.jsonl`, one line per end or mark (`{"landed": <inbox>}`) in that order,
+and a restart reads it back in that order, in front of anything of the new process (the
+previous reader passes a mark's line over). At start the source reads its rows, then stores
+the kept list before any row polls or sends (`WatchRows.journal`); a conversation whose list
+cannot be stored yet holds back only its own watch rows (an ordinary subscription there
+polls and sends), and is tried again every `RESUME_RETRY_SECS` until it is stored: then
+every send it held back goes, a stopped row's last one too, whether or not a row of that
+chat polls again. None
+while MCP event subscriptions are off, and none for a conversation no live row wakes.
+One limit stays: a hard kill after a mark is applied but before the file is rewritten
+replays it at the next start, which can clear a failure stored in between (the watch stops
+a little later).
 The start-failure stand-down tells its owner in its own words (the loop's stop notice has
 none for it), and that notice waits on the person (`waits_on_person`, `loop_waits`) as every
-other stop of the loop does, since the watch stays stopped until someone arms it again. Any landed turn in the conversation the row wakes, a person's too, clears both
-streaks; a tab that shows another conversation now clears none of them. Unlike the loop, a start failure defers no
+other stop of the loop does, since the watch stays stopped until someone arms it again. Unlike the loop, a start failure defers no
 next wake: the row wakes only at a tick, which already waits its interval. A tool approval left unanswered in the row's chat holds the row
 (`pr_watch_gated.hold`), as `timers.notify_approval_stalled` holds a gated loop: held, it
 fires nothing and spends neither its cycle cap nor its runtime budget, reads its pull
@@ -1343,9 +1383,9 @@ What an extra does on a tick:
 
 Extras never end the watch and never change the target's completion rule. One set
 of budgets bounds everything: the runtime budget measured from arming
-(`DEFAULT_MONITOR_RUNTIME_SECS`), the agent-turn and token budgets, and
-`max_provider_errors` as a lifetime limit of the watch (`MAX_MONITOR_PROVIDER_ERRORS`
-at most); there is no separate probe budget. The runtime budget is awake time
+(`DEFAULT_MONITOR_RUNTIME_SECS`) and the agent-turn and token budgets; there is
+no separate probe budget and no provider-error budget. `max_provider_errors`
+(`MAX_MONITOR_PROVIDER_ERRORS` at most) only retires an unreadable extra. The runtime budget is awake time
 while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
 `keep_monitor_budget_awake` takes the watch's anchor when it is armed, and each
 `MonitorController.tick` of a running watch (through
@@ -1605,15 +1645,16 @@ fingerprint against `last_wake_fingerprint`), is the budget spent
 (`monitor_budget_reason`), is this error retryable (`_provider_error_decision`
 against `_RETRYABLE_PROVIDER_ERRORS`). It takes the clock as a value through its
 `now` parameter and performs no IO at all. A failed supplemental read on an
-otherwise readable subject goes through the same kind gate in
-`_supplemental_provider_error_decision`: only `TRANSIENT` and `RATE_LIMITED` are
-retried, under the same `max_provider_errors` budget, and every other kind stops
-the watch at once rather than spending the budget on a failure that cannot heal.
+otherwise readable subject goes through the same kind gate: only `TRANSIENT` and
+`RATE_LIMITED` are retried, and every other kind stops the watch at once. No
+count of failures stops a watch. A retry is scheduled with a doubling backoff
+(15 seconds up to the cadence, five minutes at most) until a read answers or the
+runtime budget is spent, so a network outage does not end a watch.
 Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), the
 code a failed primary read of that kind is filed as, not under the subject's own
 classification such as `checks_incomplete`.
 
-**A skip is a third outcome, and it reaches three places.** A shared GitHub
+**A skip is a third outcome, and it reaches two places.** A shared GitHub
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a
 refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). The cooldown is
 the later of the `github:api` (primary limit) and `github:secondary` (secondary limit)
@@ -1623,15 +1664,8 @@ neither a success nor a provider error: it is no evidence about the subject at a
 so it moves NEITHER counter — at the one counting site both drivers call,
 `monitoring.transitions.record_probe` (from `run_shadow_probe` and from
 `AutoNudgeService.apply_monitor_probe` in `autonudge_service/monitor_records.py`).
-`_provider_error_decision` is the second place, and it
-is the one a counter fix does not reach: it reads the same budget one tick into the
-FUTURE (`consecutive_provider_errors + 1 >= max_provider_errors`), so a watch two
-real errors into a budget of three would be retired by an unrelated scope's
-cooldown, having made no call of its own. The prediction therefore refuses to spend
-an unattempted probe, while `monitor_budget_reason` above it keeps stopping a watch
-whose budget is genuinely gone — a cooldown must not become a way to outlive the
-ceiling. The kind gate stays FIRST of the three, so an unattempted probe reporting a
-non-retryable kind is still blocked.
+The second place is the kind gate: an unattempted probe reports a rate limit, so
+it is retried like one, and one reporting a non-retryable kind is still blocked.
 
 The **delivery** policy is the other half, and it is impure. It lives in
 `MonitorController.tick`, which decides whether a wake is already in flight

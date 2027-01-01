@@ -1,5 +1,6 @@
 # An app's host may be a Lightsail instance whose ports close and whose tags are set only at create
 
+Summary: An app's host may be a Lightsail instance in the owner's account: one instance, a one-use hybrid activation and its node; the lane closes the public ports as soon as Lightsail allows, the printed launcher policy tags only at create, billing names the instance and every Run Command and session, and a removal deletes only the instance this launch created.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-23
 

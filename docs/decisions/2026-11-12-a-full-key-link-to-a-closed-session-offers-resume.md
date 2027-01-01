@@ -1,5 +1,6 @@
 # A full-key chat link to a closed session offers Resume instead of "not found"
 
+Summary: A `/chat?sid=<full key>` link, or a tab reloading one, that names a session which is not open but still has a transcript offers to resume it instead of answering "not found"; the fix stays in the page, with no session-map rollback and no wider live-backend recovery ladder.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-12
 

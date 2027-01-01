@@ -1,5 +1,6 @@
 # A held loop says why it is paused
 
+Summary: A goal loop held stopped because its saved record does not match the gateway's own last save (`unverified_row`) says so in its goal popover's paused line and in a Bot's patrol row, each asking the person to check it before pressing Play or Resume; the hold and the arm tools' refusal while it lasts are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-12
 

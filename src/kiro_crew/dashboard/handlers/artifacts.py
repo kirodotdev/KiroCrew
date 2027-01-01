@@ -296,6 +296,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifacts import slug_is_well_formed  # noqa: F401
     from kiro_crew.artifacts import webapp_metadata_from_dict  # noqa: F401
     from kiro_crew.artifacts_canvas_assets import MAX_CANVAS_ASSET_BYTES  # noqa: F401
+    from kiro_crew.chat_list_pool import chat_list_pool_off_loop  # noqa: F401
     from kiro_crew.constants import md_link_destination  # noqa: F401
     from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError  # noqa: F401
     from kiro_crew.dashboard.artifact_masked_merge import carries_placeholder  # noqa: F401

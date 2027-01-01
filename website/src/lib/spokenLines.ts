@@ -41,6 +41,8 @@ interface Audible {
   words?: string
   from: number
   until: number | null
+  /** It was stopped before its end. */
+  cut?: boolean
 }
 
 /** How long a stretch that stopped is kept: as long as a phrase can last, since a stream ends
@@ -107,9 +109,11 @@ export function noteReplyComplete(): void {
   if (current) current.complete = true
 }
 
-/** Playback stopped before the current reply played to its end. */
-export function noteVoiceCut(): void {
+/** Playback stopped before the current reply played to its end, and with *inLine* in the
+ *  middle of the line that plays. */
+export function noteVoiceCut(inLine = false): void {
   if (current) current.cut = true
+  if (inLine) audible = audible.map(a => (a.until === null ? { ...a, cut: true } : a))
 }
 
 /** Nothing plays, waits in a queue or is being synthesized, at *at*. A reply
@@ -159,11 +163,29 @@ export function personPauses(): Promise<boolean> | null {
   })()
 }
 
-/** What the voice read aloud at any moment from *since* (by default, what
- *  plays now) to *until*, oldest first, each line as written and as a duplex provider said it. A
- *  line only queued is not in it, nor is *except*, in either form. */
-export function playedSince(since: number = Date.now(), except?: string, until = Infinity): readonly string[] {
-  return audible.filter(a => (a.until === null || a.until >= since) && a.from <= until && a.text !== except).flatMap(a => (a.words ? [a.text, a.words] : [a.text]))
+/** A line that was read aloud. */
+export interface ReadLine {
+  /** As written, and as a duplex provider said it. */
+  forms: readonly string[]
+  /** It was heard from its start to its end. */
+  whole: boolean
+}
+
+/** What the voice read aloud at any moment from *since* to *until*, oldest first. A line only
+ *  queued is not in it. */
+export function linesSince(since: number, until = Infinity): readonly ReadLine[] {
+  return audible.filter(a => (a.until === null || a.until >= since) && a.from <= until)
+    .map(a => ({ forms: a.words ? [a.text, a.words] : [a.text], whole: a.until !== null && a.until <= until && !a.cut }))
+}
+
+/** The forms of each of *lines* but *except*, a line as written. */
+export function formsOf(lines: readonly ReadLine[], except?: string): readonly string[] {
+  return lines.filter(line => line.forms[0] !== except).flatMap(line => line.forms)
+}
+
+/** `linesSince` *since*, by default what plays now, in every form. */
+export function playedSince(since: number = Date.now()): readonly string[] {
+  return formsOf(linesSince(since))
 }
 
 /** Forget every line, reply and stretch that played: for tests. */

@@ -195,6 +195,8 @@ class _Poll:
     #: Whether a stream of this subscription may have run before: a later one with no
     #: cursor stores a gap with its first frame.
     opened: bool = False
+    #: Temporary errors in a row, which double the wait before the next poll.
+    failures: int = 0
 
 
 class EventHolder:
@@ -681,7 +683,10 @@ class EventHolder:
                 return None
             # A server's own retry delay is kept even past the quiet-poll ceiling.
             if temporary:
-                return min(max(temporary, self._poll_min), RETRY_MAX_SECS)
+                poll.failures += 1
+                doubled = self._poll_min * 2 ** min(poll.failures - 1, 16)
+                wait = max(temporary, min(doubled, RECONNECT_MAX_SECS))
+                return min(max(wait, self._poll_min), RETRY_MAX_SECS)
             return min(self._poll_min, POLL_MAX_SECS)
         result = reply.get("result")
         listed = result.get("events") if isinstance(result, dict) else None
@@ -696,6 +701,7 @@ class EventHolder:
             if isinstance(e, dict) and isinstance(e.get("eventId"), str) and e["eventId"]
         ]
         assert isinstance(result, dict)
+        poll.failures = 0
         # Absent, null, or one this client cannot keep (RFC §4.4): no replay, so the next
         # poll sends null. ``truncated`` means nothing without a position (SEP-3415).
         nxt = result.get("cursor")

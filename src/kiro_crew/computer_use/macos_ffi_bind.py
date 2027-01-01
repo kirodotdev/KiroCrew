@@ -480,6 +480,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # state is a ``CGEventSourceStateID`` (int32) and the type a ``CGEventType``
     # (uint32); the desktop agent never asks for the any-event type.
     (LIB_CG, "CGEventSourceSecondsSinceLastEventType", c_double, [c_int32, c_uint32]),
+    # How many events of one type a source state has had. Read only, as the one above.
+    (LIB_CG, "CGEventSourceCounterForEventType", c_uint32, [c_int32, c_uint32]),
     # ── CoreGraphics: displays, for the real-pointer guard ──
     # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
     # RETURNS a ``CGRect`` by value, so its restype is the struct itself.

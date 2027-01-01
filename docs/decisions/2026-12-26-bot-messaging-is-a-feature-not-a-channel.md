@@ -1,5 +1,6 @@
 # Kiro bot messaging is a built-in feature, not a channel the channels policy governs
 
+Summary: Superseded by the 2026-12-28 bot messaging preview entry. Kiro bot messaging is a built-in feature, not a channel: no `channels` rule holds its start, events or posting; only its `bot_messaging` Feature Preview (on by default) turns it on or off, each Bot's posting still asks `capabilities.messaging`, and a `channels` policy that would have held it, or has an entry matching `bot-messaging`, logs a warning at start.
 Decided by: Zezhen Xu (owner, @CrysisDeu)
 Date: 2026-12-26
 

@@ -2,7 +2,8 @@
  * The last line of an open card: Type a reply, and what sends an answer.
  *
  * A card with two answers has them as its two buttons, and one press sends (`pressSends`): what an
- * answer does stands in its button, under its name, and nowhere else. A card with
+ * answer does stands in its button, under its name, and nowhere else. They stand in the Bot's own
+ * order, as its drawing has them from left to right; the recommended one is the filled one. A card with
  * one answer has it as its one button (`onlyAnswer`). Any other card's answers are picked first
  * (`AnswerChoice`) and Send sends the pick. A button says all the words it sends: buttons with no room
  * side by side stand one over the other, and long words take two lines.
@@ -64,9 +65,7 @@ export function CardActions({ card, answers, chosen, reply, replyId, still, onSe
   const { guard, meant } = useMeant(still)
   // While a reply is typed, Send sends the words.
   const press = pressSends(answers) && !reply.open
-  // The recommended one stands last, where Send stands on other cards.
-  const pair = press && answers[0].recommended ? [answers[1], answers[0]] : answers
-  const told = press && hasEffects(pair)
+  const told = press && hasEffects(answers)
   const named = onlyAnswer(answers)?.final ? [] : answers.map(a => a.label)
   const words = !reply.open && chosen && named.length > 0 ? chosen.label : t('decisionCards.send')
   return (
@@ -86,7 +85,7 @@ export function CardActions({ card, answers, chosen, reply, replyId, still, onSe
         </Clickable>
       </div>
       <div data-decision-answers="" className={told ? 'grid w-full gap-2 grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))]' : 'ml-auto flex flex-wrap min-w-0 max-w-full items-center justify-end gap-2'}>
-        {press ? pair.map(a => (
+        {press ? answers.map(a => (
           <Btn
             key={a.id}
             primary={a.recommended === true}

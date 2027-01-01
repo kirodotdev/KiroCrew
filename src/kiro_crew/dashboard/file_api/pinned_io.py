@@ -349,6 +349,20 @@ def _open_checked_file(
         return _OpenDenied("sensitive_path", path)
     if not os.path.isfile(path):
         return _OpenDenied("not_found", path)
+    # A second name of a refused file is refused BEFORE the open as well: closing any
+    # descriptor of a file drops every record lock this process holds on it (see
+    # _is_live_memory_store_file), so a hard link to a database the gateway holds open
+    # must not be opened and closed here.
+    try:
+        before: os.stat_result | None = os.stat(path)
+    except OSError:
+        before = None  # the open below answers it
+    if before is not None:
+        try:
+            if credential_alias_refused(before, path):
+                return _OpenDenied("sensitive_path", path)
+        except AliasCheckUnavailable:
+            return _OpenDenied("file_busy", path)
     # Links refused: at every component through the pinned walk on POSIX, at the
     # final name by the lstat guard on Windows -- see _open_rb_nofollow.
     try:
@@ -389,6 +403,10 @@ def _open_checked_file(
     size = info.st_size
     # A hard link gives a credential leaf an ordinary name the path check cannot see,
     # so the opened file's identity is compared with every file the name check refuses.
+    # Judged again on the descriptor: a name can be added between the two, and the
+    # descriptor's verdict is the one that decides what is served. shortcut: a refusal
+    # here closes the descriptor, the residual of a race on the path; an open broker
+    # in a separate process would close that gap.
     try:
         aliased = credential_alias_refused(info, path)
     except AliasCheckUnavailable:

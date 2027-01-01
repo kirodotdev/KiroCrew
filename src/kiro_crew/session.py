@@ -720,6 +720,7 @@ class SessionManager:
     drain_warm_pool = _runtimes.drain_warm_pool
     warm_providers = _runtimes.warm_providers
     mark_mcp_config_changed = _runtimes.mark_mcp_config_changed
+    prestart_stamp = _runtimes.prestart_stamp
     # -- Context budget, compaction and owed history (session_parts.turn_context).
     compact_wait_budget_secs = _turn_context.compact_wait_budget_secs
     check_context_usage = _turn_context.check_context_usage
@@ -1037,6 +1038,10 @@ class SessionManager:
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
+        from kiro_crew.session_pressure_recycle import PressureRecycleState
+
+        # The idle session pressure recycle's episode (``session_pressure_recycle``).
+        self._pressure_recycle = PressureRecycleState()
         # Fired once when the RSS recycle stops recycling a session whose fresh
         # processes keep climbing straight back over the ceiling
         # (``session_rss_rebound``), so the chat can say which setting to raise.

@@ -69,6 +69,7 @@ import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
 import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
+import { switchOrResumeLinkedSession } from '../lib/openClosedSession'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { usePaletteShortcutsEnabled } from '../hooks/useCommandPalette'
 import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
@@ -484,7 +485,10 @@ export function useAppShell() {
           if (localCovered(appStore.getState())) dispatch(setActiveId(null))
           navigate(to)
         },
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true, leaveSplit: intent.leaveSplit })) },
+        switchSlot: (slotKey) => {
+          if (intent.slotIdentity) switchOrResumeLinkedSession(slotKey, dispatch, appStore.getState, { identity: intent.slotIdentity })
+          else dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true, leaveSplit: intent.leaveSplit }))
+        },
         mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current

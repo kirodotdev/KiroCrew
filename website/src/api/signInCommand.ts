@@ -1,4 +1,5 @@
 import { i18nT } from '../i18n/t'
+import { isEmbeddedPane } from '../lib/embedded'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
@@ -41,4 +42,20 @@ export function signInSentence(sentence: string): string {
   const catalogCommand = i18nT('api.client.reauth_command')
   if (!gatewayCommand || !catalogCommand) return sentence
   return sentence.split(catalogCommand).join(gatewayCommand)
+}
+
+/**
+ * The sentence for a refused dashboard sign-in. A top-level page names the sign-in
+ * banner; a remote crew's pane has no banner and no paste field, so its sentence
+ * says the request was refused and what the pane does next.
+ */
+export function sessionSignInAdvice(staleOwner: boolean): string {
+  if (isEmbeddedPane()) {
+    return staleOwner
+      ? i18nT('api.client.pane_stale_owner_sign_in_again')
+      : i18nT('api.client.pane_sign_in_refused')
+  }
+  return staleOwner
+    ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
+    : signInSentence(i18nT('api.client.session_expired_sign_in_again'))
 }

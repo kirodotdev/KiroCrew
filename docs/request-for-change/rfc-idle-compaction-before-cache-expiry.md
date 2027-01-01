@@ -1,5 +1,6 @@
 ---
 title: Idle compaction before prompt-cache expiry, an opt-in session setting
+summary: "Phase 1 shipped in [#24384](https://github.com/kirodotdev/KiroCrew/pull/24384) (`ec2e1a1609`): `session.idle_compaction` (`config/loader_builders.py`) and `idle_compaction_delay_secs` (`agent_sdk/backends_turns.py`). Phase 2 shipped in [#30246](https://github.com/kirodotdev/KiroCrew/pull/30246): the Settings > Chat > Advanced switch and minimum field (`pages/settings/ChatPanel.tsx`, `pages/settings/useIdleCompactionFields.ts`) and the two `session.idle_compaction*` rows of `_EDITABLE_CONFIG` (`dashboard/core_config_schema.py`). Section 5.2.1, the one-hour cache tier for claude chats, shipped in [#44753](https://github.com/kirodotdev/KiroCrew/pull/44753). Spec owners: [session.md](../system-specs/modules/session.md), \"Idle compaction before cache expiry\", and [config.md](../system-specs/modules/config.md) (`SessionConfig`). Re-audited 2026-11-24 against `a5b76048e0`."
 status: implemented
 author: Pearcekieser, with Kiro
 created: 2026-10-19

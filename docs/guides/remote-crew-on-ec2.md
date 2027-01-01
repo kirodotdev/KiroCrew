@@ -195,7 +195,9 @@ property of the launch, not of whichever `kiro-cli login` happens to run:
   dashboard form offers the same choice. If `kiro-cli whoami` fails to run on the
   launching computer (it hangs, errors out, or the binary cannot be resolved), the
   identity is unknown and the launch refuses rather than guessing Builder ID — pass
-  one of those two forms. A computer with no kiro-cli at all has no sign-in to
+  one of those two forms. A computer signed in with a Work account is refused the
+  same way, because a new crew cannot sign in with one. A computer with no
+  kiro-cli at all has no sign-in to
   inherit and gets the Builder ID flow.
 - **Durable.** The target is stored with the launch job and used on every start
   *and* resume of the device flow, so a gateway restart or an expired device code

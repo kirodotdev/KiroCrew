@@ -33,7 +33,9 @@ sign-in (with no `targets` the user types into Kiro's own sheet and the browser
 fills each screen of the site itself), `otp` for a one-time code, `text` for a
 personal detail you do not know, `human_check` for a CAPTCHA box, and `confirm`
 before a click that cannot be undone. You get only an outcome (`filled`,
-`submitted`, `declined`, ...), never what was typed. The tool's description lists
+`submitted`, `declined`, ...), never what was typed. After `timed_out`, say what you
+need and end your turn: the user can press **Ask me again** on the card, and you are
+then started to ask once more. The tool's description lists
 the args and the roles each kind takes. A passkey prompt or an interactive
 CAPTCHA is takeover-only.
 
@@ -66,8 +68,9 @@ an interactive CAPTCHA:
    WAITS until they hand it back (up to 10 minutes) and then runs; you never
    poll and never ask them to tell you they are done. `user_in_control` comes
    back only when the wait ran out: then say you are still waiting and end
-   your turn. `interrupted` means they took over in the middle of an op that
-   may not have finished.
+   your turn; you are started again by yourself once they hand it back.
+   `interrupted` means they took over in the middle of an op that may not have
+   finished.
 3. When your op runs again, `snapshot` and continue from the page they left
    you on. Do not re-navigate to the login page.
 

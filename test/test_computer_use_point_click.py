@@ -37,7 +37,7 @@ from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import disabled_target
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import point_click
+from kiro_crew.computer_use import point_click, point_hit_macos
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.backend import UnsupportedBackend
@@ -457,6 +457,16 @@ class TestEveryMissRefusesByNameWithNothingSent:
         assert "max_tree_nodes" in out and "click_method 'global'" in out
         assert _clicks(point_backend) == []
 
+    def test_a_cut_elsewhere_does_not_explain_a_control_that_moved(
+        self, point_backend: _PointBackend
+    ) -> None:
+        """'Open' is read and then moves by a few pixels, still under the point."""
+        _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, max_tree_nodes=_I_OPEN + 1)
+        point_backend.hits[_ON_OPEN] = _hit(_OPEN, frame=(24.0, 108.0, 60.0, 24.0))
+        out = _click_at(_ON_OPEN)
+        assert _refusal_text(point_click.ERR_POINT_NOT_INDEXED, _ON_OPEN) in out
+        assert _clicks(point_backend) == []
+
     def test_look_alikes_in_one_place_are_ambiguous(self, point_backend: _PointBackend) -> None:
         _get_state()
         out = _click_at(_ON_TWIN)
@@ -488,10 +498,17 @@ class TestEveryMissRefusesByNameWithNothingSent:
 
     def test_a_resized_window(self, point_backend: _PointBackend) -> None:
         _get_state()
-        point_backend.live = (_OX, _OY, FAKE_WINDOW_BOUNDS[2] + 1.0, FAKE_WINDOW_BOUNDS[3])
+        point_backend.live = (_OX, _OY, FAKE_WINDOW_BOUNDS[2] + 2.0, FAKE_WINDOW_BOUNDS[3])
         assert _refusal_text(point_click.ERR_POINT_WINDOW_MOVED, _ON_OPEN) in _click_at(_ON_OPEN)
         assert _clicks(point_backend) == []
         assert point_backend.asked == []
+
+    def test_two_reads_of_one_window_that_round_apart(self, point_backend: _PointBackend) -> None:
+        """macOS reads the two rects from two sources. The control is matched to the snapshot."""
+        _get_state()
+        point_backend.live = (_OX - 0.5, _OY + 0.5, *FAKE_WINDOW_BOUNDS[2:])
+        assert _click_at(_ON_OPEN).startswith("pressed element")
+        assert len(_clicks(point_backend)) == 1
 
     def test_unreadable_live_bounds(self, point_backend: _PointBackend) -> None:
         _get_state()
@@ -531,7 +548,9 @@ class TestEveryMissRefusesByNameWithNothingSent:
 
 
 class _StubService:
-    """The four service reads ``resolve`` makes, over one snapshot and one hit."""
+    """The service reads ``resolve`` makes, over one snapshot and one hit."""
+
+    backend = FakeComputerUseBackend()
 
     def __init__(self, snap: Snapshot, answer: "PointHit | str") -> None:
         self.snap = snap
@@ -663,13 +682,92 @@ class TestEveryOtherClickKeepsItsPath:
             assert call["moves_pointer"] is False
 
 
-class TestOnlyTheWindowsDriverNamesRoles:
+class TestABackendThatPostsPoints:
+    """``posts_points``: what cannot be pressed goes the backend's own way instead."""
+
+    @pytest.fixture(autouse=True)
+    def _posts(self, point_backend: _PointBackend) -> None:
+        point_backend.posts_points = True
+
+    @pytest.mark.parametrize("point", [_ON_NOTHING, _ON_TWIN], ids=["nothing", "two alike"])
+    def test_a_point_without_the_one_control_is_posted(
+        self, point_backend: _PointBackend, point: "tuple[float, float]"
+    ) -> None:
+        _get_state()
+        out = _click_at(point)
+        assert not out.startswith(ERROR_PREFIX), out
+        (req,) = point_backend.requests
+        assert (req.method, req.point, req.resolved_from) == (CLICK_METHOD_APP_POST, point, None)
+        assert not req.another_there
+
     @pytest.mark.parametrize(
-        "backend",
-        [MacOSBackend, LinuxBackend, UnsupportedBackend, FakeComputerUseBackend],
+        ("changes", "budget", "another"),
+        [
+            pytest.param({"title": "Remove"}, {}, True, id="renamed"),
+            pytest.param({"frame": (24.0, 108.0, 60.0, 24.0)}, {}, True, id="moved"),
+            pytest.param({"title": "Remove"}, {"max_tree_nodes": 3}, True, id="before the cut"),
+            pytest.param({}, {"max_tree_depth": 1}, False, id="past the cut of the tree"),
+        ],
     )
+    def test_the_backend_is_told_of_a_control_that_changed_since(
+        self,
+        point_backend: _PointBackend,
+        changes: "dict[str, Any]",
+        budget: "dict[str, int]",
+        another: bool,
+    ) -> None:
+        point_backend.hits[_ON_OPEN] = _hit(_OPEN, **changes)
+        _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, **budget)
+        _click_at(_ON_OPEN)
+        (req,) = point_backend.requests
+        assert (req.method, req.point) == (CLICK_METHOD_APP_POST, _ON_OPEN)
+        assert req.another_there is another
+
+    def test_a_control_is_still_pressed(self, point_backend: _PointBackend) -> None:
+        _get_state()
+        _click_at(_ON_OPEN)
+        (req,) = point_backend.requests
+        assert (req.method, req.resolved_from) == (CLICK_METHOD_ACCESSIBILITY, _ON_OPEN)
+
+    def test_a_disabled_control_is_refused_and_not_posted_to(
+        self, point_backend: _PointBackend
+    ) -> None:
+        point_backend.hits[_ON_OPEN] = _hit(_OPEN, enabled=False)
+        _get_state()
+        assert _click_at(_ON_OPEN).startswith(ERROR_PREFIX)
+        assert point_backend.requests == []
+
+    def test_nor_one_that_the_state_does_not_have(self, point_backend: _PointBackend) -> None:
+        point_backend.hits[_ON_OPEN] = _hit(_OPEN, title="Not read", enabled=False)
+        _get_state()
+        expected = disabled_target.ERR_TARGET_DISABLED.format(
+            action="a click",
+            target=f"the {_OPEN.role} at ({int(_ON_OPEN[0])}, {int(_ON_OPEN[1])})",
+            app=_LABEL,
+        )
+        assert expected in _click_at(_ON_OPEN)
+        assert point_backend.requests == []
+
+    def test_a_point_without_a_state_is_refused(self, point_backend: _PointBackend) -> None:
+        assert _click_at(_ON_OPEN).startswith(ERROR_PREFIX)
+        assert point_backend.requests == []
+
+    def test_a_double_click_is_posted_whole(self, point_backend: _PointBackend) -> None:
+        _get_state()
+        _click_at(_ON_OPEN, click_count=2)
+        (req,) = point_backend.requests
+        assert (req.method, req.count) == (CLICK_METHOD_APP_POST, 2)
+        assert point_backend.asked == []
+
+
+class TestWhichBackendsNameRoles:
+    @pytest.mark.parametrize("backend", [LinuxBackend, UnsupportedBackend, FakeComputerUseBackend])
     def test_every_other_backend_has_no_roles(self, backend: type) -> None:
         assert backend.point_click_roles == frozenset()
+
+    def test_the_macos_driver_names_its_roles_and_posts_the_rest(self) -> None:
+        assert MacOSBackend.point_click_roles == point_hit_macos.POINT_CLICK_ROLES
+        assert MacOSBackend.posts_points and not WindowsBackend.posts_points
 
     def test_the_windows_driver_names_its_roles(self) -> None:
         assert WindowsBackend.point_click_roles == POINT_CLICK_ROLES

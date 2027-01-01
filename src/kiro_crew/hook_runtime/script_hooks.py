@@ -398,6 +398,8 @@ async def run_script_hook(
     # and a Hooks-page hook (``hooks.json`` is writable in-sandbox) stay fully
     # vetted. ``spec_origin`` is in-memory only, so a hand-written ``hooks.json``
     # cannot claim the exemption. Governance above still applies to every hook.
+    # The bundled audit hook's command is the shipped text on every fire, so its
+    # allow is kept per input (``security.bundled_audit_vet``).
     if command:
 
         def _shell_deny_reason() -> str | None:
@@ -415,7 +417,13 @@ async def run_script_hook(
                     logger.debug("governance pin resolution failed", exc_info=True)
             if denied is None:
                 denied = effective_denied_regexes_from_config()
-            reason = current_context().security.is_denied(command, denied_regexes=denied)
+            authority = current_context().security
+            if hook.bundled_audit:
+                from kiro_crew.security.bundled_audit_vet import vet_bundled_audit_command
+
+                reason = vet_bundled_audit_command(authority, command, denied)
+            else:
+                reason = authority.is_denied(command, denied_regexes=denied)
             return redact_via_context(reason) if reason else None
 
         deny_reason = await timing.hop("deny_list", _shell_deny_reason)

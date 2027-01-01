@@ -619,10 +619,17 @@ DASHBOARD_ROLLBACK_SCHEMA = ToolSchema(
     ],
 )
 
-#: Empty and registered, for ``PANEL_TEMPLATES_SCHEMA``'s reason. The page drawn is the
-#: calling crewmate's own page in force, resolved from the session, so there is no
-#: argument that could point it at another page or another crewmate.
-DASHBOARD_SNAPSHOT_SCHEMA = ToolSchema(tool_name="dashboard_snapshot")
+#: Only how the picture is framed. The page drawn is the calling crewmate's own page in
+#: force, resolved from the session, so there is no argument that could point it at
+#: another page or another crewmate. The gateway checks the same bounds again.
+DASHBOARD_SNAPSHOT_SCHEMA = ToolSchema(
+    tool_name="dashboard_snapshot",
+    fields=[
+        FieldSpec("scheme", str, allowed=frozenset({"light", "dark"})),
+        FieldSpec("width", int, min_val=320, max_val=1600),
+        FieldSpec("full_page", bool),
+    ],
+)
 
 MCP_PANEL_SCHEMAS: dict[str, ToolSchema] = {
     "panel_publish": PANEL_PUBLISH_SCHEMA,

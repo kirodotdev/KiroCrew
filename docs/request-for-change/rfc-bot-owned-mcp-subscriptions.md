@@ -1,5 +1,6 @@
 ---
 title: Bot-owned MCP subscriptions, Channels and authorization in Kiro Crew
+summary: "Accepted 2026-12-31 by the repository owner, Zezhen (@CrysisDeu), in chat, as written at `1da3e737a31`; no signed review records it. The reactions default added after it is ours, not a ruling. The Bot's permanent `bot_id`, which stays the same across a rename, a move and a change of owner, replaced the `member_id`-plus-generation key on the owner's ruling later that day. Nothing built; it changes no code. Verified at `2f858c4f6b`: a subscription can target a Bot (`to=\"bot\"`, `channel_host/bot_inbox.py`), but the chat session that made it owns it: `row_id_of` in `events/mcp_source.py` hashes that session's key, and `McpSource.rows` and `cancel` match on it. Proposes subscriptions a Bot owns across chats and restarts, one service that authorizes every change, a listen-only binding that grants no action tools, and a later opt-in move of Slack v2 onto the same path. Permission to act on a message is out of scope; `rfc-slack-shared-roles.md` covers what a person may ask for. Tracks [#62814](https://github.com/kirodotdev/KiroCrew/issues/62814) (P0 to P3)."
 status: accepted
 author: CrysisDeu (drafted with Codex)
 created: 2026-12-29

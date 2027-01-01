@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { DiscordPanel } from '../pages/settings/DiscordPanel'
@@ -65,7 +65,7 @@ const BASE_CONFIG = {
   soft_threshold_pct: 80,
 }
 
-const REACTIONS = 'Phase reactions'
+const REACTIONS = "Show the agent's phase as an emoji"
 const THINKING = 'Show thinking'
 const toggle = (name: string) => screen.getByRole('switch', { name })
 
@@ -86,11 +86,22 @@ describe('DiscordPanel', () => {
     })
   })
 
+  it('says under Allowed user IDs where a person finds their ID', async () => {
+    renderPanel()
+
+    const line = (await screen.findByText('Copy User ID')).closest('p')!
+    expect(line).toHaveTextContent('With Developer Mode on, right-click your name → Copy User ID.')
+    // In one block with its field, and with that field alone.
+    const block = within(line.parentElement!)
+    expect(block.getByText('Allowed user IDs')).toBeInTheDocument()
+    expect(block.getByPlaceholderText('123456789012345678')).toBeInTheDocument()
+  })
+
   it('renders and saves the optional thread allow-list with its disclosure', async () => {
     renderPanel()
 
     expect(await screen.findByText('Allowed server thread IDs')).toBeInTheDocument()
-    expect(screen.getByText(/Discord delivers content from every server channel/)).toBeInTheDocument()
+    expect(screen.getByText(/Everyone who can view an approved thread can read agent replies and tool output\. Discord also sends the bot/)).toBeInTheDocument()
 
     addId(THREADS, '222222222222222222')
     save()
@@ -108,8 +119,8 @@ describe('DiscordPanel', () => {
 
     expect(await screen.findByText('Shared channels')).toBeInTheDocument()
     expect(screen.getByText('Allowed server channel IDs')).toBeInTheDocument()
-    // The disclosure warning must name what widens, not a softer paraphrase.
-    expect(screen.getByText(/wider disclosure boundary than a thread/)).toBeInTheDocument()
+    // The disclosure warning must name who can read and what, not a softer paraphrase.
+    expect(screen.getByText(/Everyone who can see the channel/)).toBeInTheDocument()
     expect(screen.getByText(/what the agent writes and what its tools print/))
       .toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Answer in a new thread' }))
@@ -175,15 +186,12 @@ describe('DiscordPanel', () => {
     })
   })
 
-  it('renders both progress-display toggles with Discord\'s own mechanism in the copy', async () => {
+  it('renders both progress-display toggles, each named by what it does', async () => {
     renderPanel()
 
     expect(await screen.findByRole('switch', { name: REACTIONS }))
       .toHaveAttribute('aria-checked', 'true')
     expect(toggle(THINKING)).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByTitle(/queued → thinking → coding → done/)).toBeInTheDocument()
-    // Discord posts a subtext note, not Slack's separate reasoning reply.
-    expect(screen.getByTitle(/subtext note above the answer/)).toBeInTheDocument()
   })
 
   it('reflects a config that has already opted into thinking and out of reactions', async () => {
@@ -260,6 +268,7 @@ describe('a channel without the shared-channel or progress-display block', () =>
 
     await screen.findByRole('button', { name: 'Save Telegram settings' })
     expect(screen.queryByText('Shared channels')).not.toBeInTheDocument()
+    expect(screen.queryByText('Copy User ID')).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: 'Answer in a new thread' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Telegram settings' }))

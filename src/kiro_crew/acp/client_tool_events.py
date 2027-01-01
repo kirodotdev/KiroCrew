@@ -499,7 +499,9 @@ async def _maybe_fire_post_tool_hooks(self: AcpClient, tool_result_event: "AcpEv
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=tool_name,
             tool_input=self._observed_tool_inputs.get(tool_result_event.tool_call_id or ""),
-            tool_response=bounded_hook_output(_redacted_output),
+            tool_response=bounded_hook_output(
+                _redacted_output, bool(getattr(tool_result_event, "tool_output_dropped", False))
+            ),
             agent_role=self._agent or None,
             # The same key its PreToolUse fire names (scoped hooks).
             session_key=self._session_key or None,

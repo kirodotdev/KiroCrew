@@ -1,5 +1,6 @@
 # A Connections card names its own next step for a spent approval
 
+Summary: When a pasted return address belongs to an approval that is no longer active, the Connections card says so in the reader's language and names its own next step (Cancel, then connect again), never an Authorize button the card does not have; the spent address is cleared and the card keeps waiting, so its Cancel stays on screen.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 

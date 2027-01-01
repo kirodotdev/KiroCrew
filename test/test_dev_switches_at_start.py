@@ -20,6 +20,7 @@ def test_defaults_record_the_restart_switches_off() -> None:
     assert dev_switches_at_start.at_start() == {
         "channel_servers.webhook_inbox": False,
         "channel_servers.loops_on_schedule": False,
+        "channel_servers.wake_policy_at_claim": False,
     }
 
 
@@ -33,6 +34,7 @@ def test_a_live_switch_reports_no_start_value() -> None:
     assert dev_switches_at_start.at_start() == {
         "channel_servers.webhook_inbox": True,
         "channel_servers.loops_on_schedule": False,
+        "channel_servers.wake_policy_at_claim": False,
     }
 
 
@@ -70,6 +72,7 @@ def test_remote_only_start_starts_the_service_alone(monkeypatch: pytest.MonkeyPa
     assert dev_switches_at_start.at_start() == {
         "channel_servers.webhook_inbox": False,
         "channel_servers.loops_on_schedule": False,
+        "channel_servers.wake_policy_at_claim": False,
     }
 
 
@@ -99,13 +102,17 @@ def test_every_key_is_a_bool_the_config_route_saves() -> None:
         assert _editable_config_spec(key) == {"type": "bool", "resettable": True}, key
 
 
-def test_only_the_webhook_inbox_and_loops_switches_wait_for_a_gateway_restart() -> None:
+def test_only_the_three_channel_switches_wait_for_a_gateway_restart() -> None:
     # The three broker switches apply live (or restart their own part), so the page
     # tags none of them (``at_start`` leaves them out).
     from kiro_crew.config.schema import requires_restart, restarts_component
     from kiro_crew.dashboard import mcp_subscription_switches as switches
 
     waits = {key for key in dev_switches_at_start.DEV_SWITCH_KEYS if requires_restart(key)}
-    assert waits == {"channel_servers.webhook_inbox", "channel_servers.loops_on_schedule"}
+    assert waits == {
+        "channel_servers.webhook_inbox",
+        "channel_servers.loops_on_schedule",
+        "channel_servers.wake_policy_at_claim",
+    }
     for key in set(dev_switches_at_start.DEV_SWITCH_KEYS) - waits:
         assert key in switches.PATHS or restarts_component(key) == "mcp_subscriptions", key

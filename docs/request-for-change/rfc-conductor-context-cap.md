@@ -1,5 +1,6 @@
 ---
 title: Conductor context cap -- the gateway trims a goal conductor's KAS chat to 150K tokens at a turn start
+summary: "Phase 1 shipped in [#22718](https://github.com/kirodotdev/KiroCrew/pull/22718) with its landing fix [#27024](https://github.com/kirodotdev/KiroCrew/pull/27024), and the owner's cold-only amendment (Rule B is the only trim; a warm cache is never trimmed) in [#29388](https://github.com/kirodotdev/KiroCrew/pull/29388). Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-19

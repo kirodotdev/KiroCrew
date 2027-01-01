@@ -15,7 +15,12 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import session_memory_guard, session_memory_guard_hold, session_memory_guard_oom
+from kiro_crew import (
+    session_memory_guard,
+    session_memory_guard_hold,
+    session_memory_guard_oom,
+    session_pressure_recycle,
+)
 from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
 from kiro_crew.dashboard.state import _displaying_slot
 from kiro_crew.messaging.link import is_channel_session_key
@@ -34,6 +39,13 @@ def _publish_guard_inputs(sessions: Any, status: Any) -> None:
     tight = status.decision_posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
     inputs = session_memory_guard_hold.inputs_of(sessions) if tight and lines[1] > 0 else None
     session_memory_guard_hold.publish(inputs, lines=lines)
+
+
+def running_turn_keys(state: Any) -> frozenset[str]:
+    """The session key of every running dashboard turn, published or not yet."""
+    from kiro_crew.dashboard.chat_handlers import _cancel_target
+
+    return frozenset(_cancel_target(s) for s in list(state._slots.values()) if s.running)
 
 
 def notice_tab(state: Any, key: str) -> Any:
@@ -62,6 +74,14 @@ def wire_memory_guard(self: DashboardState) -> None:
             sessions, kills, unnamed
         )
         notifier.guard_inputs = lambda status: _publish_guard_inputs(sessions, status)
+        notifier.pressure_recycle = lambda status, armed, stall, guard: (
+            session_pressure_recycle.observe(
+                sessions, status, armed=armed, stall=stall, guard=guard
+            )
+        )
+    recycle = getattr(sessions, "_pressure_recycle", None)
+    if recycle is not None:
+        recycle.turn_keys = lambda: running_turn_keys(self)
 
     tasks: set[asyncio.Task[Any]] = set()
 

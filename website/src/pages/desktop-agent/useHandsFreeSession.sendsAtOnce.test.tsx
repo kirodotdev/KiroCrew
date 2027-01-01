@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, mount, openSession, replyPlayed, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
-import { noteReplyComplete, noteSpoken, noteVoiceIdle, noteWords, PERSON_WAIT_MS, personPauses } from '../../lib/spokenLines'
+import { noteReplyComplete, noteSpoken, noteVoiceCut, noteVoiceIdle, noteWords, PERSON_WAIT_MS, personPauses } from '../../lib/spokenLines'
 import { BARGE_IN_LEVEL, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
 
 beforeEach(() => {
@@ -116,6 +116,136 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     await flush()
     // Nothing of the voice comes later than that: it is the person who says them.
     expect(deliver).toHaveBeenCalledTimes(sent)
+  })
+
+  /** A reply of *lines* is read to its end, 3 s each. */
+  const readsAloud = (view: ReturnType<typeof mount>, lines: readonly string[]) => {
+    for (const line of lines) {
+      noteSpoken(line)
+      if (line === lines.at(-1)) noteReplyComplete()
+      startsPlaying(view, line)
+      wait(3_000)
+    }
+    stopsPlaying(view)
+    act(() => noteVoiceIdle())
+  }
+  /** *words* come and end now; the recognizer says that their sound began at *began*. */
+  const hears = async (view: ReturnType<typeof mount>, words: string, began?: number) => {
+    act(() => voice.setPartial(words))
+    field.current = words
+    act(() => view.result.current.onEndpoint(false, began))
+    await flush()
+  }
+
+  // Each line has words of its own, so the last 8 s of them say little of the phrase.
+  const LONG = Array.from({ length: 16 }, (_, n) => `alpha${n} beta${n} gamma${n} delta${n}.`)
+  const ALL = LONG.join(' ')
+  const SEND = 'Send the final report to everyone on the list.'
+  const FOLDER = ['The requested file is in your folder.', 'Open it now?']
+  const NOTES = 'I found your notes in the shared project folder under meeting minutes.'
+  const REPORT = ['Your weekly report is now ready.', 'Both files appear under Recent Documents.']
+  const BACKUP = 'I found the backup you requested from 2026 and it is ready for you to open now.'
+  const CANCEL = 'Please cancel my upcoming meeting with Alex.'
+  it.each<[string, readonly string[], string, string | null]>([
+    ['all of it at once', LONG, ALL, null],
+    ['all of it, some words misheard', LONG, ALL.replace('beta3 gamma3', 'better grandma').replace('delta9', ''), null],
+    ['the person\'s words behind it', LONG, `${ALL} Make it red`, 'Make it red'],
+    ['a number under zero behind it', LONG, `${ALL} -5`, '-5'],
+    ['only words of the person, which it said long before', LONG, 'alpha1 beta1 gamma2 delta5', 'alpha1 beta1 gamma2 delta5'],
+    ['a line and its opposite', [SEND], `${SEND} Do not send the final report to everyone on the list.`, 'Do not send the final report to everyone on the list.'],
+    ['a line and the opposite of one before it', ['Send the report to everyone.', 'Done.'], 'Done. Do not send the report to everyone.', 'Do not send the report to everyone.'],
+    ['the same, but the voice read on', ['Send the report to everyone.', 'Done.', 'The next file is open.'], 'Done. Do not send the report to everyone.', null],
+    ['a statement and its question', FOLDER, FOLDER.join(' '), null],
+    ['a statement, its question and the answer', FOLDER, `${FOLDER.join(' ')} No.`, 'No.'],
+    ['a part of a line and a request', [NOTES], 'I found your notes in the shared project folder. Cancel tomorrow\'s meeting.', null],
+    ['a request between two lines', REPORT, `${REPORT[0]} ${CANCEL} ${REPORT[1]}`, `${CANCEL} ${REPORT[1]}`],
+    ['a line with its number in words', [BACKUP], BACKUP.replace('2026', 'two thousand twenty six'), null],
+    ['a line whose end is there twice', ['The meeting is at noon.'], 'The meeting is at noon at noon.', null],
+  ])('also when the recognizer kept a reply it hardly heard, and then gives %s', async (_what, lines, words, sent) => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    readsAloud(view, lines)
+    wait(ECHO_TAIL_MS + 1)
+    await hears(view, words, began)
+    expect(deliver.mock.calls).toEqual(sent === null ? [] : [[sent]])
+    expect(view.result.current.pulse).toBe(sent === null ? 1 : 0)
+  })
+
+  const PAYMENT = 'Your payment is due on the first Monday.'
+  it.each<[string, readonly string[], 'over it' | 'after it' | null, string, string]>([
+    ['goes without the soft echo that came with it', LONG, 'over it', `${ALL} Make it red`, 'Make it red'],
+    ['and answers a question goes without that question, where its sound came too', [...LONG, 'Which one?'], 'over it', `${ALL} Which one? The red one`, 'The red one'],
+    ['and answers a question goes whole when it began after it', [...LONG, 'Which one?'], 'after it', 'Which one? The red one', 'Which one? The red one'],
+    ['goes whole when it quotes a line', [PAYMENT], null, 'Search my email for the exact phrase "your payment is due on the first Monday" and show only unread messages.', 'Search my email for the exact phrase "your payment is due on the first Monday" and show only unread messages.'],
+  ])('what the person says aloud %s', async (_what, lines, when, words, sent) => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    readsAloud(view, lines)
+    wait(ECHO_TAIL_MS - 200)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    await hears(view, words, when === 'after it' ? Date.now() : when === 'over it' ? began : undefined)
+    expect(deliver.mock.calls).toEqual([[sent]])
+  })
+
+  it.each([
+    ['My recommendation for this week is that you send the quarterly report to everyone on the team.', 'Send the quarterly report to everyone on the team only after Priya has checked every figure and signed off in writing.'],
+    ['Open the file.', 'Open the file. Then read all of it to me.'],
+  ])('what the person says over a line goes whole, as the line did not play to its end: %s', async (line, words) => {
+    const view = mount()
+    await openSession(view)
+    noteSpoken(line)
+    startsPlaying(view, line)
+    const began = Date.now()
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(300)
+    noteVoiceCut(true)
+    stopsPlaying(view)
+    await hears(view, words, began)
+    expect(deliver.mock.calls).toEqual([[words]])
+  })
+
+  it.each([
+    ['aloud, where the recognizer tells no start', BARGE_IN_LEVEL, 'Move the blue folder into the archive directory.', 'Move the blue folder into the archive directory.'],
+    ['softly, where it tells one', 0, 'Open Notes.', 'Open Notes. Then create a folder for tomorrow\'s meeting.'],
+  ])('a line that the person says back once its echo has faded goes: %s', async (_how, level, line, words) => {
+    const view = mount()
+    await openSession(view)
+    readsAloud(view, [line])
+    wait(600)
+    act(() => voice.setLevel(level))
+    await hears(view, words, level === 0 ? Date.now() : undefined)
+    expect(deliver.mock.calls).toEqual([[words]])
+  })
+
+  // A key or a chair before them: the recognizer then takes the start of the recording for that of the words.
+  it.each([
+    ['Yes.', ['Yes.', 'The report is ready.', 'Should I send it now?']],
+    ['Yes. Send it to Ana too.', ['Yes.', 'The report is ready.', 'Should I send it now?']],
+    ['好的。', ['好的。', '报告写好了。', '现在发送吗？']],
+    ['Should I send it now? Yes.', ['Should I send it now?'], 'Yes.'],
+    ['How are you? I\'m fine.', ['How are you?', 'I\'m fine.', 'Now you try.', 'How are you?']],
+    ['How are you? I\'m fine. Now you try. How are you? Yes.', ['How are you?', 'I\'m fine.', 'Now you try.', 'How are you?'], 'Yes.'],
+  ])('an answer that begins with a line before the question goes whole, also when an early sound dates it: %s', async (words, lines, sent = words) => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    readsAloud(view, lines)
+    wait(2_000)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    await hears(view, words, began)
+    expect(deliver.mock.calls).toEqual([[sent]])
+  })
+
+  // By decision: with no time for the words, a soft echo of the line and then a request read the same.
+  it('a line just read, said back softly with a new request and no start told, sends only the request', async () => {
+    const view = mount()
+    await openSession(view)
+    readsAloud(view, ['Open Notes.'])
+    wait(2_000)
+    await hears(view, 'Open Notes. Then create a folder for tomorrow\'s meeting.')
+    expect(deliver.mock.calls).toEqual([['Then create a folder for tomorrow\'s meeting.']])
   })
 
   it('also when all of a long reply comes back as one phrase', async () => {

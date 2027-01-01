@@ -51,6 +51,10 @@ Alongside these sit the request authentication for the dashboard (see
 that your settings cannot loosen, described
 [further down](#governance-the-enterprise-ceiling).
 
+The check for suspicious shell commands blocks nothing. `kirocrew security audit` reads
+the newest saved replies and tool calls and lists text that looks like a command that removes files, sends
+data out, or pipes output into a shell or an interpreter.
+
 One structural point matters more than any single layer: **the denied-command
 and governance checks are Kiro Crew's own, not the agent's.** They run in the
 gateway, so an agent configuration that omits or edits its own rule list cannot
@@ -139,7 +143,8 @@ ask](#what-trust-and-yolo-ask)); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
-desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A
+desktop app, or Ctrl+C on a gateway in your terminal) ends them early. An Ask Kiro Crew chat on
+Approve for me goes on in it after Quit ([Computer use](computer-use.md#the-desktop-agent-mac)). A
 declared auto-approve (`kirocrew gateway --approval yolo`,
 `agent.dangerously_skip_permissions`) is armed again at every start. Apart
 from YOLO and the per-tool grant, trust is scoped to the chat that granted it,

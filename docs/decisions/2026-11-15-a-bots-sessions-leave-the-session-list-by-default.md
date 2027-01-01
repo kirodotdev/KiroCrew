@@ -1,5 +1,6 @@
 # A Bot's sessions leave the person's session list by default
 
+Summary: The Bot sessions Feature Preview is retired and on by default: a live Bot thread's sessions leave the person's session lists for its Sessions tab, and each Bot's Settings switch "Show in my Sessions list" (off by default) keeps them listed; a stored `mate_sessions` switch is ignored.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-15
 Supersedes: none (turns on by default what `2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md` described behind a preview)

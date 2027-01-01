@@ -1558,9 +1558,10 @@ class DashboardConfig:
     note_feedback: bool = field(
         default=False,
         metadata=_meta(
-            "Learn when to ping from my answers",
-            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
-            "in a row of one kind make a rule for that Bot's later notes from that source.",
+            "Let me choose how bots notify me",
+            "Offer Alert me, Show quietly and Hide on most notifications from your bots. When "
+            "you choose the same one twice in a row, it applies to notifications like this "
+            "from then on.",
         ),
     )
     translucent_panels: str = field(

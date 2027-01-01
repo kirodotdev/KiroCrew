@@ -11,8 +11,10 @@
  * The person opened the session and sees that it listens, so every ended
  * utterance is for the agent and is sent, with the agent's name taken out where
  * it begins with it (`withoutAddress`). The one exception is the agent's own
- * voice (`isEcho`), which the microphone can hear back.
+ * voice (`withoutLines`, `isEcho`), which the microphone can hear back.
  */
+
+import type { ReadLine } from '../../lib/spokenLines'
 
 /** The session closes after this long without an utterance meant for the agent. */
 export const SESSION_IDLE_MS = 5 * 60_000
@@ -157,6 +159,35 @@ export function oneLineSaidAll(heard: string, spoken: readonly string[]): boolea
 export function isWholeLine(heard: string, spoken: readonly string[]): boolean {
   const words = tokens(heard).join('\n')
   return spoken.some(line => tokens(line).join('\n') === words)
+}
+
+/** The marks that end a sentence in a transcript. */
+const SENTENCE_ENDS = new Set(['.', '!', '?', '…', '。', '！', '？', '؟', '।', '۔'])
+/** The marks that change the word they touch, as in "-5", "$5", "5%" or "C++". */
+const SIGNS = new Set(['-', '−', '+', '#', '%', '°', '$', '€', '£', '¥'])
+
+/** *heard* without the lines of *played* it begins with (*off*), and the lines the rest can be an echo of:
+ *  each comes off whole and word for word, in the order they played, and only where a sentence of *heard*
+ *  ends with it. Null where none does. */
+export function withoutLines(heard: string, played: readonly ReadLine[]): { rest: string; off: readonly ReadLine[]; left: readonly ReadLine[] } | null {
+  const sign = (mark: string) => (SIGNS.has(mark) ? mark : '')
+  const signed = (text: string) => wordsOf(text).map(w => ({ ...w, token: sign(text[w.start - 1]) + w.token + sign(text[w.end]) }))
+  const words = signed(heard)
+  const endsSentence = (n: number) => n === words.length || [...heard.slice(words[n - 1].end, words[n].start)].some(mark => SENTENCE_ENDS.has(mark))
+  let n = 0
+  const off = played.filter(({ forms, whole }) => {
+    const line = whole && forms.map(signed).find(form => form.length > 0 && form.every((w, i) => w.token === words[n + i]?.token) && endsSentence(n + form.length))
+    if (line) n += line.length
+    return line
+  })
+  if (n === 0) return null
+  // Once the last line read came off, its sound is over.
+  const left = off.at(-1) === played.at(-1) ? [] : played.filter(line => !off.includes(line))
+  if (n === words.length) return { rest: '', off, left }
+  let at = words[n - 1].end
+  while (!SENTENCE_ENDS.has(heard[at])) at++
+  while (SENTENCE_ENDS.has(heard[at])) at++
+  return { rest: heard.slice(at).trim(), off, left }
 }
 
 /** Whether *line* ends as a question. */

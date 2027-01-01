@@ -309,6 +309,9 @@ declare global {
     /** *toDashboard*: the person goes on in the main window, so the app they came
      *  from is not brought forward. An app that predates it takes no notice. */
     hidePanel: (toDashboard?: boolean) => void
+    /** Nothing in the panel is to be typed in: the keys go back to where the person was,
+     *  and the panel stays in view. Absent in an app that predates it. */
+    giveKeys?: () => void
     /** Clicks go to what lies under the panel's window (true) while the pointer is
      *  over one of its clear corners. Absent in an app that predates it. */
     passClicks?: (on: boolean) => void
@@ -329,19 +332,34 @@ declare global {
      *  before the person opens it. Absent in an app that predates it. */
     isPanelShown?: () => Promise<boolean>
     /** Where the click that activated the panel's window went down (`down`), then came
-     *  up, in CSS pixels: the page gets no event of the press. Absent in an app that
-     *  predates it. */
-    onFirstClick?: (cb: (at: { down: boolean; x: number; y: number }) => void) => () => void
+     *  up, in CSS pixels, and when (`Date.now()`): the page gets no event of the press. Absent in
+     *  an app that predates it. */
+    onFirstClick?: (cb: (at: { down: boolean; x: number; y: number; when: number }) => void) => () => void
+    /** The click `onFirstClick` told of is to do what any click does: the page gets its
+     *  press now, and its release as it comes. Resolves whether it does. Absent in an app
+     *  that predates it. */
+    pressAgain?: () => Promise<boolean>
+    /** Where the pointer is on the screens, in CSS pixels from the page's top-left corner, or
+     *  null while the panel does not show. The page hears nothing of a pointer that was there
+     *  as the page came under it. Absent in an app that predates it. */
+    pointerAt?: () => Promise<{ x: number; y: number } | null>
     /** The panel started listening: a dashboard window's dictation stops. */
     onStopOtherVoice: (cb: () => void) => () => void
     /** The panel takes the microphone; the app tells every other window. */
     claimMic: () => void
-    /** The size of what the panel shows; the app clamps it and resizes the
-     *  panel window: its top-left corner fixed when `pinsPanelOrigin`, else
-     *  its top edge and center. Resolves true once the window has taken it,
+    /** How large the person made the panel's icon by its grip, in CSS pixels, as the app keeps
+     *  it now, and the smallest, the largest and the usual size. Null where this is not the
+     *  panel, absent in an app that predates it: the icon has its usual size there. */
+    iconSize?: () => { size: number; least: number; most: number; usual: number } | null
+    /** The person chose another size for the icon. Absent with `iconSize`. */
+    keepIconSize?: (size: number) => void
+    /** The size of what the panel shows, and how large it draws the icon in it (*icon*), which
+     *  the app centers on the display; the app clamps it and resizes the
+     *  panel window: its top-left corner fixed when `pinsPanelOrigin` while the icon keeps
+     *  its size, else its top edge and center. Resolves true once the window has taken it,
      *  the room it has in CSS pixels when its display holds less, and
      *  false when it was refused. Absent in an app that predates it. */
-    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean | { width: number; height: number }>
+    setPanelSize?: (size: { width: number; height: number; icon?: number }) => Promise<boolean | { width: number; height: number }>
     /** This app keeps the panel window's top-left corner on a new size, so
      *  the page pins its orb there and grows right and down. Absent in an
      *  older app, whose window keeps its top edge and center: the page there

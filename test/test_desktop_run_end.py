@@ -309,6 +309,14 @@ async def test_helpers_nobody_can_read_end_the_run_and_it_says_so(desk, when: st
     assert desk.hold.refusal_for("computer_click", desk.key) == hold_mod.REFUSAL_NOT_RUNNING
 
 
+def test_only_the_last_runs_that_lost_their_helpers_are_told_apart() -> None:
+    hold, ids = hold_mod.Hold(), []
+    for _ in range(hold_mod.LOST_KEPT + 1):
+        ids.append(hold.start_run("dashboard:desk").run_id)
+        hold.turn_ended("dashboard:desk", reason=REASON_UNREADABLE, run_id=ids[-1])
+    assert [hold.was_lost(run_id) for run_id in ids] == [False] + [True] * hold_mod.LOST_KEPT
+
+
 @pytest.mark.asyncio
 async def test_a_stop_on_the_chat_page_or_a_closed_chat_ends_the_run(desk) -> None:
     desk.tree.runs["a"] = (desk.key, 0)

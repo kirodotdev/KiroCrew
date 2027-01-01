@@ -7,9 +7,11 @@ import { Btn } from './ui'
 const LINE = 'text-[12px] leading-4 break-words text-warn-text'
 
 /** Why Kiro's own safety check left a call to the person, in the check's words
- *  (`safety_flag_reason` of the card's meta); '' for any other call. */
-export function safetyFlagText(reason: unknown): string {
-  return typeof reason === 'string' && reason ? i18nT('components.safetyFlag.reason', { reason: showInvisible(reason) }) : ''
+ *  (`safety_flag_reason` of the card's meta). A *flagged* call that came with no reason, as a
+ *  sub-agent's does, says only that it was; '' for any other call. */
+export function safetyFlagText(reason: unknown, flagged: unknown): string {
+  if (typeof reason === 'string' && reason) return i18nT('components.safetyFlag.reason', { reason: showInvisible(reason) })
+  return flagged ? i18nT('components.safetyFlag.flagged') : ''
 }
 
 /** That the check flagged the call (`safety_flagged`), on a card outside the chat and on the
@@ -21,12 +23,12 @@ export function SafetyFlagLine({ flagged, className }: { flagged: unknown; class
 
 /** The reason on a small card: two lines, so the answers stay in view, and a button that
  *  opens it in place when more is hidden. Measured on every resize. */
-export function SafetyFlagReason({ reason, className }: { reason: unknown; className?: string }) {
+export function SafetyFlagReason({ reason, flagged, className }: { reason: unknown; flagged: unknown; className?: string }) {
   const [open, setOpen] = useState(false)
   const [cut, setCut] = useState(false)
   const [box, setBox] = useState<HTMLParagraphElement | null>(null)
   const id = useId()
-  const text = safetyFlagText(reason)
+  const text = safetyFlagText(reason, flagged)
   useLayoutEffect(() => {
     if (!box || open) return
     const measure = () => setCut(box.scrollHeight > box.clientHeight + 1)

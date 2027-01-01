@@ -136,6 +136,8 @@ REASON_COMPUTER_USE_OFF = "computer_use_off"
 REASON_DONE = "done"
 #: The turn is over and whether its sub-agents still work could not be read.
 REASON_UNREADABLE = "activity_unreadable"
+#: How many of the runs that ended so are told apart from the others.
+LOST_KEPT = 16
 RUN_REASONS: tuple[str, ...] = (
     REASON_NONE,
     REASON_PERSON,
@@ -183,14 +185,18 @@ CG_EVENT_SCROLL_WHEEL = 22
 CG_EVENT_OTHER_MOUSE_DOWN = 25
 CG_EVENT_OTHER_MOUSE_DRAGGED = 27
 
-#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
-TAKEOVER_EVENT_TYPES: tuple[int, ...] = (
+#: A key such as Shift that goes down or up. It is no key-down.
+CG_EVENT_FLAGS_CHANGED = 12
+
+#: A key or a mouse button that goes down.
+PRESS_EVENT_TYPES: tuple[int, ...] = (
     CG_EVENT_KEY_DOWN,
     CG_EVENT_LEFT_MOUSE_DOWN,
     CG_EVENT_RIGHT_MOUSE_DOWN,
     CG_EVENT_OTHER_MOUSE_DOWN,
-    CG_EVENT_SCROLL_WHEEL,
 )
+#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
+TAKEOVER_EVENT_TYPES: tuple[int, ...] = PRESS_EVENT_TYPES + (CG_EVENT_SCROLL_WHEEL,)
 #: What refuses a pointer-moving verb: all of the above, and the mouse moving.
 POINTER_RULE_EVENT_TYPES: tuple[int, ...] = TAKEOVER_EVENT_TYPES + (
     CG_EVENT_MOUSE_MOVED,
@@ -304,6 +310,24 @@ def _read_idle(event_type: int) -> float:
     return macos_ffi.seconds_since_input(event_type)
 
 
+def presses_so_far() -> "int | None":
+    """How often a key or a mouse button went down in this login session, or ``None``.
+
+    A key such as Shift counts as it comes up too. The panel compares two answers, to know
+    whether anything was pressed in between. A press the gateway posted itself is not told
+    apart, so it counts: the panel then takes the keyboard for gone. Never raises.
+    """
+    from kiro_crew.computer_use import macos_ffi
+
+    try:
+        return sum(
+            macos_ffi.inputs_so_far(one) for one in (*PRESS_EVENT_TYPES, CG_EVENT_FLAGS_CHANGED)
+        )
+    except Exception:
+        logger.debug("desktop agent press count failed", exc_info=True)
+        return None
+
+
 def _probe_frontmost(pid: int) -> "bool | None":
     from kiro_crew.computer_use import apps_macos
 
@@ -352,6 +376,9 @@ class Hold:
         self._state = RunState()
         #: The runs set aside at their open card (:meth:`start_run`), oldest first.
         self._aside: tuple[RunState, ...] = ()
+        #: The numbers of the last :data:`LOST_KEPT` runs that ended since nobody could tell of
+        #: their sub-agents.
+        self._lost: tuple[int, ...] = ()
         #: The number of the newest run.
         self._newest = 0
         self._listener: "Callable[[RunState], None] | None" = None
@@ -393,6 +420,11 @@ class Hold:
         return (run.turn_open and run.run_id == run_id) or any(
             aside.run_id == run_id for aside in self._aside
         )
+
+    def was_lost(self, run_id: int) -> bool:
+        """Whether run *run_id* ended with :data:`REASON_UNREADABLE`, also when it was set aside
+        or another run came since."""
+        return run_id in self._lost
 
     def refusal_for(self, tool_name: str, root_key: "str | None") -> "str | None":
         """The latch's refusal for a desktop session's *tool_name*, or ``None``.
@@ -624,11 +656,14 @@ class Hold:
         aside is over too."""
         with self._lock:
             before = self._state
-            self._aside = tuple(
-                run
-                for run in self._aside
-                if not (_belongs(run, session_key) and run_id in (None, run.run_id))
-            )
+            ends = {
+                run.run_id
+                for run in (*self._aside, before)
+                if run.turn_open and _belongs(run, session_key) and run_id in (None, run.run_id)
+            }
+            self._aside = tuple(run for run in self._aside if run.run_id not in ends)
+            if reason == REASON_UNREADABLE:
+                self._lost = (*self._lost, *ends)[-LOST_KEPT:]
             if not before.session_key or session_key != before.session_key:
                 return before
             if run_id is not None and run_id != before.run_id:
@@ -712,6 +747,7 @@ class Hold:
             self._stop_poller_locked()
             self._state = RunState()
             self._aside = ()
+            self._lost = ()
             self._newest = 0
             self._own_posts = ()
             self._seen_person = ()
@@ -1025,6 +1061,7 @@ __all__ = [
     "POINTER_IDLE_SECS",
     "POINTER_RULE_EVENT_TYPES",
     "POLL_INTERVAL_SECS",
+    "PRESS_EVENT_TYPES",
     "REASON_COMPUTER_USE_OFF",
     "REASON_DONE",
     "REASON_NONE",
@@ -1050,4 +1087,5 @@ __all__ = [
     "Hold",
     "RunState",
     "get_hold",
+    "presses_so_far",
 ]

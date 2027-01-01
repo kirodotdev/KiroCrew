@@ -65,6 +65,10 @@ TURN_END = "turn_end"
 #: The row state's key for its approval hold, ``{"at": wall time}``: a tool approval in
 #: its chat went unanswered (:func:`hold`) and nobody has come back yet (:func:`unhold`).
 HELD = "held"
+#: The row state's key for the wake whose turn may still label its judge delivery: set
+#: only when that wake's own start stamped a verdict delivered (``confirm_delivery``),
+#: so a label can only reach that verdict (:func:`turn_labelled`).
+LABEL_DUE = "label_due"
 #: The tool whose ceiling a gated row is judged by (``mcp_owned_watch``).
 TOOL = "kirocrew-core/monitor_start"
 #: How soon after a turn a row at its cycle cap settles, as the loop's
@@ -123,6 +127,10 @@ LOOP_STOP_REASONS = frozenset(
         MODEL_REFUSED_REASON,
     }
 )
+#: The stop reasons after which a row still takes its last turn's label: they stop it
+#: only after that turn ended, as the loop is still active when that turn completes. Any
+#: other end (a person's stop, the server's) drops it, as a deleted loop's is dropped.
+LABELLED_AFTER_STOP = frozenset({MONITOR_TERMINAL_REASON, CYCLE_CAP_REASON, RUNTIME_BUDGET_REASON})
 #: Failed turns in a row that stop the watch, as the loop's stand-down.
 FAILED_TURNS_STANDDOWN = 5
 
@@ -432,7 +440,39 @@ async def on_page(
     or when ``interval_secs`` passed since the last tick. *compose* builds a wake's body
     from the message and the chat's key, as the loop's composer does; without it the body
     is the message. *turn_running* answers whether the turn that took a wake still runs in
-    this process (``mcp_watch_turns.holds``); without it such a turn is trusted to run."""
+    this process (``mcp_watch_turns.holds``); without it such a turn is trusted to run.
+
+    The step carries the loop's tick outcomes it decided (``Step.ticks``): ``quiet`` for a
+    quiet tick, as the probe gate's, and ``refused`` for a wake no turn took by the
+    completion deadline, as a refused fire's, whatever the page then decides."""
+    ticks: list[str] = []
+    step = await _tick(
+        state,
+        events,
+        ticks,
+        target=target,
+        now=now,
+        fetch=fetch,
+        compose=compose,
+        turn_running=turn_running,
+    )
+    step.ticks[:0] = ticks
+    return step
+
+
+async def _tick(
+    state: Mapping[str, Any],
+    events: list[dict[str, Any]],
+    ticks: list[str],
+    *,
+    target: str,
+    now: float,
+    fetch: Callable[[str], Awaitable[Any]],
+    compose: Compose | None = None,
+    turn_running: Callable[[str], bool] | None = None,
+) -> Step:
+    from kiro_crew.metrics import monitor_loops
+
     loop = _loop_of(state)
     if loop is None or loop.monitor.outcome is not None:
         return Step(dict(state))
@@ -458,6 +498,7 @@ async def on_page(
             return Step(dict(state))  # One wake at a time, as the loop fires one turn.
         # A wake no turn ever took: nothing was charged, so every debt stays owed, and
         # one gate-free tick retries the delivery, as a refused fire's does.
+        ticks.append(monitor_loops.OUTCOME_REFUSED)
         monitor.followup_ticks = rules._WAKE_FOLLOWUP_TICKS
         state = {k: v for k, v in _kept(state, loop).items() if k != FLIGHT}
     last = float(state.get(LAST_TICK) or 0)
@@ -509,7 +550,8 @@ async def on_page(
         else:
             _REREADS[loop.id] = _REREADS.get(loop.id, 0) + 1
         if not bound:
-            return Step(_kept(kept, loop))
+            # A settlement-only tick that did not settle answers quiet, as the gate's does.
+            return Step(_kept(kept, loop), ticks=[monitor_loops.OUTCOME_QUIET])
     if bound:
         return _stopped(kept, loop, bound, MonitorOutcome.BUDGET)
     owed = rules._owed_turn(monitor, pushed=False)
@@ -572,7 +614,7 @@ async def on_page(
         staged_for_message=loop.message,
     )
     if quiet:
-        step = Step(_kept(kept, loop))
+        step = Step(_kept(kept, loop), ticks=[monitor_loops.OUTCOME_QUIET])
     else:
         step = await _wake(kept, loop, now, compose, claimed_floor=loop.id in host._floor)
     step.notices = host.notices
@@ -753,13 +795,18 @@ def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> St
         or flight.get("chat")
     ):
         return None
+    from kiro_crew.metrics.monitor_loops import OUTCOME_REFUSED
+
     loop.consecutive_start_failures += 1
     loop.monitor.followup_ticks = rules._WAKE_FOLLOWUP_TICKS
     # The last tick stays: a quiet page retries at the cadence, a change at once.
     kept = {k: v for k, v in _kept(state, loop).items() if k != FLIGHT}
     if loop.consecutive_start_failures >= FAILED_TURNS_STANDDOWN:
-        return _stopped(kept, loop, SESSION_START_FAILURE_REASON, MonitorOutcome.BLOCKED)
-    return Step(kept)
+        # Counted on the stop too: the loop counts the refusal before its stand-down.
+        step = _stopped(kept, loop, SESSION_START_FAILURE_REASON, MonitorOutcome.BLOCKED)
+        step.ticks.append(OUTCOME_REFUSED)
+        return step
+    return Step(kept, ticks=[OUTCOME_REFUSED])
 
 
 def turn_reowned(state: Mapping[str, Any], occurrence: str, chat: str) -> Step:
@@ -789,7 +836,10 @@ def turn_started(state: Mapping[str, Any], occurrence: str, chat: str, *, now: f
         return Step(dict(state))
     if flight.get("chat"):
         return Step(dict(state))
+    from kiro_crew.metrics.monitor_loops import OUTCOME_DELIVERED
+
     rules._charge_delivered_turn(loop, now)
+    stamped = False
     try:
         history, stamped = judge.confirm_delivery(loop.judge_recent_verdicts)
         if stamped:
@@ -811,7 +861,33 @@ def turn_started(state: Mapping[str, Any], occurrence: str, chat: str, *, now: f
     )
     kept = _kept(state, loop)
     kept[FLIGHT] = {**flight, "chat": chat, "process": _PROCESS}
-    return Step(kept)
+    # Only a start that stamped its own verdict may label one: an older delivery whose
+    # label was lost can then never take this turn's.
+    kept.pop(LABEL_DUE, None)
+    if stamped:
+        kept[LABEL_DUE] = occurrence
+    return Step(kept, ticks=[OUTCOME_DELIVERED])
+
+
+def turn_labelled(
+    state: Mapping[str, Any], occurrence: str, acted: bool
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """The turn of the wake *occurrence* landed, and *acted* is what it did
+    (``judge.owner_action_reading``): label the verdict its start stamped, and the
+    suppressions behind it, as the loop labels its delivery at the turn's end
+    (``judge.label_latest_delivery``). The state to store and the rows whose label
+    changed, or ``None`` when no label is owed to that wake, or the row ended in a way
+    other than :data:`LABELLED_AFTER_STOP`."""
+    from kiro_crew import autonudge_judge as judge
+
+    loop = _loop_of(state) if state.get(LABEL_DUE) == occurrence else None
+    if loop is None:
+        return None
+    if loop.monitor.outcome is not None and loop.monitor.stopped_reason not in LABELLED_AFTER_STOP:
+        return None
+    history, changed = judge.label_latest_delivery(loop.judge_recent_verdicts, acted=acted)
+    loop.judge_recent_verdicts = history
+    return {k: v for k, v in _kept(state, loop).items() if k != LABEL_DUE}, changed
 
 
 def turn_ended(

@@ -752,6 +752,23 @@ def _canonical_renamed_keys(doc: dict) -> dict:
     return result
 
 
+def _overlay_under_current_names(overlay: dict) -> dict:
+    """*overlay* as the load merges it: a renamed key it spells the old way goes
+    under the current name, which the reader tries first, so the overlay wins.
+
+    An older spelling never turns ``agent.dangerously_skip_permissions`` ON over
+    what ``config.json`` holds: such an overlay was ignored until now, and the
+    owner may since have turned auto-approve off in Settings. It only pins it off.
+    """
+    result = _canonical_renamed_keys(overlay)
+    key = "dangerously_skip_permissions"
+    agent, written = result.get("agent"), overlay.get("agent")
+    if isinstance(agent, dict) and isinstance(written, dict):
+        if agent.get(key) is True and written.get(key) is not True:
+            result["agent"] = dict(written)
+    return result
+
+
 def _restore_stored_renamed_spellings(saved: dict, stored: dict, overlay: dict) -> None:
     """Put back, under its own spelling, a renamed key the base file stores.
 

@@ -61,6 +61,7 @@ import time
 from typing import Any
 
 from kiro_crew.computer_use import point_click, windows_ffi
+from kiro_crew.computer_use.point_click import ERR_POINT_NOW_ANOTHER
 from kiro_crew.computer_use.point_click_windows import POINT_CLICK_ROLES
 from kiro_crew.computer_use.snapshot_windows import _answering, _local_frame, _role_for, _text
 from kiro_crew.computer_use.types import (
@@ -89,17 +90,6 @@ ERR_POINT_POSITIONAL = (
     "(a value, a scroll position or a place in the text), so pressing a control cannot "
     "reproduce the click and nothing was sent. Address the control by element_index, or "
     "name click_method 'global' to move the real cursor"
-)
-#: At the press, the control on top is not the element the point matched when it was
-#: resolved. Either the window changed in between, or the app's hit test answered
-#: another control the first time: on a fresh Edge window the first point click at an
-#: overlay button was refused here on 10 of 10 windows, and the same click again pressed
-#: the button.
-ERR_POINT_NOW_ANOTHER = (
-    "the control under ({x}, {y}) in '{app}' is now {control}, not element {index} "
-    "({record}) that the point matched a moment ago: the window changed, or the app's "
-    "hit test first answered another control, so nothing was sent. Click the same point "
-    "again, or address the control by element_index"
 )
 ERR_POINT_HIT_FAILED = (
     "could not tell which control of '{app}' is under ({x}, {y}): {why}, so nothing was "

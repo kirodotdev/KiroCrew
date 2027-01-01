@@ -33,7 +33,7 @@ from computer_use_point_guard_helpers import (  # noqa: F401 -- fixtures are req
 from computer_use_snapshot_macos_helpers import fakes_fixture  # noqa: F401 -- by name
 from test_computer_use_apps import DOCK_EXECUTABLE as APPS_SUITE_DOCK_EXECUTABLE
 from test_computer_use_apps import SHARING_INDICATOR_SERVICE
-from test_computer_use_ffi import _Fakes
+from test_computer_use_ffi import _Fakes, bound_before_read
 
 from kiro_crew.computer_use import (
     apps_macos,
@@ -1432,6 +1432,9 @@ def test_the_hit_test_runs_end_to_end_on_the_fake_frameworks(fakes: _Fakes, monk
     (system_wide,) = fakes.hit.system_wide
     timeouts = fakes.calls_named(fakes.ax, "AXUIElementSetMessagingTimeout")
     assert all(elem != system_wide for elem, _seconds in timeouts)
+    # The element at the point and its window have the timeout of every other read.
+    hit = {fakes.heap.identity(copy) for copy in fakes.hit.copies}
+    assert hit and hit < bound_before_read(fakes)
     # The system-wide element and the copied hit are both released.
     assert system_wide in fakes.heap.released
     assert all(copy in fakes.heap.released for copy in fakes.hit.copies)

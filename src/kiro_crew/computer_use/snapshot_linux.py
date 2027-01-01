@@ -36,6 +36,8 @@ from kiro_crew.computer_use.atspi_actions import vocabulary
 from kiro_crew.computer_use.atspi_tree import (
     CONDITIONAL_TEXT_ROLES,
     ELIDABLE_ROLES,
+    IFACE_EDITABLE_TEXT,
+    IFACE_TEXT,
     ROLE_ALERT,
     ROLE_CHECK_BOX,
     ROLE_CHECK_MENU_ITEM,
@@ -97,6 +99,7 @@ from kiro_crew.computer_use.atspi_tree import (
     Walk,
     WalkRefs,
     extents_are_window_relative,
+    takes_typing,
 )
 from kiro_crew.computer_use.types import (
     SURFACE_NATIVE,
@@ -313,14 +316,14 @@ def _record(
             focused=focused,
         )
     value = _value(node)
-    # A label whose text is its name would print the same words twice. A text
-    # field keeps it: there the text is what the field holds.
-    if (
-        node.text
-        and value == node.name
-        and node.role not in TEXT_INPUT_ROLES
-        and node.role not in TOGGLE_ROLES
-    ):
+    typed_in = takes_typing(node)
+    # What can be edited can have its contents as its name. Only a text that was read tells the
+    # two apart, and only of a field is the name read again after it.
+    editable = STATE_EDITABLE in node.states or IFACE_EDITABLE_TEXT in node.interfaces
+    unread = node.text_unread if typed_in and IFACE_TEXT in node.interfaces else editable
+    # A label whose text is its name would print the same words twice. What takes
+    # typed text keeps it: there the text is what it holds.
+    if node.text and value == node.name and not typed_in and node.role not in TOGGLE_ROLES:
         value = ""
     return ElementRec(
         index=index,
@@ -335,6 +338,7 @@ def _record(
         frame=place(node),
         traits=_traits(node),
         focused=focused,
+        unread=unread or (typed_in and node.text_unread),
     )
 
 

@@ -1,5 +1,6 @@
 ---
 title: Decision models an edition adds
+summary: "An edition can add decision models to the Decision model list through the `decision_models` platform slot; the owner picks one and gives consent for its address. On main since [#47485](https://github.com/kirodotdev/KiroCrew/pull/47485)."
 status: implemented
 author: saisrinivas26
 created: 2026-12-04

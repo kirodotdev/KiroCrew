@@ -112,6 +112,6 @@ describe('the scan', () => {
     expect(sentToAgent('utils.schedulePresets.ci_failure_triage_message')).toBe(true)
     expect(sentToAgent('pages.settings.sttSettings.decoder_agent_prompt')).toBe(true)
     expect(sentToAgent('uiLocations.description.composer_project_aws_profile')).toBe(true)
-    expect(sentToAgent('pages.settings.chatPanel.idle_compaction_hint')).toBe(false)
+    expect(sentToAgent('pages.settings.chatPanel.optimize_before_sending_note')).toBe(false)
   })
 })

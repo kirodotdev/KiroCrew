@@ -120,6 +120,8 @@ export const LEGACY_ID_EXACT: Record<string, string> = {
   'developer.decisions-jev': 'developer.decisions',
   // The banner switch is labelled by when it fires.
   'notifications.show-a-banner-for-new-notifications': 'notifications.show-a-banner-while-this-window-is-open',
+  // The notification feedback switch is labelled by the choices it offers.
+  'notifications.learn-when-to-ping-from-my-answers': 'notifications.let-me-choose-how-bots-notify-me',
   // The engine-memory switch is labelled by the product name, Kiro Memory.
   'agent.orchestrator-memory': 'agent.kiro-memory',
   // The Kiro sign-in card left the Agent Harness tab for a Kiro account tab.

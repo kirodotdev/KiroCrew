@@ -795,6 +795,11 @@ STEER_POSSIBLY_DELIVERED_NOTE = (
 #: message behind them would leave the person unable to talk to their session.
 COMPOSER_SEND_META = "composer_send"
 
+#: Row meta key, written by the composer: every character of this message is the person's
+#: own typing (``website/src/chat-core/composer/ownDraft.ts``). A send that does not say
+#: so, whatever its source, is not taken as typed (``turn_own_words.asked_words``).
+TYPED_ONLY_META_KEY = "typedOnly"
+
 #: Queue-entry and row meta key: the text is not the person's (a gateway prompt),
 #: so the drain runs it with ``_text_injected`` and a picture it names stays a
 #: path. A recovery requeue carries it on, and so does the record Resume resends a

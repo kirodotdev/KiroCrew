@@ -31,7 +31,9 @@
  * - Every utterance goes to `deliver` as it ends, in the order they were said,
  *   without the agent's name where it begins with it. Only the agent's own voice
  *   does not: words that are mostly those of what played from just before the
- *   utterance began on are dropped, and the ghost pulses once (`pulse`).
+ *   utterance began on are dropped, and the ghost pulses once (`pulse`). The
+ *   whole lines of it that an utterance begins with come off first
+ *   (`withoutLines`).
  * - An utterance began when the capture level first reached speech for it
  *   (`SpeechStart`), not when its words arrived: the echo rule reads that time.
  *   Words no sound dates, and those of an utterance the server said began before
@@ -53,7 +55,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { useAppSelector } from '../../store'
 import type { ComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { getProductName } from '../../i18n'
-import { onReplyPlayed, playedSince, setPersonSpeaks } from '../../lib/spokenLines'
+import { formsOf, linesSince, onReplyPlayed, playedSince, setPersonSpeaks } from '../../lib/spokenLines'
 import { beginVoiceSession, dropDuplex, duplexLive, duplexReads, duplexSession, endVoiceSession, onListeningOff } from '../../lib/duplexVoice'
 import { stopSpeaking } from '../chat/speakReply'
 import {
@@ -76,6 +78,7 @@ import {
   SpeechStart,
   tokens,
   withoutAddress,
+  withoutLines,
 } from './handsFree'
 
 export interface HandsFreeHost {
@@ -105,6 +108,9 @@ const RESTART_TRIES = 20
 interface Utterance {
   words: string
   since: number
+  /** When its sound began, where the recognizer says so: it can keep a voice it hardly hears
+   *  for a minute, and then give all its words at once, with those of a louder one. */
+  heardFrom: number | undefined
   dated: boolean
   /** When its words first came. */
   came: number
@@ -338,30 +344,40 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   /** An utterance goes to the agent, unless it is the agent's own voice. The name
    *  alone sends nothing. */
-  const hear = useCallback(({ words, since, dated, came, last, begunBy: by }: Utterance) => {
+  const hear = useCallback(({ words, since, heardFrom, dated, came, last, begunBy: by }: Utterance) => {
     if (tokens(words).length === 0) return
     const question = asked.current
     const answers = dated && question !== null && since >= question.at
+    const began = heardFrom ?? since
+    // The lines it begins with are the voice's, and the rest is not compared with them again: it can
+    // be the same words after a "Do not". What began after a question can say it back.
+    const read = linesSince(began - ECHO_TAIL_MS, last)
+    const begins = question !== null && began >= question.at ? null : withoutLines(words, read)
+    // An echo that reaches an answer went through the question, the last line read and not one before it
+    // with the same words: with that not in front, the answer goes as it is.
+    const cut = answers && begins?.off.at(-1) !== read.at(-1) ? null : begins
+    const said = cut?.rest ?? words
+    const lines = cut?.left ?? linesSince(since - ECHO_TAIL_MS, last)
     // Words of no known start that came once a question had ended are its late sound only
     // as the whole question, or with nothing in them that one line before it did not say.
-    const from = since - ECHO_TAIL_MS
     const echo = !dated && question !== null && came >= question.at && (by === null || by >= question.at)
-      ? isWholeLine(words, playedSince(from, undefined, last)) || oneLineSaidAll(words, playedSince(from, question.line, last))
-      : isEcho(words, playedSince(from, undefined, last))
-    if (!answers && echo) {
+      ? isWholeLine(said, formsOf(lines)) || oneLineSaidAll(said, formsOf(lines, question.line))
+      : isEcho(said, formsOf(lines))
+    if (tokens(said).length === 0 || (!answers && echo)) {
       setPulse(n => n + 1)
       return
     }
     touch()
-    const request = withoutAddress(words, getProductName())
+    const request = withoutAddress(said, getProductName())
     // After a question the name alone is the answer ("Which app?").
     if (tokens(request).length > 0) hostRef.current.deliver(request)
-    else if (question !== null) hostRef.current.deliver(words)
+    else if (question !== null) hostRef.current.deliver(said)
   }, [touch])
 
   /** The utterance in progress ended: its words leave the field. *nextBegan*:
-   *  the server says that the next one had begun by then. */
-  const endUtterance = useCallback((nextBegan = false): Utterance => {
+   *  the server says that the next one had begun by then. *beganAt*: when the sound
+   *  of its words began, where the recognizer says so. */
+  const endUtterance = useCallback((nextBegan = false, beganAt?: number): Utterance => {
     const now = Date.now()
     const at = speech.current.at(now)
     const earliest = begunAfter.current ?? at
@@ -374,7 +390,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     begunBy.current = nextBegan ? now : null
     const words = restoreField()
     speech.current.ended(now, at)
-    return { words, since, dated, came, last, begunBy: by }
+    return { words, since, heardFrom: beganAt, dated, came, last, begunBy: by }
   }, [restoreField])
 
   /** Try the next start again after `RESTART_RETRY_MS`, or give up. */
@@ -591,11 +607,11 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   /** The end of an utterance (the endpoint): its words leave the field, the
    *  capture goes on with the next utterance, and the words are sent. */
-  const onEndpoint = useCallback((nextBegan = false) => {
+  const onEndpoint = useCallback((nextBegan = false, beganAt?: number) => {
     if (!openRef.current) return
     const h = hostRef.current
     const now = Date.now()
-    const utterance = endUtterance(nextBegan)
+    const utterance = endUtterance(nextBegan, beganAt)
     clearBargeTimer()
     // An utterance already going, or the one this endpoint says began, waits
     // for its own end to roll (`rollWhenQuiet`). It is asked after the mark is

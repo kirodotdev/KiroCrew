@@ -21,8 +21,10 @@ holds the first prompt behind that readiness barrier, and a relay that never
 reports leaves every KAS-routed session (crew-member DMs by default) timing out
 before its first turn. Each entry carries ``_meta.kiro.resource.source.origin =
 client`` and a one-tool catalog, the two facts the barrier reads as "this
-session's own server is reachable". The plain kiro-cli spawn (no engine flag)
-sends none of this, exactly like kiro-cli v2.
+session's own server is reachable". After ``session/set_mode`` the relay also
+sends the session's ``model`` select (``_report_model_select``), which the host
+waits for on the bundle route before a new session's first prompt. The plain
+kiro-cli spawn (no engine flag) sends none of this, exactly like kiro-cli v2.
 
 Prompt-driven behaviour on ``session/prompt`` (the reply is always sent last):
 
@@ -597,6 +599,36 @@ def _report_mcp_ready(session_id: str, mode_id: str | None = None) -> None:
         {
             "sessionId": session_id,
             "tags": [{"source": "mcp", "tag": f"@{name}/{MCP_CATALOG_TOOL}"} for name in names],
+        },
+    )
+
+
+def _report_model_select(session_id: str) -> None:
+    """KAS wire: the session's ``model`` select, in a ``config_option_update``.
+
+    From engine 0.66.117 ``session/new`` answers without the select and the engine
+    sends it about 0.3 s later, after the host's ``session/set_mode``. On the
+    bundle route the host holds the session's first prompt until it arrives, for up
+    to ``session_handle_model_selection._KAS_SELECT_WAIT_SECS``, so the fake sends
+    it once set_mode is answered. It lists ``auto`` alone, the select an engine
+    sends before its model list lands: the fake runs any model, and the host
+    judges no pin against an ``auto``-only select (``kas_model_select_known``).
+    """
+    if not _KAS_RELAY:
+        return
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "type": "select",
+                    "currentValue": "auto",
+                    "options": [{"value": "auto", "name": "Auto"}],
+                }
+            ],
         },
     )
 
@@ -1311,6 +1343,7 @@ def _handle(msg: dict[str, Any]) -> None:
         _report_mcp_ready(
             str(params.get("sessionId", "")), mode_id if isinstance(mode_id, str) else None
         )
+        _report_model_select(str(params.get("sessionId", "")))
     elif method == "session/prompt":
         params = msg.get("params") or {}
         session_id = str(params.get("sessionId", ""))

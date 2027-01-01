@@ -1,7 +1,7 @@
 import { memo, useContext, useState, useRef, useEffect, useMemo, useCallback, type CSSProperties, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { RowActivityContext, type RowActivityReporter } from './rowActivity'
-import type { DisplayItem, TurnItem } from './types'
+import type { DisplayItem, SentMidTurn, TurnItem } from './types'
 import type { ChatMessage } from '../../types'
 import { uniqueRowKeys } from '../../chat-core/transcript/rowKeys'
 import { useStableMessageKey } from '../../chat-core/transcript/useStableMessageKey'
@@ -16,7 +16,7 @@ import { isSpawnRunTool } from './SubagentRunCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isReasoningBurst } from './groupDisplayItems'
-import { isTurnEnd, isRecoveryInjection, isTurnStatusRow, isEnvelopeRow, isSynthesisInjection } from './groupDisplayItems'
+import { isTurnEnd, isRecoveryInjection, isTurnStatusRow, isEnvelopeRow, isSynthesisInjection, startsNewTurnPart } from './groupDisplayItems'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { parseRecoveryMessage } from './RecoveryCard'
 import { isDiffToolMessage } from './toolDiff'
@@ -48,6 +48,18 @@ import { isRebuildableAppRow } from '../../lib/mcpAppRebuild'
 function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean, anchorOf = browserLiveAnchor): { anchor: PlacedCard['anchor']; after: number } | null {
   const calls = items.flatMap((it, at) => (it.kind === 'single' && isCall(it.msg) ? [{ msg: it.msg, at }] : []))
   return calls.length ? { anchor: anchorOf(calls[0].msg), after: calls[calls.length - 1].at } : null
+}
+
+/** The turn's browser card. A turn that was cut and goes on has a browser record for each
+ *  part, so the card's anchor is the first call of the newest part that has one. That holds
+ *  by choice also for a call the gateway refused before it opened a record: the rows alone
+ *  place the card, live and after a reload alike. A browser the person still holds from
+ *  before the cut is then handed back in the side panel's "Agent browser". */
+function browserPlacement(items: TurnItem[]): ReturnType<typeof livePlacement> {
+  const placed = livePlacement(items, isBrowserToolMessage)
+  if (!placed) return null
+  const cut = items.findLastIndex((it, at) => at < placed.after && it.kind === 'single' && startsNewTurnPart(it.msg))
+  return { ...placed, anchor: (livePlacement(items.slice(cut + 1), isBrowserToolMessage) ?? placed).anchor }
 }
 
 /** The turn's desktop cards: one for its calls, or one for each run turn that shares it. */
@@ -473,14 +485,35 @@ const isAnswerBeforeNotice = (it: TurnItem): boolean =>
  *  and resumed with the recovery row that resumed it and the synthesis row
  *  that led it, and the answer a notice followed. Of several such answers only
  *  the first is for the person; each later one is about the notice before it,
- *  and folds. */
-function findPinnedRows(items: TurnItem[]): ReadonlySet<TurnItem> {
+ *  and folds. Under a person's message sent while a turn ran (`sentMidTurn`), the
+ *  answer to it too, which is rarely the block's last text: after a `steer`, the
+ *  first substantive reply, since the agent answers and then goes back to the work it
+ *  was doing (after a `steerCutReply`, the first one past the next tool step, since
+ *  the text before it is the rest of the reply the steer cut); after a `queued` send,
+ *  each run turn's last reply, since the block holds the end of the turn it waited
+ *  for and the turn that took it. */
+function findPinnedRows(items: TurnItem[], midTurn?: SentMidTurn): ReadonlySet<TurnItem> {
   const rows = new Set<TurnItem>(findAnsweredRefusalRows(items))
   for (const it of findResumedReplyRows(items)) rows.add(it)
   const answer = items.find(isAnswerBeforeNotice)
   if (answer) rows.add(answer)
+  if (midTurn === 'steer' || midTurn === 'steerCutReply') {
+    const from = midTurn === 'steer' ? 0 : items.findIndex(isToolStep)
+    const reply = from < 0 ? undefined : items.slice(from).find(isSubstantiveReply)
+    if (reply) rows.add(reply)
+  } else if (midTurn === 'queued') {
+    for (const it of items) if (it.kind === 'single' && isTurnEnd(it.msg)) rows.add(it)
+  }
   return rows
 }
+
+/** The agent's own text, at least as long as `findConclusionIdx` asks of a conclusion. */
+const isSubstantiveReply = (it: TurnItem): boolean =>
+  it.kind === 'single' && it.msg.role === 'assistant' && !isSystemNoticeRow(it.msg) && substantiveLength(it.msg.content) >= 50
+
+/** A tool call row. No grouper puts one in a `group`: those hold reasoning and
+ *  permission rows, which are not the step a cut reply's rest runs up to. */
+const isToolStep = (it: TurnItem): boolean => it.kind === 'single' && it.msg.role === 'tool'
 
 /**
  * Fold a turn's reasoning bursts into ONE `thinking` row, hoisted to the TURN
@@ -623,8 +656,8 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn.items, so a running turn shows one live reasoning line and a settled
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
-  const pinnedRows = useMemo(() => findPinnedRows(items), [items])
-  const browserLive = useMemo(() => (browserLiveSessionKey ? livePlacement(items, isBrowserToolMessage) : null), [items, browserLiveSessionKey])
+  const pinnedRows = useMemo(() => findPinnedRows(items, turn.sentMidTurn), [items, turn.sentMidTurn])
+  const browserLive = useMemo(() => (browserLiveSessionKey ? browserPlacement(items) : null), [items, browserLiveSessionKey])
   const desktopKey = browserLiveSessionKey ?? desktopLiveSessionKey
   const placedDesktop = live?.desktopCards
   const desktopCards = useMemo(() => (desktopKey ? desktopPlacements(items, placedDesktop) : []), [items, desktopKey, placedDesktop])

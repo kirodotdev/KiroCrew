@@ -78,6 +78,10 @@ class FakeStreamableHttpServer:
         self.huge_bad_request_streams = False
         #: Answer every ``events/list`` with HTTP 403.
         self.forbid_events_list = False
+        #: An event each ``events/list`` answer waits for (the test sets it).
+        self.hold_events_list: Optional[asyncio.Event] = None
+        #: Added to each event's ``data`` beside its arguments: text only the server wrote.
+        self.event_data: dict[str, Any] = {}
         self.sessions: dict[str, _Session] = {}
         self.ended: set[str] = set()
         #: Every JSON-RPC method seen, in order (``"DELETE"`` for a session end).
@@ -220,7 +224,7 @@ class FakeStreamableHttpServer:
                 "eventId": event_id,
                 "name": name,
                 "timestamp": "2026-12-24T00:00:00Z",
-                "data": dict(args),
+                "data": {**args, **self.event_data},
                 "cursor": f"c.{index}",
             },
         }
@@ -372,6 +376,8 @@ class FakeStreamableHttpServer:
         if self.events_capable and method == "events/list":
             if self.forbid_events_list:
                 return web.Response(status=403)
+            if self.hold_events_list is not None:
+                await self.hold_events_list.wait()
             return self._answer(msg, {"resultType": "complete", "events": self.event_types})
         if self.events_capable and method == "events/stream":
             if self.forbid_streams:

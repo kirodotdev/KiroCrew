@@ -1,5 +1,6 @@
 # A folder's .kiro/hooks files run on KAS after Turn on, shown in the folder hooks row
 
+Summary: On KAS, a folder's own `.kiro/hooks/*.json` files run under a project agent file's trust (the owner's Turn on, bound to a fingerprint, or kiro-cli's trust); the "do not run in this session" notice is no longer written and the folder hooks row lists the files; a turned-on folder with an unreadable file refuses its tool calls and its row names the file and the reason, unblocking once the file reads again (supersedes in part the 2026-11-22 entry).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-04
 Supersedes: 2026-11-22-the-project-hook-files-notice-is-dismissed-per-folder.md

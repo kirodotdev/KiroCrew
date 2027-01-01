@@ -427,7 +427,7 @@ class TestHandleYolo:
         _yolo_env.activate.return_value = SimpleNamespace(active=True)
         respond = AsyncMock()
         await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
-        _yolo_env.activate.assert_called_once_with("slack")
+        _yolo_env.activate.assert_called_once_with("slack", off_fence=_yolo_env.off_epoch)
 
     @pytest.mark.asyncio
     async def test_on_that_reads_a_fresh_per_chat_scope_arms_only_this_channel(

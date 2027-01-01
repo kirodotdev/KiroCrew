@@ -243,6 +243,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "skills.approval_required",
             # Which engine new loops arm on, and so which rights their wakes run with.
             "channel_servers.loops_on_schedule",
+            # When a schedule's wake is judged against policy.
+            "channel_servers.wake_policy_at_claim",
         ),
     ),
     OwnerRule(

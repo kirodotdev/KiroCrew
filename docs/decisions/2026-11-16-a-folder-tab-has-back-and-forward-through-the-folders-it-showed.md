@@ -1,5 +1,6 @@
 # A folder tab in the side panel has Back and Forward through the folders it showed
 
+Summary: A folder tab in the side panel has Back and Forward at the start of its header through the folders that tab showed, browser semantics, in memory for as long as the tab is open in the chat on screen, never shared between chats; the side-panel visit list across tabs is not decided here.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-16
 

@@ -146,8 +146,9 @@ export interface ComposerVoiceHost {
    */
   deliverOffScreen?: (target: string, append: (base: string) => string) => string | void
   /** Streaming semantic endpointing judged the utterance complete: submit.
-   *  *nextBegan*: the endpoint came once the next utterance had begun. */
-  onAutoSubmit?: (nextBegan?: boolean) => void
+   *  *nextBegan*: the endpoint came once the next utterance had begun. *beganAt*:
+   *  when this one's sound began, where the recognizer told that. */
+  onAutoSubmit?: (nextBegan?: boolean, beganAt?: number) => void
   /** Own the document-wide push-to-talk key binding. Default false. */
   pushToTalk?: boolean
   /** No new capture may start (someone else holds this chat's typing lock).
@@ -670,13 +671,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   }, [dispatchSpan, streamingCapture])
 
   // Semantic endpointing submits only an untouched, fully landed capture.
-  const onEndpoint = useCallback((nextBegan: boolean) => {
+  const onEndpoint = useCallback((nextBegan: boolean, beganAt?: number) => {
     const span = spanRef.current
     if (
       span.disarmed || span.appendDisarmed || span.stopped || span.composing
       || span.held || span.pending || userEditedRef.current
     ) return
-    onAutoSubmitRef.current?.(nextBegan)
+    onAutoSubmitRef.current?.(nextBegan, beganAt)
   }, [])
 
   // The composer reports one composition state for both editors. Dictation

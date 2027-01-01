@@ -414,6 +414,8 @@ async def run_yolo_command(
     that wants the outcome should read the reply rather than re-audit.
     """
     so = safety_override()
+    # Before any wait: an ``on`` sent before an off-switch never outlives it.
+    off_fence = so.off_epoch
     action = parse_yolo_action(arg)
 
     if action not in YOLO_ACTIONS:
@@ -437,7 +439,7 @@ async def run_yolo_command(
             reply = f"🟢 YOLO is already ON ({describe_grant_lifetime()})."
         elif refusal := await asyncio.to_thread(settings_refusal, caller, source):
             return refusal
-        elif (await asyncio.to_thread(so.activate, source)).active:
+        elif (await asyncio.to_thread(so.activate, source, off_fence=off_fence)).active:
             reply = (
                 f"🟢 YOLO ON ({describe_grant_lifetime()}) — every tool auto-approves. "
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."

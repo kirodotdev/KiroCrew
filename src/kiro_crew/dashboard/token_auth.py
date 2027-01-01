@@ -43,8 +43,8 @@ from kiro_crew.dashboard.origin import (
 from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
     MAX_REFRESH_TTL_SECS,
     REFRESH_COOKIE_PATH,
+    _refresh_cookie_path_hidden,
     bind_chain_peer,
-    cookie_jar_needs_pruning,
     foreign_port_cookies,
     generate_refresh_token,
     prunable_foreign_port_cookies,
@@ -1605,21 +1605,6 @@ def token_auth_middleware(
             # Clean up legacy cookie from pre-port-specific era
             resp.set_cookie("mc_token", "", max_age=0, path="/")
 
-            # Trim other-port auth cookies from the shared 127.0.0.1 jar so it
-            # can't grow past aiohttp's header limit (see
-            # refresh_tokens.prunable_foreign_port_cookies). Gated on jar size,
-            # longest-unissued ports first, so live co-existing gateways keep
-            # their sessions while dead ports are trimmed. This page request
-            # only carries other-port ACCESS cookies (path "/"); other-port
-            # refresh cookies (path "<prefix>/api/auth") are trimmed on the next
-            # refresh call.
-            for _stale_name, _stale_path in prunable_foreign_port_cookies(
-                request.cookies,
-                _cookie_port_from_host(request, port),
-                refresh_cookie_path(request),
-            ):
-                resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
-
             # Initial mint via token URL: also attach a refresh cookie so
             # the user does not have to re-mint via URL every ~20h. Inlined
             # here (rather than calling handlers.auth_refresh) to keep the
@@ -1765,6 +1750,19 @@ def token_auth_middleware(
                         "access cookie still set, user can re-mint as before",
                         _refresh_err,
                     )
+
+            refresh_path = refresh_cookie_path(request)
+            for name, cookie_path in prunable_foreign_port_cookies(
+                request.cookies,
+                _cookie_port_from_host(request, port),
+                refresh_path,
+                header_bytes=len(
+                    request.headers.get("Cookie", "").encode("utf-8", "surrogateescape")
+                ),
+                response_cookies=resp.cookies,
+                refresh_path_hidden=_refresh_cookie_path_hidden(request, refresh_path),
+            ):
+                resp.set_cookie(name, "", max_age=0, path=cookie_path)
 
         _log_auth(request, _audit_uid(user_id), "ok", "")
         return resp  # type: ignore[return-value]

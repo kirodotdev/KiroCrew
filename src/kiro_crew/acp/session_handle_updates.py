@@ -349,6 +349,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         self._note_status_rejected(params, update, "child_origin")
         child_events = parse_session_update(
             update,
+            output_dropped=msg.output_dropped,
             tool_input_cache=self._tool_call_inputs,
             tool_input_redacted_cache=self._tool_call_input_redacted,
             shell_cache=self._tool_call_is_shell,
@@ -505,6 +506,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 # card is fed by the roster + activity, not the raw frame.
                 _child_parsed = parse_session_update(
                     update,
+                    output_dropped=msg.output_dropped,
                     tool_input_cache=self._tool_call_inputs,
                     tool_input_redacted_cache=self._tool_call_input_redacted,
                     shell_cache=self._tool_call_is_shell,
@@ -539,6 +541,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # from the returned events.
     events = parse_session_update(
         update,
+        output_dropped=msg.output_dropped,
         tool_input_cache=self._tool_call_inputs,
         tool_input_redacted_cache=self._tool_call_input_redacted,
         shell_cache=self._tool_call_is_shell,

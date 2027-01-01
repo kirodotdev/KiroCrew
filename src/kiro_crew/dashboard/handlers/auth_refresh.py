@@ -350,20 +350,17 @@ def _expire_foreign_port_cookies(
 ) -> None:
     """Expire per-port auth cookies left behind by gateways on OTHER ports.
 
-    Keeps the shared 127.0.0.1 cookie jar from growing past aiohttp's header
-    limit (see ``refresh_tokens.foreign_port_cookies``). Runs on the refresh
-    happy path, which — unlike the initial page mint — sees BOTH cookie types
-    because ``/api/auth/refresh`` matches the access (``/``) and refresh
-    (``/api/auth``) cookie paths, so one refresh cycle trims the whole jar.
-
-    Only cookies ``prunable_foreign_port_cookies`` picks (none on a small jar,
-    the longest-unissued ports first on a large one), so co-existing live
-    gateways in one browser keep their sessions.
+    The refresh endpoint receives both access and refresh cookies. Budget the
+    next request using the pair this response will install.
     """
     port = request.app.get("port", 7777)
     current = _cookie_port_from_host(request, port)
     for name, path in prunable_foreign_port_cookies(
-        request.cookies, current, refresh_cookie_path(request)
+        request.cookies,
+        current,
+        refresh_cookie_path(request),
+        header_bytes=len(request.headers.get("Cookie", "").encode("utf-8", "surrogateescape")),
+        response_cookies=resp.cookies,
     ):
         resp.set_cookie(name, "", max_age=0, path=path)
 

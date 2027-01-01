@@ -99,6 +99,7 @@ from kiro_crew.config.resolution import (
     _deep_merge,
     _fail_closed_project_skills_config,
     _mark_file_degraded,
+    _overlay_under_current_names,
     log_unread_config,
     whole_file_marks,
 )
@@ -718,7 +719,8 @@ def read_config_document() -> ConfigDocument:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
         base_shadow = _shadowed_base_sections(data, local_data)
-        data = _deep_merge(data, _overlay_keeping_previews_off(data, local_data))
+        overlay = _overlay_under_current_names(_overlay_keeping_previews_off(data, local_data))
+        data = _deep_merge(data, overlay)
 
     # A present source that cannot be read or parsed may contain the
     # operator's hard-off switch. Preserve that unknown as disabled

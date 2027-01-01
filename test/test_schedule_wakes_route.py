@@ -37,7 +37,9 @@ class Wakes:
         self.fail: Exception | None = None
         self.rows: list[dict[str, Any]] = []
 
-    async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any) -> dict:
+    async def schedule(
+        self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any, agents_of: Any
+    ) -> dict:
         if self.fail:
             raise self.fail
         self.calls.append(("schedule", (text, when, follows)))

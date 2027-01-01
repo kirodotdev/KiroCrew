@@ -1,5 +1,6 @@
 # Ask Kiro Crew is its own Mac app, opened from a button in Computer Use settings
 
+Summary: The macOS desktop agent is a separate Mac application named `Ask {{productName}}` (Ask Kiro Crew on the public build) that the person clicks to open, and Settings, Computer Use holds a button that opens it beside the Computer Use switch, not in its place.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 

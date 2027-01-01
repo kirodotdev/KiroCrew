@@ -111,6 +111,7 @@ from kiro_crew.agent_sdk.tool_search import (
     job_tool_ids,
     kas_client_meta_settings,
     loaderless_never_defer_ids,
+    session_server_job_ids,
     spec_grants_tool_search,
     with_client_meta_settings,
 )
@@ -1593,6 +1594,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             never_defer = await asyncio.to_thread(
                 loaderless_never_defer_ids, spec, _known_server_tool_names
             )
+            never_defer = sorted({*never_defer, *session_server_job_ids(self._agent, spec)})
     elif operator_mandatory_mcps() is None:
         never_defer = job_tool_ids(self._agent, spec, custom=bool(added))
     if operator_mandatory_mcps() is None and is_desktop_chat_key(self._founder_session_key):

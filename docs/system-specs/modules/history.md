@@ -1540,6 +1540,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   reconcile and waits for one already running): one stat per transcript, and a read and a new
   row only for the transcripts whose stamp moved. Another process's append, a new chat and a
   deleted one show on the next call (past the index's bounds, see `list_sessions_current()`).
+  A chat that was never used, with no title and no message, is left out (`_has_user_content`).
   `search_chat_history` takes its scan window from the
   same reconciled index (`_ScanListedLog`), so a repeat search builds no row for an unchanged
   transcript and opens only the ones it returns. This holds past `_METADATA_CACHE_MAX`
@@ -1832,7 +1833,14 @@ A row's window load reads that window through the page index
 `read_messages_chained_page`, the older row count from its total, and the durable
 prefix count proved equal to it by a byte search for transient roles. A hit, a
 page read that fails, or an archive the chat's record does not vouch for takes the
-full chained read instead. The async paths that act on an existing tab await
+full chained read instead. A resume from History (`POST /api/chat/slots/{slot}/resume`)
+of a chain larger than `slot_window_tail.TAIL_WINDOW_THRESHOLD_BYTES` (16 MiB) reads
+the same way (`slot_window_tail.restored_tail`): its 500-row window comes from the page
+read, and the rows before it are counted into the frozen prefix and the position base
+(`RestoredRows.skipped`, `skipped_durable`), never parsed. A line that holds a local-turn
+marker or held notes, a smaller chain, and every case the page read refuses read in
+full, as the open-tab restore does. Pinned by `test/test_resume_reads_newest_window.py`
+and the `resume_newest_window` load of `test/test_restored_row_positions.py`. The async paths that act on an existing tab await
 `state.load_window_off_loop` first, which reads on a worker thread: every
 `/api/chat/slots/{slot}` route but the close and a bounded open (`slot_ownership.load_routed_slot_window`),
 a send, a session-control send, retry, read, fork or generate-title, a message, file card, MCP app

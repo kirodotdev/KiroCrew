@@ -80,9 +80,6 @@ export default function KasOrganizationForm({
       <p className="mt-1 text-[12px] leading-relaxed text-muted">
         {i18nT('components.kasLogin.org_helper')}
       </p>
-      <p className="mt-1 text-[12px] leading-relaxed text-muted">
-        {i18nT('components.kasLogin.org_browser_note')}
-      </p>
       <label
         className="mt-3 block text-[12px] font-medium text-text-strong"
         htmlFor="kas-org-region"

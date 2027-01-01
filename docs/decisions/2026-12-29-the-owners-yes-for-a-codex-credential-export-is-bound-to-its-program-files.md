@@ -1,5 +1,6 @@
 # The owner's yes for a Codex credential export is bound to its program files
 
+Summary: The owner's yes for a Codex credential export is given on the owner card and is bound to the command, the account and role, and the SHA-256 of the program file and its file arguments; a changed file asks again, and the program's folder is not sealed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-29
 

@@ -1,5 +1,6 @@
 ---
 title: Computer Use runs behind the user's app and shows where it acts (background launch, an in-call take report, one narrow give-back, Windows chord refusals, and an agent cursor beneath the user's app, on by default)
+summary: "Computer Use opens and drives apps behind the app the person is using, says when an app took the front, and draws its cursor directly above the target window. Partly on main since [#51685](https://github.com/kirodotdev/KiroCrew/pull/51685)."
 status: partial
 author: bolichen97
 created: 2026-12-07
@@ -296,7 +297,10 @@ Then:
 ### 6. Click methods
 
 - `auto` resolves as before (`policy.resolve_click_method`): `accessibility` with an element,
-  `app_post` with a point. It never resolves to `sky_click` or `global`.
+  `app_post` with a point. It never resolves to `sky_click` or `global`. *As built:* on macOS a single
+  left click at a point presses the control there when the last state has it, as on Windows, and
+  is posted only where there is none, since browsers ignore a posted click ("The click methods" in
+  the module spec). `sky_click` and `global` are still used by name only.
 - On Windows, `app_post` and `auto` with a point stay refused (`_REFUSE_AUTO_POINT`) until a
   separate point-to-control fix resolves them. Posted Windows clicks stay out of scope.
 - Nothing retries onto `global` or onto a route that takes focus.

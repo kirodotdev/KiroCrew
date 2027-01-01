@@ -364,6 +364,20 @@ def max_files_prop(props: dict) -> int:
     return int(value) or DEFAULT_MAX_FILES
 
 
+def scan_max_files(props: dict) -> int:
+    """The ``max_files`` cap a folder scan applies, shared with the add-source preview.
+
+    A non-negative, non-bool int is used as stored, ``0`` included, so ``0`` caps
+    every file. Any other value reads through :func:`max_files_prop`: a string,
+    float or null would raise in the scan's comparison or slice, and a negative int
+    would slice from the end and drop the oldest files.
+    """
+    value = props.get("max_files", DEFAULT_MAX_FILES)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return max_files_prop(props)
+
+
 def estimate_scan_cost(discovered: list[tuple[str, float]], *,
                        max_files: int = DEFAULT_MAX_FILES) -> dict:
     """What a first full scan of *discovered* would cost, in files and LLM calls.
@@ -487,15 +501,7 @@ class FolderWatcher:
             logger.warning("Folder source %s path missing: %r", source_id, uri)
             return {"error": f"Directory not found: {uri}"}
 
-        # A non-negative int cap is used as stored, 0 included. Any other value
-        # reads through max_files_prop, as the preview and spend estimate do: a
-        # string, float or null would raise in the comparison or the slice below,
-        # and a negative int would slice from the end and drop the oldest files.
-        raw_cap = props.get("max_files", DEFAULT_MAX_FILES)
-        if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap >= 0:
-            max_files = raw_cap
-        else:
-            max_files = max_files_prop(props)
+        max_files = scan_max_files(props)
         source_type = source.get("source_type", "local_folder")
         filters = walk_filters(props, source_type)
 

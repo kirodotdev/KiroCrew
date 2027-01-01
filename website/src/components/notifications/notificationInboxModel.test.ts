@@ -94,6 +94,24 @@ describe('buildInboxItems', () => {
       expect(items[0].kind === 'attention' && items[0].attention.safety_flagged).toBeUndefined()
     })
 
+  it.each([
+    ["a sub-agent's deny-rule override", { slots: [slot('s1')], approvals: [{ id: 'a1', instance: 'i1', slot: 'dashboard:s1', tool: 'shell', deny_override_rule: 'r1' }] }],
+    ['a waiting call that names no request', { slots: [slot('s1', { pending_approval: true, pending_approval_info: { tool: 'shell', tool_input: 'ls', tool_kind: 'execute' } })], approvals: [] }],
+  ])('says that a safety check flagged %s, which only its chat decides', (_name, { slots, approvals }) => {
+    const itemOf = (mark: { safety_flagged?: string }) => {
+      const { attention } = buildCommandCenter({
+        root: null, subagents: {}, workflows: [], questions: [],
+        slots: slots.map(s => ({ ...s, ...(s.pending_approval_info ? { pending_approval_info: { ...s.pending_approval_info, ...mark } } : {}) })),
+        approvals: approvals.map(a => ({ ...a, ...mark })),
+      })
+      // The row of the bell folds into the item, so the item is what says it.
+      return build({ slots, attention, notes: [localRow('1700000301.0', { slot: 's1', deny_override: true })] })
+    }
+    expect(itemOf({ safety_flagged: '1' })).toMatchObject([{ id: 'session-approval:s1', noteTs: ['1700000301.0'], attention: { safety_flagged: '1' } }])
+    const [plain] = itemOf({})
+    expect(plain.kind === 'attention' && plain.attention.safety_flagged).toBeUndefined()
+  })
+
   it("keeps the conductor a Crew Mode worker's request is answered with", () => {
     const attention: AttentionItem = { id: 'approval:w1:a1:i1', slot: 'w1', kind: 'approval', crewCard: 'lead', approval: { id: 'a1', slot: 'w1', deny_override: true } }
     const [item] = build({ slots: [slot('lead'), slot('w1')], attention: [attention] })

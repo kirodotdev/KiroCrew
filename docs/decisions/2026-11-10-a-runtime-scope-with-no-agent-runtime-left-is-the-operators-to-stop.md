@@ -1,5 +1,6 @@
 # A runtime scope with no agent runtime left is the operator's to stop
 
+Summary: The gateway does not stop a runtime scope with no agent runtime left in it or a process it cannot attribute; `kirocrew doctor` lists each with its `systemctl --user stop <unit>` command and the operator decides.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

@@ -352,7 +352,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
         )
         elements: tuple[ElementRec, ...] = ()
         stats = WalkStats()
-        selected_text = selected_from = ""
+        selected_text, selected_from, caret = "", "", None
         # Read ONCE per snapshot, then passed DOWN into the walk. Both answer a
         # question that has one answer for the whole tree, so reading either
         # per-node would add an AX round-trip to every one of up to ~1,400 nodes.
@@ -412,9 +412,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
                 # Of the whole app, so it can be the selection of a window that is off limits.
                 if focused is not None and other_space_macos.owner_may_be_read(focused, app):
-                    selected_text = _selected_text(focused)
-                    # The focused element may lie past the walk's budget, so its text is
-                    # read here.
+                    selected_text, caret = _selected_text(focused), _caret(focused, app.window_id)
+                    # The element may lie past the walk's budget, so its text is read here.
                     around = _text_around(focused, selected_text)
                     selected_text, selected_from = (
                         ("", "") if around is None else (selected_text, around)
@@ -444,6 +443,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     selected_text=selected_text,
                     web_page=_holds_page(app, stats),
                     selected_from=selected_from,
+                    caret=caret,
                     rows=stats.rows,
                     rows_unread=stats.rows_unread,
                 )
@@ -787,18 +787,13 @@ def _focused_element(app_elem: object) -> Iterator[object]:
 def _selected_text(focused: object) -> str:
     """The operator's current text selection inside *focused*, or ``""``.
 
-    Worth one AX read per snapshot because it is the difference between "there is a
-    text area" and "the user has highlighted THIS passage" — the thing a request
-    like "rewrite what I selected" refers to, and something no amount of tree
-    walking recovers.
+    Worth one AX read per snapshot: a request like "rewrite what I selected" refers to
+    it, and no amount of tree walking recovers it.
 
-    **Never read for a secure element.** A selected password is still a password,
-    and the established rule is that a secure node discloses only its existence.
-    The check is on the FOCUSED element specifically (not the tree's
-    ``has_secure``), because that is the element whose selection this reads: a
-    window may legitimately contain a password field while the caret sits in an
-    ordinary search box, and refusing the whole window's selection for that would
-    withhold a value that is not sensitive.
+    **Never read for a secure element.** A selected password is still a password, and a
+    secure node discloses only its existence. The check is on the FOCUSED element, not
+    the tree's ``has_secure``: a window can hold a password field while the caret sits
+    in an ordinary search box.
 
     Whole, as the app gave it: the renderer takes every credential out of it, clips it at
     ``text_limit`` and puts it on one line, as it does every other text. An element whose
@@ -811,6 +806,14 @@ def _selected_text(focused: object) -> str:
     if not role or _is_secure(role, subrole):
         return ""
     return macos_ffi.ax_str(focused, AX_SELECTED_TEXT)
+
+
+def _caret(focused: object, window_id: int) -> "tuple[int, int] | None":
+    """:attr:`Snapshot.caret` of *focused*, unless it is secure or in another window."""
+    role, subrole = (macos_ffi.ax_str(focused, name) for name in (AX_ROLE, AX_SUBROLE))
+    if not role or _is_secure(role, subrole) or macos_ffi._hit_window_id(focused) != window_id:
+        return None
+    return macos_ffi.ax_range(focused, AX_SELECTED_TEXT_RANGE)
 
 
 def _text_around(focused: object, selected: str) -> "str | None":

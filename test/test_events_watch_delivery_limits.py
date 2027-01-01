@@ -34,7 +34,6 @@ from kiro_crew.monitoring.models import (
     MonitorOutcome,
 )
 from kiro_crew.portable_events.api import Fault
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class _Refusing:
@@ -230,17 +229,31 @@ def test_only_a_signed_watch_wake_is_a_watch_wake() -> None:
 # -- what counts as a failed wake turn ------------------------------------------------
 
 
-async def _wake_turn_ends(world: _World, row_id: str, *, stop: str, cause: str = "") -> None:
+async def _wake_turn_ends(
+    world: _World, row_id: str, *, stop: str, cause: str = "", landed: bool = False
+) -> None:
     """One wake of *row_id* runs as a turn that ends with *stop*, its cause told by the
-    chat turn (``slot._last_turn_cause``)."""
+    chat turn's exception arm (``slot._last_turn_cause``; ``error`` is a death, cause
+    ``failed``). With *landed*, the turn then reaches the runner's landed branch, which
+    tells ``mcp_watch_turns.landed`` after the turn marker is retired."""
     from test_events_watch_turn_limits import _settled, _slot, _took
 
     occurrence = await world.wake_gated(row_id, after=120)
     slot = _slot(generation=world.wall[0])
     await mcp_watch_turns.admitted(slot, _took((row_id, occurrence)))
-    slot._last_stop_reason, slot._last_turn_cause = stop, cause
+    slot._last_stop_reason = stop
+    slot._last_turn_cause = cause or ("failed" if stop == "error" else "")
     mcp_watch_turns.retired(slot)
+    if landed:
+        await mcp_watch_turns.landed(slot)
     await _settled()
+
+
+async def _person_lands(slot: Any) -> None:
+    """A person's own turn lands in *slot*'s chat."""
+    await mcp_watch_turns.admitted(slot, {"meta": {}})
+    mcp_watch_turns.retired(slot)
+    await mcp_watch_turns.landed(slot)
 
 
 _REDS = [0]
@@ -282,7 +295,7 @@ async def test_start_failures_stand_down_apart_and_a_landed_turn_clears_them(
     tmp_path: Path,
 ) -> None:
     world = _World(tmp_path)
-    await world.bind()
+    await _started(world)  # Its rows read, so a landing reaches them.
     gated = await world.arm_gated()
     for n in range(1, pr_watch_gated.FAILED_TURNS_STANDDOWN):
         _red_again(world)
@@ -290,7 +303,7 @@ async def test_start_failures_stand_down_apart_and_a_landed_turn_clears_them(
         assert world.loop(gated).consecutive_start_failures == n
         assert world.loop(gated).consecutive_failed_cycles == 0, "its own streak"
     _red_again(world)
-    await _wake_turn_ends(world, gated, stop="end_turn")
+    await _wake_turn_ends(world, gated, stop="end_turn", landed=True)
     assert world.loop(gated).consecutive_start_failures == 0, "a landed turn clears it"
     for _ in range(pr_watch_gated.FAILED_TURNS_STANDDOWN):
         _red_again(world)
@@ -307,9 +320,7 @@ async def test_any_landed_turn_in_the_chat_clears_the_failure_streak(tmp_path: P
     gated = await world.arm_gated()
     await _wake_turn_ends(world, gated, stop="error")
     assert world.loop(gated).consecutive_failed_cycles == 1
-    person = _slot(generation=99)  # A person's own turn in that chat lands.
-    await mcp_watch_turns.admitted(person, {"meta": {}})
-    mcp_watch_turns.retired(person)
+    await _person_lands(_slot(generation=99))  # A person's own turn in that chat lands.
     from kiro_crew.testing.wait import async_wait_until
 
     await async_wait_until(lambda: world.loop(gated).consecutive_failed_cycles == 0)
@@ -319,12 +330,21 @@ def test_a_turn_tells_its_cause_whatever_turn_it_is() -> None:
     from types import SimpleNamespace
 
     from kiro_crew.dashboard.chat_turn.model_fallback import _record_refused_cycle
-    from kiro_crew.dashboard.chat_turn.recovery import turn_cause
+    from kiro_crew.dashboard.chat_turn.recovery import cycle_failure_kind
 
-    assert turn_cause(SimpleNamespace(session_start_failed=True)) == "start_failure"
-    assert turn_cause(SimpleNamespace(session_start_died=True)) == "start_failure"
-    assert turn_cause(SimpleNamespace(usage_limit=True)) == "usage_limit"
-    assert turn_cause(RuntimeError("boom")) == ""
+    assert cycle_failure_kind(SimpleNamespace(session_start_failed=True)) == "start_failure"
+    assert cycle_failure_kind(SimpleNamespace(session_start_died=True)) == "start_failure"
+    assert cycle_failure_kind(SimpleNamespace(usage_limit=True)) == "usage_limit"
+    assert cycle_failure_kind(RuntimeError("boom")) == "failed", "it reached a session and died"
+    from kiro_crew.agent_capabilities import CapabilityError
+    from kiro_crew.memory_startup import MemoryStartupUnavailable
+
+    memory = {"code": "memory_unavailable"}  # The row meta the terminal arm resolves.
+    assert (
+        cycle_failure_kind(MemoryStartupUnavailable("x"), memory) == ""
+    ), "a fault before dispatch"
+    changed = {"code": "materialization_changed"}
+    assert cycle_failure_kind(CapabilityError("materialization_changed"), changed) == ""
     slot = SimpleNamespace(_last_turn_cause="")
     turn = SimpleNamespace(
         slot=slot, _directive_loop_gen=0, _directive_loop_id="", _directive_self_wake=False
@@ -375,7 +395,7 @@ async def test_a_row_taken_back_leaves_no_flight(tmp_path: Path) -> None:
         await world.source._take_back(gated, None)  # A subscribe undone: the row is deleted.
     assert gated not in world.source._flights
     assert watch_wake_held(gated, occurrence) is False
-    assert world.source.streaked("chat-1") is False
+    assert world.source.wakes("chat-1") is False
 
 
 @pytest.mark.parametrize(
@@ -435,10 +455,8 @@ async def test_a_landed_turn_of_another_conversation_in_the_tab_clears_nothing(
     monkeypatch.setattr(
         chat_wakes, "conversation_of", lambda slot: SimpleNamespace(inbox="inbox:other")
     )
-    other = _slot(generation=77)
-    await mcp_watch_turns.admitted(other, {"meta": {}})
-    mcp_watch_turns.retired(other)
-    await asyncio.wait_for(asyncio.gather(*mcp_watch_turns._HOLDING), FALLBACK_TIMEOUT_SECS)
+    await _person_lands(_slot(generation=77))
+    await mcp_watch_turns.flush()
     assert world.loop(gated).consecutive_failed_cycles == 1, "not that conversation's watch"
 
 

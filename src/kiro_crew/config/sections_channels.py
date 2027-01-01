@@ -1180,6 +1180,21 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    wake_policy_at_claim: bool = field(
+        default=False,
+        metadata=_meta(
+            "Recheck scheduled messages that wait",
+            "When on, a message a chat scheduled for itself (a wake-up, from the schedule "
+            "tool) is checked against policy and the chat's profile each time it is handed "
+            "to the chat, also while the chat is closed, and one that is no longer allowed "
+            "does not run. Off (the default), it is checked once, when it is sent at its set "
+            "time; one sent while this was on is still checked each time it is handed to the "
+            "chat. An older build runs "
+            "a waiting wake-up without this check. Not in an LTS build. Takes effect after a "
+            "restart.",
+            restart=True,
+        ),
+    )
     join_waiting_messages: bool = field(
         default=False,
         metadata=_meta(
@@ -1235,6 +1250,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
         webhook_inbox=data.get("webhook_inbox") is True,
         loops_on_schedule=data.get("loops_on_schedule") is True,
+        wake_policy_at_claim=data.get("wake_policy_at_claim") is True,
         join_waiting_messages=data.get("join_waiting_messages") is True,
         join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
             "join_waiting_max_messages",

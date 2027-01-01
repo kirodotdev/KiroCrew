@@ -1,5 +1,6 @@
 # The Storage report shows Claude Code's own store but never removes it
 
+Summary: The Storage report shows, as a separate read-only lower bound, how much Claude Code keeps for the Claude chats Kiro Crew can still resume, counts it in no session's size or the reclaimable total, and never removes Claude Code's files.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

@@ -1967,7 +1967,7 @@
           "crew": {
             "type": "object",
             "description": "Fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart. Proposed, not accepted.",
-            "required": ["tool_call_id", "tool_call_id_truncated", "options", "options_truncated", "chat"],
+            "required": ["tool_call_id", "tool_call_id_truncated", "options", "options_truncated", "marks", "chat"],
             "additionalProperties": false,
             "properties": {
               "tool_call_id": {"type": ["string", "null"], "description": "The engine's id of the tool call that waits on this approval"},
@@ -1987,6 +1987,17 @@
                 }
               },
               "options_truncated": {"type": ["boolean", "null"], "description": "Whether an option, an id or a label was left out of options for its size"},
+              "marks": {
+                "type": ["object", "null"],
+                "description": "What the approval card warns of beside the tool. Null when it warns of nothing",
+                "required": ["safety_flagged", "aws_first_use", "cannot_be_undone"],
+                "additionalProperties": false,
+                "properties": {
+                  "safety_flagged": {"type": "boolean", "description": "The engine's own safety check left the call to the person"},
+                  "aws_first_use": {"type": "boolean", "description": "The first use of an AWS account and role, which arguments.input names"},
+                  "cannot_be_undone": {"type": ["string", "null"], "description": "Why the cloud command cannot be undone"}
+                }
+              },
               "chat": {"type": ["string", "null"], "description": "The id GET /v1/crew/chats lists the chat of the request under"}
             }
           },

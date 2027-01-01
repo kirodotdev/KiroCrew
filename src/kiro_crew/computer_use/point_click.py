@@ -6,11 +6,16 @@ resolves onto a pointer-moving method. Such a backend names the roles a point ma
 press by element in ``ComputerUseBackend.point_click_roles``, and :func:`resolve`
 turns the point into that element. The dispatcher then runs the verified element
 path it runs for an ``element_index``: the drift check against a fresh walk, then the
-backend's press. A backend whose role set is empty (macOS, Linux, the fake) is never
+backend's press. A backend whose role set is empty (Linux, the fake) is never
 asked, so its ``auto`` handling is unchanged.
 
+On macOS an event can be posted to the app, but many apps never act on one, and a press
+of the control does arrive. So its driver names roles too, and sets
+``ComputerUseBackend.posts_points``: a point with no control to press then goes its own
+way instead of a refusal.
+
 Platform-free. Four facts decide the answer, and each miss refuses by name with
-nothing sent:
+nothing sent, unless the backend posts points:
 
 * **The tree is the session's CACHED, unexpired snapshot** (``service.cached``), so
   the point is matched against what the model was shown. A fresh walk here would let
@@ -44,7 +49,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from kiro_crew.computer_use import disabled_target, render
+from kiro_crew.computer_use import disabled_target, floors, render
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_AUTO,
@@ -53,6 +58,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     ClickRequest,
     ComputerUseError,
+    DriverResult,
     ElementRec,
 )
 
@@ -78,8 +84,8 @@ ERR_POINT_BOUNDS_UNKNOWN = (
     "element_index"
 )
 #: The control on top is not a record of the last walk where it is now: it appeared,
-#: moved or changed since. The Windows check at the press has its own text
-#: (``point_hit_windows.ERR_POINT_NOW_ANOTHER``).
+#: moved or changed since. The check at the press has its own text
+#: (:data:`ERR_POINT_NOW_ANOTHER`).
 ERR_POINT_NOT_INDEXED = (
     "the control under ({x}, {y}) in '{app}' is not where the last computer_get_state "
     "showed it (it appeared, moved or changed since), so nothing was sent. Call "
@@ -101,6 +107,28 @@ ERR_POINT_AMBIGUOUS = (
     "point cannot be told and nothing was sent. Address the one you mean by "
     "element_index, or name click_method 'global' to move the real cursor"
 )
+#: At the press, the control on top is not the element the point matched when it was
+#: resolved. Either the window changed in between, or the app's hit test answered
+#: another control the first time: on a fresh Edge window the first point click at an
+#: overlay button was refused here on 10 of 10 windows, and the same click again pressed
+#: the button.
+ERR_POINT_NOW_ANOTHER = (
+    "the control under ({x}, {y}) in '{app}' is now {control}, not element {index} "
+    "({record}) that the point matched a moment ago: the window changed, or the app's "
+    "hit test first answered another control, so nothing was sent. Click the same point "
+    "again, or address the control by element_index"
+)
+
+#: What a result says of the control a point was resolved to.
+POINT_RESULT = "{text}, the control under ({x}, {y})"
+
+
+class NoControlThere(ComputerUseError):
+    """The point names no one control that may be pressed. Nothing was sent."""
+
+
+class AnotherControlThere(NoControlThere):
+    """One that may be pressed is there, but the snapshot has it otherwise, or not at all."""
 
 
 @dataclass(frozen=True)
@@ -126,6 +154,20 @@ def describe(role: str, title: str) -> str:
     credential that only the row before it names, which the window's own read withholds.
     """
     return f"{role} '{render._clip(title, DEFAULT_TEXT_LIMIT)}'" if title else role
+
+
+def named(result: DriverResult, rec: ElementRec, x: float, y: float) -> DriverResult:
+    """*result* naming the control *rec* and the point it was resolved from, when it landed.
+
+    The control's role and title follow its index (``pressed element 48 (ListItem
+    'System') via SelectionItem.Select``), because the model gave only a coordinate. A
+    refusal is left as it is: it already names the element and why nothing landed.
+    """
+    if not result.ok:
+        return result
+    subject = f"element {rec.index}"
+    text = result.text.replace(subject, f"{subject} ({describe(rec.role, rec.title)})", 1)
+    return replace(result, text=POINT_RESULT.format(text=text, x=int(x), y=int(y)))
 
 
 def holds(frame: "tuple[float, float, float, float] | None", point: "tuple[float, float]") -> bool:
@@ -160,15 +202,17 @@ def matches(elements: "tuple[ElementRec, ...]", hit: PointHit) -> "tuple[Element
 
 def resolve(
     svc: "ComputerUseService", app: AppRef, req: ClickRequest, *, session_key: str
-) -> "tuple[ElementRec, ClickRequest] | None":
+) -> "tuple[ElementRec | None, ClickRequest] | None":
     """The control a coordinate ``auto`` click presses, and the request that presses it.
 
     ``None`` when *req* is not such a click on this backend, so the caller keeps
     its own path: only the caller's own ``auto`` (``requested_method``) qualifies, so a
     named method keeps its route, and only a left single or double click, so any other
-    button or count keeps the backend's ``auto`` handling. Raises :class:`StaleIndex`
-    for no or expired state and :class:`ComputerUseError` for every other miss; both
-    read as refusals.
+    button or count keeps the backend's ``auto`` handling. ``None`` too, on a backend that
+    posts points, for a double click and for a miss, but where another control than the
+    snapshot's is there: no control then, and a request that says so. Raises :class:`StaleIndex` for no or
+    expired state and :class:`ComputerUseError` for every other miss, and for a disabled
+    control; both read as refusals.
     """
     roles = svc.point_click_roles()
     point = req.point
@@ -180,53 +224,84 @@ def resolve(
         or req.count not in POINT_CLICK_COUNTS
     ):
         return None
+    posts = svc.backend.posts_points
+    if posts and req.count != 1:
+        return None  # A press is one click, and the event can carry two.
+    try:
+        rec = _control_at(svc, app, point, session_key=session_key)
+    except NoControlThere as miss:
+        if not posts:
+            raise
+        another = isinstance(miss, AnotherControlThere)
+        return (None, replace(req, another_there=True)) if another else None
+    return rec, replace(req, method=CLICK_METHOD_ACCESSIBILITY, point=None, resolved_from=point)
+
+
+def _control_at(
+    svc: "ComputerUseService", app: AppRef, point: "tuple[float, float]", *, session_key: str
+) -> ElementRec:
+    """The one record of the session's snapshot that is the control at *point* now."""
     snap = svc.cached(app, session_key=session_key)
     x, y = point
     label = app.bundle_id or app.name
     live = svc.window_bounds(app)
     if live is None or snap.window_bounds is None:
-        raise ComputerUseError(ERR_POINT_BOUNDS_UNKNOWN.format(app=label, x=int(x), y=int(y)))
-    if tuple(live) != tuple(snap.window_bounds):
-        raise ComputerUseError(ERR_POINT_WINDOW_MOVED.format(app=label, x=int(x), y=int(y)))
+        raise NoControlThere(ERR_POINT_BOUNDS_UNKNOWN.format(app=label, x=int(x), y=int(y)))
+    if not floors.same_frame(snap.window_bounds, live):
+        raise NoControlThere(ERR_POINT_WINDOW_MOVED.format(app=label, x=int(x), y=int(y)))
     hit = svc.point_target(app, point, origin=snap.window_bounds)
     if isinstance(hit, str):
-        raise ComputerUseError(hit)
-    if not holds(hit.frame, (x - live[0], y - live[1])):
-        raise ComputerUseError(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
+        raise NoControlThere(hit)
+    at = (x - snap.window_bounds[0], y - snap.window_bounds[1])
+    if not holds(hit.frame, at):
+        raise NoControlThere(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
     found = matches(snap.elements, hit)
+    if not hit.enabled:
+        # Refused also where the snapshot does not have it: no way presses it now.
+        target = f"the {hit.role} at ({int(x)}, {int(y)})"
+        if len(found) == 1:
+            target = f"element {found[0].index}"
+        raise ComputerUseError(
+            disabled_target.ERR_TARGET_DISABLED.format(action="a click", target=target, app=label)
+        )
     if not found:
-        if snap.truncated or snap.depth_truncated:
-            raise ComputerUseError(
+        # The walk had one of its role at the point, so a cut elsewhere does not explain the miss.
+        seen = any(rec.role == hit.role and holds(rec.frame, at) for rec in snap.elements)
+        if (snap.truncated or snap.depth_truncated) and not seen:
+            raise NoControlThere(
                 ERR_POINT_TRUNCATED.format(app=label, x=int(x), y=int(y), control=hit.role)
             )
-        raise ComputerUseError(ERR_POINT_NOT_INDEXED.format(app=label, x=int(x), y=int(y)))
+        raise AnotherControlThere(ERR_POINT_NOT_INDEXED.format(app=label, x=int(x), y=int(y)))
     if len(found) > 1:
         control = describe(hit.role, found[0].title)
         indices = ", ".join(str(rec.index) for rec in found)
-        raise ComputerUseError(
+        raise NoControlThere(
             ERR_POINT_AMBIGUOUS.format(
                 app=label, x=int(x), y=int(y), control=control, indices=indices
             )
         )
     rec = found[0]
-    if not hit.enabled:
-        raise ComputerUseError(disabled_target.refusal(app, rec, "a click").text)
     if rec.secure:
-        raise ComputerUseError(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
-    return rec, replace(req, method=CLICK_METHOD_ACCESSIBILITY, point=None, resolved_from=point)
+        raise NoControlThere(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
+    return rec
 
 
 __all__ = [
+    "AnotherControlThere",
     "ERR_NO_CONTROL_AT_POINT",
     "ERR_POINT_AMBIGUOUS",
     "ERR_POINT_BOUNDS_UNKNOWN",
     "ERR_POINT_NOT_INDEXED",
+    "ERR_POINT_NOW_ANOTHER",
     "ERR_POINT_TRUNCATED",
     "ERR_POINT_WINDOW_MOVED",
+    "NoControlThere",
     "POINT_CLICK_COUNTS",
+    "POINT_RESULT",
     "PointHit",
     "describe",
     "holds",
     "matches",
+    "named",
     "resolve",
 ]

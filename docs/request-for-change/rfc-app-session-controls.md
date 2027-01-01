@@ -1,5 +1,6 @@
 ---
 title: App Session Controls — a composer seam for per-chat app state
+summary: "Shipped in [#7573](https://github.com/kirodotdev/KiroCrew/pull/7573). Verified at `80bd0a81f`: `apps/manifest.py` parses and validates `SessionControlContribution`; `website/src/hooks/useSessionControls.ts` resolves and caps controls; `website/src/pages/chat/page/ComposerDockView.tsx` mounts `SessionControlHost`; and `statusPath` polling is implemented."
 status: implemented
 author: omerrubi
 created: 2026-08-31

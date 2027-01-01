@@ -46,3 +46,10 @@ def session_env(session_key: str, extra_env: dict[str, str] | None) -> dict[str,
     from kiro_crew.acp import kas_approve_for_me
 
     return kas_approve_for_me.session_env(session_key, extra_env)
+
+
+def check_reads_whole(text: str) -> bool:
+    """Whether the engine's check reads a user message of *text* to its end."""
+    from kiro_crew.acp import kas_approve_for_me
+
+    return kas_approve_for_me.check_reads_whole(text)

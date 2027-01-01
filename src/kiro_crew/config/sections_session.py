@@ -381,6 +381,27 @@ class SessionConfig:
             "chat recycled in the last 24 hours.",
         ),
     )
+    pressure_recycle: bool = field(
+        default=False,
+        metadata=_meta(
+            "Idle Session Pressure Recycle",
+            "When memory pressure holds and the memory guard finds no tool process to "
+            "stop, recycle long-idle sessions one at a time. Never a busy, persistent "
+            "or channel session.",
+        ),
+    )
+    pressure_recycle_hold_secs: int = field(
+        default=60,
+        metadata=_meta("Pressure Recycle Hold (s)", "Pressure must hold this long first."),
+    )
+    pressure_recycle_min_idle_secs: int = field(
+        default=1800,
+        metadata=_meta("Pressure Recycle Idle Floor (s)", "Only sessions idle this long."),
+    )
+    pressure_recycle_stop_psi: float = field(
+        default=5.0,
+        metadata=_meta("Pressure Recycle Stop Bar (%)", "Stops when the stall falls to this."),
+    )
     watchdog_end_leftovers_mid_turn: bool = field(
         default=False,
         metadata=_meta(

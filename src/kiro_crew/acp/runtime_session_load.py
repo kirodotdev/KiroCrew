@@ -543,6 +543,8 @@ async def load_session(
     sent_kas_memory_mode = ""
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
+    # Whether this load turned Kiro Agent's workflows on.
+    kas_workflows_on = False
     if self._acp_backend == ACP_BACKEND_KAS:
         if self._harness.client_meta_settings:
             # Read once, before the agent batch and the session head are rendered:
@@ -1169,6 +1171,16 @@ async def load_session(
         try:
             await kas_client_secret.deliver_prereg_clients(self, resume_sid, prereg_clients)
         except BaseException:
+            await asyncio.shield(self.evict_session(resume_sid))
+            raise
+
+    if kas_workflows_on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        # The chat's "Use workflows" pick may be newer than the value the load restored.
+        try:
+            await launch_setting.apply_pick(handle, session_key, restored=True)
+        except BaseException:  # a cancel: the session is freed as above
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 

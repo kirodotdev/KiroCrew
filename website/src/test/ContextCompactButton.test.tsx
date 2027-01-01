@@ -163,9 +163,12 @@ describe('context popover: Compact now', () => {
   })
 
   it('is not offered by a host that passes no compact handler', async () => {
-    mount()
+    const { queryClient } = mount()
     openPopover()
     expect(await screen.findByText('Auto-compact at', {}, QUERY_WAIT)).toBeInTheDocument()
+    // The control draws behind a read of its own, which can land after the
+    // slider's. No such read was ever asked for, so none is on its way.
+    expect(queryClient.getQueryState(['slot-manual-compact', SLOT])).toBeUndefined()
     expect(screen.queryByTestId('context-compact-now')).toBeNull()
   })
 

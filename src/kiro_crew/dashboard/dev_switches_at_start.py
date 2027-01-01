@@ -4,8 +4,9 @@ Settings > Developer > Feature previews shows a "Restart required" tag on a
 switch whose saved value differs from the one the running gateway started with.
 :func:`record` runs on the orchestrator's boot config, and ``GET /api/status``
 reports :func:`at_start`. Only a switch that waits for a gateway restart
-(``config.schema.requires_restart``: ``channel_servers.webhook_inbox`` and
-``channel_servers.loops_on_schedule``) is reported;
+(``config.schema.requires_restart``: ``channel_servers.webhook_inbox``,
+``channel_servers.loops_on_schedule`` and ``channel_servers.wake_policy_at_claim``) is
+reported;
 the three ``mcp_gateway`` switches apply on the running gateway, so the page has
 nothing to compare them with and tags none of them. A restart re-runs the process,
 so the snapshot is always this gateway's own. A switch read only at start reads it
@@ -27,6 +28,7 @@ DEV_SWITCH_KEYS: tuple[str, ...] = (
     "mcp_gateway.resource_subscriptions.event_service",
     "channel_servers.webhook_inbox",
     "channel_servers.loops_on_schedule",
+    "channel_servers.wake_policy_at_claim",
 )
 
 

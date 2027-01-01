@@ -417,6 +417,7 @@ and the capture goes on with the old device.
 | Native preflight | `src/kiro_crew/stt/preflight.py` | Decides before the first native call whether this build can run on this CPU, and the load fuse that stops a crash loop |
 | Local session | `src/kiro_crew/stt/session.py` | Turns a PCM stream into partials and a final |
 | Endpointing VAD | `src/kiro_crew/stt/vad.py` | Adaptive-RMS speech detection and end-of-utterance |
+| Chinese script | `src/kiro_crew/stt/chinese_script.py` | Simplified characters for Chinese that the recogniser wrote in Traditional ones |
 | Model catalog | `src/kiro_crew/stt/models.py` | The offered models, their sizes, and the sha256-pinned download |
 | Apple helper | `src/kiro_crew/apple_speech/` | Swift `AppleTranscribe.swift` plus its Python driver |
 | Config fields | `src/kiro_crew/config/sections_stt.py` | `SttConfig`, and the degradation rules for a stored provider or model |
@@ -547,7 +548,8 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   on any other stream the semantic endpointer judged it a finished request, so the
   composer may submit without a keypress, and only when `stt.endpointing` is on.
   `"next_began":true` is added when the next utterance had already begun as the
-  frame went (below); every other frame carries no such key.
+  frame went, and `"began_at_ms"` where the recogniser told where in the stream the
+  sound of the words begins (both below); every other frame carries no such key.
 
 ### The model-free endpoint
 
@@ -576,7 +578,15 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   chunk it receives, and until `can_submit` says the decoder has caught up with
   every confirmed speech frame (the acknowledgement the semantic path uses below,
   where submitting while later speech is undecoded would cut a request short). A
-  final silence ended waits on neither.
+  final silence ended waits on neither. The frame also says at which millisecond of the
+  stream the sound of its words begins (`began_at_ms`), from the first final it ends
+  that kept any (`SttEvent.audio_start_sample`): at the detected speech when all ahead of it is quiet,
+  also where that quiet is short and decoded with it. It can be a minute back: speech the detector
+  does not hear (under 12 dB over the room) is kept, and all of its words come once a
+  louder voice is heard. With too little ahead of the speech to tell the two apart, the place is not
+  known and the frame has no such key. It is a place and not a time, since the client knows when each part
+  of the stream came from its microphone: no slow decode and no late frame moves it. No other
+  recogniser tells such a place, so its frame has no such key.
 - On every other path a recogniser's final can land at a short pause, so the frame
   waits `stt.silence_ms` after it, and a partial in that time cancels it. That
   timing alone can end an utterance mid-request: a final can land in a hesitation
@@ -890,6 +900,31 @@ the stream, the SDK and the voice memo describe the `transcribe` provider only.
 whisper.cpp is not a streaming recogniser: it decodes a buffer. Live text is
 therefore produced by decoding repeatedly as audio arrives, and the interesting
 question is *what* to re-decode.
+
+**Chinese is written in Simplified characters.** Whisper has one language for Chinese and no setting
+for its script: it wrote 31 of 40 sentences of mainland voices in Traditional characters, which the person
+then sees in the field and which no comparison with a Simplified text matches. When a decode ran in
+Chinese (`whisper_full_lang_id`), `chinese_script.for_the_person` hands each segment, partial and final, to
+the system: `CFStringTransform` with `Hant-Hans` on macOS, `LCMapStringEx` with `LCMAP_SIMPLIFIED_CHINESE` on
+Windows. The recogniser is not touched, so the words are the ones it heard.
+
+That call expects a Traditional text and misspells words that are the same in both scripts (俱乐部 becomes
+具乐部). So of the answer only the characters are taken that a Simplified text does not use: those that
+GB2312 lacks, and the few it has for Traditional text (`_ALSO_TRADITIONAL`, such as 後 and 於). The call of
+Windows leaves some of those few, so there they come from a table (`_ON_WINDOWS`). 著 and 甚 depend on the
+word, which only macOS reads, so on Windows they stay. A segment that GB2312 can hold is handed over only for
+a character that no Simplified text uses (`_ONLY_TRADITIONAL`). 乾 and 於 are not among those: the names 乾隆
+and 於先生 are the same in both scripts. GB2312 also lacks characters that are ordinary in a Simplified text:
+the long and the short dash, the dot in 马克·吐温, 啰, 〇, 镕. The system leaves them as they are, so a segment
+without one of `_ONLY_TRADITIONAL` is written over only when the answer changes a character that GB2312 lacks.
+
+The text also stays as it is on Linux, which has nothing for it in the system; when `stt.language_code`,
+`dashboard.language`, `dashboard.preferred_language` or a language of the system is Traditional Chinese; and
+when a call fails, a setting or the list of languages can not be read, or the answer has another number of
+characters. The languages of the system are all of `AppleLanguages` on macOS, and on Windows the display
+language, the preferred languages and the region's format (`voice_reply_language.system_languages`). They are
+read once for a decode. A text that starts the decode (`initial_prompt`) is not used:
+it changed the words too.
 
 **Endpointing.** `stt.vad.Endpointer` consumes the same PCM as the recogniser and tracks an adaptive noise floor rather than a fixed dBFS threshold. A frame must clear `SPEECH_MARGIN_DB`, speech must persist for `MIN_SPEECH_FRAMES`, and quiet for `stt.silence_ms` ends an utterance; `DEFAULT_MAX_UTTERANCE_MS` bounds a session that never becomes quiet, and `capped` says that ceiling, not silence, ended it. `max_utterance_ms=None` builds a detector with no ceiling, for a caller that only reads whether the audio holds speech and keeps no buffer to bound. `test/test_stt_vad.py` pins the frame, threshold, and endpointing behavior. The floor falls quickly and rises slowly so sustained speech does not raise it enough to terminate the speaker mid-sentence.
 

@@ -790,7 +790,10 @@ async def _run_hook_inner(
         # builder did not produce, so a branch added above cannot route around it.
         # Off-loop like the dashboard's sibling seam: the restored-context prefix
         # ``_run_hook_agent`` prepends is not bounded by _HOOK_MESSAGE_MAX_LEN.
-        full_message = await asyncio.to_thread(_neutralize_structural_markers, full_message)
+        # The same patterns ``build_message`` applies to a request on a new session.
+        full_message = await asyncio.to_thread(
+            _neutralize_structural_markers, full_message, typed=True
+        )
     result_text = ""
     refusal = RefusalHopText()
     _complete_event: object | None = None

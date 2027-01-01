@@ -55,6 +55,7 @@ import { useReportRowActive } from './rowActivity'
 import { toolRailColor } from '../../utils/toolRailColor'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
+import { computerCallFailed } from '../../utils/computerCallFailed'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
 import { CronForkHint } from './CronForkHint'
@@ -921,17 +922,20 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         output: typeof ownMeta?.output === 'string' ? ownMeta.output : '',
       }
   const quietEndRefused = !!isDone && !isRejected && !isAutoDenied && isRefusedQuietEnd(quietEndRow)
+  // Nor did a Computer Use call that failed or answered with an error, also one a person allowed.
+  const notCarriedOut = quietEndRefused || (!!isDone && !isRejected && !isAutoDenied
+    && computerCallFailed({ mcpServer: quietEndRow.mcpServer, trustedToolName: quietEndRow.toolName, output: quietEndRow.output, failed: message.meta?.tool_failed === true }))
   // A call that moved to the background: the pill's icon is the task's own
   // state, not the call's (which reads done as soon as it moved).
   const { task: bgTask, list: bgList } = useBackgroundTaskForToolCall(waitSlotKey, effectiveId)
   const jobIcon = bgTask && !isRejected && !isAutoDenied ? taskPillIcon(bgTask) : null
   const Icon = jobIcon ? jobIcon.Icon : isDone
-    ? (isRejected ? CircleSlash : stillAwaitsApproval ? Lock : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
+    ? (isRejected ? CircleSlash : stillAwaitsApproval ? Lock : isAutoDenied || notCarriedOut ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
   const iconClass = jobIcon ? jobIcon.className : isDone
-    // Auto-denied or a refused quiet end: amber (warn). User-rejected: red (danger). Completed: green (ok).
-    ? (isRejected ? 'text-danger' : isAutoDenied || quietEndRefused ? 'text-warn' : 'text-ok')
+    // Auto-denied or not carried out: amber (warn). User-rejected: red (danger). Completed: green (ok).
+    ? (isRejected ? 'text-danger' : isAutoDenied || notCarriedOut ? 'text-warn' : 'text-ok')
     : hasPendingPerm ? 'text-warn'
     : 'text-accent animate-spin'
   // Match the panel's left rail to the pill's status — keeps the visual chain
@@ -942,7 +946,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // icon above, so it passes those flags gated on `isDone`.
   const barStyle = toolRailColor({
     isRejected: isDone && !!isRejected,
-    isAutoDenied: isDone && (!!isAutoDenied || quietEndRefused),
+    isAutoDenied: isDone && (!!isAutoDenied || notCarriedOut),
     isDone: !!isDone,
     hasPendingPerm: !!hasPendingPerm,
   })

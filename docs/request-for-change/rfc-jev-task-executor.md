@@ -1,5 +1,6 @@
 ---
 title: Jev task executor — closed browser and desktop subtasks without an LLM in the loop
+summary: "Accepted 2026-09-29. Only rollout step 2, the wider question types, is on main ([#16014](https://github.com/kirodotdev/KiroCrew/pull/16014)); the executor itself and the `browser_text` and `desktop_text` scopes are not built. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: Ray Xu
 created: 2026-09-28

@@ -63,7 +63,7 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
 _DOWN_TYPES = frozenset(codes[1] for codes in macos_ffi.MOUSE_EVENT_TYPES.values())
 _UP_TYPES = frozenset(codes[2] for codes in macos_ffi.MOUSE_EVENT_TYPES.values())
-_POST_SYMBOLS = ("CGEventPost", "CGEventPostToPid")
+_POST_SYMBOLS = ("CGEventPost", "CGEventPostToPid", "SLEventPostToPid")
 _PID = _APP.pid
 
 #: One call of each mouse gesture the FFI posts, multi-event shapes on purpose.
@@ -677,7 +677,7 @@ class _FakeSkyLight:
 
     def post_to_pid(self, pid, event) -> None:
         self.posted.append(_addr(event))
-        self._calls.append(("SLEventPostToPid", (_addr(event),)))
+        self._calls.append(("SLEventPostToPid", (pid, _addr(event))))
 
     def set_int_field(self, event, field, value) -> None:
         self.stamps += 1
@@ -694,11 +694,11 @@ class _FakeSkyLight:
         return 0
 
 
-def _post_sky_recipe(spi: _FakeSkyLight) -> None:
-    """Build and post a double-click recipe, as ``sky_click`` does, without the focus flip."""
+def _post_sky_recipe(spi: _FakeSkyLight, clicks: int = 2) -> None:
+    """Build and post a click's recipe, as ``sky_click`` does, without the focus flip."""
     with macos_skylight._built_recipe(
         spi,  # type: ignore[arg-type]
-        macos_skylight.click_recipe(2),
+        macos_skylight.click_recipe(clicks),
         pid=_PID,
         window_id=77,
         screen=(5.0, 5.0),
@@ -726,7 +726,22 @@ def _sky_click(monkeypatch: pytest.MonkeyPatch, spi: _FakeSkyLight) -> None:
     )
 
 
-def test_a_sky_click_with_any_missing_event_sends_nothing_on_either_channel(fakes: _Fakes):
+@pytest.mark.parametrize("clicks", [1, 2])
+@pytest.mark.parametrize("symbol", ["SLEventPostToPid", "CGEventPostToPid"])
+def test_a_sky_click_posts_each_of_its_events_once(fakes: _Fakes, symbol: str, clicks: int):
+    """By the public post only where macOS has no private one. An app hears both, so two posts
+    of one event are two presses."""
+    spi = _FakeSkyLight(fakes)
+    if symbol == "CGEventPostToPid":
+        spi.post_to_pid = None  # type: ignore[assignment, method-assign]
+    _post_sky_recipe(spi, clicks)
+    # The first pair is the primer, at no point of the window.
+    assert _posted_mouse(fakes) == ["motion", *["down", "up"] * (1 + clicks)]
+    posts = [(name, args[0]) for name, args in fakes.cg.calls if name in _POST_SYMBOLS]
+    assert set(posts) == {(symbol, _PID)}
+
+
+def test_a_sky_click_with_any_missing_event_sends_nothing(fakes: _Fakes):
     total = len(macos_skylight.click_recipe(2))
     for refused in range(total):
         fakes.cg.calls.clear()
@@ -799,7 +814,7 @@ def test_a_healthy_sky_click_builds_every_event_before_it_flips_focus(
     assert fakes.heap.live == []
 
 
-def test_a_stopped_sky_click_still_posts_its_last_release_on_both_channels(
+def test_a_stopped_sky_click_still_posts_its_last_release(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, manual_clock
 ):
     """The second pacing sleep follows the primer down, so a press is out when it stops."""
@@ -808,8 +823,6 @@ def test_a_stopped_sky_click_still_posts_its_last_release_on_both_channels(
     with pytest.raises(_Stopped):
         _post_sky_recipe(spi)
     assert _posted_mouse(fakes) == ["motion", "down", "up"]
-    # The same events reached the private channel, in the same order.
-    assert spi.posted == [args[1] for (name, args) in fakes.cg.calls if name in _POST_SYMBOLS]
     assert fakes.heap.live == []
 
 

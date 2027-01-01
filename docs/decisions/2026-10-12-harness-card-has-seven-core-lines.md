@@ -1,5 +1,6 @@
 # The harness card shows exactly seven core lines and the count covers them alone
 
+Summary: The harness capability card shows exactly seven core lines; only those seven contribute to the "supports N of 7" count.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-10-12
 

@@ -1,5 +1,6 @@
 # A Bot's chat may mount the app MCP servers its owner approved for that Bot
 
+Summary: Behind the default-off `bot_chat_app_tools` preview, an app's MCP server joins a Bot's own chat only while the owner approved the app's `tools` Bot scope and ticked that Bot; unticking or the preview going off drops it on the next turn, and disabling, uninstalling or withdrawing trust stops it at once. Supersedes the 2026-11-04 conductor entry for app tool servers only, and narrows the 2026-11-02 template-policy entry for the same case.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 Supersedes: 2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md (in part, for app tool servers only: "a mate's [conductor] mounts only Crew's own MCP servers" no longer holds for an app's server the owner approved for that Bot, which joins that Bot's own chat behind a preview; the Ultra Mode conductor, skills, and every other new server stay as that entry says)

@@ -1589,16 +1589,12 @@ describe('KasLoginGate', () => {
     expect(choice).not.toHaveAccessibleDescription()
     fireEvent.click(choice)
     const form = await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS })
-    // The form is titled with the same name the button and the stored sign-in
-    // use, and the browser instruction stands on its own line.
+    // The form is titled with the same name the button and the stored sign-in use.
     expect(
       screen.getByRole('form', { name: 'Work account' }),
     ).toBe(form)
     expect(
       screen.getByText("Signs in directly with your organization's identity provider, not through AWS IAM Identity Center"),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('Finish the sign-in in a browser on this computer.'),
     ).toBeInTheDocument()
     fireEvent.change(
       screen.getByLabelText('Work email domain or Kiro start URL (optional)'),

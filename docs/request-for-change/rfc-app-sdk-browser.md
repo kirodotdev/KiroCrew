@@ -1,5 +1,6 @@
 ---
 title: "App SDK browser: let an app show, read and annotate the browser that its Bot uses"
+summary: "Accepted 2026-11-18 when the maintainer Joe Guo (@iamwhatever) approved and merged [#38322](https://github.com/kirodotdev/KiroCrew/pull/38322). Step 1 is on main behind the default-off `app_browser_sdk` Feature Preview: `permissions.browser` and `ctx.browser` ([#39018](https://github.com/kirodotdev/KiroCrew/pull/39018), `apps/browser_sdk.py`), `BrowserView` (`app-sdk/BrowserView.tsx`), and the gateway door and `PagePort` ([#39022](https://github.com/kirodotdev/KiroCrew/pull/39022), `apps/browser_page_port.py`), tracked in [#39017](https://github.com/kirodotdev/KiroCrew/issues/39017); [#39532](https://github.com/kirodotdev/KiroCrew/pull/39532) is open. Steps 2 and 3 are not built. Re-audited 2026-11-20 against `2a6a591c20`. Amendment A (browser recipes) is proposed in [#41783](https://github.com/kirodotdev/KiroCrew/pull/41783), not signed."
 status: partial
 author: chenmingwei23
 created: 2026-11-17

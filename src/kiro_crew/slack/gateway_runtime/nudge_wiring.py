@@ -949,8 +949,13 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                         "Restore its credentials before restarting."
                     ),
                     "provider_authorization": (
-                        "The monitor no longer has permission to read this pull request. "
-                        "Restore provider access before restarting."
+                        "The monitor lacks permission for a read it needs. Check your provider "
+                        "access before restarting. If you use self-managed GitLab, also check "
+                        "the allowed hosts setting."
+                    ),
+                    "provider_not_found": (
+                        "The provider could not find something this monitor reads. "
+                        "Check the address and your access before restarting."
                     ),
                     "provider_setup": (
                         "The monitor's provider setup is unavailable. "
@@ -986,7 +991,13 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
             _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
-            if reason not in ("provider_setup", "provider_authentication"):
+            # A read no retry can fix; a transient or rate-limited one never stops.
+            if reason not in (
+                "provider_setup",
+                "provider_authentication",
+                "provider_authorization",
+                "provider_not_found",
+            ):
                 return True
             if monitor.kind not in ("github_pull_request", "gitlab_merge_request"):
                 return True  # on Bitbucket a token never set reads as rejected

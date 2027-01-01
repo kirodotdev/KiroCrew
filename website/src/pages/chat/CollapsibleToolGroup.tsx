@@ -7,7 +7,7 @@ import { showInvisible } from '../../utils/invisibleText'
 import { ToolInputText } from '../../components/ToolInputText'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
-import { SafetyFlagLine, SafetyFlagReason } from '../../components/SafetyFlagLine'
+import { SafetyFlagReason } from '../../components/SafetyFlagLine'
 import { ApiError } from '../../api/client'
 import { isTerminalApprovalRefusal } from '../../api/apiError'
 import { useRowDisclosure } from './rowDisclosure'
@@ -328,9 +328,10 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         </div>
       )}
       {/* The only card in a crew's window and in an app's embedded chat, so it says why. */}
-      {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (permissionMeta?.safety_flag_reason
-        ? <SafetyFlagReason reason={permissionMeta.safety_flag_reason} className="mt-1 ml-4 pl-3" />
-        : <SafetyFlagLine flagged={permissionMeta?.safety_flagged} className="mt-1 ml-4 pl-3" />)}
+      {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
+        // Per request, so the next one's reason opens at two lines.
+        <SafetyFlagReason key={String(permissionMeta?.approval_id)} reason={permissionMeta?.safety_flag_reason} flagged={permissionMeta?.safety_flagged} className="mt-1 ml-4 pl-3" />
+      )}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">
           {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}

@@ -61,9 +61,7 @@ function telegramSpec(): BotChannelSpec {
       href: 'https://t.me/BotFather',
     },
     tokenLabel: i18nT('pages.settings.telegramPanel.token_label'),
-    tokenDescription: i18nT('pages.settings.telegramPanel.token_description'),
     tokenPlaceholder: i18nT('pages.settings.telegramPanel.token_placeholder'),
-    allowlistDescription: i18nT('pages.settings.telegramPanel.allowlist_description'),
     allowlistPlaceholder: '123456789',
     // SHARED across the bot channels — the command prefix differs per channel
     // (Telegram/WeCom `/compact`, Discord `!compact`), so it is a parameter
@@ -75,13 +73,11 @@ function telegramSpec(): BotChannelSpec {
     emptyAllowlistHint: i18nT('pages.settings.telegramPanel.empty_allowlist_hint'),
     showThinking: {
       label: i18nT('pages.settings.telegramPanel.show_thinking_label'),
-      description: i18nT('pages.settings.telegramPanel.show_thinking_description'),
-      summary: i18nT('pages.settings.telegramPanel.show_thinking_description_summary'),
+      description: i18nT('pages.settings.telegramPanel.show_thinking_description_summary'),
     },
     voiceReplies: {
       label: i18nT('pages.settings.telegramPanel.voice_replies_label'),
       description: i18nT('pages.settings.telegramPanel.voice_replies_description'),
-      summary: i18nT('pages.settings.telegramPanel.voice_replies_description_summary'),
     },
     forum: {
       toggleLabel: i18nT('pages.settings.telegramPanel.forum_toggle_label'),
@@ -95,8 +91,6 @@ function telegramSpec(): BotChannelSpec {
       // different mode than the one the operator picked.
       activation: {
         label: i18nT('pages.settings.telegramPanel.forum_activation_label'),
-        description: i18nT('pages.settings.telegramPanel.forum_activation_description'),
-        hint: i18nT('pages.settings.telegramPanel.forum_activation_hint'),
         options: ['always', 'mention', 'off'],
         optionLabels: [
           i18nT('pages.settings.telegramPanel.forum_activation_always'),

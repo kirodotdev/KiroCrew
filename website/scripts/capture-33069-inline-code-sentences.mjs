@@ -4,8 +4,8 @@
  * Shoots three surfaces in Japanese, where the old catalog pieces read in English
  * word order around the marked-up word:
  *
- *  1. `teams`: Settings → Channels → Microsoft Teams (setup intro, messaging
- *     endpoint, public-URL warning, side-load step).
+ *  1. `teams`: Settings → Channels → Microsoft Teams (messaging endpoint,
+ *     public-URL warning, side-load step).
  *  2. `deploy`: Artifact Deploy with "Getting started" and "How this is secured"
  *     expanded (gateway-host and SSO notes, IAM step, credentials, bucket, scan).
  *  3. `governance`: Settings → Security → Governance policy (ceiling note and the
@@ -113,7 +113,7 @@ for (const theme of ['light', 'dark']) {
     const { context, page } = await open('/settings?tab=channels&channel=teams', theme)
     await page.getByText('/api/messaging/teams', { exact: false }).first().waitFor({ timeout: 30000 }).catch(() => fail('teams: panel did not render'))
     await page.waitForTimeout(800)
-    await expectText(page, 'teams', 'pages.settings.teamsPanel.register_azure_bot_intro', 'pages.settings.teamsPanel.register_an_azure_bot_add_the')
+    await expectText(page, 'teams', 'pages.settings.teamsPanel.messaging_endpoint_url', 'pages.settings.teamsPanel.register_an_azure_bot_add_the')
     await page.screenshot({ path: `${OUT}/01-teams-${LANG}-${LABEL}-${theme}.png` })
     console.log(`wrote 01-teams-${LANG}-${LABEL}-${theme}.png`)
     await context.close()

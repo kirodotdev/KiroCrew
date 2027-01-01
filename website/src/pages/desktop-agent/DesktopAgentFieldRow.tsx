@@ -10,8 +10,7 @@
  * - Listening: Stop listening in the slot, then the words heard, as wide as
  *   they are up to the widest face, so typed and heard words are one request
  *   and Enter sends them; past that face's width the newest stay in view.
- *   While it is empty the level bars stand where they
- *   will come.
+ *   While it is empty it is only as wide as its caret needs, so no gap stands there.
  * - The typing face is 272 pt wide; the first time its words pass the field's
  *   width, as the field lays them out with what shares its row (Send comes
  *   with the first word), it takes the widest face, 352 pt, and then scrolls.
@@ -34,7 +33,7 @@ import { i18nT } from '../../i18n/t'
 import { OUT_OF_VIEW, type DesktopAgentPanel } from './useDesktopAgentPanel'
 import { HideButton } from './DesktopAgentHide'
 import { VoiceStop } from './DesktopAgentSlot'
-import { LevelBars, SendingWord, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
+import { SendingWord, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRow, faceState } from './faceRuling'
 import { actAs } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
@@ -81,7 +80,7 @@ export interface RequestFieldProps {
 export function RequestField({ panel, className, fieldRef, hidden = false }: RequestFieldProps) {
   const ime = useImeGuard()
   const { listening, speaking } = panel
-  const placeholder = i18nT(listening ? (speaking ? 'desktopAgent.panel.status_speaking' : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
+  const placeholder = i18nT(listening ? (speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.talking' : 'desktopAgent.panel.status_speaking') : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
   return (
     <Input
       ref={fieldRef ?? panel.fieldRef}
@@ -89,7 +88,10 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
       aria-label={i18nT('desktopAgent.ask')}
       placeholder={placeholder}
       value={panel.text}
-      onChange={e => panel.edited(e.nativeEvent, e.target.value)}
+      onChange={e => {
+        panel.edited(e.nativeEvent, e.target.value)
+        panel.handsFree.typedIn()
+      }}
       onBeforeInput={() => panel.voice.noteUserInput()}
       {...ime.bindEnter<HTMLInputElement>({
         onEnter: panel.enter,
@@ -126,7 +128,7 @@ const ROW = {
 } as const
 
 export function FieldRow({ panel, foot = false, failed = false, fieldRef, atLeast = 0 }: FieldRowProps) {
-  const { listening, mode, handsFree } = panel
+  const { listening, mode } = panel
   const text = panel.text
   const row = faceRow(faceState(foot ? 'opened' : 'pill', panel, failed))
   const line = row?.line ?? 'field'
@@ -135,7 +137,6 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, atLeas
   const look = foot ? 'foot' : typing ? 'typing' : line === 'failed' ? 'failed' : line === 'speaking' ? 'speaking' : 'heard'
   /** Other words stand in the field's place. */
   const aside = !typing && line !== 'heard'
-  const bars = row?.bars === true
   const voiceStop = buttonIn(row, 'voice-stop')
   /** The button that hides the panel stands behind a hairline. */
   const full = voiceStop || look === 'failed' || buttonIn(row, 'send') || buttonIn(row, 'new')
@@ -170,14 +171,14 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, atLeas
   // The voice's stop shows its name in the switch's place, so the field needs
   // the widest face then.
   const width = look === 'typing' ? Math.max(wide || voiceStop ? FIELD_FACE_WIDE : FIELD_FACE_NARROW, atLeast) : undefined
-  // The field's own look: beside the switch, over the bars, as wide as the
-  // words heard, or off the screen. It lies over the bars and takes no width
-  // there, so its unseen placeholder holds no room.
+  // The field's own look: beside the switch, as wide as the words heard, or off
+  // the screen. With no words yet it has the caret's room alone: its unseen
+  // placeholder holds none.
   const fieldLook = typing
     ? 'h-7 min-w-0 flex-1 px-1 text-[15px]'
     : aside
       ? 'sr-only'
-      : `h-7 max-w-68.5 px-0 text-[14px] text-text-strong placeholder:text-transparent ${bars ? 'absolute inset-0 w-full' : 'min-w-6 field-sizing-content'}`
+      : `h-7 max-w-68.5 px-0 text-[14px] text-text-strong placeholder:text-transparent ${text ? 'min-w-6 field-sizing-content' : 'w-1'}`
   return (
     <div
       className={`flex min-w-full shrink-0 items-center ${ROW[look]}`}
@@ -189,8 +190,7 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, atLeas
       {!typing && voiceStop && <VoiceStop panel={panel} />}
       <VoiceWords line={line} />
       {look === 'failed' && <VoiceFailedWords panel={panel} />}
-      <span key="field" className={typing || aside ? 'contents' : 'relative inline-flex h-7 min-w-0 items-center'}>
-        {bars && <LevelBars level={handsFree.level} />}
+      <span key="field" className={typing || aside ? 'contents' : 'inline-flex h-7 min-w-0 items-center'}>
         <RequestField key="field" panel={panel} fieldRef={setField} className={`border-transparent bg-transparent ${fieldLook}`} hidden={aside} />
       </span>
       {buttonIn(row, 'send') && (
