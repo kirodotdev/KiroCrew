@@ -892,7 +892,7 @@ def _record_turn(app: str, tmp_path, agent: str = RESUMED_AGENT) -> str:
     from kiro_crew.apps import app_turn_transcripts
 
     return app_turn_transcripts.record(
-        app, sid=f"sid-{app}", provider="acp", cwd=str(tmp_path), agent=agent
+        app, sid=f"sid-{app}", provider="kas", cwd=str(tmp_path), agent=agent
     )
 
 
@@ -952,6 +952,7 @@ class _Sessions:
         self.up = False
         self.refusing: dict[str, str] = {}
         sessions = state.sessions
+        sessions.get_provider = lambda key: None
         sessions.resumable_hint = self.smap.has_hint
         sessions.session_keys = lambda: frozenset(self.live)
         sessions.seed_conversation = self.seed
@@ -1282,6 +1283,72 @@ class TestResume:
             assert not sessions.refusing and state.sessions.send_refusal(SESSION_KEY) == ""
             status, code = await _send()
             assert code != "resume_in_progress", (status, code)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_of_another_harness_is_refused_and_its_record_stays(
+        self, tmp_path, resumable, rows, monkeypatch
+    ):
+        claude = AsyncMock(return_value="claude")
+        monkeypatch.setattr("kiro_crew.apps.agent_launch.app_agent_turn_backend", claude)
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        status, _ = await _post(state, _resume_body(resumable))
+        assert status == 403 and state._slots == {} and sessions.fence == []
+        assert "pick Kiro Agent in Settings > Agent Harness first" in rows[-1][2]
+        assert app_turn_transcripts_has(resumable)
+
+    @pytest.mark.asyncio
+    async def test_a_resumed_chat_keeps_the_records_harness_until_it_is_deleted(
+        self, tmp_path, resumable
+    ):
+        from kiro_crew.members import session_backend_pick
+
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        state.sessions.aflush = AsyncMock(side_effect=[OSError("disk full"), None])
+        assert (await _post(state, _resume_body(resumable)))[0] == 503
+        # A withdrawn chat leaves no pick for the key's next one.
+        assert session_backend_pick(SESSION_KEY) is None
+        state.sessions.aflush = sessions.smap.aflush
+        history_key = f"dashboard:{KEY}"
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+        # Its own pick, which the selection reads before the owner's setting, and on disk.
+        assert session_backend_pick(SESSION_KEY) == "kas"
+        assert state.conversation_log.get_metadata(history_key)["backend"] == "kas"
+        plain = _launch_body(agent=RESUMED_AGENT, embed_app=APP)
+        for deleted, pick in ((False, "kas"), (True, None)):
+            state._slots.pop(KEY)
+            if deleted:
+                state.conversation_log.delete_if_metadata_only(history_key, lambda _meta: True)
+                assert not _transcript(state)
+            status, row = await _post(state, plain)
+            assert status == 200, row
+            assert session_backend_pick(SESSION_KEY) == pick
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_chats_harness_decides_nothing(self, tmp_path, resumable, monkeypatch):
+        from kiro_crew.apps import chat_launch_sdk as sdk
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.members import note_session_backend_pick, session_backend_pick
+
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = "kas"
+        monkeypatch.setattr(KiroCrewConfig, "load", lambda *_args: cfg)
+        state = _make_state(tmp_path)
+        smap = _Sessions(state, tmp_path).smap
+        state.sessions.destroy_if = AsyncMock(side_effect=lambda key, *_a, **_kw: smap.delete(key))
+        assert (await _post(state, _resume_body(resumable)))[0] == 200
+        assert (await TestDelete()._delete(state, SESSION_KEY))[0] == 200
+        cfg.agent.acp_backend = "claude"
+        kept = _record_turn(APP, tmp_path)
+        with pytest.raises(sdk.ChatLaunchRefused) as exc:
+            await sdk.ChatLaunchSDK(APP, http_app={"state": state}).prepare(KEY, resume=kept)
+        assert exc.value.code == sdk.HARNESS_DIFFERS
+        assert session_backend_pick(KEY) is None
+        note_session_backend_pick(KEY, "kas")  # Left by a chat that went another way.
+        assert (await _post(state, _resume_body(kept)))[0] == 403
+        assert app_turn_transcripts_has(kept)
 
     @pytest.mark.asyncio
     async def test_a_record_resumes_one_chat(self, tmp_path, resumable, rows):

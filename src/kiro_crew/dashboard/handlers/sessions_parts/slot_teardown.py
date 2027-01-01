@@ -187,7 +187,10 @@ async def _remove_slot_for_history_key(
     live_keys = {ledger_key(name) for name in tuple(state._slots)}
     if worker_key not in live_keys and not live_slot_owns_session(worker_key):
         from kiro_crew.dashboard.handlers.remote_work_item import close_work_item_for_slot
+        from kiro_crew.members import note_session_backend_pick
 
+        # The key's next chat starts on the selected harness, never on the deleted one's.
+        note_session_backend_pick(worker_key, "")
         await close_work_item_for_slot(worker_key)
 
     # Pins, work ledgers, and autocompact overrides are independent state. A

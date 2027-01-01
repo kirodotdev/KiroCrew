@@ -125,6 +125,15 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy.bots_follow_settings_harness_body.replace('{{harness}}', 'Claude Code').slice(0, 140))).toBeInTheDocument()
   })
 
+  // Unattended app tasks that moved to Kiro Agent: the copy names the app whose task ran.
+  it('renders the unattended_tasks_on_kas copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'unattended_tasks_on_kas', params: { app: 'demo-app' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.unattended_tasks_on_kas_title)).toBeInTheDocument()
+    expect(screen.getByText(copy.unattended_tasks_on_kas_body.replace('{{app}}', 'demo-app').slice(0, 140))).toBeInTheDocument()
+  })
+
   // A terminal shell that exited non-zero: one shared title, a body per way it ended.
   it.each([
     ['terminal_exited_code', { code: 137 }],

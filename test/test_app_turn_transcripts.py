@@ -51,7 +51,7 @@ def home(tmp_path, monkeypatch) -> Path:
 
 
 def _record(**overrides: Any) -> str:
-    fields = {"sid": "sid-1", "provider": "acp", "cwd": "/w", "agent": "resume-probe--reviewer"}
+    fields = {"sid": "sid-1", "provider": "kas", "cwd": "/w", "agent": "resume-probe--reviewer"}
     fields.update(overrides)
     return app_turn_transcripts.record(APP, **fields)
 
@@ -65,7 +65,7 @@ def test_a_record_reads_back_and_lives_in_the_masked_leaf(home):
     got = app_turn_transcripts.lookup(APP, rid)
     assert (got.sid, got.provider, got.cwd, got.agent) == (
         "sid-1",
-        "acp",
+        "kas",
         "/w",
         "resume-probe--reviewer",
     )
@@ -238,6 +238,9 @@ class _Sessions:
     def resumable_hint(self, key: str) -> bool:
         return key in self.mapped
 
+    def get_provider(self, key: str) -> None:
+        return None
+
     def session_keys(self) -> frozenset[str]:
         return frozenset(self.live)
 
@@ -388,6 +391,18 @@ def test_a_transcript_gone_from_disk_is_refused(home, rows, declared, on_disk):
         _prepare(state, resume=_record())
     assert exc.value.code == chat_launch_sdk.TRANSCRIPT_GONE
     assert state.sessions.writes == [] and [r[0] for r in rows] == ["denied"]
+
+
+def test_a_turn_of_another_harness_than_the_new_chats_is_refused(home, rows, declared, monkeypatch):
+    async def _claude(*_args: Any, **_kwargs: Any) -> str:
+        return "claude"
+
+    monkeypatch.setattr("kiro_crew.apps.agent_launch.app_agent_turn_backend", _claude)
+    rid = _record()
+    with pytest.raises(ChatLaunchRefused, match="new chats run on Claude Code") as exc:
+        _prepare(_State(), resume=rid)
+    assert exc.value.code == chat_launch_sdk.HARNESS_DIFFERS
+    assert app_turn_transcripts.lookup(APP, rid).provider == "kas" and len(rows) == 1
 
 
 @pytest.mark.parametrize(

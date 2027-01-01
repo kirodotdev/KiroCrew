@@ -4478,7 +4478,8 @@ conversation or running session. It returns `PreparedLaunch(key, folder_id, agen
 resume)`, `agent` and `resume` the recorded turn's (empty without a resume). A refusal
 raises `ChatLaunchRefused` (a `PermissionError` whose `code` is `not_declared`,
 `prefix_shared`, `bad_key`, `key_taken`, `gateway_unavailable`, `agent_not_declared`,
-`transcript_gone`, `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
+`transcript_gone`, `harness_differs` (new chats run on another agent than the turn did; its
+record stays), `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
 leaves a Security Event Log row. The create checks it all again and is the only step that
 seeds the new chat, saved before the chat's first message can read it. A record resumes
 one chat: the create that applies it uses it up, and a create that fails gives it back, so
