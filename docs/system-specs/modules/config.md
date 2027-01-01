@@ -2724,7 +2724,8 @@ stable fact about those bytes and is still cached. Pinned by
 
 **Derived-value memo** (`config/load_memo.py`). The cache above skips the read and
 validation, but every `load()` still rebuilds each section dataclass with the GIL
-held. A hot path that needs a field or two goes through `load_memo.memoized(name,
+held (with the Runtime Fabric on, only one that finds no shared object to answer, below).
+A hot path that needs a field or two goes through `load_memo.memoized(name,
 load, derive)`, passing the `KiroCrewConfig.load` its own module binds, which reuses
 `derive(load())` while the config files' fingerprint and the cache's invalidation
 generation are unchanged, and computes afresh whenever that loader is not the
@@ -2809,8 +2810,9 @@ never as a match; two unknown provenances in particular are not equal. The membe
 log is the current consumer: see `member-event-log.md` for how a roster read and the
 startup sweep each refuse to correct the log from a config they cannot name.
 
-**The load pipeline.** `load()` publishes what `_load_resolved` returns, and that
-runs three stages in `config/loader_pipeline.py`, each callable on its own:
+**The load pipeline.** `load()` publishes what `_load_resolved` returns, or with the Runtime
+Fabric on the shared object (above). `_load_resolved` runs three stages in
+`config/loader_pipeline.py`, each callable on its own:
 
 | Stage | Does | Never does |
 |---|---|---|
@@ -2864,8 +2866,8 @@ key. `read(key, coerce, *bounds, **options)` calls
 `coerce(value, default, *bounds, **options)`, so a `_safe_*` coercer falls back to
 that same default. The extra arguments are the coercer's bounds: when a stored
 value comes back different from the unbounded coercion, the read logs a WARNING
-naming the DTO, the key, the stored value and the value used. `load()` runs the
-builders on every call, so each DTO, key and value warns once per disk read of the
+naming the DTO, the key, the stored value and the value used. One disk read serves
+many builds, so each DTO, key and value warns once per disk read of the
 config files (`_REPORTED_CLAMPS`, cleared by `read_config_document` beside the
 validation that warns on the same read). A builder states a floor or ceiling as
 `read`'s bounds rather than as a `max()` or `min()` around the read or a clamp in the
