@@ -13,7 +13,8 @@ Seven operations: ``ListSandboxes``, ``GetSandbox``, ``CreateSandbox``,
   error and no ``repr``.
 * Every id-taking call needs an id this Crew created, or one the person added while the
   service listed it for the same sign-in (:class:`.guard.SandboxGuard`); Delete goes by a
-  created id only, never by ``displayName``.
+  created id only, never by ``displayName``, and its 404 is read as "gone" only under the
+  sign-in the environment was created under.
 * ``CreateSandbox`` is never retried. A lost reply is recorded with the guard before
   its error is raised, and new creates pause.
 * One call at a time, :data:`CALL_TIMEOUT_S` each, at most :data:`MAX_REPLY_BYTES` read.
@@ -55,6 +56,12 @@ _QUIET_STATUSES = (401, 403)
 LOST_REPLY_KINDS = ("unreachable", "bad_reply")
 #: Listed states an add refuses: the environment is gone or on its way out.
 NOT_ADOPTABLE = ("DELETED", "DELETING", "FAILED")
+#: A Delete the service answered 404 under a sign-in the row was not created under.
+NOT_FOUND_UNCONFIRMED = (
+    "The service does not show this environment to your current sign-in, so Crew did not "
+    "mark it deleted. If it was made under another sign-in, sign in with that one and "
+    "delete it again. If it was already deleted elsewhere, remove its crew with Remove."
+)
 #: The shape of a Smithy error type name.
 _KIND_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
 
@@ -80,6 +87,8 @@ class SandboxError(Exception):
         self.kind = kind
         self.status = status
         self.message = message
+        #: The sign-in id the failed call went out with ("" when none was sent).
+        self.sign_in = ""
 
     @property
     def not_found(self) -> bool:
@@ -162,7 +171,9 @@ class SandboxClient:
             status, reply, kind = self._post(op, body, endpoint, cred)
             self._guard.note_reply(op, status, kind, cred.sign_in)
             if status != 200:
-                raise self._error(op, status, kind, reply, cred.bearer)
+                err = self._error(op, status, kind, reply, cred.bearer)
+                err.sign_in = cred.sign_in
+                raise err
             return reply, cred.sign_in
 
     def _post(self, op: str, body: dict, endpoint: str, cred: Credential) -> tuple[int, dict, str]:
@@ -263,7 +274,7 @@ class SandboxClient:
         self._guard.ledger()
         self._guard.begin_create(display_name)
         try:
-            out = self.call("CreateSandbox", {"displayName": display_name})
+            out, sign_in = self._call("CreateSandbox", {"displayName": display_name})
         except GuardRefused:
             self._guard.end_create()  # refused before anything was sent
             raise
@@ -275,7 +286,7 @@ class SandboxClient:
             elif e.kind not in LOST_REPLY_KINDS:
                 self._guard.end_create()  # not_configured / no_token: nothing was sent
             raise
-        self._guard.record_created(out, display_name)  # keeps the attempt when it fails
+        self._guard.record_created(out, display_name, sign_in)  # keeps the attempt on failure
         self._guard.end_create()
         return _summary("CreateSandbox", out)
 
@@ -340,18 +351,26 @@ class SandboxClient:
         return _summary("ResumeSandbox", out)
 
     def delete_sandbox(self, exec_environment_id: str, *, cleanup: bool = False) -> dict:
-        """By ledger id only. A 404 means already gone. ``cleanup`` (a failed launch's own
-        environment) is sent even inside the backoff: one Delete is not a burst, and an
-        environment left behind would bill with no row."""
-        self._guard.require_own(exec_environment_id, deleted=True)
+        """By ledger id only. ``cleanup`` (a failed launch's own environment) is sent even
+        inside the backoff: one Delete is not a burst, and an environment left behind would
+        bill with no row.
+
+        A 404 means already gone, and marks the row deleted, only when the Delete went out
+        under the sign-in id the row was created under (or the row is already marked).
+        Under another one (another person, a new sign-in, a refresh that rotated the
+        token) or for a row with no sign-in id, the service may just not show the
+        environment to this sign-in, so nothing is marked and the call is refused."""
+        sid = exec_environment_id
+        self._guard.require_own(sid, deleted=True)
         try:
             out = _summary(
-                "DeleteSandbox",
-                self.call("DeleteSandbox", _id(exec_environment_id), ignore_backoff=cleanup),
+                "DeleteSandbox", self.call("DeleteSandbox", _id(sid), ignore_backoff=cleanup)
             )
         except SandboxError as e:
             if not e.not_found:
                 raise
+            if not self._guard.is_deleted(sid) and not self._guard.created_under(sid, e.sign_in):
+                raise GuardRefused("not_found_unconfirmed", NOT_FOUND_UNCONFIRMED) from None
             out = {"execEnvironmentId": exec_environment_id, "status": "DELETED", "gone": True}
         self._guard.record_deleted(exec_environment_id)
         return out

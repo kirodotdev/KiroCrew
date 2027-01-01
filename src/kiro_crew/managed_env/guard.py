@@ -4,7 +4,10 @@
   ``CreateSandbox`` returned. Every id-taking call needs an id in it, so an
   environment another client made (the Kiro web app, the IDE, another Crew) is listed
   and left alone. ``displayName`` is never a key: a name match could reach another
-  client's environment.
+  client's environment. Each row also keeps the sign-in id its create went out with
+  (``signIn``): a Delete the service answers 404 marks the row deleted only when it went
+  out under that sign-in id, since under another one the service may just not show it.
+  A row written before the field existed matches no sign-in id.
 * **Added ids** (``adopted.json``): an environment another client of the same account
   made, which the person added by its id after the service listed it for their sign-in.
   Get, Stop, Resume and the ssh session take it; Delete and a launch's teardown stay
@@ -50,6 +53,8 @@ QUOTA_STATUSES = (402, 429)
 LEDGER_NAME = "ledger.json"
 UNCONFIRMED_NAME = "create-unconfirmed.json"
 ADOPTED_NAME = "adopted.json"
+#: The ledger row's sign-in id: the one its create went out with.
+SIGN_IN_KEY = "signIn"
 
 
 class GuardRefused(Exception):
@@ -168,7 +173,7 @@ class SandboxGuard:
             ids.update(dict.fromkeys(exec_environment_ids, sign_in))
             self._write(ADOPTED_NAME, {"ids": ids})
 
-    def record_created(self, reply: dict, display_name: str) -> dict:
+    def record_created(self, reply: dict, display_name: str, sign_in: str = "") -> dict:
         """Add the id a CreateSandbox reply returned. A reply with no id counts as lost."""
         sid = reply.get("execEnvironmentId")
         if not isinstance(sid, str) or not sid:
@@ -179,12 +184,29 @@ class SandboxGuard:
                 f"in {_minutes(HOLD_AFTER_UNCONFIRMED_S)} minutes.",
             )
         row = {"execEnvironmentId": sid, "displayName": display_name, "createdAt": self._now()}
+        if sign_in:
+            row[SIGN_IN_KEY] = sign_in
         with self._lock:
             rows = self.ledger()
             if all(r.get("execEnvironmentId") != sid for r in rows):
                 rows.append(row)
                 self._write(LEDGER_NAME, {"sandboxes": rows})
         return row
+
+    def created_under(self, exec_environment_id: str, sign_in: str) -> bool:
+        """Whether the row was created under *sign_in* (False for a row with no sign-in)."""
+        for r in self.ledger():
+            if r.get("execEnvironmentId") != exec_environment_id:
+                continue
+            # A row written before rows kept the sign-in id matches no sign-in.
+            return bool(sign_in) and r.get(SIGN_IN_KEY) == sign_in
+        return False
+
+    def is_deleted(self, exec_environment_id: str) -> bool:
+        return any(
+            r.get("execEnvironmentId") == exec_environment_id and "deletedAt" in r
+            for r in self.ledger()
+        )
 
     def record_deleted(self, exec_environment_id: str) -> None:
         """Mark a ledger row deleted; it is kept so a repeated Delete reads 404 as gone."""
