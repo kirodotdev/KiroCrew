@@ -27,19 +27,71 @@ async def test_what_was_told_as_finished_is_so_once_its_chat_is_closed(crew: voi
     assert json.loads((await crew.desk.look())[0].text)["state"] == mod.CLOSED
 
 
-async def test_a_follow_up_closed_before_its_end_is_not_told_as_done(crew: voice._Desk) -> None:
-    """What was finished is the work before it."""
+@pytest.mark.parametrize("finished", [True, False])
+async def test_a_follow_up_closed_before_its_end_is_told_apart_from_the_work_before_it(
+    crew: voice._Desk, finished: bool
+) -> None:
+    """The model said "the link is not fixed" of a link that was, once a follow-up was cut off."""
+    task_id, slot = await crew.created()
+    if finished:
+        crew.engine.go.set()
+        await async_wait_until(lambda: not slot.running)
+        await crew.desk.look()
+        assert crew.state_of(task_id) == mod.FINISHED
+        crew.engine.go.clear()
+    for more in ("A list.", "And a table."):  # the second one is sent while the first is at work
+        answer = await crew.call("send_message", "and that", task_id=task_id, message=more)
+        assert answer["state"] == "passed on, not done yet"
+    del crew.state._slots[slot.key]
+    told = json.loads((await crew.desk.look())[0].text)["state"]
+    assert ("The earlier work on it was finished." in told) is finished
+    assert ("is stopped, as its chat was closed" in told) is finished
+    assert told.endswith("nothing shows that it was finished")
+    assert crew.desk.states()[0]["state"] == told
+
+
+@pytest.mark.parametrize("end", [mod.FAILED, mod.STOPPED])
+async def test_a_follow_up_that_ended_by_itself_is_not_told_as_ended_by_the_close(
+    crew: voice._Desk, end: str
+) -> None:
     task_id, slot = await crew.created()
     crew.engine.go.set()
     await async_wait_until(lambda: not slot.running)
+    if end == mod.STOPPED:
+        crew.engine.go.clear()
+    before = len(crew.engine.prompts)
+    await crew.call("send_message", "and a list", task_id=task_id, message="A list.")
+    await async_wait_until(lambda: len(crew.engine.prompts) > before)
+    if end == mod.STOPPED:
+        await crew.call("cancel_task", "cancel that", task_id=task_id)
+    else:
+        await async_wait_until(lambda: not slot.running)
+        slot.append("assistant", "No room.", "msg msg-a", meta={"ending": "not-done"})
     await crew.desk.look()
-    assert crew.state_of(task_id) == mod.FINISHED
-    crew.engine.go.clear()
-    answer = await crew.call("send_message", "and a list", task_id=task_id, message="A list.")
-    assert answer["state"] == "passed on, not done yet"
+    assert crew.state_of(task_id) == end
+    chat = crew.state._slots.pop(slot.key)
+    told = json.loads((await crew.desk.look())[0].text)["state"]
+    assert told.startswith("The earlier work on it was finished. ")
+    assert told.endswith(f"ended before its chat was closed: {end}")
+
+    crew.state._slots[slot.key] = chat
+    crew.engine.go.clear()  # one more request, and that one is cut off by the close
+    await crew.call("send_message", "a table then", task_id=task_id, message="A table.")
     del crew.state._slots[slot.key]
     told = json.loads((await crew.desk.look())[0].text)["state"]
-    assert told == "closed, and nothing shows that it was finished"
+    assert told == "closed, and nothing shows that it was finished", "the list was not finished"
+
+
+async def test_a_follow_up_that_finished_leaves_nothing_open(crew: voice._Desk) -> None:
+    task_id, slot = await crew.created()
+    crew.engine.go.set()
+    await async_wait_until(lambda: not slot.running)
+    before = len(crew.engine.prompts)
+    await crew.call("send_message", "and a list", task_id=task_id, message="A list.")
+    await async_wait_until(lambda: len(crew.engine.prompts) > before and not slot.running)
+    assert crew.state_of(task_id) == mod.FINISHED
+    del crew.state._slots[slot.key]
+    assert json.loads((await crew.desk.look())[0].text)["state"] == mod.CLOSED
 
 
 async def test_a_task_that_finished_stays_so_when_a_later_chat_of_the_panel_takes_a_new_one(

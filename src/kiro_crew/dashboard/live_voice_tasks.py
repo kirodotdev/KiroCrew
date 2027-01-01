@@ -70,8 +70,19 @@ FAILED: Final = "failed"
 CLOSED: Final = "closed"
 #: The same for the model, which said of a bare "closed" that the task is finished.
 _CLOSED_UNDONE: Final = "closed, and nothing shows that it was finished"
+#: ...and when it had finished before a newer message: told as above, the model said of that work
+#: too that it is not done. "Stopped", since it said of a bare "closed" here that it still runs.
+_CLOSED_PARTLY: Final = (
+    "The earlier work on it was finished. The request after that is stopped, as its chat was "
+    "closed, and nothing shows that it was finished"
+)
+#: ...and when that request was seen to end otherwise before the chat was closed.
+_CLOSED_AFTER: Final = (
+    "The earlier work on it was finished. The request after that ended before its chat was closed: "
+)
 JOB: Final = "replied, and a job it started still runs"
-PERMISSION: Final = "waits for a permission that the person has to click in the app"
+#: With the name of the button, for which the model took the title of the card.
+PERMISSION: Final = "waits for a permission: the person has to click Allow on its card in the app"
 #: ...and one that the person may also answer by voice, for the model that is asked about it.
 OPEN_CARD: Final = "waits for the person to allow or decline a step"
 QUESTION: Final = "asks the person something"
@@ -217,6 +228,8 @@ class Task:
     #: Its newest end that was seen, and the panel's run that is its own; ``None`` while the one
     #: that its last words start is still to come.
     last: "tuple[str, str] | None" = None
+    #: The work before the requests that are still open was finished.
+    part_done: bool = False
     run: "int | None" = None
     #: ``paused`` or ``stopped`` by a tool or a stop word, until it works again.
     halted: str = ""
@@ -533,6 +546,7 @@ class Desk:
         slot = self._slot_of(task)
         state = self._state_of(task)[0]
         waits = state == PERMISSION
+        part_done = state == FINISHED or (task.part_done and state not in _ENDED)
         asks = [] if waits else self._open_questions(slot)
         queued = False
         if task.in_apps and not slot.running and not waits:
@@ -547,6 +561,7 @@ class Desk:
                 body = {"dismissed": True, "reason": "queued" if queued else "composer"}
                 await self._quietly(self._route("POST", _ANSWER, body, ask_id=ask_id))
         task.halted, task.last = "", None  # it is at work again, however it ended before
+        task.part_done = part_done
         self._book.use(task)
         if waits:
             self._note_told(task)
@@ -1178,9 +1193,12 @@ class Desk:
     @staticmethod
     def _how(task: Task, state: str) -> str:
         """*state* for the model: a closed task is done only when it was seen to finish."""
-        last = task.ended or task.last
-        done = last is not None and last[0] == FINISHED
-        return _CLOSED_UNDONE if state == CLOSED and not done else state
+        end = (task.ended or task.last or ("",))[0]
+        if state != CLOSED or end == FINISHED:
+            return state
+        if not task.part_done:
+            return _CLOSED_UNDONE
+        return _CLOSED_AFTER + end if end else _CLOSED_PARTLY
 
     def _word_of(self, task: Task) -> str:
         """The state of *task* for the model. Only a card of its own tasks is ever read out."""

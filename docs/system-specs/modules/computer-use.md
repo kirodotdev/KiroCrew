@@ -12864,7 +12864,8 @@ with pytest. Say go ahead to allow it.", in Chinese when the person spoke Chines
 `reply` with `sound: false`, its own text as `spoken` and `confirm: true`, so the page's reader speaks it: the person hears
 exactly what they answer, and no word of the model comes between. The page says
 `{"type": "heard", "id"}` when that sentence was played to its end, and before that no yes counts;
-when it does not come within 25 s the card is told for a click.
+when it does not come within 25 s the card is told for a click. What is told for a click names the
+button, Allow: the model took the title of the card for it ("click Replace in File").
 
 - **Which cards.** The task's own oldest one, when the sentence can say all of it. Three kinds:
   running tests or a build with a tool the table knows; `npm run`, `pnpm run` or `yarn run` with a
@@ -12956,7 +12957,10 @@ when it does not come within 25 s the card is told for a click.
 
 **True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
 done yet". A task whose chat was closed is told as "closed, and nothing shows that it was finished" unless
-it was seen to finish, by the voice or by a tool, and got no message since: the model said of a bare "closed" that the task is done. As the person begins to speak the model gets the ids and states of now, when they changed. Neither
+it was seen to finish, by the voice or by a tool, and got no message since: the model said of a bare "closed" that the task is done. When
+it had finished before such a message, that stands in a sentence of its own ("The earlier work on it was finished"), since the model
+called finished work not done, and the request after it is told as stopped by the close, or with the end that it was seen
+to have before. A question how work went starts nothing: the instructions say so, since the model began a cut-off request anew. As the person begins to speak the model gets the ids and states of now, when they changed. Neither
 that note nor the instructions hold a name: it can be a title that anybody wrote, and what the note
 leads to can come after the person's words. A
 sentence that seems to say that something is finished, with no tool answer or news in the turn and
