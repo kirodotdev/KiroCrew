@@ -76,11 +76,13 @@ def test_a_save_asks_for_the_lines_of(request, tmp_path, monkeypatch, switch, as
 
 
 def _replaced(path: Path, head: bytes) -> None:
-    """Another program gives *path* the first line *head*: a new file in the old one's place.
-    Every such line has one length, so the size of the file says nothing."""
-    rest = path.read_bytes().partition(b"\n")[2]
+    """Another program gives *path* the first line *head*: a new file in the old one's place,
+    with the old one's time, as ``ConversationLog.update_metadata`` leaves it. Every such line
+    has one length, so neither the time nor the size says that it is another file."""
+    was, rest = path.stat(), path.read_bytes().partition(b"\n")[2]
     new = path.with_suffix(".new")
     new.write_bytes(head.ljust(2000) + b"\n" + rest)
+    os.utime(new, ns=(was.st_atime_ns, was.st_mtime_ns))
     os.replace(new, path)
 
 
