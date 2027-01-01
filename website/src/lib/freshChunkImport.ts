@@ -34,13 +34,19 @@ export function freshChunkImport<M>(
   let failedUrl: string | null = null
   let attempt = 0
   const freshUrl = (url: string): string => {
-    const fresh = new URL(url)
-    fresh.searchParams.set('retry', String(++attempt))
-    return fresh.href
+    const next = new URL(url)
+    next.searchParams.set('retry', String(++attempt))
+    return next.href
   }
+  // A chunk loaded from a fresh URL is kept: the plain import would still fail.
+  let fresh: Promise<M> | null = null
   return () => {
-    const load = failedUrl ? importUrl(freshUrl(failedUrl)) : importChunk()
+    if (fresh) return fresh
+    const url = failedUrl
+    const load = url ? importUrl(freshUrl(url)) : importChunk()
+    if (url) fresh = load
     return load.catch((e: unknown) => {
+      fresh = null
       failedUrl = failedJsChunk(e) ?? failedUrl
       throw e
     })

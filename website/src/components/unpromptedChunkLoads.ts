@@ -20,18 +20,17 @@ const pageGuide = speculativeChunkLoad(() => import('../guide/PageGuide'), {
   loadError: () => new Error('app page guide chunk failed to load'),
 })
 
-// The transcript cards' Try Again fetches the chunk again (freshChunkImport).
-const browserLiveCard = speculativeChunkLoad(freshChunkImport(() => import('../pages/chat/BrowserLiveCard')), {
+const browserLiveCard = speculativeChunkLoad(() => import('../pages/chat/BrowserLiveCard'), {
   chunk: /\/assets\/BrowserLiveCard-[^/\s]*\.(?:js|css)\b/,
   loadError: () => new Error('BrowserLiveCard chunk failed to load'),
 })
 
-const computerUseLiveCard = speculativeChunkLoad(freshChunkImport(() => import('../pages/chat/ComputerUseLiveCard')), {
+const computerUseLiveCard = speculativeChunkLoad(() => import('../pages/chat/ComputerUseLiveCard'), {
   chunk: /\/assets\/ComputerUseLiveCard-[^/\s]*\.(?:js|css)\b/,
   loadError: () => new Error('ComputerUseLiveCard chunk failed to load'),
 })
 
-const errorCard = speculativeChunkLoad(freshChunkImport(() => import('../pages/chat/ErrorCard')), {
+const errorCard = speculativeChunkLoad(() => import('../pages/chat/ErrorCard'), {
   chunk: /\/assets\/ErrorCard-[^/\s]*\.(?:js|css)\b/,
   loadError: () => new Error('ErrorCard chunk failed to load'),
 })
@@ -40,9 +39,11 @@ export const loadAppComposerSpots = () => composerSpots.load({ demanded: false }
 
 export const loadPageGuide = () => pageGuide.load({ demanded: false })
 
-export const loadBrowserLiveCard = () => browserLiveCard.load({ demanded: false })
-export const loadComputerUseLiveCard = () => computerUseLiveCard.load({ demanded: false })
-export const loadErrorCard = () => errorCard.load({ demanded: false })
+// The transcript cards' Try Again fetches a failed chunk again (freshChunkImport):
+// the speculative load rejects with the cancelled preload error, which names it.
+export const loadBrowserLiveCard = freshChunkImport(() => browserLiveCard.load({ demanded: false }))
+export const loadComputerUseLiveCard = freshChunkImport(() => computerUseLiveCard.load({ demanded: false }))
+export const loadErrorCard = freshChunkImport(() => errorCard.load({ demanded: false }))
 
 export function isUnpromptedChunkError(error: unknown): boolean {
   return [composerSpots, pageGuide, browserLiveCard, computerUseLiveCard, errorCard].some(load => load.isSpeculativeChunkError(error))

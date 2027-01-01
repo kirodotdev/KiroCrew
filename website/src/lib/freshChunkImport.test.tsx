@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { lazyRetry } from '../components/lazyRetry'
 import { renderWithProviders } from '../test/helpers'
 import { freshChunkImport } from './freshChunkImport'
+import { speculativeChunkLoad } from './speculativeChunkLoad'
 
 const origin = window.location.origin
 const fetchFailed = (url: string) => new TypeError(`Failed to fetch dynamically imported module: ${url}`)
@@ -61,5 +62,26 @@ describe('freshChunkImport', () => {
     expect(await screen.findByText('part loaded', undefined, { timeout: 5_000 })).toBeInTheDocument()
     expect(importChunk).toHaveBeenCalledTimes(1)
     expect(importUrl).toHaveBeenCalledWith(`${url}?retry=1`)
+  })
+
+  it('refetches a speculative load whose first import resolves undefined, as a production build does', async () => {
+    // Production: the failed chunk fires vite:preloadError, main.tsx asks
+    // isSpeculativeChunkError and cancels it, and Vite's preload helper then
+    // resolves the import to undefined instead of rejecting.
+    const url = `${origin}/assets/ErrorCard-AbC1.js`
+    const spec = speculativeChunkLoad<{ ok: number }>(
+      () => {
+        expect(spec.isSpeculativeChunkError(fetchFailed(url))).toBe(true)
+        return Promise.resolve(undefined as unknown as { ok: number })
+      },
+      { chunk: /\/assets\/ErrorCard-[^/\s]*\.(?:js|css)\b/, loadError: () => new Error('ErrorCard chunk failed to load') },
+    )
+    const importUrl = vi.fn((_u: string) => Promise.resolve({ ok: 1 }))
+    const load = freshChunkImport(() => spec.load({ demanded: false }), importUrl)
+    await expect(load()).rejects.toThrow(url)
+    await expect(load()).resolves.toEqual({ ok: 1 })
+    // Loaded: later calls keep that chunk and send no further request.
+    await expect(load()).resolves.toEqual({ ok: 1 })
+    expect(importUrl.mock.calls.map(c => c[0])).toEqual([`${url}?retry=1`])
   })
 })
