@@ -6,8 +6,8 @@ does, adapted for KiroCrew:
 
   * launches serve-sim fully DETACHED (start_new_session) so it survives the
     agent turn ending (turn-end reaps normal child process groups),
-  * pins the public npm registry (local npm defaults to an authenticated
-    internal registry and 401s),
+  * uses the person's own npm registry when it serves the pinned serve-sim,
+    else the public one (an authenticated internal registry 401s on it),
   * scoped cleanup only (per-UDID pidfiles + `serve-sim --kill <udid>`),
   * refuses non-loopback mirror URLs.
 
@@ -20,6 +20,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -75,11 +76,36 @@ STATE_DIR = _HOME / "workspace" / "sim-mirror"
 # broken or hijacked release would silently change behavior (or run arbitrary
 # code) with no diff. Bumping this is a reviewable one-line change.
 SERVE_SIM_VERSION = "0.1.45"
-NPX = [
-    "npx", "--yes",
-    "--registry=https://registry.npmjs.org",
-    f"serve-sim@{SERVE_SIM_VERSION}",
-]
+PUBLIC_REGISTRY = "https://registry.npmjs.org"
+REGISTRY_PROBE_TIMEOUT = 15
+
+
+def _own_registry_serves_serve_sim() -> bool:
+    """True when the person set an npm registry and it serves the pinned serve-sim.
+
+    No registry of their own: no probe, the public one as before. A registry that
+    fails the probe for any reason (a 401 from an authenticated internal registry
+    that refuses public packages, a mirror that is down) falls back to the public
+    one too, so only a registry that answers is used in its place.
+    """
+    try:
+        got = subprocess.run(["npm", "config", "get", "registry"], capture_output=True, text=True, encoding="utf-8", timeout=REGISTRY_PROBE_TIMEOUT)
+        own = got.stdout.strip().rstrip("/")
+        if got.returncode != 0 or not own or own == PUBLIC_REGISTRY:
+            return False
+        probe = subprocess.run(["npm", "view", f"serve-sim@{SERVE_SIM_VERSION}", "version"], capture_output=True, text=True, encoding="utf-8", timeout=REGISTRY_PROBE_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return probe.returncode == 0 and probe.stdout.strip() == SERVE_SIM_VERSION
+
+
+@functools.lru_cache(maxsize=None)
+def npx() -> list[str]:
+    """The serve-sim command, chosen once per run of this launcher."""
+    pin = [] if _own_registry_serves_serve_sim() else [f"--registry={PUBLIC_REGISTRY}"]
+    return ["npx", "--yes", *pin, f"serve-sim@{SERVE_SIM_VERSION}"]
+
+
 URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 # simctl UDIDs are canonical uppercase UUIDs. Anything else is rejected BEFORE
@@ -247,7 +273,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     # whose it is, so a weaker gate (pidfile merely present) would let a `start`
     # here tear down a live mirror another KIROCREW_HOME owns for the device.
     if _live_owned_pid(udid) is not None:
-        sh_best_effort(NPX + ["--kill", udid])
+        sh_best_effort(npx() + ["--kill", udid])
     pidfile = STATE_DIR / f"{udid}.pid"
     if pidfile.exists():
         pidfile.unlink(missing_ok=True)
@@ -266,7 +292,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     try:
         with open(log_fd, "w", closefd=True) as lf:
             proc = subprocess.Popen(
-                NPX + [udid],
+                npx() + [udid],
                 stdout=lf,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
@@ -275,7 +301,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     except OSError as exc:
         # Popen bypasses sh()'s conversion, so a missing npx (Node not installed)
         # would surface as a traceback instead of the JSON error the caller parses.
-        die(f"could not start the mirror -- {NPX[0]!r} is not runnable ({exc}). "
+        die(f"could not start the mirror -- 'npx' is not runnable ({exc}). "
             "Install Node (which provides npx), then retry.")
     pidfile.write_text(str(proc.pid))
 
@@ -355,7 +381,7 @@ def stop_one(udid: str, shutdown_device: bool) -> dict:
         # here would have authorized tearing down another home's live mirror for
         # the same device. If our process is gone there is nothing of ours left
         # to clean up, so the correct action is to drop the pidfile and stop.
-        sh_best_effort(NPX + ["--kill", udid])
+        sh_best_effort(npx() + ["--kill", udid])
     if tracked:
         pidfile.unlink(missing_ok=True)
     if shutdown_device:
