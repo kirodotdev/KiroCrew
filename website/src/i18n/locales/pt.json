@@ -18168,8 +18168,9 @@
         "needs_webhook_inbox": "Precisa de \"Mensagens de outros programas aguardam com segurança um chat ocupado\" ligado: é uma opção dentro desse interruptor.",
         "needs_webhook_inbox_saved_on": "Guardado como ligado, mas desligado até \"Mensagens de outros programas aguardam com segurança um chat ocupado\" estar ligado.",
         "webhook_wake_inbox_not_local": "Não com esta caixa de chats: só funciona com uma neste computador.",
-        "loops_on_schedule": "Manter os acompanhamentos Loop de um chat após um reinício",
-        "loops_on_schedule_effect": "Desligar muda só os novos.",
+        "loops_on_schedule": "Manter os loops de um chat ativos após um reinício",
+        "loops_on_schedule_effect": "Desativado, um reinício pode pausar um loop novo até você tocar em Retomar o loop.",
+        "loops_on_schedule_owner_only": "Só o dono desta Crew pode alterar o interruptor de loops abaixo.",
         "wake_policy_at_claim": "Verificar de novo mensagens agendadas em espera",
         "wake_policy_at_claim_effect": "Ativado, a que não é mais permitida nunca é executada.",
         "missed_minute_at_start": "Enviar uma mensagem repetida perdida enquanto o {{productName}} estava parado",
@@ -22965,7 +22966,8 @@
       "dictation_panel": "Painel de ditado",
       "max_tree_nodes": "Máximo de nós da árvore",
       "slide_to_send": "Deslize para cima à direita para enviar",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Manter os acompanhamentos Loop de um chat após um reinício"
     }
   },
   "store": {

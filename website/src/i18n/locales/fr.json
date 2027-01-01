@@ -18168,8 +18168,9 @@
         "needs_webhook_inbox": "Nécessite « Messages d’autres programmes en attente sûre pour un chat occupé » activé : c’est un choix sous cet interrupteur.",
         "needs_webhook_inbox_saved_on": "Enregistré comme activé, mais désactivé tant que « Messages d’autres programmes en attente sûre pour un chat occupé » ne l’est pas.",
         "webhook_wake_inbox_not_local": "Pas avec cette boîte de réception des chats : il ne fonctionne qu’avec une boîte sur cet ordinateur.",
-        "loops_on_schedule": "Garder les suivis Loop d’une conversation actifs après un redémarrage",
-        "loops_on_schedule_effect": "La désactivation ne change que les nouvelles.",
+        "loops_on_schedule": "Garder les boucles d’une conversation actives après un redémarrage",
+        "loops_on_schedule_effect": "Désactivé, un redémarrage peut suspendre une nouvelle boucle jusqu’à ce que tu appuies sur Reprendre la boucle.",
+        "loops_on_schedule_owner_only": "Seul le propriétaire de cette Crew peut modifier l’interrupteur des boucles ci-dessous.",
         "wake_policy_at_claim": "Revérifier les messages programmés en attente",
         "wake_policy_at_claim_effect": "Activé, celui qui n’est plus autorisé ne s’exécute jamais.",
         "missed_minute_at_start": "Envoyer un message répété manqué pendant que {{productName}} était arrêté",
@@ -22965,7 +22966,8 @@
       "dictation_panel": "Panneau de dictée",
       "max_tree_nodes": "Nœuds d’arbre maximum",
       "slide_to_send": "Glisser en haut à droite pour envoyer",
-      "streaming": "Diffusion en continu"
+      "streaming": "Diffusion en continu",
+      "loop_check_ins": "Garder les suivis Loop d’une conversation actifs après un redémarrage"
     }
   },
   "store": {

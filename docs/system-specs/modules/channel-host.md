@@ -2857,16 +2857,17 @@ the base on.
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
-  (`channel_servers.webhook_inbox`), then "Keep a chat's Loop check-ins running through a restart"
-  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
-  on the quiet-time schedule). Its line says that turning it off changes new ones only. The
-  guide says what a Loop check-in is (the chat waking itself when quiet), that moved ones run
-  on, that running ones move at the next restart and that only plain check-ins move (not PR,
+  (`channel_servers.webhook_inbox`), then "Keep a chat's loops running through a restart"
+  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain loops on the
+  quiet-time schedule), named as the Loop popover names them (Start loop). Its line says what
+  off does: a restart can pause a new loop until the person presses Resume loop; the guide adds that loops that already switched keep running. The guide says what a
+  loop is (the chat waking itself when quiet), that running ones switch at the next restart
+  and that only plain loops switch (not PR,
   gated, judged, work-ledger, patrol or channel loops);
   the config description adds that a wake has the rights of the turn that set it. It is the
   owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
-  the owner-only notice. A change card for it asks for the widening acknowledgement either
-  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps check-ins waking through restarts, off
+  an owner-only notice that names the loops switch below it. A change card for it asks for the widening acknowledgement either
+  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps loops waking through restarts, off
   gives new ones the old engine's rights. No name says "restart", and rows 3 and 4 differ in their first words. While a
   switch shows a tag, the group says once "A tag on a switch says how it changes at the
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the

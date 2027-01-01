@@ -18168,8 +18168,9 @@
         "needs_webhook_inbox": "Necesita \"Mensajes de otros programas en espera segura para un chat ocupado\" activado: es una opción dentro de ese interruptor.",
         "needs_webhook_inbox_saved_on": "Guardado como activado, pero desactivado hasta que \"Mensajes de otros programas en espera segura para un chat ocupado\" esté activado.",
         "webhook_wake_inbox_not_local": "No con esta bandeja de chats: solo funciona con una en este equipo.",
-        "loops_on_schedule": "Mantener los seguimientos Loop de un chat tras un reinicio",
-        "loops_on_schedule_effect": "Desactivarlo solo cambia los nuevos.",
+        "loops_on_schedule": "Mantener los bucles de un chat activos tras un reinicio",
+        "loops_on_schedule_effect": "Desactivado, un reinicio puede pausar un bucle nuevo hasta que pulses Reanudar el bucle.",
+        "loops_on_schedule_owner_only": "Solo el propietario de esta Crew puede cambiar el interruptor de bucles de abajo.",
         "wake_policy_at_claim": "Volver a comprobar mensajes programados que esperan",
         "wake_policy_at_claim_effect": "Activado, el que ya no está permitido nunca se ejecuta.",
         "missed_minute_at_start": "Enviar un mensaje repetido perdido mientras {{productName}} estaba detenido",
@@ -22965,7 +22966,8 @@
       "dictation_panel": "Panel de dictado",
       "max_tree_nodes": "Máximo de nodos del árbol",
       "slide_to_send": "Desliza arriba a la derecha para enviar",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Mantener los seguimientos Loop de un chat tras un reinicio"
     }
   },
   "store": {

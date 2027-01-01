@@ -18168,8 +18168,9 @@
         "needs_webhook_inbox": "Richiede «Messaggi di altri programmi in attesa sicura per una chat occupata» attivo: è una scelta sotto quell’interruttore.",
         "needs_webhook_inbox_saved_on": "Salvato come attivo, ma spento finché «Messaggi di altri programmi in attesa sicura per una chat occupata» non è attivo.",
         "webhook_wake_inbox_not_local": "Non con questa casella delle chat: funziona solo con una su questo computer.",
-        "loops_on_schedule": "Mantieni attivi i controlli Loop di una chat dopo un riavvio",
-        "loops_on_schedule_effect": "Disattivarlo cambia solo quelli nuovi.",
+        "loops_on_schedule": "Mantieni attivi i cicli di una chat dopo un riavvio",
+        "loops_on_schedule_effect": "Disattivo, un riavvio può sospendere un nuovo ciclo finché non premi Riprendi il ciclo.",
+        "loops_on_schedule_owner_only": "Solo il proprietario di questa Crew può modificare l’interruttore dei cicli qui sotto.",
         "wake_policy_at_claim": "Ricontrolla i messaggi programmati in attesa",
         "wake_policy_at_claim_effect": "Attivo, quello non più consentito non viene mai eseguito.",
         "missed_minute_at_start": "Invia un messaggio ricorrente perso mentre {{productName}} era fermo",
@@ -22965,7 +22966,8 @@
       "dictation_panel": "Pannello di dettatura",
       "max_tree_nodes": "Nodi massimi dell'albero",
       "slide_to_send": "Scorri in alto a destra per inviare",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Mantieni attivi i controlli Loop di una chat dopo un riavvio"
     }
   },
   "store": {

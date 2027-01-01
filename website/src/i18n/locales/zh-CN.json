@@ -17262,8 +17262,9 @@
         "needs_webhook_inbox": "需要开启“其他程序的消息会安全地等待忙碌的聊天”：此项从属于该开关。",
         "needs_webhook_inbox_saved_on": "已保存为开启，但要等“其他程序的消息会安全地等待忙碌的聊天”开启后才生效。",
         "webhook_wake_inbox_not_local": "不适用于这个聊天收件箱：它只适用于本机上的收件箱。",
-        "loops_on_schedule": "重启后仍让对话的 Loop 签到继续运行",
-        "loops_on_schedule_effect": "关闭只影响新的。",
+        "loops_on_schedule": "重启后仍让对话的循环继续运行",
+        "loops_on_schedule_effect": "关闭时，重启可能让新循环暂停，直到你按下恢复循环。",
+        "loops_on_schedule_owner_only": "只有此 Crew 的所有者可以更改下面的循环开关。",
         "wake_policy_at_claim": "重新检查等待中的定时消息",
         "wake_policy_at_claim_effect": "开启后，不再允许的那条永远不会运行。",
         "missed_minute_at_start": "发送 {{productName}} 停止期间错过的重复消息",
@@ -21905,7 +21906,8 @@
       "dictation_panel": "听写面板",
       "max_tree_nodes": "树节点上限",
       "slide_to_send": "右上滑发送",
-      "streaming": "流式"
+      "streaming": "流式",
+      "loop_check_ins": "重启后仍让对话的 Loop 签到继续运行"
     }
   },
   "store": {
