@@ -42,6 +42,7 @@ from kiro_crew import __version__, acp_tool_gate, agent_scratch
 from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
+from kiro_crew.acp import client_tool_commands as _client_tool_commands
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
 from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_process_tree, scope_admission, user_manager_exit
@@ -1446,6 +1447,7 @@ async def ensure_ready(self: AcpClient) -> None:
         for attempt in range(2):
             try:
                 if self._process and self._process.returncode is not None:
+                    await _client_tool_commands.end_after_death(self, self._process)
                     await self._discard_bound_workspace()
                     # `finally`, because the discard is an await and this runs on
                     # cancellable paths: the in-memory reset must land even when

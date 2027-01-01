@@ -30,6 +30,7 @@ from kiro_crew.acp import client_new_conversation_base as _client_new_conversati
 from kiro_crew.acp import client_permissions as _client_permissions
 from kiro_crew.acp import client_spawn_env as _client_spawn_env
 from kiro_crew.acp import client_start as _client_start
+from kiro_crew.acp import client_tool_commands as _client_tool_commands
 from kiro_crew.acp import client_tool_events as _client_tool_events
 from kiro_crew.acp import client_transport as _client_transport
 from kiro_crew.acp import client_turn as _client_turn
@@ -501,6 +502,13 @@ class AcpClient:
         # that minted a resource from a successor that cannot honor it. Fresh
         # per spawn, cleared with the process. See ``process_instance``.
         self._process_instance: str = ""
+        # The shell commands the harness runs in sessions of their own, as
+        # ``pid -> start id``, the scan that records them at a tool frame, its
+        # wake, and the one pass that ends them (``client_tool_commands``).
+        self._tool_commands: dict[int, str] = {}
+        self._tool_command_scan: asyncio.Task[None] | None = None
+        self._tool_command_wake: asyncio.Event | None = None
+        self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The scope unit systemd received for this spawn (``kirocrew-cl-<instance>``),
         # empty when no scope was created. Cleared with the process.
         self._scope_unit: str = ""
@@ -1352,6 +1360,9 @@ class AcpClient:
     @property
     def is_ready(self) -> bool:
         return self._process is not None and self._session_id is not None
+
+    # The harness's shell commands: ``kiro_crew.acp.client_tool_commands``.
+    _root_identity_holds = _client_tool_commands._root_identity_holds
 
     # Own an ``AcpClient`` child process after it is spawned: ``kiro_crew.acp.client_lifecycle``.
     _is_process_alive = _client_lifecycle._is_process_alive

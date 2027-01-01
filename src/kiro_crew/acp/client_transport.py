@@ -30,7 +30,8 @@ from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
 from kiro_crew import kiro_sandbox_conflict, platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
+from kiro_crew.acp import client_tool_commands as _client_tool_commands
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, tool_commands, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
 from kiro_crew.acp.client_spawn_env import _exit_origin
@@ -959,6 +960,10 @@ async def _read_message(
                 detail = f" — {stderr_tail}" if stderr_tail else ""
                 code = self._process.returncode
                 origin = _exit_origin(code, self._kill_sent)
+                # A shell command leads its own session, so no group signal
+                # reaches it: end the ones the harness left running before a
+                # respawned turn can start the same work beside them.
+                await _client_tool_commands.end_after_death(self, self._process)
                 raise AcpProcessDied(f"ACP process exited (code={code}{origin}){detail}")
             await asyncio.sleep(0.1)
             return None
@@ -978,6 +983,8 @@ async def _read_message(
                 logger.debug("Skipping a line from ACP that is not a JSON object: %.100s", text)
             return None
         data: dict[str, Any] = parsed
+        if tool_commands.is_tool_call_frame(data):
+            tool_commands.note_tool_call(self)
 
         # Opt-in raw-frame recording for the replay corpus. A no-op unless
         # KIROCREW_ACP_RECORD_FRAMES names a directory, and the write is

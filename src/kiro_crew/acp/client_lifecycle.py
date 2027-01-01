@@ -50,6 +50,7 @@ import os
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew import platform_compat, process_identity
+from kiro_crew.acp import client_tool_commands as _client_tool_commands
 from kiro_crew.acp import raw_sdk_tasks, runtime_process_tree, transport_errors
 from kiro_crew.acp._dispatch import BackgroundLaunchRecord
 from kiro_crew.acp.client_spawn_env import KIRO_CLI_BIN
@@ -914,6 +915,8 @@ def _reset_state(self: AcpClient) -> None:
                 len(survivors),
                 survivors,
             )
+    # A shell command still running is a survivor too: it has no line of its own.
+    survivors += [p for p in _client_tool_commands.retire(self) if p not in survivors]
     # Untrack parent kiro-cli PID (only if confirmed dead) -- by IDENTITY,
     # the way AcpRuntime retires on both its paths. "Confirmed dead" is a
     # fact about the process, not about its number: the kernel can hand the
@@ -1130,11 +1133,17 @@ async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) ->
             await type(self)._kill_process(self, **kill_kwargs)
 
         kill = kill_captured
-    await kill_ending_session_leftovers(
-        process.pid if process is not None and process.returncode is None else None,
-        start_id,
-        kill,
-    )
+    died_first = process is not None and process.returncode is not None
+    try:
+        await kill_ending_session_leftovers(
+            process.pid if process is not None and not died_first else None,
+            start_id,
+            kill,
+        )
+    finally:
+        # The harness's shell commands lead sessions of their own, out of reach
+        # of both the kill and the session read above.
+        await _client_tool_commands.end_after_stop(self, process, died_first)
 
 
 async def shutdown(self: AcpClient) -> None:

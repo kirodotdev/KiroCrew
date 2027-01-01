@@ -870,6 +870,7 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_model_selection",
     "kiro_crew.acp.client_mcp_array",
     "kiro_crew.acp.client_usage",
+    "kiro_crew.acp.client_tool_commands",
     "kiro_crew.acp.client_transport",
     "kiro_crew.acp.client_lifecycle",
     "kiro_crew.acp.client_turn_control",

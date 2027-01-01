@@ -676,6 +676,20 @@ inside one gap is still missed. Linux only, as the vouch is. Pinned by
 before this wait, and a Stop pressed during it cancels the retry
 ([error-handling](../common/error-handling.md)).
 
+`AcpClient`, the direct client the other harnesses run on, keeps the same record
+through `acp.client_tool_commands`: its frame read (`_read_message`) records at a
+tool frame, the EOF that reports a dead harness ends the commands, and every stop
+(`_kill_process_ending_leftovers`) ends them when the harness was already dead or
+did not exit cleanly, else drops the record. When `ensure_ready` finds a dead
+harness before any reader saw EOF, it ends the commands before resetting the
+state and spawning a replacement. `_reset_state` counts a command still
+running as a survivor (`_unreaped_pids`). opencode runs its commands this way
+behind `AcpClient`. An adapter that runs its engine as a child on a pipe of its
+own (pi behind `pi-acp`, Claude Code behind `claude-agent-acp`) gives a command a
+parent that does not write to the ACP pipe, so those commands are not recorded:
+telling that engine from an MCP server needs the adapter to name its engine.
+Pinned by `test_acp_client_tool_commands.py` (#61365).
+
 ## Reconciliation: the kernel against the registry
 
 Every other sweep in the gateway asks "is this pid one I still need?" and asks it

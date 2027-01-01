@@ -269,6 +269,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_restore_copilot_edit_seed": ("function", False, "e5b64ebeb24e", "client_copilot"),
     "_retire_liveness_state": ("function", False, "b60c5fea256e", "client_lifecycle"),
     "_retry_after_model_substitution": ("function", True, "56a9ed3b2989", "client_class"),
+    "_root_identity_holds": ("function", False, "a6632a57e602", "client_tool_commands"),
     "_sandbox_init_failure": ("function", True, "cc2578c6512d", "client_lifecycle"),
     "_scrub_observed": ("staticmethod", False, "b1a850b0b873", "client_permissions"),
     "_seed_copilot_edit_targets": ("function", False, "bb6b4dedb69c", "client_copilot"),
