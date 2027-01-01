@@ -4,6 +4,7 @@ import {
   type usePanelTabs, type ViewKind,
 } from '../../hooks/usePanelTabs'
 import { pinnedEditionPanelTabs } from '../../hooks/panelTabRegistry'
+import { isDefaultPinnedViewOrder, usePinnedViewOrder } from './pinnedViewOrder'
 import './pinnedViews.css'
 
 /** Summary, pinned ahead of the permanent block by Pin Summary. A module
@@ -17,8 +18,10 @@ const NONE_FIRST: readonly ViewKind[] = []
 /**
  * The side panel's pinned block: Files / Artifacts / Changes are ALWAYS present
  * — pinned to the front, non-closable, and never in the + menu — whether or not
- * they currently have content. Always the WHOLE list, whatever the host
- * withholds: a withdrawal (`hiddenViews`) is a render-time filter over the
+ * they currently have content. They sit in the order the person dragged them
+ * into (`pinnedViewOrder.ts`), Changes / Artifacts / Files until then. Always
+ * the WHOLE list, whatever the host withholds: a withdrawal (`hiddenViews`) is
+ * a render-time filter over the
  * bucket (see `visibleTabs` in SidePanel), never a deletion from it — the bucket
  * is shared with the chat page, which must find the view again.
  *
@@ -45,15 +48,24 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   summaryWithheld: boolean
   /** a conductor mode chat (root or crew member): Crew pinned first. */
   crewFirst?: boolean
-}): { pinnedViews: readonly string[]; summaryPinned: boolean } {
+}): {
+  pinnedViews: readonly string[]
+  summaryPinned: boolean
+  /** Store a drag of the permanent block's chips: the visible ids in their new order. */
+  reorderPinned: (visibleNext: readonly string[]) => void
+  /** The block is in a dragged order, so Reset tab order has something to undo. */
+  pinnedOrderChanged: boolean
+} {
   const { tabs, syncPinned, openView } = tabsCtl
+  const [order, reorderPinned] = usePinnedViewOrder()
   const pinAllowed = pinSummary && !summaryWithheld
   // Summary ahead of the block is the shape only a reconcile that pinned it
   // leaves, so an unknown flag reads it as "still pinned" and writes nothing.
-  const summaryHeld = (tabs[0]?.id === 'summary' && tabs[1]?.id === PINNED_VIEWS[0]) || (tabs[0]?.id === 'workers' && tabs[1]?.id === 'summary')
+  // Any member of the block may follow it: the block is in the dragged order.
+  const summaryHeld = (tabs[0]?.id === 'summary' && (PINNED_VIEWS as readonly string[]).includes(tabs[1]?.id ?? '')) || (tabs[0]?.id === 'workers' && tabs[1]?.id === 'summary')
   const summaryPinned = pinAllowed && (summaryOn ?? summaryHeld)
   const leading = useMemo<readonly ViewKind[]>(() => (crewFirst ? (summaryPinned ? CREW_AND_SUMMARY_FIRST : CREW_FIRST) : summaryPinned ? SUMMARY_FIRST : NONE_FIRST), [crewFirst, summaryPinned])
-  useEffect(() => { syncPinned(PINNED_VIEWS, leading) }, [syncPinned, leading])
+  useEffect(() => { syncPinned(order, leading) }, [syncPinned, order, leading])
   const shownSlot = panelHidden || !slot ? null : slot
   // Gated on a known-on flag, not on `summaryPinned`, so the landing is not
   // taken while the flag is still loading on a fresh show.
@@ -63,8 +75,8 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   }, [shownSlot, landsOnSummary, openView])
   // Pinned edition tabs (`registerPanelTabs`) follow the block; `syncPinned` keeps them there.
   const pinnedViews = useMemo<readonly string[]>(
-    () => [...leading, ...PINNED_VIEWS, ...pinnedEditionPanelTabs().map(d => d.kind)],
-    [leading],
+    () => [...leading, ...order, ...pinnedEditionPanelTabs().map(d => d.kind)],
+    [leading, order],
   )
-  return { pinnedViews, summaryPinned }
+  return { pinnedViews, summaryPinned, reorderPinned, pinnedOrderChanged: !isDefaultPinnedViewOrder(order) }
 }
