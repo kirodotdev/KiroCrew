@@ -365,6 +365,8 @@ interface SidePanelProps {
    *  clamp and the user's persisted width, and retires the resize handle —
    *  there is nothing to resize against. Undefined = beside mode. */
   fillWidth?: number
+  /** The host draws the panel over the chat (the Bots page in a narrow window). */
+  overlay?: boolean
   /** Whether this frame can host the bottom dock (the main App shell has a
    *  bottom grid row; embed/popout/artifact frames do not). When false, the
    *  panel always renders as the right column and the dock toggle is hidden,
@@ -390,7 +392,7 @@ export default function SidePanel({
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
   pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
-  expanded, fillWidth, canDockBottom = true,
+  expanded, fillWidth, overlay = false, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
   viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
 }: SidePanelProps) {
@@ -866,6 +868,7 @@ export default function SidePanel({
     rootRef, isMobile, isBottom, setDock, effectiveWidth, effectiveHeight, dimTransition,
     resizing, slotSwitched, dimAnimating, panelResize, panelResizeV,
   } = useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth })
+  const coversChat = fillWidth != null && !isBottom
 
   return (
     <SidePanelDockHost value={canDockBottom}>
@@ -1359,7 +1362,7 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
-                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} onClose={onClose} />
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={coversChat} onClose={onClose} />
               </div>
             )
           }
@@ -1461,6 +1464,7 @@ export default function SidePanel({
                   slotTitle={slotTitle} chatMode={chatMode}
                   remoteEnvironmentName={remoteEnvironment?.name}
                   navLinks={navLinks} navResolving={navResolving}
+                  coversChat={coversChat || overlay}
                 />
               </div>
             )

@@ -343,6 +343,29 @@ const docsPass = () => ({ runs: [kasRow({ workflowId: 'wf-3', name: 'Docs pass',
 /** The dock's code is a lazy boundary, so its first draw also waits for that load. */
 const dockLoad = () => namedCeiling('DOCK_CHUNK', 5000)
 
+describe('the front run ends while its "..." menu is open', () => {
+  const first = kasRow({ workflowId: 'wf-aaaa', name: 'Docs pass' })
+  const second = kasRow({ workflowId: 'wf-bbbb', name: 'Fix pass' })
+  const third = kasRow({ workflowId: 'wf-cccc', name: 'Test pass' })
+
+  it.each([
+    ['one run', [first], [second]],
+    ['the stack', [first, second, third], [second, third]],
+  ])('%s: the menu closes, so no control of it acts on the next run', async (_case, before, after) => {
+    // Given: the front run's open menu
+    const { rerender } = renderWithProviders(<KasChatDockView runs={before} slotKey="chat-abc" mode="stack" />)
+    const front = () => within(screen.getByTestId('kas-dock-holder')).getByTestId('kas-dock-row')
+    expect(front()).toHaveAttribute('data-workflow-id', 'wf-aaaa')
+    fireEvent.pointerDown(within(front()).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    // When: that run ends and the next one takes its place
+    rerender(<KasChatDockView runs={after} slotKey="chat-abc" mode="stack" />)
+    // Then: the menu is gone with the run it belonged to
+    expect(front()).toHaveAttribute('data-workflow-id', 'wf-bbbb')
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+})
+
 describe('Kiro Workflows turned off', () => {
   it('while a run of the chat goes on, the dock keeps it with Stop alone, and nothing on it opens the tab', async () => {
     // Given: the switch off, and a gateway that still holds this chat's running run

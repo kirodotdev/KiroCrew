@@ -9,7 +9,6 @@ import { AlertTriangle, ArrowLeft } from 'lucide-react'
 import type { KasApproval, KasQuestion, KasRunRow } from '../../../api/client'
 import { Btn, IconButton } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { useIsMobile } from '../../../hooks/useIsMobile'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { requestSlotReveal, setActiveSlot } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
@@ -51,6 +50,7 @@ export function KasRunDetail({
   approvals,
   questions = [],
   slotKey,
+  coversChat = false,
   selectedNodeId,
   selectedPath,
   onSelectStep,
@@ -61,6 +61,8 @@ export function KasRunDetail({
   /** Open question-tool asks (all runs; filtered to this one here). */
   questions?: readonly KasQuestion[]
   slotKey: string
+  /** This view covers the chat's composer: on a phone, and in a window too narrow for the panel beside the chat. */
+  coversChat?: boolean
   /** The step chosen by the reader, by node id (kept for older selections). */
   selectedNodeId: string | undefined
   /** The step instance chosen by the reader, by runtime path; wins over the id. */
@@ -71,11 +73,10 @@ export function KasRunDetail({
   const dispatch = useAppDispatch()
   const { controls, failure: controlFailure } = useKasRunControls(row, { withDelete: true })
   const parentSlot = row.slotKey || slotKey
-  // A request on screen above the chat's composer is answered there, as the in-chat card has it.
-  // On a phone this view covers that composer, so the request is answered here.
-  const coversComposer = useIsMobile()
+  // A request on screen above the chat's composer is answered there, as the in-chat card has it,
+  // unless this view covers that composer.
   const aboveComposer = useApprovalsAboveComposer(parentSlot)
-  const asks = approvals.filter(approval => coversComposer || !aboveComposer.has(approval.key))
+  const asks = approvals.filter(approval => coversChat || !aboveComposer.has(approval.key))
   const chatTitle = useAppSelector(s => {
     const slot = s.dashboard.slots.find(x => x.key === parentSlot)
     return slot?.title && slot.title !== slot.key ? slot.title : null

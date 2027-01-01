@@ -221,7 +221,7 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
 }
 
 /** The side panel's Kiro Workflows runs above the Crew runs `children` draws (`KasChatRuns.tsx`). */
-export function KasChatRuns({ slotKey, children }: { slotKey: string; children: (hasKasRuns: boolean) => ReactNode }) {
+export function KasChatRuns({ slotKey, coversChat, children }: { slotKey: string; coversChat?: boolean; children: (hasKasRuns: boolean) => ReactNode }) {
   const hasRuns = useKasChatHasRuns(slotKey)
   const { enabled } = useKasWorkflowsEnabled()
   // The page's cached run listing, the only source of earlier gateway lives' runs.
@@ -232,7 +232,7 @@ export function KasChatRuns({ slotKey, children }: { slotKey: string; children: 
   const loading = hasRuns || selection || (listed.data?.runs ?? []).length > 0 ? <ContentSkeleton rows={6} /> : children(false)
   return (
     <KasEngineGate fallback={children(false)}>
-      <Runs slotKey={slotKey} loading={loading} keepOnFailure={children(true)}>{children}</Runs>
+      <Runs slotKey={slotKey} coversChat={coversChat} loading={loading} keepOnFailure={children(true)}>{children}</Runs>
     </KasEngineGate>
   )
 }

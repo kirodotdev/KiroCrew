@@ -194,7 +194,7 @@ export function KasChatDockView({
     return (
       <section className="flex flex-col" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="single">
         <div className="rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" data-testid="kas-dock-holder">
-          <DockRow row={live[0]} mark={undefined} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+          <DockRow key={live[0].workflowId} row={live[0]} mark={undefined} slotKey={slotKey} now={now} stopOnly={stopOnly} />
         </div>
       </section>
     )
@@ -322,7 +322,7 @@ export function KasChatDockView({
         ) : null}
       </AnimatePresence>
       <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" style={{ zIndex: STACK_PEEK + 1 }} data-testid="kas-dock-holder">
-        <DockRow row={top} mark={marks.get(top.workflowId)} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+        <DockRow key={top.workflowId} row={top} mark={marks.get(top.workflowId)} slotKey={slotKey} now={now} stopOnly={stopOnly} />
         {/* On its own line: the row above already holds its two controls. */}
         <Btn
           type="button"

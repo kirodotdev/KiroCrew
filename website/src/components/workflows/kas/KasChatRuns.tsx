@@ -105,7 +105,7 @@ export function KasRunRowCompact({
   )
 }
 
-function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
+function KasChatRunsInner({ slotKey, coversChat, children }: KasChatRunsProps) {
   const state = useKasState(true)
   const listed = useKasChatRuns(slotKey, true)
   const [selection, setSelection] = useKasSelection(slotKey)
@@ -116,10 +116,12 @@ function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
   if (selected && selection) {
     return (
       <KasRunDetail
+        key={selected.workflowId}
         row={selected}
         approvals={approvalsFor(approvals, selected.workflowId)}
         questions={state.data?.questions ?? []}
         slotKey={slotKey}
+        coversChat={coversChat}
         selectedNodeId={selection.nodeId}
         selectedPath={selection.path}
         onSelectStep={(nodeId, path) => setSelection({ workflowId: selected.workflowId, nodeId, path })}
@@ -229,14 +231,16 @@ function SectionHeading({ label, count }: { label: string; count: number }) {
 
 interface KasChatRunsProps {
   slotKey: string
+  /** The panel covers the chat's composer (`KasRunDetail`). */
+  coversChat?: boolean
   /** The Crew runs below, told whether KAS runs were shown (so an empty state can stand down). */
   children: (hasKasRuns: boolean) => ReactNode
 }
 
-export function KasChatRuns({ slotKey, children }: KasChatRunsProps) {
+export function KasChatRuns({ slotKey, coversChat, children }: KasChatRunsProps) {
   return (
     <KasEngineGate fallback={children(false)}>
-      <KasChatRunsInner slotKey={slotKey}>{children}</KasChatRunsInner>
+      <KasChatRunsInner slotKey={slotKey} coversChat={coversChat}>{children}</KasChatRunsInner>
     </KasEngineGate>
   )
 }

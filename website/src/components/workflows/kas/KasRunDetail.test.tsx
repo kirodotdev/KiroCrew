@@ -12,14 +12,7 @@ import { useNoteComposerApprovals } from './kasComposerCopy'
 import { foldReplies } from './kasModel'
 import { kasStepTranscriptPrefix } from './useKasWorkflows'
 
-const form = vi.hoisted(() => ({ phone: false }))
-vi.mock('../../../hooks/useIsMobile', async importOriginal => ({
-  ...(await importOriginal<typeof import('../../../hooks/useIsMobile')>()),
-  useIsMobile: () => form.phone,
-}))
-
 beforeEach(() => {
-  form.phone = false
   vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
 })
 
@@ -318,11 +311,10 @@ describe('KasRunDetail', () => {
   it.each([
     ['drawn above the composer is answered there, not here too', ['ap-1'], false, []],
     ['no composer draws is answered here', [], false, ['ap-1']],
-    ['on a phone, where this view covers the composer, is answered here', ['ap-1'], true, ['ap-1']],
-  ] as const)('a request %s', (_case, above, phone, here) => {
+    ['drawn above a composer this view covers is answered here', ['ap-1'], true, ['ap-1']],
+  ] as const)('a request %s', (_case, above, coversChat, here) => {
     // Given: a run with one held request, and a composer that draws it or not
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
-    form.phone = phone
     function Composer() {
       useNoteComposerApprovals('chat-abc', above)
       return null
@@ -331,7 +323,7 @@ describe('KasRunDetail', () => {
     renderWithProviders(
       <>
         <Composer />
-        <KasRunDetail row={kasRow()} approvals={[kasApproval()]} slotKey="chat-abc" selectedNodeId={undefined} onSelectStep={() => {}} onBack={() => {}} />
+        <KasRunDetail row={kasRow()} approvals={[kasApproval()]} slotKey="chat-abc" coversChat={coversChat} selectedNodeId={undefined} onSelectStep={() => {}} onBack={() => {}} />
       </>,
     )
     // Then: its buttons are on screen once

@@ -1476,8 +1476,9 @@ leads to shows no run then.
   (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, except one the chat's composer
-  already draws above itself (`useApprovalsAboveComposer`; on a phone the panel
-  covers the composer, so the view keeps it), and the selected step's chat
+  already draws above itself (`useApprovalsAboveComposer`; where the panel covers
+  the composer, on a phone, in a window too narrow for both and in the Bots page's
+  drawer, the view keeps it: `SidePanel`'s `coversChat`), and the selected step's chat
   with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
   row of their own under it; while the step waits for a reply that row says
   ending the step this way sends no reply. Each mark first asks for a confirm

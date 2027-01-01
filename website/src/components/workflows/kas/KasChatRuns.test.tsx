@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import { fmtTimeNumeric } from '../../../i18n/format'
 import { renderWithProviders } from '../../../test/helpers'
-import { kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
 import { namedCeiling } from '../../../test/namedCeiling'
 import { KasChatRuns, runsOfChat } from './KasChatRuns'
 import { KasChatRuns as RunsPart } from './kasChatParts'
+import { useNoteComposerApprovals } from './kasComposerCopy'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
 import { useKasChatHasRuns } from './useKasWorkflows'
 
@@ -150,6 +151,25 @@ describe('KasChatRuns — list', () => {
     expect(await screen.findByTestId('kas-run-detail')).toBeInTheDocument()
   })
 
+  it("closes the open run's menu when another run takes the view, so no control acts on the other one", async () => {
+    // Given: the "..." menu of the open run
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    const failed = { slotKey: 'chat-1', status: 'failed', actions: ['retry', 'restart', 'delete'], controls: kasControls({ display: 'failed', primary: null, canStop: false, canDelete: true }) }
+    const two = [kasRow(failed), kasRow({ ...failed, workflowId: 'wf-2' })]
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: two, approvals: [], revision: 1 })
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    setKasSelection('chat-1', { workflowId: 'wf-1' })
+    renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
+    const shown = async (id: string) => waitFor(() => expect(screen.getByTestId('kas-run-detail')).toHaveAttribute('data-workflow-id', id))
+    await shown('wf-1')
+    expect(await openRowMenu()).toBeInTheDocument()
+    // When: the chat's card opens the other run
+    act(() => setKasSelection('chat-1', { workflowId: 'wf-2' }))
+    // Then: the menu is gone with the run it belonged to
+    await shown('wf-2')
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
   it("says the runs could not be read when the chat's run history read fails, instead of listing none", async () => {
     // Given: Kiro Workflows on, a live state with none of the chat's runs, and the chat's run history read refused
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
@@ -227,5 +247,32 @@ describe("KasChatRuns: the tab's first open", () => {
     // which the wait covers), then the runs show
     expect(screen.queryByTestId('crew')).toBeNull()
     expect(await screen.findByTestId('kas-chat-runs', undefined, namedCeiling('RUNS_CHUNK', 5000))).toBeInTheDocument()
+  })
+})
+
+describe('a request of the open run', () => {
+  it.each([
+    ['covers the composer: answered here', true, 1],
+    ['leaves the composer in sight: answered there', false, 0],
+  ])('in a panel that %s', async (_case, coversChat, here) => {
+    // Given: the run's request drawn above the chat's composer
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [kasApproval()], revision: 1 })
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    setKasSelection('chat-1', { workflowId: 'wf-1' })
+    function Composer() {
+      useNoteComposerApprovals('chat-1', [kasApproval().key])
+      return null
+    }
+    // When: the panel's Workflows tab shows that run
+    renderWithProviders(
+      <>
+        <Composer />
+        <RunsPart slotKey="chat-1" coversChat={coversChat}>{crew}</RunsPart>
+      </>,
+    )
+    // Then: its buttons are on screen once
+    await screen.findByTestId('kas-run-detail')
+    expect(screen.queryAllByTestId('kas-approval')).toHaveLength(here)
   })
 })

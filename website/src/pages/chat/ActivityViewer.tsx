@@ -1109,7 +1109,7 @@ function ArtifactListRow({ row, busy, onOpen, onSave }: {
   )
 }
 
-export default function ActivityViewer({ subagents, toolLog, open, onToggle, slot, onFileOpen, onFolderOpen, onArtifactOpen, navLinks, navResolving, view, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource, issues, selectedIssueUrl, onSelectIssue, onReconcileIssue, onAddToChat, pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin, slotTitle, chatMode, remoteEnvironmentName }: {
+export default function ActivityViewer({ subagents, toolLog, open, onToggle, slot, onFileOpen, onFolderOpen, onArtifactOpen, navLinks, navResolving, view, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource, issues, selectedIssueUrl, onSelectIssue, onReconcileIssue, onAddToChat, pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin, slotTitle, chatMode, remoteEnvironmentName, coversChat }: {
   /** Set when the session runs on a remote environment: the Git view then
    *  shows the guest's checkout instead of the gateway's local one. */
   remoteEnvironmentName?: string
@@ -1133,6 +1133,8 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
   onUnpin?: (id: string) => void
   slotTitle?: string
   chatMode?: string
+  /** The panel covers the chat's composer, so the Workflows tab answers a run's requests itself. */
+  coversChat?: boolean
   /** When set, render ONLY this view and hide the internal SegmentedControl.
    *  Used by SidePanel, which owns the top-level tab strip. */
   view?: 'changes' | 'issues' | 'subagents' | 'logs' | 'crewlog' | 'context' | 'links' | 'artifacts' | 'side' | 'workflows' | 'git' | 'summary' | 'pins'
@@ -1472,7 +1474,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
           )}
           {/* KAS runs this chat parents, above the Crew runs (only while the KAS
               workflows preview is on, the backend is KAS, and runs exist). */}
-          <KasChatRuns slotKey={slot}>
+          <KasChatRuns slotKey={slot} coversChat={coversChat}>
             {hasKasRuns =>
               wfRunsForSlot.length === 0 ? (
                 hasKasRuns ? null : (
