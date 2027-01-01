@@ -311,6 +311,7 @@ from kiro_crew.snapshot_restore_files import (  # noqa: F401 - facade re-exports
 
 if TYPE_CHECKING:
     from kiro_crew import snapshot_redact
+    from kiro_crew.backup_target import BackupTarget
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
@@ -703,13 +704,22 @@ def snapshot_main(
     *,
     parsed: argparse.Namespace | None = None,
     scratch_dir: Path | None = None,
+    backup_target: "BackupTarget | None" = None,
+    install_id: str | None = None,
 ) -> int:
     """Build a snapshot bundle; the exit code is the command's.
 
     *scratch_dir* is ``_build_snapshot``'s: the existing directory the unredacted staging
     tree is made in, by default one of its own under the masked staging root
     (``snapshot_scratch.scratch_tree``).
+
+    *backup_target* is an optional :class:`~kiro_crew.backup_target.BackupTarget` to upload
+    the snapshot to after building it locally. When provided, *install_id* is required.
     """
+    # Validate backup_target requires install_id
+    if backup_target is not None and install_id is None:
+        raise ValueError("install_id is required when backup_target is provided")
+
     if parsed is None:
         p = argparse.ArgumentParser(
             prog="kirocrew-snapshot",
@@ -873,6 +883,8 @@ def snapshot_main(
             skipped_out=omissions,
             max_archive_bytes=archive_bound,
             scratch_dir=scratch_dir,
+            backup_target=backup_target,
+            install_id=install_id,
         )
     except _ArchiveTooLarge as e:
         # Refused by the estimate or while staging, before any tarball existed: nothing is

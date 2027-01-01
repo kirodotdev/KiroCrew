@@ -14,6 +14,8 @@ The pinned copy, the consistent SQLite capture and the bundle format live in
 from __future__ import annotations
 
 import getpass
+import hashlib
+import io
 import json
 import os
 import socket
@@ -25,6 +27,7 @@ from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.backup_target import BackupTarget
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
@@ -340,6 +343,8 @@ def _build_snapshot(
     skipped_out: list[dict[str, str]] | None = None,
     max_archive_bytes: int | None = None,
     scratch_dir: Path | None = None,
+    backup_target: BackupTarget | None = None,
+    install_id: str | None = None,
 ) -> Path:
     """Stage the data home into a temporary tree and publish it as one tarball.
 
@@ -363,6 +368,10 @@ def _build_snapshot(
 
     *scratch_dir* is where the staging tree is made (`snapshot_scratch.scratch_tree`); by
     default its own directory under the masked staging root.
+
+    *backup_target*, when given, uploads the tarball bytes to the target as a pack instead
+    of writing to *out*. The local tarball path is still returned but may not exist on disk
+    when a target is used. *install_id* is required when *backup_target* is given.
     """
     facade = _facade()
     arcname = root_name or name
@@ -604,6 +613,44 @@ def _build_snapshot(
         # exclusively outside the try, so a clash never unlinks a temp this run did not make.
         mkdirs_owner_only(out)
         outfile = out / f"{name}.tar.gz"
+
+        if backup_target is not None:
+            # Upload to BackupTarget instead of writing local file.
+            if install_id is None:
+                raise ValueError("install_id is required when backup_target is given")
+            tar_bytes = io.BytesIO()
+            with tarfile.open(fileobj=tar_bytes, mode="w:gz") as tar:
+                tar.add(str(stage), arcname=arcname, filter=_data_filter)
+            data = tar_bytes.getvalue()
+            sha = hashlib.sha256(data).hexdigest()
+            # Create or find the backup set for this install.
+            set_result = backup_target.create_set(install_id, f"kirocrew-{install_id[:8]}")
+            set_id = set_result["setId"]
+            # Begin a run.
+            run_result = backup_target.begin_run(set_id, install_id=install_id)
+            run_id = run_result["runId"]
+            # Upload the tarball as a pack.
+            upload_result = backup_target.create_pack_upload(set_id, run_id, sha, len(data))
+            if not upload_result.get("exists"):
+                backup_target.put_upload(upload_result["uploadId"], data)
+                backup_target.finalize_upload(upload_result["uploadId"])
+            # Create and commit manifest.
+            manifest_data = json.dumps({"tarball_sha256": sha, "manifest": manifest}).encode()
+            manifest_sha = hashlib.sha256(manifest_data).hexdigest()
+            manifest_upload = backup_target.create_manifest_upload(
+                set_id, run_id, manifest_sha, len(manifest_data)
+            )
+            backup_target.put_upload(manifest_upload["uploadId"], manifest_data)
+            # Commit the run.
+            backup_target.commit_run(
+                set_id,
+                run_id,
+                manifest_sha256=manifest_sha,
+                manifest_upload_id=manifest_upload["uploadId"],
+                if_head=None,
+            )
+            return outfile
+
         tmp_tar = outfile.with_suffix(".tar.gz.tmp")
         raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
