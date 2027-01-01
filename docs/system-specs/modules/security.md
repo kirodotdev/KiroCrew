@@ -1429,7 +1429,9 @@ file, preserve a complete file and keep a damaged note for the owner to inspect.
 
 A Linux write lease delays new readers when available. When a program keeps the file
 open or the filesystem lacks leases, other programs can briefly see an unfinished file.
-Kiro Crew readers require two matching, unmarked reads. While a file stays unfinished, an
+Kiro Crew readers require two matching, unmarked reads. With the runtime fabric on, a
+reader compares its path with the names these two files usually have first, and resolves
+their other spellings only for a different `mcp.json`. While a file stays unfinished, an
 `mcp_servers` rule refuses calls to a server that the agent's own file does not hold, unless
 the session recorded what it runs. Snapshot creation compares
 the staged bytes of pinned copies and keeps earlier archives if it cannot obtain a

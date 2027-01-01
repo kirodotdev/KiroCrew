@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import stat
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 from kiro_crew.resolved_pass import _live, _Pass, hold
@@ -91,3 +92,22 @@ def undelivered_record(name: str) -> Path | None:
         place = store._contained(folder.parent, folder.name)
         return None if place is None else place / name
     return store._contained(folder, name)
+
+
+def is_registry(path: Path) -> bool:
+    """Whether *path* is in ``mcp_file_save._sealed``, the map of the two MCP registries.
+
+    Building the map resolves every spelling of both files. Three names are always in it,
+    so they are compared first, as spelled: the data home's own file, and the user's under
+    ``~/.kiro`` and under ``KIRO_HOME``.
+    """
+    from kiro_crew import mcp_file_save
+    from kiro_crew.config.paths import kiro_home, peek_data_home
+
+    if path == peek_data_home() / "mcp.json":
+        return True
+    for home in (lambda: Path.home() / ".kiro", kiro_home):
+        with suppress(Exception):  # a home that cannot be told names no file in the map either
+            if path == Path(os.path.normpath(home() / "settings" / "mcp.json")):
+                return True
+    return path in mcp_file_save._sealed()

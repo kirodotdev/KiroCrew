@@ -20,6 +20,7 @@ from typing import Any, TypeVar
 from kiro_crew.atomic_write import _write_all, atomic_write, fsync_dir, on_event_loop
 from kiro_crew.config.paths import kiro_home, peek_data_home
 from kiro_crew.config.write_provenance import RECORD_DIR_LEAF
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat import effective_uid
 
@@ -85,7 +86,12 @@ def read_settled(path: Path, read: Callable[[], _Raw]) -> _Raw:
     versions is followed by a marked or a different one, however soon. On the event loop
     it never pauses, so a file that does not settle at once is refused there.
     """
-    if sys.platform != "linux" or path.name != "mcp.json" or path not in _sealed():
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import is_registry  # noqa: PLC0415 -- on only
+
+        if sys.platform != "linux" or path.name != "mcp.json" or not is_registry(path):
+            return read()
+    elif sys.platform != "linux" or path.name != "mcp.json" or path not in _sealed():
         return read()
     previous: Any = None
     on_loop = on_event_loop()
