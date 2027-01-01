@@ -26,7 +26,9 @@ from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat
 from kiro_crew.acp.types import EVENT_MODEL_FALLBACK, AcpEvent
 from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import chat_threads, ws
+from kiro_crew.dashboard import chat_threads
+from kiro_crew.dashboard import side_confinement as side_conf
+from kiro_crew.dashboard import ws
 from kiro_crew.dashboard.chat_threads import (
     THREAD_BOUNDARY_PROMPT,
     THREAD_BOUNDARY_PROMPT_NO_TOOLS,
@@ -1545,9 +1547,7 @@ async def test_a_claude_turn_runs_read_only_on_a_confined_session(tmp_path, monk
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="claude")
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: True
-    )
+    monkeypatch.setattr(side_conf, "claude_adapter_honours_session_options", lambda: True)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1568,9 +1568,7 @@ async def test_a_goose_turn_runs_read_only_on_its_own_goose_home(tmp_path, monke
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="goose")
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.side_confinement.goose_side_home_supported", lambda: True
-    )
+    monkeypatch.setattr(side_conf, "goose_side_home_supported", lambda: True)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1652,9 +1650,7 @@ async def test_a_goose_turn_on_a_host_without_a_side_home_runs_no_tools(tmp_path
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="goose")
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.side_confinement.goose_side_home_supported", lambda: False
-    )
+    monkeypatch.setattr(side_conf, "goose_side_home_supported", lambda: False)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1670,9 +1666,7 @@ async def test_a_claude_turn_on_an_unverified_adapter_runs_no_tools(tmp_path, mo
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="claude")
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: False
-    )
+    monkeypatch.setattr(side_conf, "claude_adapter_honours_session_options", lambda: False)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)

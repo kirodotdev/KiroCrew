@@ -1,10 +1,9 @@
-"""The opencode Side Chat shadow-tool answer, reached through the ACP driver.
+"""The opencode Side Chat shadow-tool answer, beside the ACP driver.
 
 :func:`opencode_side_shadow_issue` reports why an opencode Side Chat or
 thread-reply session cannot confine its side turn (a plugin or custom tool that
-could replace a read-only built-in name). It lives here, beside the ACP driver
-rather than inside it, to keep the driver under the 2,000-line cap;
-``kiro_crew.agent_sdk.drivers.acp`` re-exports it as the import path callers use.
+could replace a read-only built-in name). It lives here rather than inside the
+ACP driver, which is at the 2,000-line cap.
 """
 
 from __future__ import annotations

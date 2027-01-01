@@ -33,8 +33,8 @@ from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
 from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
     goose_side_home_supported,
-    opencode_side_shadow_issue,
 )
+from kiro_crew.agent_sdk.drivers.acp_opencode_shadow import opencode_side_shadow_issue
 from kiro_crew.dashboard.side_readonly_spec import publish_readonly_spec
 from kiro_crew.llm_helpers import ToolApprovalPolicy
 
