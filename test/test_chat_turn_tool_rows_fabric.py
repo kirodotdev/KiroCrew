@@ -253,6 +253,16 @@ def test_a_turn_that_looks_up_no_call_is_noted_without_a_table(monkeypatch) -> N
     assert tool_rows_fabric._TABLE in vars(chat.turns[1])
 
 
+@pytest.mark.parametrize("mids", [None, [], ["m1"], ["m1", "m3"], ["m3", "left the chat"]])
+def test_a_flush_finds_every_chunk_row_wherever_its_segment_starts(mids) -> None:
+    roles = ("user", "assistant", "tool", "assistant", "chunk", "notice", "chunk", "tool", "chunk")
+    rows = [{"role": role, "meta": {"mid": f"m{n}"}} for n, role in enumerate(roles)]
+    slot = SimpleNamespace(messages=rows, _turn_reply_mids=mids)
+    for end in range(len(rows) + 1):
+        kept = [row for row in rows[:end] if row["role"] != "chunk"]
+        assert _ids(tool_rows_fabric.head_without_chunks(slot, end)) == _ids(kept)
+
+
 # ── whole turns ─────────────────────────────────────────────────────────────
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
@@ -309,7 +319,7 @@ async def test_a_call_reads_no_row_that_was_there_before_it(earlier, limit, monk
     steps: list[Step] = []
     for n in range(10):
         steps += [Do(_count_reads)] if n == 5 else []
-        steps.append(Do(lambda _ctx: marks.append(reads[0])))
+        steps += [Do(lambda _ctx: marks.append(reads[0])), _text(f"Step {n} comes now. ")]
         steps += [_call(f"call-{n}"), _result(f"call-{n}", "a line"), _result(f"call-{n}", "done")]
         steps += [_call(f"bad-{n}", read_path_arg="a.txt"), _result(f"bad-{n}", "no", "failed")]
     await run_turn(
@@ -340,6 +350,9 @@ def _steps(rng: random.Random, answers: dict[str, Any]) -> list[Step]:
         call, name, drawn = rng.choice(CALLS), f"{rng.getrandbits(32):08x}", rng.randrange(14)
         if drawn == 0:
             steps.append(_text(f"Some text {name}. "))
+            if rng.random() < 0.5:
+                notice = Do(lambda ctx, n=name: ctx.slot.append("notice", f"A notice {n}", ""))
+                steps += [notice, _text("And the rest of it. ")]
         elif drawn <= 3:
             read = {"read_path_arg": "a.txt"} if rng.random() < 0.5 else {}
             steps.append(_call(call, f"Running: step {name}", **read))

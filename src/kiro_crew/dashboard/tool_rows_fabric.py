@@ -1,5 +1,5 @@
-"""The rows of a running turn's chat that hold a tool call, found in a table: Runtime Fabric
-behaviour.
+"""The rows of a running turn's chat that a tool call asks for, found without reading the whole
+chat: Runtime Fabric behaviour.
 
 Each frame of a tool call asks which rows of the chat hold the call's id, which of them the
 turn appended, and which tool rows still need a note of their backend session
@@ -138,3 +138,16 @@ def own_rows(turn: Any, call: str) -> list[dict[str, Any]]:
     table, rows = _table_of(turn), turn.slot.messages
     places = [place for place in table.places.get(call, ()) if place >= table.own_from]
     return [rows[place - table.gone] for place in reversed(places)]
+
+
+def head_without_chunks(slot: Any, end: int) -> list[dict[str, Any]]:
+    """The first *end* rows of the chat without its chunk rows, for ``_flush_segment``.
+
+    No row above the turn's last reply row is one: whoever writes a reply row takes every chunk
+    row out first, and a new one comes at the chat's end. So only the rows below that reply row
+    are read, and all of them in a turn that has none."""
+    rows, mids = slot.messages, getattr(slot, "_turn_reply_mids", None) or []
+    start = end if mids else 0
+    while start and row_mid(rows[start - 1]) != mids[-1]:
+        start -= 1
+    return rows[:start] + [row for row in rows[start:end] if row.get("role") != "chunk"]

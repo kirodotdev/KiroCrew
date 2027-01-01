@@ -22,6 +22,7 @@ from kiro_crew.dashboard.chat_utils import (
     with_bounded_redaction_records,
 )
 from kiro_crew.dashboard.state import chat_message_note, row_mid
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.security.credential_sources import credential_records
 from kiro_crew.security.redaction import (
@@ -878,7 +879,13 @@ def _flush_segment(
     # A row of any other kind (a notice, say) posted while the segment streamed ends
     # the walk early. It and the rows above it keep their place, but a chunk row up
     # there is still this segment's: only the open segment has any.
-    head = [m for m in slot.messages[:segment_start] if m.get("role") != "chunk"]
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+    head = (
+        tool_rows_fabric.head_without_chunks(slot, segment_start)
+        if runtime_fabric_on()
+        else [m for m in slot.messages[:segment_start] if m.get("role") != "chunk"]
+    )
     tail = slot.messages[segment_start:]
     trailing_stop_events = [m for m in tail if _is_stop_event(m)]
     # Keep the tool-group rows of this segment in place; drop its chunk rows
