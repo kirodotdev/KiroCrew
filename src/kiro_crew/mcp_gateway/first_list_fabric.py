@@ -1,4 +1,4 @@
-"""Hold a call to a shared server until the server's tool list is known.
+"""Hold a call to a third-party server until the server's tool list is known.
 
 Fabric-only. Which argument of a ``tools/call`` is a folder, and which calls take turns, is
 read from the server's own tool list (``backend_caller_scope.note_tools_list``). A client
@@ -15,7 +15,8 @@ goes hands it back for its replacement.
 Nothing waits longer than :data:`WAIT_SECS`. Without a list a folder argument is told by its
 name (:func:`_adjusted`), the names the list is read for, so a call that gives one still goes
 to the chat's folder, and a server that takes none works as ever. A required one that was
-left out cannot be told from one the tool does not have: the server says what it misses.
+left out cannot be told from one the tool does not have, so it is not filled: a server that
+checks its arguments says what it misses, one that falls back to its own folder works there.
 """
 
 from __future__ import annotations
@@ -191,8 +192,9 @@ async def _ask(self: "Backend") -> None:
 def _adjusted(self: "Backend", pending: _PendingRequest, frame: dict[str, Any]) -> dict[str, Any]:
     """*frame* with its folder arguments the caller's: by the list, or without one by their names.
 
-    The rule is the list's in both cases (``folder_scope.scan_tool``); without one it reads
-    the names the call gives, so a call that also gives a command or a URL stays as it is.
+    Without one the list's rule (``folder_scope.scan_tool``) reads the names at the top level of
+    the call, so a call that gives a command or a URL there stays as it was sent. One further
+    down does not count: with no list to say what it is, it can be a key of plain data.
     """
     if scope.state(self).tool_scopes is not None:
         caller = CallerContext(session_key=pending.session_key)

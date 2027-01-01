@@ -118,10 +118,17 @@ async def test_without_a_list_a_folder_argument_is_told_by_its_name(
         monkeypatch.setattr(first_list, "WAIT_SECS", None)
         assert await chat.use("status", repo_path="sub") == str(chat.folder / "sub")
         assert await chat.use("status", repo_path="/else/where") == "/else/where"
-        assert await chat.use("echo", text=".") == ".", "its other tools work as they did"
-        own = str(gateway.own_folder())
-        assert await chat.use("run", command="pwd", cwd=".") == own, "as with the list known"
-        assert "repo_path" in await chat.use("status"), "the server names what it misses"
+        await chat.use("echo", text=".", path="x.py")
+        assert gateway.calls()[-1] == ("echo", {"text": ".", "path": "x.py"}), "no folder: as sent"
+        own = gateway.own_folder()
+        assert await chat.use("run", command="pwd", cwd=".") == str(own), "as with the list known"
+        # A URL further down can be plain data, so it does not keep the folder as it came.
+        assert await chat.use("status", repo_path=".", data={"url": "x"}) == str(chat.folder)
+
+        # A folder left out stays left out: the server names what it misses, or uses its own.
+        assert "repo_path" in await chat.use("status")
+        await chat.use("save", text="hi")
+        assert (own / "saved.txt").exists()
     assert len(gateway.frames("tools/list")) == 1
 
 
