@@ -1,6 +1,6 @@
 ---
 title: Contain a Bot's OS sandbox to its project folder
-summary: "A macOS and Linux proof of concept is built on a branch, not on main. Proposes a per-Bot `agents.<name>.sandbox` object (`confine: \"project\"`, a tighten-only `tier` floor, `readonly_dirs`) that denies the whole filesystem by default and limits writable directories to the project, existing writable Kiro state, and a linked worktree's shared Git directory, enforced by Seatbelt denies on macOS and a tmpfs cover on Linux; acceptance requested from a maintainer."
+summary: "A macOS and Linux proof of concept is built on a branch, not on main. Proposes a per-Bot `agents.<name>.sandbox` object (`confine: \"project\"`, a tighten-only `tier` floor, `readonly_dirs`) that denies the whole filesystem by default and limits writable directories to the project, a linked worktree's shared Git directory, the engine's session records and Kiro Crew's audit log (the rest of `~/.kiro`, skills and steering included, is read-only), enforced by Seatbelt denies on macOS and a tmpfs cover on Linux; acceptance requested from a maintainer."
 status: draft
 author: rostcheck
 created: 2026-12-26
@@ -8,7 +8,7 @@ last-audited: 2026-12-27
 audited-at: f7e7be3fec
 doc-pr:
 implementation-prs: []
-tracking-issues: []
+tracking-issues: [63882]
 supersedes: []
 superseded-by: []
 ---
@@ -40,8 +40,10 @@ With `confine: "project"`, the Bot's OS sandbox denies the whole filesystem exce
 argued for below. The Bot's project folder (for example `~/Documents/Source/myproj`) is the
 one folder it can write, and its home, temp folder and package caches live inside it. It can
 run the system's and installed development tools, read-only. It cannot read
-`~/Documents/Source/otherproj`, `~/.ssh` or `~/Library`, and it can write nowhere else, apart
-from Kiro's own folder `~/.kiro`, which keeps the access agents have today.
+`~/Documents/Source/otherproj`, `~/.ssh` or `~/Library`. It can read Kiro's own folder
+`~/.kiro`, but writes there only the engine's records of its own sessions and Kiro Crew's
+audit log: skills, steering, settings and installed code stay read-only, so nothing it writes
+reaches another session.
 `readonly_dirs` names folders the owner chooses to let it read. `tier` raises this Bot's
 sandbox tier above the host's, never below it. With no `sandbox` object, nothing changes.
 
@@ -86,7 +88,9 @@ per-Bot project fence.
   the agent and every process it starts.
 - Containment denies by default. Every access outside the project is listed with the case
   for it: what breaks without it, and why nothing narrower works.
-- The project is the Bot's only writable folder.
+- Outside its project, a Bot writes nothing that another session, the engine or the gateway
+  loads as instructions or code. The few records it must write in `~/.kiro` are listed, each
+  with its case.
 - The standard OS and development tools stay usable without installing anything, read-only:
   a contained Bot can use them but not change or upgrade them.
 - A Bot can run at a stricter tier than the host.
@@ -100,7 +104,9 @@ per-Bot project fence.
 - Containing sessions that do not run as a Bot (a plain dashboard chat, a template chat).
 - Loosening a Bot below the host tier.
 - Multi-root workspaces as a product feature (#7837).
-- Narrowing a Bot's access inside `~/.kiro`, where Kiro and Kiro Crew keep their state.
+- Narrowing what a contained Bot can read inside `~/.kiro` (other sessions' records and
+  memory), or narrowing its session records to its own sessions. Both mean moving a Bot's
+  Kiro state into its project, a separate proposal.
 - Changing any default.
 
 ## Design
@@ -115,8 +121,9 @@ One optional object, `sandbox`, on the Bot's row:
 | `tier` | `""`, `"standard"`, `"cc"` or `"strict"` | `""` (default) follows the host. Otherwise this Bot's floor (see [Per-Bot tier floor](#per-bot-tier-floor)). `"auto"` reads as `"standard"`, as everywhere else. `"off"` and any unknown value read as `"strict"`, with a warning. |
 | `readonly_dirs` | list of paths | Folders a contained Bot may also read (for example a toolchain in the owner's home, or `~/.aws`). `~` is expanded. Setting it without `confine` warns. |
 
-There is no list of extra writable folders: a contained Bot writes to its project and
-nowhere else. A Bot that must edit two repositories gets a project for each. Parsing lives in
+There is no list of extra writable folders: a contained Bot writes to its project and, in
+`~/.kiro`, only the records listed in [Kiro's own folder](#kiros-own-folder). A Bot that must
+edit two repositories gets a project for each. Parsing lives in
 `config/sections_confine.py`.
 
 ### The workspace
@@ -134,8 +141,8 @@ which Kiro Crew creates before the spawn:
 A `.gitignore` containing `*` inside `.kirocrew/` keeps it out of the repository without
 editing the owner's own `.gitignore`.
 
-Kiro's and Kiro Crew's own state stays where it is today, in `~/.kiro` (see
-[Kiro's own folder](#kiros-own-folder)).
+Kiro's and Kiro Crew's own state stays where it is today, in `~/.kiro`, read-only to the Bot
+apart from a few listed records (see [Kiro's own folder](#kiros-own-folder)).
 
 ### What a contained Bot gets, and why
 
@@ -150,7 +157,7 @@ and Linux ([Evidence](#evidence)).
 | The project, including `.kirocrew/` | The work, and the Bot's home, temp folder and caches. |
 | A linked worktree's shared git folder | Without it the Bot can edit but never commit. |
 | Device files: `/dev/null`, `/dev/tty`, `/dev/urandom`, `/dev/fd` and the like | Nearly every program writes to `/dev/null` or reads randomness; they hold no data. |
-| `~/.kiro`, with today's access | Kiro's and Kiro Crew's own state. See [Kiro's own folder](#kiros-own-folder). |
+| The engine's session records in `~/.kiro`, the session's own scratch folder and Kiro Crew's audit log | Without them no session starts, or the Bot's tool calls leave no audit rows. Listed leaf by leaf in [Kiro's own folder](#kiros-own-folder). |
 
 **Read-only:**
 
@@ -161,6 +168,7 @@ and Linux ([Evidence](#evidence)).
 | `/private/var/db/timezone` (macOS) | Time-zone data every process reads; without it times show in UTC. |
 | `/private/var/select` (macOS) | The link to the active developer folder; without it the `/usr/bin/git` stub does not run at all. |
 | The engine's and Kiro Crew's own code: the KAS engine and its Node, the Kiro Crew package, the interpreter | The agent process itself. |
+| `~/.kiro` and Kiro Crew's data home, apart from the leaves above | The engine reads the owner's agents, skills, powers, steering and settings from it, and Kiro Crew's MCP servers read their state. See [Kiro's own folder](#kiros-own-folder). |
 | `readonly_dirs` | The owner's choice. |
 | On macOS, the listing of `/` itself (not below it) | Node aborts at start without it. It shows only top-level names. |
 | On macOS, stat only (no contents, no listing) on every folder above an allowed folder, and on `/var`, `/etc`, `/tmp` | `realpath` and `lstat` walk these; Node and Python fail to start without them. |
@@ -199,16 +207,44 @@ Kiro Crew sets, before the spawn:
 
 ### Kiro's own folder
 
-`~/.kiro` keeps the access every agent has today. The engine keeps its sessions, logs and
-settings there and reads the owner's agents, skills, powers and steering from it, and Kiro
-Crew's data home (`~/.kiro/crew`) holds what the Bot's MCP servers read and write: their
-session tokens, the gateway log, installed apps, brokered servers' settings. Kiro Crew's
-existing masks and seals still apply inside it: credentials, its signing keys, the policy
-files (read-only), agent specs and MCP configuration.
+Other chats, other Bots, the engine and the gateway load files from `~/.kiro` and the data
+home (`~/.kiro/crew`) as instructions or code: skills, steering, powers, settings, agent
+specs, hooks, installed apps, and on a managed install the Python packages in
+`~/.kiro/crew-venv`, which run outside the sandbox when the gateway next starts. A write
+there would carry one project's text or code into sessions outside it. So for a contained
+Bot both folders are readable and read-only, and only these leaves stay writable:
 
-Inside `~/.kiro`, a contained Bot can therefore reach what any agent can today, including
-other Bots' engine sessions. Narrowing that is out of scope here (see
-[Non-goals](#non-goals)).
+| Leaf | Written by | Also read by | Case |
+|---|---|---|---|
+| `~/.kiro/sessions` | The engine | The gateway, to resume a chat and show its transcript | Without it no session starts. |
+| `~/.kiro/logs` | The engine | The owner, for diagnosis | Without it no session starts. |
+| `~/.kiro/session-index`, `session-leases`, `session-relationships` | The engine | The engine and the gateway: which session is where, the lease that stops a second runtime resuming the same session, a worker's parent | Without the index no session starts; without the lease and the links, resume and workers go wrong. |
+| `<data home>/scratch`, the session's own folder | The engine (its log) and the Bot's tools | The gateway, for files it hands the session | The tier's scratch mask already keeps every other session's folder away. Without it the engine does not start. |
+| `<data home>/trust`, `security_events.jsonl`, `security_events.d` | Kiro Crew's MCP servers (the security audit log) | The gateway and the owner | Leaves the tier already leaves writable to in-sandbox code. Without them the Bot's tool calls leave no audit rows. |
+
+Every other write was refused in the measurement ([Evidence](#evidence)) and stays refused:
+skills, steering, powers, agents, settings, `crew-venv`, Kiro Crew's skills and hooks, the
+data-home root; the engine creating `cloud-cache`, `identities` or `enterprise-management`,
+and changing permissions on `~/.kiro`; and the MCP servers' lines in the gateway log, which
+the gateway writes for itself. Kiro Crew's existing masks and seals still apply inside both
+folders. Memory, lessons, artifacts, the work ledger and cron kept working, because those
+writes go through the gateway, which runs outside the sandbox.
+
+What stays open, on purpose:
+
+- **Reading.** A contained Bot can read `~/.kiro` as any agent can today, other Bots' engine
+  sessions and memory included (see [Non-goals](#non-goals)).
+- **Other sessions' records.** `~/.kiro/sessions` holds every session's record, so a
+  contained Bot could still write another session's. Narrowing the engine to its own
+  session's records is part of moving a Bot's Kiro state into its project (see
+  [Non-goals](#non-goals)).
+- **The audit log** stays writable as it is for every sandboxed agent today, with the
+  residual the security model already names for its signing key.
+
+On Linux a folder can be bound writable only if it exists, and the engine cannot create one
+inside a read-only `~/.kiro`, so the gateway creates the missing folder leaves before the
+spawn. A writable leaf that is a link refuses the spawn, since the launcher binds the path
+the link resolves to.
 
 ### Folders the owner lists
 
@@ -243,6 +279,12 @@ template, a subagent, a dispatched session and every process below them run with
 containment and project, whatever their template or execution record says. Otherwise a
 contained Bot could leave its project by starting a worker on another template.
 
+The same holds for a Bot that a contained Bot creates, as
+[#63157](https://github.com/kirodotdev/KiroCrew/pull/63157) proposes (a child Bot that
+records its creator): the child is contained to its creator's project, whatever its own row
+says, and so is everything it starts. A Bot whose creator is a contained Bot but whose
+containment cannot be read is refused, not started uncontained.
+
 The Bot is identified by its session key (`crewmate_harness.crewmate_for_session`: its own
 thread and workers) or by the `member_id` in the session's execution record
 (`execution_context.read_session_execution`: a chat opened on the Bot's name), and from
@@ -270,8 +312,10 @@ is placed and confirmed and before the environment scrub, privilege drop and sec
    `/dev/shm` with empty tmpfs mounts.
 3. Bind each allowed folder back from its descriptor, shallowest first (a bind copies each
    mount's read-only flag, so the crew masks and seals inside come with it). Remount the
-   read-only ones read-only, and make `/opt` and any user-writable folder on `PATH`
-   read-only.
+   read-only ones read-only together with every mount beneath them, since the tier mounts
+   some folders inside `~/.kiro` read-write and a remount of the top alone would leave
+   those writable. The writable leaves of `~/.kiro` are bound after, over the read-only
+   copy. `/opt` and any user-writable folder on `PATH` are made read-only the same way.
 4. Remount each cover read-only, so nothing can be written into it.
 5. Re-enter the working directory by name, which now resolves through the cover, and refuse
    any directory descriptor still open: `..` from one would walk the covered tree.
@@ -280,6 +324,25 @@ The rest of the system tree is owned by root, so the Bot already cannot write it
 fails closed. The cover cannot be unmounted or remounted from inside, for the same reason a
 crew mask cannot: the lockdown after this stage. The Docker sockets (`/var/run/docker.sock`,
 `/run/docker.sock`) are hidden.
+
+### One mechanism with app agents' home masks
+
+[#62131](https://github.com/kirodotdev/KiroCrew/pull/62131) narrows one spawn below the tier
+for an app's own agents: it hides home paths an app lists (`agentHomeMasks`), keeps their
+writes to folders it names (`agentWritableDirs`), drops and denies the ssh-agent socket, and
+keeps those sessions off pooled processes and shared runtimes. Containment needs the same
+plumbing for a different policy. The two should share:
+
+- one per-spawn layer that carries the writable folders, the hidden paths and the socket
+  rule from the launch to `sandbox_argv` (#62131's `AppLayer` and `joint_write_layer`);
+- one refusal of pooled processes and shared chat runtimes for a spawn that carries such a
+  layer, with its reason (`app_home_masks`, `project_confined`);
+- one socket rule, which containment already needs for `SSH_AUTH_SOCK`.
+
+The policies stay separate: an app hides a list from an otherwise readable home, while a
+contained Bot is denied everything by default. Whichever lands first owns the layer and the
+other builds on it; if #62131 merges first, Phase 1 below fills its layer from the Bot's
+`sandbox` object instead of adding a second one.
 
 ### Per-Bot tier floor
 
@@ -330,8 +393,8 @@ settings are read at each spawn, so a change applies to sessions started after i
 
 The proof of concept is the branch
 [`poc/bot-project-containment`](https://github.com/rostcheck/KiroCrew/tree/poc/bot-project-containment)
-on a fork, built on `fe284dd1f8`. The references to existing code in this document were
-checked again at `f7e7be3fec`.
+on a fork, built on `fe284dd1f8`; its second commit makes `~/.kiro` read-only. The
+references to existing code in this document were checked again at `f7e7be3fec`.
 
 **Live gateway runs.** The proof of concept, run through a real gateway:
 
@@ -361,44 +424,70 @@ failed file calls, contained versus plain). The engine ran as the gateway runs i
   remaining failure was an optional lookup (Node's module search, git's parent-repository
   search, absent locale and `/etc` files) or a harmless write into the read-only system
   (Python's bytecode cache).
-- **Not yet measured:** Kiro Crew's own in-sandbox pieces under a signed-in turn (the Bot's
-  MCP servers, memory, artifacts, file sending, the work ledger); toolchain managers not
-  installed on the test machine (nvm, pyenv, Go, Volta); full Xcode builds.
+**Signed-in gateway runs.** An isolated gateway on a regular install of the proof of
+concept, signed in to Kiro, with a contained Bot and an uncontained one, on macOS and in a
+Linux container:
+
+- Everything in the Phase 1 exit criteria below held on both, apart from three: the
+  missing-identity refusal, which the proof of concept does not have yet; child Bots, which
+  do not exist yet (#63157); and `file_send`.
+  Reads of a sibling project, `~/.ssh`, `~/.aws` and `~/Library` and writes to `/tmp` and
+  the owner's home failed; git with the owner's identity, a venv with pip and `npm install`
+  worked; nothing under the owner's home outside `~/.kiro` changed. The contained Bot got no
+  `SSH_AUTH_SOCK`. A chat resumed after a gateway restart, with its containment. Memory,
+  lessons, memory search, artifacts, the work ledger and cron worked. A worker started
+  from the Bot's own thread was contained to the same project. With `agent.sandbox` off,
+  the contained Bot was refused. The uncontained Bot was unchanged.
+- **`~/.kiro` read-only.** With no write allowed in `~/.kiro` or the data home, signed-in
+  turns were run and every write denial was collected, one round at a time, until the Bot
+  worked. The result is the table in [Kiro's own folder](#kiros-own-folder). On Linux the
+  first run found the tier's own read-write mounts under `~/.kiro` left writable; the
+  launcher now remounts every mount beneath a read-only folder. After that, writes to
+  skills, steering, `crew-venv`, agents, settings and the data-home root failed on both
+  platforms, for the Bot and for its worker.
+- **`file_send` fails.** A contained Bot's MCP server copies the file into the outbox it
+  works out from `HOME`, which is inside the project, and the gateway refuses a path outside
+  its own outbox. Phase 1 fixes this so that the gateway, not the Bot, puts the file in its
+  outbox; no folder outside the project becomes writable.
+- **Not yet measured:** toolchain managers not installed on the test machine (nvm, pyenv,
+  Go, Volta); full Xcode builds.
 
 ## Implementation plan
 
 Each phase is one pull request, opened after this document is accepted, in this order. Each
 builds on the one before it.
 
-**Phase 1: Containment on macOS.** The `sandbox` object (`confine` and `readonly_dirs`), the
-Seatbelt rules for deny by default, the workspace folders and environment, links for listed
-folders, the SSH forward rule, the Docker denial, the launch, pool and sharing hooks, the
-refusals, tests, the spec section in `security.md` and the user doc in `configuration.md`. A
-contained Bot on any other platform is refused. Exit criteria, on macOS:
+**Phase 1: Containment and inheritance on macOS.** The `sandbox` object (`confine` and
+`readonly_dirs`), the Seatbelt rules for deny by default, `~/.kiro` read-only with its
+listed leaves, the workspace folders and environment, links for listed folders, the SSH
+forward rule, the Docker denial, the launch, pool and sharing hooks, inheritance down the
+session tree (workers, subagents, dispatched sessions and child Bots), the `file_send`
+hand-off, the refusals, tests, the spec section in `security.md` and the user doc in
+`configuration.md`. Inheritance ships with containment, so a contained Bot can never start an
+uncontained worker. A contained Bot on any other platform is refused. Exit criteria, on macOS:
 
-- a contained Bot's shell can write only inside its project and `~/.kiro`; writes to `/tmp`
-  and the rest of the owner's home fail;
+- a contained Bot's shell can write only inside its project and the listed leaves of
+  `~/.kiro`; writes to `/tmp`, the rest of the owner's home, and `~/.kiro`'s skills,
+  steering, settings, agents and `crew-venv` fail;
 - it cannot read a sibling project, `~/.ssh` or `~/Library`;
 - git (with the owner's identity on commits), a Python venv with pip, and `npm install` work
   in the project, and nothing under the owner's home outside `~/.kiro` changes;
 - a contained Bot gets no `SSH_AUTH_SOCK` unless `~/.ssh` is listed;
-- a contained Bot's sessions resume and show transcripts, and its MCP tools work, as an
-  uncontained Bot's do;
+- a contained Bot's sessions resume and show transcripts, and its MCP tools work, `file_send`
+  included, as an uncontained Bot's do;
+- a worker the Bot starts through `session_create` on another template, and a child Bot it
+  creates, are contained to the same project; a child whose containment record cannot be
+  read is refused;
 - a Bot row with `confine: "project"` that Kiro Crew cannot tie to a Bot identity is refused,
   not started uncontained;
 - with `agent.sandbox` set to `off`, a contained Bot's session is refused;
 - a Bot with no `sandbox` object is unchanged.
 
-**Phase 2: Inheritance.** Workers, subagents and dispatched sessions a contained Bot starts
-carry its containment and project. Exit criteria: a worker the Bot starts through
-`session_create` on another template is contained to the same project; a child whose
-containment record cannot be read is refused.
+**Phase 2: Containment on Linux.** The namespace launcher stage. Exit criteria: the Phase 1
+criteria hold on Linux (WSL2 included), and the cover cannot be unmounted or remounted
+writable from inside.
 
-**Phase 3: Containment on Linux.** The namespace launcher stage. Exit criteria: the Phase 1
-and Phase 2 criteria hold on Linux (WSL2 included), and the cover cannot be unmounted or
-remounted writable from inside.
-
-**Phase 4: Per-Bot tier floor.** The `tier` key and the clamp. Exit criteria: a Bot with
+**Phase 3: Per-Bot tier floor.** The `tier` key and the clamp. Exit criteria: a Bot with
 `tier: "strict"` on a standard host cannot read `~/.aws`, even when a contained Bot lists it;
 its children carry the same tier; `agent.sandbox` set to `off` with a Bot `tier` refuses the
 session.
@@ -423,17 +512,20 @@ which is the existing behaviour for an unknown key.
   tier's masks (Linux), and the Bot floor only raises the tier, so no combination re-opens a
   crew mask or seal.
 - **Fails closed.** Every case where the settings cannot be applied refuses the session.
-- **Nothing shared is writable.** The only writable folder is the project, so a contained Bot
-  cannot plant a file that runs later outside its sandbox: not in a shared cache, not in a
-  tool folder, not in the owner's home.
+- **Nothing another session loads is writable.** Outside the project a contained Bot writes
+  only the engine's session records, its own scratch folder and the audit log, so it cannot
+  plant a file that runs or is read as instructions later outside its sandbox: not in a
+  shared cache, a tool folder, the owner's home, skills, steering, settings or
+  `crew-venv`.
 - **What the owner lists is readable.** A folder in `readonly_dirs` is readable to the Bot
   unless the effective tier hides it; `tier: "strict"` makes the credential fence hold
   whatever is listed.
 - **The Bot can tamper with its own `.kirocrew/`.** It holds the Bot's home and temp folder,
   writable by design. Kiro Crew's own records about the Bot (audit, approvals, its spec) stay
   where they are and stay read-only or hidden to it.
-- **`~/.kiro` is not narrowed.** Inside it a contained Bot has today's access, including other
-  Bots' engine sessions; Kiro Crew's masks and seals there are unchanged.
+- **`~/.kiro` is read-only, not private.** A contained Bot can still read it as any agent
+  can today, other Bots' engine sessions included, and can write another session's record
+  in `~/.kiro/sessions`. Kiro Crew's masks and seals there are unchanged.
 - **Canonical paths on Linux.** Only canonical paths are bound back, so a symlinked spelling
   of an allowed folder does not resolve inside the cover; the agent reaches the folder by its
   real path.
