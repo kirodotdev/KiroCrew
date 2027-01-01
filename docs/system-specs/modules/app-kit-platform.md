@@ -11462,9 +11462,18 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   and `execute_bash`; on kiro-cli, which runs `fs_read`, `grep`, `glob`, `code`,
   `introspect`, `todo_list` and `goal` inside the session's folder unasked,
   `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
-  `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
-  that declares every built-in; the refusal is one "refused by task limits" row before a
-  session opens. The spec judged is the one the task runs, and an MCP server entry Kiro
+  `use_subagent`. A cold claim whose selected harness is neither (Claude Code, Codex,
+  OpenCode, ...) is sent to KAS instead (`unattended_backend_override`, passed to the
+  launch plan, the judgment and `get_or_create` as one `backend_override`), so the
+  owner's `agent.acp_backend` keeps every chat and the task still runs, and the owner is
+  told by one bell note per data home, right before the first such claim
+  (`apps/unattended_harness_notice.py`, the `announced-unattended-tasks-on-kas` marker,
+  written only once the note is stored, so a failed write is tried again; it has no key, so
+  no agent's keyed publish or dismiss reaches it); a live
+  session under the key is reused as it is, and any other harness it names, by its positive
+  identity, refuses, as does a spec that declares every built-in; the refusal is one
+  "refused by task limits" row before a session opens.
+  The spec judged is the one the task runs, and an MCP server entry Kiro
   Crew wrote into the registered file (one carrying its authorship marker,
   `mcp_provenance.is_marked`, such as a server an edition adds to app agents) is not what
   the app declared, so neither holds it or a `tools` ref to it
@@ -17770,7 +17779,8 @@ names, its transcript still on disk by `session_map.session_files_resumable`, re
 loop), and a key that holds nothing (`fresh_key_reason`: no slot under it, the person's
 own included, no session map entry for `dashboard:<key>`, no live or starting session in
 `sessions.session_keys()`, and no saved transcript, a lone record line included), else
-`key_taken`. `prepare` writes nothing to the session map: it answers the record's id for
+`key_taken`, and last a chat on the record's harness (`other_harness_reason`), else
+`harness_differs`. `prepare` writes nothing to the session map: it answers the record's id for
 the create. Each refusal writes one `_audit_app_denial` row under `chat_launch` before
 `ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a declared `folder` is found
 or created in one `state.mutate_folders` transaction: a hidden folder of that name is shown
@@ -17787,7 +17797,9 @@ refuse it as an undeclared create option. Then, in the create's order:
 - **The gate** (`resume_refusal`, the last check of `app_launch_refusal`) asks for a
   persistent memory mode, a key that holds nothing as above (the saved transcript read off
   the loop), and the same record through `resolve_resume`, whose agent must be the body's
-  `agent`; it leaves the checked record on the request.
+  `agent` and whose harness the chat would start on (`other_harness_reason`: the labels
+  `detect_provider_switch` compares), so a refused resume keeps its record; it leaves the
+  checked record on the request.
 - **The mint** (`live_slot_refusal`, which runs with no await before the mint, calls
   `resume_live_refusal`) asks the in-memory half of a key that holds nothing again, so a
   resume never merges into a chat that exists. In the same step it raises the session
@@ -17807,7 +17819,11 @@ refuse it as an undeclared create option. Then, in the create's order:
   for every page's chat. For a resume the line must be this create's
   (`_is_this_creates_line`: the newborn's own `tab_id`, minted fresh for each slot, the
   launching app's `embed_app` and no owning `app`, never the key); a line another writer
-  put there refuses the resume with a denial row and the create's retryable 503.
+  put there refuses the resume with a denial row and the create's retryable 503. A resumed
+  chat keeps the record's harness as its own pick (`slot.backend`, on the line and in
+  `note_session_backend_pick`, as `session_create(backend=...)` does), so a later change of
+  `agent.acp_backend` cannot make its first claim drop the session; the rollback clears the
+  pick, and any other launch takes the pick its saved line holds, so a deleted chat's ends.
 - **The seed** (`seed_launched_resume`) is the last step of the create that can refuse it,
   after the owner's member assignment and before the folder's un-hide and claim, which are
   written only for a create that stands; when it refuses, the newborn's retraction undoes
