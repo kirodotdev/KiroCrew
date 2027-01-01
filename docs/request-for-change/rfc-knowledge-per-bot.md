@@ -181,7 +181,10 @@ for one bot.
   calling bot, through `POST /api/knowledge/agent-remove-source`. A Global source,
   another bot's (which reads as absent) and a remote knowledge base are refused.
 
-When the gateway cannot answer, the tool reads Global only, the safe side.
+When the gateway cannot answer cleanly (a timeout, a connection error, a non-2xx, a
+body that is not JSON or names no member), `knowledge_list_sources` and
+`knowledge_dedup` refuse and read nothing: the scope is asked before the store is
+opened.
 
 ### 5.6 The page's routes and the Crew API
 
@@ -294,7 +297,7 @@ giving an app the owner's view (1 red).
 
 - Every existing source is Global after the migration; every bot finds what it
   found before. A library where no source is for one bot runs exactly the old
-  queries (no filter is added) and the MCP tools never call the gateway.
+  queries (no filter is added); the MCP tools still ask the gateway once, so a shared turn is refused there too.
 - Apps that read the page's routes (`/api/knowledge` grants) keep working; once
   some source is for one bot (which the first `knowledge_add_document` from a bot
   also makes) they read the Global view.
@@ -306,9 +309,9 @@ giving an app the owner's view (1 red).
 - The reader comes from the gateway's proof of the caller's session
   (`member_request_scope`), the same one memory recall uses. No tool argument names
   a bot.
-- Every failure reads Global only: an unverified session, no session, a gateway
-  the tool cannot reach, an unmigrated library (no column means no source for one
-  bot).
+- An unverified session, no session and an unmigrated library (no column means no
+  source for one bot) read Global only. A gateway the tool cannot reach, or that
+  answers badly, reads nothing: `knowledge_list_sources` and `knowledge_dedup` refuse.
 - The page routes give every caller but the owner its own view; a hidden item or
   source reads as absent.
 - Not closed here: a bot's shell reading `knowledge.db` directly (section 4).
