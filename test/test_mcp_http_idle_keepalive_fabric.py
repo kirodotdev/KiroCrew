@@ -130,9 +130,9 @@ def test_an_event_on_a_resting_stream_is_written_when_it_comes(opened: list[_Res
     async def main(loop: VirtualLoop) -> None:
         session = _session()
         stream = _get(session)
-        await asyncio.sleep(3700.0)
+        await asyncio.sleep(3700.0 - loop.time())
         session.events.put_nowait(NOTE)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(3700.25 - loop.time())
         await _close((session, stream))
 
     run_in_virtual_time(main)
@@ -156,7 +156,7 @@ def test_a_held_call_keeps_its_own_interval(
         call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "wait"}}
         request = SimpleNamespace(headers={"Mcp-Session-Id": "s"})
         posted = asyncio.ensure_future(http_front._answer_call(request, grant, session, call))
-        await asyncio.sleep(3600.0)
+        await asyncio.sleep(3600.0 - loop.time())
         answer.set_result({"jsonrpc": "2.0", "id": 7, "result": {}})
         await posted
 
