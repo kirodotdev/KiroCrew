@@ -353,6 +353,8 @@ async def sweep(sessions: Any, backend: str) -> int:
             from kiro_crew.kas_session_end_fabric import wait_behind  # noqa: PLC0415 -- on only
 
             await wait_behind(entries, answers)
+            if not deleted and kas_record_files.ENGINE not in answers.values():
+                return 0
         entries = [e for e in entries if answers.get(e.session_id) == kas_record_files.ENGINE]
         if not entries:
             logger.info("released sessions: deleted %d record(s) that were due", deleted)

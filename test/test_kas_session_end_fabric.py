@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import os
 import shutil
 import socket
@@ -163,6 +164,10 @@ async def _sweep(engine: _Engine) -> None:
     background = SimpleNamespace(_runtime=engine.runtime, destroy=AsyncMock())
     manager = SimpleNamespace(get_bg_session=AsyncMock(return_value=background))
     await released_sessions.sweep(manager, ACP_BACKEND_KAS)
+
+
+def _said(caplog, module) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == module.__name__]
 
 
 def _handle(engine: _Engine, **fields) -> AcpSessionHandle:
@@ -514,8 +519,9 @@ async def test_an_entry_the_session_already_has_keeps_its_due_time(engine, monke
 
 
 @pytest.mark.asyncio
-async def test_a_session_another_program_has_open_waits_until_it_is_let_go(engine, clock):
+async def test_a_session_another_program_has_open_waits_until_it_is_let_go(engine, clock, caplog):
     """The engine's own delete would remove it under its holder."""
+    caplog.set_level(logging.INFO, logger=released_sessions.__name__)
     record = engine.start()
     engine.lets_go_after = 10**6
 
@@ -527,10 +533,12 @@ async def test_a_session_another_program_has_open_waits_until_it_is_let_go(engin
     assert record.exists()
     assert engine.sent == [_CLOSE]
     assert list(_entries()) == [_SID]
+    assert _said(caplog, released_sessions) == []  # every tick of a held record would say it
     engine.lets_go_after = 0
     await _sweep(engine)
     assert not record.exists()
     assert _entries() == {}
+    assert len(_said(caplog, released_sessions)) == 1
 
 
 @pytest.mark.asyncio
