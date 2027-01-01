@@ -39,6 +39,8 @@ interface Audible {
   text: string
   /** What a duplex provider really says for it ("two" for "2"), for the echo rule. */
   words?: string
+  /** How text-to-speech reads it, its numbers in words. */
+  reading?: string
   from: number
   until: number | null
   /** It was stopped before its end. */
@@ -51,12 +53,13 @@ export const KEEP_AUDIBLE_MS = 300_000
 
 let audible: readonly Audible[] = []
 
-/** The lines a duplex provider reads in the current reply, and its words for each. */
-let wordsOf: ReadonlyMap<string, string> = new Map()
+/** How the voice says the lines of the current reply that it does not say as they are written. */
+let wordsOf: ReadonlyMap<string, Pick<Audible, 'words' | 'reading'>> = new Map()
 
-/** Note that the voice reads *text* as *words*, before it plays. */
-export function noteWords(text: string, words: string): void {
-  wordsOf = new Map([...wordsOf, [text.trim(), words]])
+/** Note that the voice reads *text* as *words*, before it plays: a duplex provider's own words for
+ *  it, or the *reading* text-to-speech gives it. */
+export function noteWords(text: string, words: string, as: 'words' | 'reading' = 'words'): void {
+  wordsOf = new Map([...wordsOf, [text.trim(), { [as]: words }]])
 }
 
 interface Reply {
@@ -100,7 +103,7 @@ export function noteAudible(text: string | null, at: number = Date.now()): void 
     audible = [...audible.slice(0, -1), { ...last, until: at }]
   }
   if (!line) return
-  audible = [...audible.filter(({ until }) => until !== null && at - until <= KEEP_AUDIBLE_MS), { text: line, words: wordsOf.get(line), from: at, until: null }]
+  audible = [...audible.filter(({ until }) => until !== null && at - until <= KEEP_AUDIBLE_MS), { text: line, ...wordsOf.get(line), from: at, until: null }]
   if (current) current.heard = line
 }
 
@@ -167,6 +170,10 @@ export function personPauses(): Promise<boolean> | null {
 export interface ReadLine {
   /** As written, and as a duplex provider said it. */
   forms: readonly string[]
+  /** As the voice says it, whole: the words of its numbers alone ("two") can be the person's. */
+  said: string
+  /** When it began to sound. */
+  from: number
   /** It was heard from its start to its end. */
   whole: boolean
 }
@@ -175,7 +182,7 @@ export interface ReadLine {
  *  queued is not in it. */
 export function linesSince(since: number, until = Infinity): readonly ReadLine[] {
   return audible.filter(a => (a.until === null || a.until >= since) && a.from <= until)
-    .map(a => ({ forms: a.words ? [a.text, a.words] : [a.text], whole: a.until !== null && a.until <= until && !a.cut }))
+    .map(a => ({ forms: a.words ? [a.text, a.words] : [a.text], said: a.words ?? a.reading ?? a.text, from: a.from, whole: a.until !== null && a.until <= until && !a.cut }))
 }
 
 /** The forms of each of *lines* but *except*, a line as written. */

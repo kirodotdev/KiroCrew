@@ -80,12 +80,15 @@ VT_ARRAY = 0x2000
 #: real window — NOT ``[left, top, right, bottom]``). A read that lacks this
 #: branch returns ``None`` for every element frame, so nothing spatial works.
 VT_ARRAY_R8 = VT_ARRAY | VT_R8
+#: What ``RuntimeId`` comes back as.
+VT_ARRAY_I4 = VT_ARRAY | VT_I4
 
 # ── UIA property ids ──
 # Numeric ids rather than names because that is what the ABI takes. Each one is
 # spelled once, here, and each one is READ somewhere: an id that nothing reads still
 # costs a cross-process fetch per node when it sits in CACHED_WALK_PROPERTIES, which
 # measured 399ms against 298ms on a real WPF window for five such ids.
+UIA_RuntimeIdPropertyId = 30000
 UIA_ControlTypePropertyId = 30003
 UIA_NamePropertyId = 30005
 UIA_HasKeyboardFocusPropertyId = 30008
@@ -448,6 +451,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # applied, which is the safe failure but silent if the return value is dropped.
     ("user32", "SendInput", ctypes.c_uint, [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]),
     ("user32", "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
+    ("user32", "GetDoubleClickTime", wintypes.UINT, []),
     # The extended-style read that keeps a layered window away from PrintWindow. See
     # :func:`window_is_layered`.
     ("user32", "GetWindowLongW", ctypes.c_long, [ctypes.c_void_p, ctypes.c_int]),

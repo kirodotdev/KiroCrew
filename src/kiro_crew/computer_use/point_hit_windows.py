@@ -18,7 +18,8 @@ press:
 * **``ElementFromPointBuildCache`` at the physical point**, inside the DPI scope the
   snapshot and the ownership check read their coordinates in. One element-scope cache
   request carries what the climb and the match read (:data:`HIT_PROPERTIES`), so neither
-  makes a live property read across the process boundary.
+  makes a live property read across the process boundary. Read live, and of the control
+  that was found alone, are its id, once, and what an icon says of itself.
 * **A climb up the control view** (``get_ControlViewWalker`` and
   ``GetParentElementBuildCache``), the view the snapshot walk numbers, to the nearest
   control of a role in ``point_click_windows.POINT_CLICK_ROLES``. The element at the
@@ -133,23 +134,34 @@ def hit(
                 if any(map(str.isalnum, says)):
                     break
                 says = _text(windows_ffi.prop_value_ex(element, one)[2])
+            try:
+                itself = windows_ffi.runtime_id(element)
+            except windows_ffi.UiaTimedOut:
+                itself = None  # what it is called is known, and decides whether a person is asked
     return point_click.PointHit(
         role=role,
         title=name,
         frame=_local_frame(rect, origin),
         enabled=enabled is not False,
         texts=(says,) if says and says != name else (),
+        itself=itself,
     )
 
 
 def confirm(
-    app: AppRef, point: "tuple[float, float]", element: Any, rec: ElementRec
+    app: AppRef,
+    point: "tuple[float, float]",
+    element: Any,
+    rec: ElementRec,
+    itself: "int | tuple[int, ...] | None" = None,
 ) -> "str | None":
     """``None`` when the control on top at *point* is *element*, else the refusal.
 
     *element* is the live element the driver resolved for *rec*, the record about to be
     pressed. The climb runs again, because the window may have changed since the point
-    was resolved, and ``CompareElements`` decides whether the two are one control. A
+    was resolved, and ``CompareElements`` decides whether the two are one control. It also has
+    to be *itself*, the one the point was resolved to (``PointHit.itself``): one just like it
+    can have taken its place and its number. A
     different control refuses with :data:`ERR_POINT_NOW_ANOTHER`, which names its role
     (``point_click.describe`` says why not its title) and *rec*; no retry turns that into a press, so a
     control hidden under the one on top is never pressed for a hit test that answered
@@ -172,10 +184,11 @@ def confirm(
                 ),
                 "comparing the control under the point",
             )
+            moved = same.value and itself is not None and windows_ffi.runtime_id(top) != itself
     if hr != windows_ffi.S_OK:
         why = f"comparing it with the control about to be pressed answered {_code(hr)}"
         return ERR_POINT_HIT_FAILED.format(app=label, x=int(x), y=int(y), why=why)
-    if not same.value:
+    if moved or not same.value:
         return ERR_POINT_NOW_ANOTHER.format(
             x=int(x),
             y=int(y),

@@ -56,8 +56,8 @@ tools. To make a Normal or Reads chat ask before the agent starts one, name a
 ([Interactive approval](security-model.md#interactive-approval)).
 
 When the gateway's approval mode is `interactive` or `reads` (`kirocrew gateway
---approval`, else `agent.approval_mode`), a workflow the agent starts asks first,
-the way a sub-agent it spawns does. That covers `workflow_run` with a script, a
+--approval`, else `agent.approval_mode`), a workflow the agent starts asks first.
+That covers `workflow_run` with a script, a
 request or a saved workflow, and `workflow_rerun_subtree`. The start goes ahead
 without asking under YOLO, from a chat you trust, from a cron job set to `auto` (or a
 job a Bot on Trust made), or with `hooks.auto_approve_subagent_spawn` on. On Telegram, Discord, Webex and

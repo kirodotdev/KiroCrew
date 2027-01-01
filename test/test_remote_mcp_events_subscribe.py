@@ -104,6 +104,7 @@ class Gateway:
         *,
         remote_on: bool = True,
         vault: Optional[_Vault] = None,
+        **remote_kw: Any,
     ) -> None:
         from kiro_crew.dashboard import mcp_event_sink
 
@@ -131,6 +132,7 @@ class Gateway:
             provider_of=lambda _sk: object() if self.live else None,
             enabled=lambda: self.remote_on,
             texts=self.texts,
+            **remote_kw,
         )
         self.source.bind(rms.RoutedHolders(_NoLocal(), self.remote))
 
@@ -907,9 +909,12 @@ def test_the_schema_check_never_fetches(
 
 
 @pytest.mark.asyncio
-async def test_a_poll_only_remote_event_is_refused_unsupported_delivery(gw: Gateway) -> None:
+async def test_a_remote_event_offered_neither_by_push_nor_poll_is_refused(
+    gw: Gateway, server: FakeStreamableHttpServer
+) -> None:
+    server.event_types.append({"name": "files.hook.only", "delivery": ["webhook"]})
     with pytest.raises(Refused) as refused:
-        await gw.source.subscribe(SESSION, CHAT, SERVER, "files.poll.only", {}, "x")
+        await gw.source.subscribe(SESSION, CHAT, SERVER, "files.hook.only", {}, "x")
     assert refused.value.code == "unsupported_delivery"
     assert gw.events.rows_of_kind("mcp") == []
 
@@ -1290,3 +1295,42 @@ def test_a_provider_s_remote_names_come_from_its_own_session(
 
     monkeypatch.setattr(remote_mcp_grant, "session_remote_names", stale)
     assert stored.remote_names_for_provider(provider, SESSION) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_bot_cannot_subscribe_to_a_remote_server_s_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """From a Bot's own thread, ``to=bot`` on a remote server is refused before any row:
+    Bot-owned remote rows are not built yet. The chat itself may still subscribe."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import mcp_event_sink
+
+    made: list[str] = []
+
+    async def subscribe(_session: str, to: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        made.append(to)
+        return {"id": "evs_1", "started": True, "mode": "push"}
+
+    async def names(_session: str) -> frozenset[str]:
+        return frozenset({SERVER})
+
+    async def target(_state: Any, _chat: Any, body: dict[str, Any]) -> tuple[str, str]:
+        return ("bot:helper" if body.get("to") == "bot" else CHAT), ""
+
+    monkeypatch.setattr(mcp_event_sink, "_target", target)
+    monkeypatch.setattr(mcp_event_sink, "_resource_key_held", lambda *_a: "")
+    found = SimpleNamespace(
+        servers=lambda: frozenset(),
+        remote=SimpleNamespace(names=names),
+        source=SimpleNamespace(subscribe=subscribe),
+    )
+    chat = SimpleNamespace(inbox=CHAT)
+    body = {"server": SERVER, "event": COMMENTS, "arguments": ARGS, "text": "read it", "to": "bot"}
+    answer = await mcp_event_sink._subscribe(found, SESSION, chat, body, ("", ""))
+    assert answer.startswith("Refused (bot_not_supported)")
+    assert made == []
+    del body["to"]
+    await mcp_event_sink._subscribe(found, SESSION, chat, body, ("", ""))
+    assert made == [CHAT]

@@ -4,14 +4,17 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  areMisheard,
   asksQuestion,
   BARGE_IN_LEVEL,
   BARGE_IN_QUIET_MS,
   BARGE_IN_SPEECH_MS,
   BARGE_IN_STOP_MS,
   BargeIn,
+  beganWith,
   casefold,
   ECHO_STRIKES,
+  ECHO_TAIL_MS,
   echoShare,
   isEcho,
   LATE_WORDS_MS,
@@ -19,6 +22,7 @@ import {
   SOUND_WITHOUT_WORDS_MS,
   SPEECH_ONSET_LEVEL,
   SpeechStart,
+  type Stretch,
   tokens,
   withoutAddress,
   withoutLines,
@@ -113,8 +117,12 @@ describe('the self-echo guard', () => {
   })
 })
 
+/** A line read to its end: as written, and as a duplex provider said it. */
+const line = (...forms: string[]) => ({ forms, said: forms[forms.length - 1], from: 0, whole: true })
+/** One that text-to-speech reads as *said*. */
+const reads = (text: string, said: string) => ({ ...line(text), said })
+
 describe('withoutLines', () => {
-  const line = (...forms: string[]) => ({ forms, whole: true })
   const [opened, pages, read] = [line('I opened it.'), line('It has 2 pages.', 'It has two pages'), line('Read them?')]
   const played = [opened, pages, read]
 
@@ -125,6 +133,9 @@ describe('withoutLines', () => {
     expect(withoutLines('It has 2 pages. Read it', played)).toEqual({ rest: 'Read it', off: [pages], left: [opened, read] })
     expect(withoutLines('I opened it. Opened it.', [opened, { ...opened }])).toEqual({ rest: 'Opened it.', off: [opened], left: [opened] })
     expect(withoutLines('我打开了。好的', [line('我打开了。')])).toMatchObject({ rest: '好的', left: [] })
+    expect(withoutLines('Two.', [reads('2.', 'two.')])).toBeNull()
+    expect(withoutLines('One hundred.', [reads('100', 'one hundred')])).toBeNull()
+    expect(withoutLines('One, pull weeds. Make it red.', [reads('1, Pull weeds.', 'one, Pull weeds.')])).toMatchObject({ rest: 'Make it red.', left: [] })
   })
 
   it('takes nothing from the middle or the end, no part of a line, and none the sentence goes on after', () => {
@@ -132,6 +143,63 @@ describe('withoutLines', () => {
       expect(withoutLines(heard, played)).toBeNull()
     }
     expect(withoutLines('I opened it. Go on.', [{ ...opened, whole: false }])).toBeNull()
+    expect(withoutLines('Use 4-2. Go on.', [line('Use 4+2.')])).toBeNull()
+  })
+})
+
+describe('areMisheard: lines heard wrongly and nothing else, by their letters', () => {
+  const list = [reads('1, Pull weeds.', 'one, Pull weeds.'), reads('2, Water plants.', 'two, Water plants.'), reads('3, Mow the grass.', 'three, Mow the grass.')]
+
+  it.each([
+    // What the recognizers wrote on a Mac for these lines.
+    ['One, poweeds.', list],
+    ['One did the soil.', [reads('1. Dig the soil.', 'one. Dig the soil.')]],
+    ['One, loose and hard soil.', [reads('1. Loosen hard soil.', 'one. Loosen hard soil.')]],
+    ['Trash Ken Harmer River.', [line('Trash can harm a river.')]],
+    ['To mail.', [reads('2, Mail.', 'two, Mail.')]],
+    ['One, well known park.', [reads('1, Well-known parks.', 'one, Well-known parks.')]],
+    // With its digit, several lines in one sentence, each in its own, and some of them heard right.
+    ['1. Pull wheats.', list],
+    ['8. Guess list.', [reads('8, Guest list.', 'eight, Guest list.')]],
+    ['One, poweeds, two, water plans.', list],
+    ['One, poweeds. Two, water plans. Three, now the grass.', list],
+    ['One, poweeds. Done. Two, water plans. Ready.', [list[0], line('Done.'), list[1], line('Ready.')]],
+    ['One, poweeds. Done. Ready.', [list[0], line('Done.'), line('Ready.')]],
+    ['The third one lifts tools for winter. Which one should I open?', [line('The third one lists tools for winter.'), line('Which one should I open?')]],
+  ])('%s', (heard, played) => {
+    expect(areMisheard(heard, played)).toBe(true)
+  })
+
+  it.each([
+    ['another first word', 'No, pull weeds.', list],
+    ['its first word alone', 'Three.', [reads('3, May.', 'three, May.')]],
+    ['a sentence that goes on after it', 'One, pull weeds, stop.', list],
+    ['its first word and something else', 'One more coffee, please.', list],
+    ['a later line', 'Two, waiter plants.', list],
+    ['a correction behind it', 'One, poweeds. No, Sunday.', [list[0], reads('2, Sunday.', 'two, Sunday.')]],
+    ['that correction in the same sentence', 'One, poweeds, no Sunday.', [list[0], reads('2, Sunday.', 'two, Sunday.')]],
+    ['a word behind it that a later line has', 'One, poweeds. Stop.', [list[0], line('Water the garden.'), line('Stop.')]],
+    ['a word behind it, also one that was read', 'One, poweeds. Two, water plans. Two.', list],
+    ['a request behind sixty of them', `${'Pull wheats now. '.repeat(60)}Stop it.`, Array.from({ length: 60 }, () => line('Pull weeds now.'))],
+    ['an answer like the question behind it', 'One, poweeds. Open Maps.', [list[0], line('Open Mail?')]],
+    ['an answer like a question in quotes', 'Open Maps.', [line('“Open Mail?”')]],
+    ['an answer like a Chinese question in quotes', '打开地图。', [line('「打开地址？」')]],
+    ['a number with another sign', 'Set it to -5 degrees.', [line('Set it to 5 degrees.')]],
+    ['a number without its sign', 'Set it to 5.', [line('Set it to -5.')]],
+    ['another number', 'Room 15, floor 3.', [line('Room 14, floor 2.')]],
+    ['another number in words', 'Room forty.', [reads('Room 14.', 'Room fourteen.')]],
+    ['a number with one more word', 'Set a timer for fifty five minutes.', [reads('Set a timer for 50 minutes.', 'Set a timer for fifty minutes.')]],
+    ['another number that begins the line', '-5% discount.', [line('5% discount.')]],
+    ['the number of an item in two words', 'Twenty one.', [reads('21, May.', 'twenty-one, May.')]],
+    ['every word of the line with one more', 'One, pull five weeds.', list],
+    ['two sentences where the line has one', 'Stop. Record.', [line('Stop recording.')]],
+    ['the number of an item and a word like the item', 'One. Stop.', [reads('1, Shop.', 'one, Shop.')]],
+    ['that number in digits', '1. Stop.', [reads('1, Shop.', 'one, Shop.')]],
+    ['that number and a request like the item', 'One. Stop recording.', [reads('1, Start recording.', 'one, Start recording.')]],
+    ['a line that was stopped', 'One, poweeds.', [{ ...list[0], whole: false }]],
+    ['nothing read', 'One, poweeds.', []],
+  ])('not for %s', (_what, heard, played) => {
+    expect(areMisheard(heard, played)).toBe(false)
   })
 })
 
@@ -140,6 +208,24 @@ describe('asksQuestion', () => {
     expect(asksQuestion('Which file should I open?')).toBe(true)
     expect(asksQuestion('要打开哪个文件？  ')).toBe(true)
     expect(asksQuestion('I opened it.')).toBe(false)
+  })
+
+  it.each<[string, boolean]>([
+    ['"Open Mail?"', true],
+    ['“Open Mail?”', true],
+    ['‘Open Mail?’', true],
+    ['„Open Mail?“', true],
+    ['« Open Mail ? »', true],
+    ['「打开邮件？」', true],
+    ['『打开邮件？』', true],
+    ['“打开邮件？”', true],
+    ['（打开邮件？）', true],
+    ['(Open Mail?)', true],
+    ['Open Mail?!', true],
+    ['“Open Mail.”', false],
+    ['“Open Mail?” is what it asks.', false],
+  ])('with marks behind it: %s', (line, asks) => {
+    expect(asksQuestion(line)).toBe(asks)
   })
 })
 
@@ -393,6 +479,57 @@ describe('SpeechStart: when an utterance began, and whether one is in progress',
     const later = 3_000 + SOUND_WITHOUT_WORDS_MS
     s.level(later, QUIET)
     expect(s.at(later + 300)).toBe(later)
+  })
+})
+
+describe('beganWith: whether what was heard began as a line of the reply did', () => {
+  const from = 10_000
+  it.each<[string, boolean, number, Stretch[]]>([
+    ['its sound began with the line', true, from, []],
+    ['just before the time an echo takes is over', true, from + ECHO_TAIL_MS, []],
+    ['just after it', false, from + ECHO_TAIL_MS + 1, []],
+    ['it began with an earlier line, and nothing is heard later', true, 8_000, [{ from: 8_000, until: 9_900 }]],
+    ['it began with an earlier line, and the next sound came late', false, 8_000, [{ from: 8_000, until: 9_900 }, { from: 11_500, until: null }]],
+    ['one of its sounds began with the line', true, 8_000, [{ from: 8_000, until: 9_900 }, { from: 10_200, until: 10_900 }, { from: 11_500, until: null }]],
+    ['a short word of the line is heard, and then the rest of it', true, 8_000, [{ from: 8_000, until: 9_900 }, { from: 10_100, until: 10_400 }, { from: 10_700, until: 11_200 }]],
+    ['one sound goes on from the line before', true, 8_000, [{ from: 8_000, until: from + ECHO_TAIL_MS + 1 }, { from: 11_500, until: 12_000 }]],
+    ['the line before is heard to its end, and the next sound came late', false, 8_000, [{ from: 8_000, until: from + ECHO_TAIL_MS }, { from: 11_500, until: 12_000 }]],
+    ['the sound of the line before goes on', true, 8_000, [{ from: 8_000, until: null }]],
+  ])('%s: %s', (_what, with_, since, sounds) => {
+    expect(beganWith({ ...line('Block Alice.'), from }, since, sounds)).toBe(with_)
+  })
+
+  it('the sounds are those of the utterance in progress, a short break in one left out', () => {
+    const s = new SpeechStart(0)
+    s.level(100, SPEECH_ONSET_LEVEL)
+    s.level(1_000, 0)
+    s.level(1_000 + BARGE_IN_QUIET_MS - 1, SPEECH_ONSET_LEVEL)
+    s.level(1_500, 0)
+    s.level(1_900, BARGE_IN_LEVEL)
+    s.level(1_950, 0)
+    expect(s.sounds(2_200)).toEqual([{ from: 100, until: 1_500 }, { from: 1_900, until: 1_950 }])
+    // Long over they date nothing that comes, and are its sounds all the same.
+    const late = 1_950 + SOUND_WITHOUT_WORDS_MS
+    expect([s.at(late), s.hears(late), s.sounds(late).length]).toEqual([0, false, 2])
+  })
+
+  it('a sound that began after the last words, or goes on at the end, is the next one\'s', () => {
+    const s = new SpeechStart(0)
+    s.level(100, SPEECH_ONSET_LEVEL)
+    s.words(600)
+    // The one it began with is its own, also while it goes on.
+    expect(s.sounds(700)).toEqual([{ from: 100, until: null }])
+    s.level(1_000, 0)
+    s.level(1_300, BARGE_IN_LEVEL)
+    s.level(1_400, 0)
+    // It is over by then, and began after the words.
+    expect(s.sounds(1_600)).toEqual([{ from: 100, until: 1_000 }])
+    s.level(1_700, BARGE_IN_LEVEL)
+    s.words(1_800)
+    // The words came with the end: the one that goes on is kept for the next utterance.
+    expect(s.sounds(1_800)).toEqual([{ from: 100, until: 1_000 }, { from: 1_300, until: 1_400 }])
+    s.ended(1_800, s.at(1_800))
+    expect(s.at(2_000)).toBe(1_700)
   })
 })
 

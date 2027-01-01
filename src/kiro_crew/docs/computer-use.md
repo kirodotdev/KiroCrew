@@ -970,7 +970,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   question or needs a permission, you answer it in the panel, as in the chat.
   Reading a window or the list of apps never asks you. A card that asks names the button or field as the app
   does (**Click "Send" in Messages**), and an Allow is for that one only: when the window was read again meanwhile, nothing is
-  pressed and the agent looks again. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
+  pressed and the agent looks again. That holds for a click at a point too, and on a Mac and on Windows its card names the button, the link
+  or the like that is found there. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
@@ -1062,8 +1063,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
   The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
   it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
-  it misheard the first of them, or wrote no full stops (Chinese), that text can still be sent. A Live conversation
-  was not measured for this.
+  it misheard one of them, such as a short item of a numbered list, and you said nothing after it, it is still not
+  sent, if it got the first word almost right. Otherwise, or when it wrote no full stops (Chinese), that text can
+  still be sent. A Live conversation was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while
@@ -1621,7 +1623,7 @@ last outline of it is more than 90 seconds old, comes with the window's outline 
 is now, so the agent can act on its next call without reading the window again. An
 agent that stops without ending its turn does not keep its outlines and screenshots
 in memory: half a minute or so after they are 90 seconds old they are let go, and the
-age of each outline is kept for 15 minutes more so a late action still gets the
+age of each outline is kept for two hours more so a late action still gets the
 window read again. When the agent asks to open an app that already has a window, no
 second copy starts, and the reply carries that window's outline the same way. On
 Windows this holds too when the app's window is minimized or on another virtual

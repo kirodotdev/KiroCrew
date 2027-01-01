@@ -12,7 +12,8 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **The engine switch.** ``KIRO_TRUST_CLASSIFIER_MODE`` decides whether the engine
   offers the feature at all, read once at start. Every child Crew spawns gets
   ``off`` (:func:`force_off`), whatever the gateway inherited. Only a session a
-  person opted in starts with ``enforce``: its own ``extra_env`` carries it
+  person opted in, or a sub-agent that follows it, starts with ``enforce``: its own
+  ``extra_env`` carries it
   (:func:`session_env`), which keys it onto a process of its own, and the runtime
   spawn keeps it only from there (:func:`apply_runtime_env`).
 * **The engine gate.** Only an engine known to send its verdict to the client
@@ -26,6 +27,9 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **What the engine's check reads as the request.** The first
   :data:`CHECK_READS_CHARS` of a user message, and a chat's first prompt opens with far
   more context than that. :func:`show_own_words` hands it the person's words.
+* **Whose words a prompt holds.** The engine's check reads a prompt as the person's
+  request. A sub-agent's prompt is another agent's text, so :func:`hide_agents_words`
+  shows the check one fixed sentence in its place.
 """
 
 from __future__ import annotations
@@ -76,6 +80,11 @@ SEL_SOURCE = "kas_approve_for_me"
 DISPLAY_TEXT_META_KEY = "displayText"
 #: How much of one user message the engine's check reads, from the start, as JSON.
 CHECK_READS_CHARS = 20_000
+#: What the check reads for every prompt of a sub-agent's session.
+SUBAGENT_DISPLAY_TEXT = (
+    "Another agent wrote this sub-agent's task. The person typed nothing in this session "
+    "and asked for no action in it."
+)
 
 #: Tool-call ids kept per session; the oldest half is dropped past this.
 _KEPT_MAX = 4096
@@ -200,6 +209,8 @@ def show_own_words(handle: Any, params: dict[str, Any], words: str) -> None:
     blocks = params.get("prompt")
     if not words or not isinstance(kiro, dict) or not isinstance(blocks, list):
         return
+    if DISPLAY_TEXT_META_KEY in kiro:
+        return  # a sub-agent's prompt (:func:`hide_agents_words`)
     if option_value(getattr(handle, "config_options", None)) != _ON:
         return
     if any(block.get("type") != "text" for block in blocks):
@@ -207,6 +218,17 @@ def show_own_words(handle: Any, params: dict[str, Any], words: str) -> None:
     sent = "\n".join(block["text"] for block in blocks)
     if check_reads_whole(words) and not check_reads_whole(sent):
         kiro[DISPLAY_TEXT_META_KEY] = words
+
+
+def hide_agents_words(handle: Any, kiro_meta: dict[str, Any]) -> None:
+    """On a sub-agent's prompt, keep the engine's check from reading it as the person's.
+
+    An agent writes what a sub-agent is told: its task, a follow-up, a retry. Read as the
+    person's request, a claim of approval in there would let a dangerous call pass. Written
+    whatever the mode is now, since the check also reads the prompts sent before it was on.
+    """
+    if _key_of(handle).startswith("subagent:"):
+        kiro_meta[DISPLAY_TEXT_META_KEY] = SUBAGENT_DISPLAY_TEXT
 
 
 class ApproveForMeNotOff(RuntimeError):

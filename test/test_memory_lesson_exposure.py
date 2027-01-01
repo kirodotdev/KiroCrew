@@ -81,6 +81,13 @@ def _rows(report: dict) -> dict[str, dict]:
     return {row["key"]: row for row in report["lessons"]}
 
 
+NOTHING_NAMED = (
+    "No prompt or re-teach receipt names a lesson that store default holds in this window. A "
+    "prompt receipt that names no lesson is not counted, and neither is what it left out. Prompt "
+    "receipts are written by dashboard turns only."
+)
+
+
 def test_totals_per_group_and_each_lessons_count(tmp_path: Path) -> None:
     keys = _write_store(tmp_path / "m.db")
     taught, inferred, finding = keys["taught"], keys["inferred"], keys["finding"]
@@ -135,7 +142,7 @@ def test_no_receipts_folder_and_no_store_file(tmp_path: Path) -> None:
     text = _module().render_text(report)
     assert (report["receipts"], report["lessons"]) == (0, [])
     assert not (tmp_path / "m.db").exists(), "a read never creates the store file"
-    assert len(text) == 1 and "nothing to count" in text[0]
+    assert text == [NOTHING_NAMED]
 
 
 def test_render_lists_taught_first_and_stops_at_limit(tmp_path: Path) -> None:
@@ -355,14 +362,13 @@ def test_the_recall_sentence_prints_only_beside_a_listed_marker(tmp_path: Path) 
     assert cut[-1].startswith("Prompt receipts cover dashboard turns only")
 
 
-def test_a_window_with_only_a_recall_line_still_has_nothing_to_count(tmp_path: Path) -> None:
+def test_a_recall_only_window_prints_the_one_line_and_counts_the_recall(tmp_path: Path) -> None:
     keys = _write_store(tmp_path / "m.db")
     _shard(tmp_path, [_recall(9, [keys["taught"][0]])])
 
     report = _report(tmp_path)
     text = _module().render_text(report)
-    assert len(text) == 1 and "nothing to count" in text[0]
-    assert text[0].startswith("No prompt or re-teach receipt names a lesson of store default")
+    assert text == [NOTHING_NAMED]
     assert (report["receipts"], report["first_receipt"]) == (0, None)
     assert _rows(report)[keys["taught"][0]]["recalled"] == 1
 
@@ -520,15 +526,17 @@ def test_a_count_that_is_not_a_positive_whole_number_is_not_counted(
     assert (report["receipts"], report["left_out"]) == (1, NONE_LEFT_OUT)
 
 
-def test_a_line_that_names_no_lesson_is_skipped_with_its_left_out_counts(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("rules_out", "findings_out"), [(3, 6), (0, 6), (3, 0)])
+def test_a_line_that_names_no_lesson_is_skipped_with_its_left_out_counts(
+    tmp_path: Path, rules_out: int, findings_out: int
+) -> None:
     _write_store(tmp_path / "m.db")
-    _shard(tmp_path, [_prompt(8, [], rules_out=3, findings_out=6)])
+    _shard(tmp_path, [_prompt(8, [], rules_out=rules_out, findings_out=findings_out)])
 
     report = _report(tmp_path)
     assert (report["receipts"], report["first_receipt"]) == (0, None)
     assert report["left_out"] == NONE_LEFT_OUT
-    text = _module().render_text(report)
-    assert len(text) == 1 and "nothing to count" in text[0]
+    assert _module().render_text(report) == [NOTHING_NAMED]
 
 
 def test_a_re_teach_line_is_not_read_for_left_out_counts(tmp_path: Path) -> None:
@@ -564,7 +572,7 @@ def test_a_receipts_folder_that_cannot_be_listed_reports_no_left_out_count(tmp_p
     )
     assert (report["receipts"], report["first_receipt"]) == (0, None)
     assert report["left_out"] == NONE_LEFT_OUT
-    assert "nothing to count" in _module().render_text(report)[0]
+    assert _module().render_text(report) == [NOTHING_NAMED]
 
 
 def test_a_left_out_count_outside_the_window_or_the_store_is_not_counted(tmp_path: Path) -> None:
@@ -610,3 +618,34 @@ def test_cli_json_and_text_carry_the_left_out_counts(
     assert out[5] == (
         "Left out of those prompts' lesson blocks: standing rules in 1 line(s), at most 2 in one."
     )
+
+
+def test_cli_text_and_json_count_nothing_for_prompts_that_name_no_lesson(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    path = owned_store_path("default")
+    assert path is not None
+    _write_store(path)
+    lines = [_prompt(8, [], findings_out=6), _prompt(9, [], findings_out=6)]
+    _shard(tmp_path, lines, sub="usage/injections")
+
+    cm._memory_cmd(_parse("--json"))
+    data = json.loads(capsys.readouterr().out)
+    assert (data["receipts"], data["first_receipt"], data["left_out"]) == (0, None, NONE_LEFT_OUT)
+
+    cm._memory_cmd(_parse())
+    assert capsys.readouterr().out.splitlines() == [NOTHING_NAMED]
+
+
+def test_a_re_teach_of_a_lesson_the_store_lacks_prints_the_one_line(tmp_path: Path) -> None:
+    _write_store(tmp_path / "m.db")
+    gone = ir.build_outcome_line(
+        ir.LEARN_ADD, session_key="s1", store="default", ids=["lesson.gone"], now=_at(9)
+    )
+    assert gone is not None
+    _shard(tmp_path, [gone])
+
+    report = _report(tmp_path)
+    assert (report["receipts"], report["first_receipt"]) == (0, _at(9).isoformat())
+    assert _module().render_text(report) == [NOTHING_NAMED]

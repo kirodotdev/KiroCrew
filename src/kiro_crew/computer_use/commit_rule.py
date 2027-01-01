@@ -320,7 +320,7 @@ def passes_in(
     before = {key: control for (key, _walk), control in was.controls.items()}
     if snap is None:
         return window not in before
-    if card_control.reading_of(snap) in was.controls:
+    if card_control.same_reading(was.controls, snap):
         return True
     (named, focused), (was_named, was_focused) = (
         meant(snap, tool, args),

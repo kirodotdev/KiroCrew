@@ -127,7 +127,13 @@ _ON_NOTHING = _at((800.0, 500.0))
 
 def _hit(node: FakeNode, **changes: Any) -> PointHit:
     """What a hit test reports for *node*, with *changes* applied."""
-    found = PointHit(role=node.role, title=node.title, frame=node.frame, enabled=node.enabled)
+    found = PointHit(
+        role=node.role,
+        title=node.title,
+        frame=node.frame,
+        enabled=node.enabled,
+        itself=(node.role, node.title),
+    )
     return replace(found, **changes)
 
 

@@ -111,6 +111,7 @@ from kiro_crew.computer_use import (
     point_click_windows,
     point_hit_windows,
     scroll_windows,
+    served_call,
     snapshot_windows,
     windows_desktop,
     windows_ffi,
@@ -191,6 +192,7 @@ _REFUSE_AUTO_POINT = (
     "never resolves onto a pointer-moving method. Name click_method 'global' "
     "explicitly to accept the cursor move"
 )
+
 #: A drag whose method is not ``global``. Windows has only the real-cursor route, and
 #: ``DragRequest.method`` defaults to the macOS ``app_post`` — for which
 #: ``moves_pointer`` is False, so the SEL audit and the cursor overlay both skip the
@@ -1045,7 +1047,7 @@ class WindowsBackend(ComputerUseBackend):
             return DriverResult(ok=False, text=_point_refusal(app, x, y))
 
         def confirm(element: Any) -> "str | None":
-            return point_hit_windows.confirm(app, (x, y), element, rec)
+            return point_hit_windows.confirm(app, (x, y), element, rec, req.resolved_to)
 
         if point_click_windows.selects(rec, req.count):
             result = self._element_action(
@@ -1082,11 +1084,18 @@ class WindowsBackend(ComputerUseBackend):
         assert req.point is not None  # checked by the caller
         x, y = req.point
 
+        def elsewhere() -> "str | None":
+            return None if apps_windows.hwnd_owns_point(app, x, y) else _point_refusal(app, x, y)
+
         def run() -> DriverResult:
             with windows_ffi.dpi_awareness_scope():
-                if not apps_windows.hwnd_owns_point(app, x, y):
-                    return DriverResult(ok=False, text=_point_refusal(app, x, y))
-                windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
+                if refused := elsewhere():
+                    return DriverResult(ok=False, text=refused)
+                # Again right before each press of a call that asked nobody: its look at the
+                # control waits for the app. And before each further click of any call, since the
+                # one before can close the window over another app's.
+                with served_call.asking_last(elsewhere, later=elsewhere):
+                    windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
             return DriverResult(
                 ok=True,
                 text=(
