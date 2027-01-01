@@ -71,7 +71,6 @@ class BackupTarget(Protocol):
         *,
         spool_dir: Path,
         install_id: str,
-        manifest: dict[str, Any],
         redact: Callable[[Path], Path | None] | None = ...,
     ) -> ArchiveWriter:
         """A streaming writer for the archive *name*. *spool_dir* is an owner-only scratch

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tarfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -38,7 +39,6 @@ class PackUploadWriter:
         *,
         spool_dir: Path,
         install_id: str,
-        manifest: dict[str, Any],
         redact: Callable[[Path], Path | None] | None = None,
     ) -> None:
         self._target = target
@@ -47,7 +47,6 @@ class PackUploadWriter:
         # creation, so no byte of the archive is ever readable by another account.
         self._raw = open(self._spool, "xb", opener=owner_only_opener)
         self._install_id = install_id
-        self._manifest = manifest
         self._redact = redact
         self._done = False
 
@@ -69,7 +68,9 @@ class PackUploadWriter:
                 redacted = self._redact(self._spool)
                 if redacted is not None:
                     source = redacted
-            _upload_run(self._target, source, self._install_id, self._manifest)
+            # The run manifest is read from the archive that leaves, so it is the redacted
+            # copy whenever the archive is.
+            _upload_run(self._target, source, self._install_id, _archive_manifest(source))
         finally:
             self._spool.unlink(missing_ok=True)
             self._done = True
@@ -77,9 +78,25 @@ class PackUploadWriter:
     def abort(self) -> None:
         if self._done:
             return
-        self._raw.close()
-        self._spool.unlink(missing_ok=True)
-        self._done = True
+        try:
+            self._raw.close()
+        finally:
+            # A flush that fails on close must not leave the partial archive behind.
+            self._spool.unlink(missing_ok=True)
+            self._done = True
+
+
+def _archive_manifest(archive: Path) -> dict[str, Any]:
+    """The bundle's own ``MANIFEST.json`` (``<root>/MANIFEST.json``) from *archive*."""
+    with tarfile.open(archive, mode="r:gz") as tar:
+        for member in tar:
+            parts = member.name.split("/")
+            if member.isfile() and len(parts) == 2 and parts[1] == "MANIFEST.json":
+                fh = tar.extractfile(member)
+                if fh is not None:
+                    data: dict[str, Any] = json.load(fh)
+                    return data
+    raise BackupTargetError(400, "no_manifest", "the archive has no MANIFEST.json")
 
 
 def _upload_run(

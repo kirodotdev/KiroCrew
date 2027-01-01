@@ -56,9 +56,12 @@ class _LocalArchiveWriter:
     def abort(self) -> None:
         if self._done:
             return
-        self._raw.close()
-        self._tmp.unlink(missing_ok=True)
-        self._done = True
+        try:
+            self._raw.close()
+        finally:
+            # A flush that fails on close must not leave the partial archive behind.
+            self._tmp.unlink(missing_ok=True)
+            self._done = True
 
 
 class LocalDirectoryBackupTarget:
@@ -88,7 +91,6 @@ class LocalDirectoryBackupTarget:
         *,
         spool_dir: Path,
         install_id: str,
-        manifest: dict[str, Any],
         redact: Callable[[Path], Path | None] | None = None,
     ) -> _LocalArchiveWriter:
         """A writer for *name* in the output directory. The run context is for remote

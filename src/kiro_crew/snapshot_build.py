@@ -620,7 +620,6 @@ def _build_snapshot(
             f"{name}.tar.gz",
             spool_dir=work,
             install_id=install_id or "",
-            manifest=manifest,
             # The facade hands in its redaction pass; only an off-host target runs it.
             redact=(
                 None
