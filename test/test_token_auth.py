@@ -17,6 +17,7 @@ sessions. The shared fixture and request helpers live in ``token_auth_helpers.py
 
 from __future__ import annotations
 
+import json
 import os
 import string
 import threading
@@ -496,6 +497,21 @@ async def test_internal_path_expired_query_token_falls_back_to_cookie() -> None:
     )
     resp = await mw(req, _ok_handler)
     assert resp.status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/status", "/api/spawn"])
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer made-up"}])
+async def test_a_request_with_no_session_is_told_what_answers(path, headers) -> None:
+    mw = token_auth_middleware(mixed_internal_paths=frozenset({"/api/spawn"}), internal_secret="s")
+    resp = await mw(_make_request(path=path, headers=headers), _ok_handler)
+    body = json.loads(resp.text)
+    assert (resp.status, body["code"]) == (403, "forbidden")
+    assert "/api/health" in body["hint"]
+    # The command dials loopback only, so its condition stands before it.
+    assert "only if the gateway listens on a loopback address, `kirocrew token --bearer --port" in (
+        body["hint"]
+    )
 
 
 @pytest.mark.asyncio
