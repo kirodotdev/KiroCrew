@@ -80,6 +80,7 @@ class _Shipped(_Gate):
     def _install(self, _clear, _floor_monkeypatch, runtime_fabric_on, tmp_path):
         """Every shipped agent's file as its installer writes it."""
         mp = self.mp = _floor_monkeypatch
+        mp.chdir(tmp_path)  # no project agent of the folder the tests run in
         agents, mates = paths_mod.kiro_agents_dir(), paths_mod.mate_agents_dir()
         hooks, self.work_dir = tmp_path / "hooks", tmp_path / "work"
         for folder in (agents, hooks, self.work_dir):
@@ -684,9 +685,3 @@ class TestAConductorAnotherSessionOpened(_Shipped):
         self.mp.setenv(MANDATORY_MCPS_ENV, "")
         self._opened(1)
         assert self.shown(_CONDUCTOR, asyncio.run(self.open(_CONDUCTOR))) == set()
-
-
-@pytest.fixture(autouse=True)
-def _no_installed_agent_of_this_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No project agent of the folder the tests run in."""
-    monkeypatch.chdir(tmp_path)
