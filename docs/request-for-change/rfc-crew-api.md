@@ -1850,6 +1850,7 @@ port and answer nothing, because every Owner route is 403 there.
    | `approvals:answer` | `GET /v1/crew/owner/approvals`, `GET /v1/crew/owner/approvals/{approval_id}`, `POST /v1/crew/owner/approvals/{approval_id}/decision` |
    | `bots:manage` | `GET`, `PUT`, `PATCH` and `DELETE /v1/crew/owner/bots/{slug}` |
    | `owner:read` | `GET /v1/crew/owner/bots`, `GET /v1/crew/owner/bots/{slug}` and its `goals`, `GET /v1/crew/info` |
+   | `bots:restart` | `POST /v1/crew/owner/bots/{slug}/restart`, `GET /v1/crew/owner/bots/{slug}/health` |
 
    For this credential the table replaces the scopes that
    [The Public endpoints](#31-the-public-endpoints) names for the same routes.
@@ -1902,10 +1903,10 @@ listed.
 
 **Waking and restarting its own Bots** (amendment, 2027-01-01, accepted by maintainer buluoray on
 2027-01-01, as recorded in
-https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525). Nothing of it
-is built: today every route in item 1 answers this credential 403 `owner_only`. A program of the
-owner's in another container or on another machine can make a Bot, but it cannot wake it, see whether
-it is stuck or restart it.
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525). `bots:restart` is
+built. `bots:wake` is not built yet: no credential can hold it, and the wake route and the event
+stream answer this credential 403 `owner_only`. A program of the owner's in another container or on
+another machine can make a Bot, see whether it is stuck and restart it, but it cannot wake it.
 
 1. **Two more scopes.**
    - `bots:wake`: `POST /v1/crew/owner/bots/{slug}/wake`, `GET /v1/crew/owner/bots/{slug}/health`, and
@@ -2076,7 +2077,8 @@ It is the machine owner's alone; an app reads the feature `bot_health` of `GET /
 as `false`.
 
 Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
-https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; not built yet: a
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; built for
+`bots:restart`, not yet for `bots:wake`: a
 [remote owner credential](#remote-owner-credential) with `bots:wake` or `bots:restart` may read it
 for the Bots it made.
 
@@ -2136,7 +2138,7 @@ what was said.
 It is the machine owner's alone.
 
 Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
-https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; not built yet: a
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a
 [remote owner credential](#remote-owner-credential) with `bots:restart` may call it for the Bots it
 made.
 

@@ -197,7 +197,9 @@ def remote_fields_error(
     return _error(request, status, code, message, field)
 
 
-async def _not_its_bot(request: web.Request, agent: Any) -> web.Response | None:
+async def _not_its_bot(
+    request: web.Request, agent: Any, operation: str = "crew_api.owner_bots.write"
+) -> web.Response | None:
     """403 when an ``owner_remote`` credential would change a Bot it did not make.
 
     The twin then holds the Bot to the one read here (:func:`_expect_identity`)."""
@@ -206,16 +208,16 @@ async def _not_its_bot(request: web.Request, agent: Any) -> web.Response | None:
         return None
     await _audit_soon(
         request,
-        "crew_api.owner_bots.write",
+        operation,
         "denied",
-        {"bot": request.match_info["name"]},
+        {"bot": request.match_info.get("name") or request.match_info["slug"]},
         error="not-made-by-this-credential",
     )
     return _error(
         request,
         403,
         "insufficient_scope",
-        "this credential may change only the Bots it made",
+        "this credential may do this only with the Bots it made",
         "slug",
     )
 
@@ -364,6 +366,24 @@ def _shortened(value: Any, limit: int) -> Any:
     if isinstance(value, dict):
         return {k: _shortened(v, limit) for k, v in value.items()}
     return value
+
+
+async def remote_refusal(
+    request: web.Request, name: str, cfg: Any, operation: str
+) -> web.Response | None:
+    """Why the ``owner_remote`` credential of *request* may not use the Bot *name* of *cfg*
+    now: it did not make that Bot (403), or its grant has stopped (401). ``None`` for
+    the machine owner. No await follows the look at the grant, so a caller that acts at once
+    acts while it works."""
+    remote = crew_api_owner_remote.admitted(request)
+    if remote is None:
+        return None
+    foreign = await _not_its_bot(request, cfg.agents.get(name), operation)
+    if foreign is not None:
+        return foreign
+    if await crew_api_owner_remote.stopped_meanwhile(request):
+        return _error(request, 401, "token_revoked", "the credential no longer works")
+    return None
 
 
 def _expect_identity(request: web.Request, agent: Any) -> None:

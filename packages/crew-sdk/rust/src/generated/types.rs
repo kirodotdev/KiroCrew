@@ -3903,6 +3903,8 @@ pub enum CreateOwnerRemoteGrantRequestScopesItem {
     BotsManage,
     #[serde(rename = "owner:read")]
     OwnerRead,
+    #[serde(rename = "bots:restart")]
+    BotsRestart,
 }
 impl ::std::convert::TryFrom<&str> for CreateOwnerRemoteGrantRequestScopesItem {
     type Error = self::error::ConversionError;
@@ -3925,6 +3927,7 @@ impl ::std::fmt::Display for CreateOwnerRemoteGrantRequestScopesItem {
             Self::ApprovalsAnswer => f.write_str("approvals:answer"),
             Self::BotsManage => f.write_str("bots:manage"),
             Self::OwnerRead => f.write_str("owner:read"),
+            Self::BotsRestart => f.write_str("bots:restart"),
         }
     }
 }
@@ -3936,6 +3939,7 @@ impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestScopesItem {
             "approvals:answer" => Ok(Self::ApprovalsAnswer),
             "bots:manage" => Ok(Self::BotsManage),
             "owner:read" => Ok(Self::OwnerRead),
+            "bots:restart" => Ok(Self::BotsRestart),
             _ => Err("invalid value".into()),
         }
     }
