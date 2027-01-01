@@ -49,19 +49,19 @@ CHAT = "dashboard:chat-1-1"
 GATEWAY_PORT = 47311
 
 
-def _meta(key: str, number: str, origin: str = "") -> dict[str, Any]:
-    ctx = CallerContext(session_key=key, from_gateway=True, origin=origin)
+def _meta(key: str, number: str, origin: str = "", token: str = "") -> dict[str, Any]:
+    ctx = CallerContext(session_key=key, session_token=token, from_gateway=True, origin=origin)
     return {**build_caller_meta(ctx), **build_tenant_meta(number)}
 
 
-def _caller(key: str, number: str) -> CallerContext:
-    ctx = CallerContext.from_meta(_meta(key, number))
+def _caller(key: str, number: str, token: str = "") -> CallerContext:
+    ctx = CallerContext.from_meta(_meta(key, number, token=token))
     assert ctx is not None
     return ctx
 
 
-def _rules_of(key: str, number: str) -> mcp_shared.ToolPolicy:
-    return mcp_shared_listing.caller_tool_policy(_caller(key, number), applies_policy=True)
+def _rules_of(key: str, number: str, token: str = "") -> mcp_shared.ToolPolicy:
+    return mcp_shared_listing.caller_tool_policy(_caller(key, number, token), applies_policy=True)
 
 
 class _Gateway:
@@ -70,11 +70,14 @@ class _Gateway:
     def __init__(self) -> None:
         self.answers: dict[str, Any] = {}
         self.reads: list[str] = []
+        self.tokens: dict[str, str] = {}  # chat -> the token without which it is told nothing
 
     def __call__(self, req: Any, timeout: float | None = None) -> io.BytesIO:
         key = req.get_header("X-session-key")
         self.reads.append(key)
         answer = self.answers.get(key, {"exclude": []})
+        if key in self.tokens and req.get_header("X-session-token") != self.tokens[key]:
+            answer = _status(409, b'{"code":"member_identity_unavailable"}')
         if callable(answer):
             answer = answer()
         if isinstance(answer, BaseException):
@@ -149,6 +152,8 @@ def test_a_chat_that_switched_agents_is_judged_by_the_agent_it_runs(gateway, lef
     # The session it left may still be finishing a call: its own rules stay its own.
     assert _rules_of(CHAT, "before").excluded == set(left)
     assert gateway.reads == [CHAT, CHAT]
+    # Nothing is left under the chat's name, where a caller without a number would find it.
+    assert not policy_mod._excluded_tools_by_session and not policy_mod._policy_last_used
 
 
 def test_a_session_reads_its_rules_once_and_keeps_every_part_of_them(gateway):
@@ -168,12 +173,26 @@ def test_a_session_reads_its_rules_once_and_keeps_every_part_of_them(gateway):
     assert gateway.reads == [CHAT]
 
 
+def test_the_read_carries_the_sessions_own_token(gateway):
+    gateway.tokens[CHAT] = "token-of-the-chat"
+    gateway.answers[CHAT] = {"exclude": ["spawn_run"]}
+    assert _rules_of(CHAT, "n1", "token-of-the-chat").excluded == {"spawn_run"}
+    assert _rules_of(CHAT, "n2", "token-of-another").unresolved == "identity_unattested"
+
+
 def test_a_claimed_connection_reads_the_rules_of_the_chat_it_now_speaks_for(gateway):
     # A warm session's connection keeps its number when a chat claims it.
     gateway.answers["pool:warm"] = {"exclude": ["spawn_run"]}
     assert _rules_of("pool:warm", "n1").excluded == {"spawn_run"}
     assert _rules_of(CHAT, "n1").excluded == set()
     assert gateway.reads == ["pool:warm", CHAT]
+
+
+def test_a_claimed_connection_whose_read_fails_is_not_let_through_on_the_warm_rules(gateway):
+    gateway.answers["pool:warm"] = {"exclude": []}
+    assert _rules_of("pool:warm", "n1").unresolved == ""
+    gateway.answers[CHAT] = TimeoutError("timed out")
+    assert _rules_of(CHAT, "n1").unresolved == "resolution_failed"
 
 
 def test_a_fleet_of_300_sessions_reads_each_policy_once(gateway):
@@ -208,18 +227,25 @@ def test_the_table_is_bounded_and_drops_the_session_longest_unused(gateway, monk
     assert list(rules._rules) == ["a", "c"]
     _rules_of("dashboard:b", "b")
     assert gateway.reads == ["dashboard:a", "dashboard:b", "dashboard:c", "dashboard:b"]
+    _rules_of(CHAT, "c")  # a chat claims the connection: its rules are the newest
+    _rules_of("dashboard:d", "d")
+    assert list(rules._rules) == ["c", "d"]
 
 
 # -- a read that got no answer -----------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "broken", [TimeoutError("timed out"), _status(503)], ids=["timeout", "server-error"]
+    ("broken", "cause"),
+    [(TimeoutError("timed out"), "TimeoutError"), (_status(503), "HTTPError")],
+    ids=["timeout", "server-error"],
 )
-def test_a_read_that_fails_refuses_its_own_session_and_no_other(gateway, clock, audit, broken):
+def test_a_read_that_fails_refuses_its_own_session_and_no_other(
+    gateway, clock, audit, broken, cause
+):
     gateway.answers["dashboard:slow"] = broken
     refused = _rules_of("dashboard:slow", "slow")
-    assert refused.unresolved == "resolution_failed"
+    assert refused == mcp_shared.ToolPolicy(frozenset(), "resolution_failed", cause)
     assert refused.unresolved in mcp_shared._UNRESOLVED_REFUSES_CALL
 
     gateway.answers["dashboard:b"] = {"exclude": ["spawn_run"]}
@@ -231,14 +257,26 @@ def test_a_read_that_fails_refuses_its_own_session_and_no_other(gateway, clock, 
     assert _rules_of("dashboard:slow", "slow") == refused
     assert gateway.reads.count("dashboard:slow") == 1
     (row,) = _rows(audit, "tool_policy.negative_cache_hit")
-    assert row["caller"] == "dashboard:slow"
-    assert row["resources"] == "reason=resolution_failed"
-    assert row["error"] == refused.detail
+    assert row == {
+        "caller": "dashboard:slow",
+        "operation": "tool_policy.negative_cache_hit",
+        "outcome": "unresolved",
+        "source": "mcp_shared",
+        "resources": "reason=resolution_failed",
+        "error": cause,
+    }
+
+    # Tried again and failed again: as long a pause again, not one wait for each call.
+    clock.now += 1
+    assert _rules_of("dashboard:slow", "slow") == refused
+    clock.now += policy_mod._NEGATIVE_CACHE_PROBE_INTERVAL - 1
+    assert _rules_of("dashboard:slow", "slow") == refused
+    assert gateway.reads.count("dashboard:slow") == 2
 
     clock.now += 1
     gateway.answers["dashboard:slow"] = {"exclude": ["spawn_run"]}
     assert _rules_of("dashboard:slow", "slow").excluded == {"spawn_run"}
-    assert gateway.reads.count("dashboard:slow") == 2
+    assert gateway.reads.count("dashboard:slow") == 3
 
 
 def test_a_failed_read_is_answered_by_no_older_rules_of_the_chat(gateway):
@@ -357,9 +395,11 @@ class _HeldRead:
 
 
 class _Loop:
-    """The dispatch loop of a shared Crew server, its policy reads scripted."""
+    """The dispatch loop of a shared Crew server, its policy reads scripted unless *read*."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, offload: bool = True) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, offload: bool = True, read: Any = None
+    ) -> None:
         self.ran: list[str] = []
         self.running = threading.Event()
         self.finish = threading.Event()  # a test clears it to hold the tool that runs
@@ -372,7 +412,7 @@ class _Loop:
             server_name="kirocrew-core",
         )
         self.read = _HeldRead()
-        monkeypatch.setattr(mcp_shared, "_resolve_tool_policy", self.read)
+        monkeypatch.setattr(mcp_shared, "_resolve_tool_policy", read or self.read)
         self.stops_at: int | None = None  # the loop waits in its answer to this id
         self.stopped = threading.Event()
         self.goes_on = threading.Event()
@@ -392,9 +432,11 @@ class _Loop:
         self.ran.append(name)
         return f"ran {name}"
 
-    def call(self, req_id: int, key: str, number: str, tool: str = "a", origin: str = "") -> None:
+    def call(
+        self, req_id: int, key: str, number: str, tool: str = "a", origin: str = "", token: str = ""
+    ) -> None:
         frame = _tools_call(req_id, tool)
-        frame["params"]["_meta"] = _meta(key, number, origin)
+        frame["params"]["_meta"] = _meta(key, number, origin, token)
         self.harness.send(frame)
 
     def notice(self, method: str, **params: Any) -> None:
@@ -425,6 +467,20 @@ class _Loop:
         for reader in self.read.readers:
             reader.join(FALLBACK_TIMEOUT_SECS)
             assert not reader.is_alive(), "a read outlived its loop"
+
+
+@pytest.mark.parametrize("offload", [True, False], ids=["offloads", "on-its-loop"])
+def test_a_list_and_a_call_each_read_with_their_sessions_own_token(gateway, monkeypatch, offload):
+    gateway.tokens[CHAT] = "token-of-the-chat"
+    gateway.answers[CHAT] = {"exclude": ["a"]}
+    loop = _Loop(monkeypatch, offload=offload, read=policy_mod._resolve_tool_policy)
+    asked = {"_meta": _meta(CHAT, "n1", token="token-of-the-chat")}
+    loop.harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": asked})
+    loop.call(2, CHAT, "n2", tool="a", token="token-of-the-chat")
+    loop.until_answered(1, 2)
+    assert loop.text(1) == "{'tools': [{'name': 'b'}]}"
+    assert "not available for this agent" in loop.text(2)
+    loop.close()
 
 
 @pytest.fixture
@@ -528,12 +584,12 @@ def test_a_call_cancelled_while_it_waits_for_its_rules_never_runs(loop):
     loop.read.release.set()
     loop.until_answered(2)
     assert loop.ran == ["b"] and 1 not in loop.answered()
-    outcomes = [
-        c.kwargs["outcome"]
+    rows = [
+        (c.kwargs["outcome"], c.kwargs["session_key"], c.kwargs["tool_name"])
         for c in loop.harness.sel_mock.log_tool_invocation.call_args_list
         if c.kwargs.get("request_id") == "1"
     ]
-    assert outcomes == ["cancelled"]
+    assert rows == [("cancelled", "dashboard:slow", "a")]
 
 
 def test_an_answer_about_one_call_judges_that_call_alone(loop):
@@ -708,6 +764,28 @@ def test_a_later_call_waits_behind_one_the_loop_has_not_moved_on_yet(table):
     table.serve()
     assert [req["id"] for req, _ in table.pending] == [1, 2]
     assert table.ask(3, CHAT, "n1") is not None
+
+
+@pytest.mark.parametrize(
+    ("number", "has_block", "req_id", "crews_own", "reads"),
+    [
+        ("n1", True, 1, False, []),
+        ("", False, 1, True, []),
+        ("", True, 1, True, [CHAT]),
+        ("n1", True, None, True, [CHAT]),
+    ],
+    ids=["not-crews-own-server", "no-caller-block", "no-number", "no-request-id"],
+)
+def test_a_call_that_has_no_session_to_wait_for_is_judged_at_once(
+    table, gateway, monkeypatch, number, has_block, req_id, crews_own, reads
+):
+    monkeypatch.setattr(mcp_shared, "_policy_session_key", lambda: "")
+    caller = CallerContext(session_key=CHAT, from_gateway=True, tenant_nonce=number)
+    judged = table.fabric.call_policy(
+        req_id, {"name": "a"}, caller if has_block else None, 0.0, applies_policy=crews_own
+    )
+    assert judged is not None and not table.fabric.deferred
+    assert gateway.reads == reads
 
 
 def test_a_call_past_the_tables_bound_reads_at_once(table, gateway, monkeypatch):
