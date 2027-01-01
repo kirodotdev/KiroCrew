@@ -63,10 +63,17 @@ def _peak_rss_kb() -> dict:
 
 def main() -> int:
     model, out_path = Path(sys.argv[1]), Path(sys.argv[2])
-    from kiro_crew.embeddings_llama import LlamaCppEmbedder
+    from kiro_crew.embeddings import get_shared_embedder
     from kiro_crew.embeddings_settings import PRIORITY_INTERACTIVE, SESSION_QUERY_INSTRUCTION
 
-    emb = LlamaCppEmbedder(model_path=model)
+    # The gateway's own shared embedder (same factory, settings and model file).
+    emb = get_shared_embedder()
+    print(
+        json.dumps(
+            {"backend": type(emb).__name__, "path": str(getattr(emb, "_model_path", ""))}
+        ),
+        flush=True,
+    )
     load_started = time.perf_counter()
     while not emb.embed_batch(["warm up"], priority=PRIORITY_INTERACTIVE):
         if time.perf_counter() - load_started > 300:
@@ -91,7 +98,8 @@ def main() -> int:
 
     def take(n: int, recall: bool) -> list[str]:
         nonlocal cursor
-        picked = QUESTIONS[cursor : cursor + n]
+        # Wraps around the 400: the backend itself keeps no cache of texts.
+        picked = [QUESTIONS[(cursor + i) % len(QUESTIONS)] for i in range(n)]
         cursor += n
         return [SESSION_QUERY_INSTRUCTION + q for q in picked] if recall else picked
 
