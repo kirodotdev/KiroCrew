@@ -152,7 +152,8 @@ def _refused(act: Callable[..., Any], *args: Any) -> None:
     """*act* raises as product code, and the guard was told about that one place."""
     with pytest.raises(shared_config_fabric.SharedConfigWrite, match=_PRODUCT):
         _as_product(act, *args)
-    assert len(shared_config_fabric.take_refused()) == 1
+    assert len(shared_config_fabric._refused) == 1
+    shared_config_fabric._refused.clear()
 
 
 def _parts(value: Any, path: str = "config") -> Iterator[tuple[str, Any]]:
@@ -260,7 +261,7 @@ def test_a_write_through_the_standard_library_names_its_caller(home):
 def test_a_refusal_the_caller_swallows_still_fails_its_test(home, monkeypatch):
     guard = conftest_resets_shared_config._shared_config_is_read_only(monkeypatch)
     next(guard)
-    shared = _load()
+    shared = _shared()
 
     def swallowing() -> None:
         try:
@@ -272,6 +273,7 @@ def test_a_refusal_the_caller_swallows_still_fails_its_test(home, monkeypatch):
     assert shared.timezone == "Europe/Paris"
     with pytest.raises(AssertionError, match=_PRODUCT):
         next(guard)
+    assert shared_config_fabric._kept is None  # nor does the next test meet this one's object
 
 
 # ── A gateway, and a test's own arrangement ──
@@ -546,7 +548,7 @@ def _story(seed: int, answer: Callable[[], KiroCrewConfig], root: Path, patch: A
     patch.setattr(backends, "_selectable", set(backends._selectable))
     harnesses = sorted(backends._selectable)
     resolution.reset_degraded_observations()
-    shared_config_fabric.forget()
+    conftest_resets_shared_config.forget_shared_config()
     _use_home(patch, homes[0])
 
     def base() -> None:

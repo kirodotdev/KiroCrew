@@ -367,18 +367,3 @@ def _read_only(value: Any) -> Any:
             attributes[name] = _read_only(held)
         object.__setattr__(value, "__class__", _shared_class(type(value)))
     return value
-
-
-def take_refused() -> list[str]:
-    """The places whose write raised since the last call (for the test guard)."""
-    taken = _refused[:]
-    _refused.clear()
-    return taken
-
-
-def forget() -> None:
-    """Drop the kept object and what was noted about writes (for tests)."""
-    global _kept
-    _kept = None
-    _told.clear()
-    _refused.clear()

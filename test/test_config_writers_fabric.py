@@ -75,7 +75,7 @@ def test_the_platform_boot_adopts_the_policy_on_an_object_of_its_own(shared, mon
     monkeypatch.setattr(agent_backend_governance, "narrow_selectable_backends", lambda: True)
     assert bootstrap.bootstrap_context(shared) is context
     # The boot logs what fails in it and goes on, so a refused write is asked for here.
-    assert shared_config_fabric.take_refused() == []
+    assert shared_config_fabric._refused == []
 
 
 def test_the_crewmate_migration_works_on_an_object_of_its_own(shared, monkeypatch):
