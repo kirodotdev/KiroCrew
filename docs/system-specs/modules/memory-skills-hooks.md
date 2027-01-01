@@ -13058,8 +13058,10 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   (`run_unreached`). A run cut just ahead of its hooks, while a worker thread reads the
   result's call data for the chat (`chat_tool_data._patch`) or writes the sub-agent's card
   row (`CardToolResults.finish`), or while a channel's renderer shows the result
-  (`Renderer.dispatch`), goes on and is cut in them (`ahead_of_hooks`). Still
-  without a line: a run cut before it has the result (an output of
+  (`Renderer.dispatch`), goes on and is cut in them (`ahead_of_hooks`). If they wait for
+  nothing, it still says yes to nothing more: a chat stops ahead of the next frame that
+  names a call (`chat_tool_data.note`), and a sub-agent's run and a channel turn wait ahead
+  of every approval. Still without a line: a run cut before it has the result (an output of
   `tool_output_facts.OFFLOAD_MIN_CHARS` or more is redacted in a worker thread first), or
   while its chat steers in a notice about that call (`_steer_repeat_loop_notice`) or first
   writes a call it had held back (`_release_unrefined_result`).

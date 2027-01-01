@@ -45,6 +45,7 @@ from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.tool_call_facts import ToolCallFacts
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
+    EVENT_ELICITATION_REQUEST,
     EVENT_PERMISSION_REQUEST,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
@@ -58,6 +59,7 @@ from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     ScriptHook,
     ScriptHookStore,
+    ToolHookResult,
 )
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.providers.acp_turns import _to_llm_event
@@ -538,8 +540,8 @@ def _hold_own_hooks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ran: list[str] = []
 
     async def run(hook: ScriptHook, *args: Any, **kwargs: Any) -> Any:
+        ran.append(hook.id)
         if not hook.bundled_audit:
-            ran.append(hook.id)
             await _until_cut()
         return await real(hook, *args, **kwargs)
 
@@ -595,7 +597,7 @@ async def test_a_turn_that_ends_in_a_persons_own_hook_leaves_the_line(
     await async_wait_until(ran.copy)
     await _cut(fire)
     await await_until(_stop())
-    assert ran == [mine.id]
+    assert ran == [mine.id, _audit_hook().id][: 1 + (fabric and owed)]
     of_the_cut_fire = _payloads(crew)
     await _fire(ScriptHookStore(crew), _audit_hook(**hook), **call)
     of_a_whole_one = _payloads(crew)[len(of_the_cut_fire) :]
@@ -609,10 +611,11 @@ async def test_a_turn_that_ends_after_the_audit_hook_adds_no_second_line(
 ) -> None:
     ran = _hold_own_hooks(monkeypatch)
     fire = _fire(store, _audit_hook(), _own_hook_after_it())
-    await async_wait_until(ran.copy)
+    await async_wait_until(lambda: _own_hook_after_it().id in ran)
     await _cut(fire)
     await await_until(_stop())
     _drain()
+    assert ran == [_audit_hook().id, _own_hook_after_it().id]
     assert _logged(crew) == ["ls"]
 
 
@@ -676,7 +679,10 @@ def _cut_at(run: Coroutine[Any, Any, Any], frames: _Frames, wait: int) -> Iterat
 def _sub_agents_run(client: Any, tmp_path: Path, name: str) -> Coroutine[Any, Any, None]:
     sessions = _mock_sessions()
     sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-    manager = SubagentManager(sessions=sessions, ctx_builder=_mock_ctx_builder_auto_spawn())
+    sessions.get_approval_policy = MagicMock(return_value="auto")
+    context = _mock_ctx_builder_auto_spawn()
+    context.hooks.on_tool_call = MagicMock(return_value=ToolHookResult.allow())
+    manager = SubagentManager(sessions=sessions, ctx_builder=context)
     manager.hook_store = ScriptHookStore(tmp_path / "hooks")
     info = SubagentInfo(execution_context=execution_for_store(""), id=name, task="t")
     _agent_dir(name).mkdir(parents=True)
@@ -806,6 +812,19 @@ async def test_a_time_limit_that_ends_ahead_of_the_hooks_stays_a_time_limit(
 
 
 @pytest.mark.asyncio
+async def test_a_run_nobody_cut_waits_for_its_step_alone(runtime_fabric_on) -> None:
+    from kiro_crew.hook_audit_fabric import ahead_of_hooks, stop_if_cut
+
+    async def no_wait() -> str:
+        return "read"
+
+    for step, what in ((ahead_of_hooks(no_wait()), "read"), (stop_if_cut(), None)):
+        with pytest.raises(StopIteration) as ended:
+            step.send(None)
+        assert ended.value.value == what
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "goes_on"),
     [(EVENT_TOOL_RESULT, True), (EVENT_TOOL_CALL, False), (EVENT_PERMISSION_REQUEST, False)],
@@ -832,6 +851,97 @@ async def test_a_turn_goes_on_past_a_cut_for_a_result_alone(
     await _cut(run)
     held.go.set()
     assert read == [({}, {})] * (fabric and goes_on)
+
+
+_ANOTHER_CALL = {"tool_call_id": "t2"}
+_A_QUESTION = {
+    "kind": EVENT_ELICITATION_REQUEST,
+    "elicitation": {"mode": "form", "message": "Sure?", "fields": []},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
+@pytest.mark.parametrize(
+    ("whose", "asks"),
+    [
+        pytest.param("a chat", _ANOTHER_CALL, id="a chat-another call"),
+        pytest.param("a chat", _A_QUESTION, id="a chat-a question"),
+        pytest.param("a sub-agent", _ANOTHER_CALL, id="a sub-agent-another call"),
+        pytest.param("a channel", _ANOTHER_CALL, id="a channel-another call"),
+    ],
+)
+async def test_a_run_cut_at_a_result_goes_on_for_its_hooks_alone(
+    crew: Path,
+    tmp_path: Path,
+    store: ScriptHookStore,
+    fabric: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    whose: str,
+    asks: dict[str, Any],
+) -> None:
+    """With the switch off it ends right there. The result is a read's, whose hooks wait for
+    nothing, and the frame behind it asks for what the run says yes to by itself: another call,
+    or a question of the one it approved."""
+    spec_hooks._cache.clear()
+    _write_spec(tmp_path, {})
+    channel_turns._write_spec({})
+    monkeypatch.setattr(hooks_mod, "_global_script_hook_store", store)
+    monkeypatch.setattr("kiro_crew.subagent.Stats", MagicMock())
+    monkeypatch.setattr("kiro_crew.subagent.sel", MagicMock())
+    call, asked, _ended, *rest = channel_turns._shell_call(finished=True)
+    reads = dataclasses.replace(call, tool_call_id="read", tool_kind="read", is_shell=False)
+    read = LLMEvent(
+        kind=EVENT_TOOL_RESULT,
+        tool_call_id="read",
+        tool_output="text",
+        tool_final=True,
+        tool_status="completed",
+        tool_facts=ToolCallFacts(raw_input={"path": "notes.txt"}),
+    )
+    behind = dataclasses.replace(asked, request_id="r2", **asks)
+    fire = ScriptHookStore.fire
+    fired: list[str] = []
+
+    async def noted(self: ScriptHookStore, event: str, *args: Any, **kwargs: Any) -> Any:
+        fired.append(event)
+        return await fire(self, event, *args, **kwargs)
+
+    monkeypatch.setattr(ScriptHookStore, "fire", noted)
+    for wait, answers in ((0, ["r1", "r2"]), (1, ["r1"])):
+        frames = _Frames()
+        fired.clear()
+        yes: list[str] = []
+
+        async def stream(*_args: Any) -> AsyncIterator[LLMEvent]:
+            for event in [asked, reads, read, behind, *rest]:
+                frames.command_ended = frames.command_ended or event is read
+                yield event
+
+        async def says_yes(request_id: str, *_args: Any, **_kwargs: Any) -> bool:
+            yes.append(request_id)
+            return True
+
+        state, client, slot = _kas_turn(tmp_path, is_new=False)
+        state._yolo = True
+        client.stream = MagicMock(side_effect=stream)
+        client.approve_tool = client.answer_elicitation = says_yes
+        if whose == "a chat":
+            run = _drive(state, slot)
+        elif whose == "a sub-agent":
+            run = _sub_agents_run(client, tmp_path, f"run{wait}")
+        else:
+            provider = channel_turns._Provider([], tmp_path)
+            provider.stream, provider.approve_tool = stream, says_yes
+            turn = channel_turns._driver(provider)
+            turn.renderer.on_tool_result = lambda *_args: asyncio.sleep(0)
+            run = turn.run("go")
+        ran = asyncio.ensure_future(_cut_at(run, frames, wait))
+        await async_wait_until(ran.done)
+        assert frames.cut is (wait > 0)
+        assert (HOOK_EVENT_POST_TOOL_USE in fired) is (wait == 0 or fabric)
+        assert yes == answers
+    spec_hooks._cache.clear()
 
 
 # ── the same inputs through both sides ──

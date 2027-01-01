@@ -8,8 +8,9 @@ meanwhile ends that wait alone: the line of its finished command is still writte
 pools stay apart, so a write stuck on the data home holds no worker other hooks' checks need.
 
 Between a command's result and its hooks no trip is on its way yet, so a run cut in one of the
-short waits there goes on and is cut in the hooks (:func:`ahead_of_hooks`). A run cut before
-the result reaches it, as while a long output is redacted for it, leaves no line.
+short waits there goes on and is cut in the hooks (:func:`ahead_of_hooks`) or, when those have
+no wait, before it says yes to a later call (:func:`stop_if_cut`). A run cut before the result
+reaches it, as while a long output is redacted for it, leaves no line.
 
 A trip is held here until it ends, and the gateway's stop waits for the ones on their way
 (:mod:`kiro_crew.pre_exec_stops`, under that stop's own bound).
@@ -196,6 +197,14 @@ async def ahead_of_hooks(step: Awaitable[_T]) -> _T | None:
         task.uncancel()  # The same cut, not a second one: an ``asyncio.timeout`` counts them.
         task.cancel(*cut.args)
         return None
+
+
+async def stop_if_cut() -> None:
+    """Stop a run that went on past its cut (:func:`ahead_of_hooks`) and had no wait since."""
+    task = asyncio.current_task()
+    assert task is not None
+    if task.cancelling():
+        await asyncio.sleep(0)
 
 
 def run_unreached(

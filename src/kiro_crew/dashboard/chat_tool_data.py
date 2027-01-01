@@ -179,6 +179,11 @@ def _names_no_call(turn: Any, call: str) -> bool:
 
 async def note(turn: Any, event: Any) -> None:
     """Take in what *event* says of its call, or of the turn's end. Never raises."""
+    if runtime_fabric_on():
+        from kiro_crew.hook_audit_fabric import stop_if_cut  # noqa: PLC0415 -- on only
+
+        # A turn cut at a result (:func:`_patch`) goes on for that call alone.
+        await stop_if_cut()
     try:
         if event.kind == EVENT_COMPLETE:
             word = crew_tool_data.stop_word(getattr(event, "engine_stop_reason", ""))
