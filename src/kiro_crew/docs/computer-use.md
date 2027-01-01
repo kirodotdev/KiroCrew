@@ -974,7 +974,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
   What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
   message to somebody else, asks you first, and the card of a flagged step says why.
-  That also holds for what you say in hands-free voice, and for what
+  A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
+  ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
+  none, can run without asking. Of several clicks or keys in a row, each is looked at again in the
+  window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
+  agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
   a file, and before a command that does more than look something up, open the chat in the
   dashboard and pick **Normal** under the message box; the model and the effort are there too.

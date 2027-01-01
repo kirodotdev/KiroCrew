@@ -6560,6 +6560,10 @@ that hiding the input keeps it. No batch approve
 takes such a call, and the App SDK marks it `rejectOnly`. A line saying the engine reached
 no verdict ("Kiro couldn't approve") is an ordinary ask; any other wording counts as
 flagged.
+In such a chat a Computer Use call that sends, deletes, pays or the like is left to the card,
+whatever the engine found and whatever grant names the tool (`computer_card.asks_first`): the
+engine judges a click by its number, and Crew knows the control's own name ("What a press
+commits" in [computer-use](computer-use.md)). Trust and YOLO ask for none.
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
 unless the installed rule refuses it (an `allow` list that omits it, a deny list that
