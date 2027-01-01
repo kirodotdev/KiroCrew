@@ -792,7 +792,8 @@ class TestEveryReplyIsAConstant:
             bodies.add(body)
         assert bodies == {b'{"ok": true}'}, bodies
 
-    def test_a_failed_bootstrap_still_gets_the_constant_reply(self, port, monkeypatch):
+    @pytest.mark.parametrize("error", [RuntimeError, OSError])
+    def test_a_failed_bootstrap_still_gets_the_constant_reply(self, port, monkeypatch, error):
         """A registration failure is a ``/run`` outcome, not a dropped socket.
 
         ``handle_run`` re-raises after clearing the marker so the guest stays
@@ -804,7 +805,7 @@ class TestEveryReplyIsAConstant:
         """
 
         def _fail(body: bytes) -> dict:
-            raise RuntimeError("amazon-ssm-agent -register exited 1")
+            raise error("amazon-ssm-agent -register exited 1")
 
         monkeypatch.setattr(hooks, "handle_run", _fail)
         lines: list[dict] = []
@@ -818,7 +819,7 @@ class TestEveryReplyIsAConstant:
         status, _, body = _ask(port, request)
         assert status.startswith(b"HTTP/1.1 200"), status
         assert body == b'{"ok": true}', body
-        assert lines == [{"e": "run.failed", "error": "RuntimeError"}], lines
+        assert lines == [{"e": "run.failed", "error": error.__name__}], lines
 
     def test_no_reply_names_the_interpreter(self, port):
         """The stdlib default reads ``BaseHTTP/0.6 Python/3.12.x``."""
