@@ -68,6 +68,13 @@ def _uploads(fake: FakeSlack) -> int:
     return sum(e["method"] == "files.completeUploadExternal" for e in fake.file_log)
 
 
+def test_a_channel_ping_in_the_comment_is_broken(slack: tuple[FakeSlack, Start]) -> None:
+    fake, start = slack
+    _call(start(), "upload_file", conversation="C1", path="a.txt", comment="see <!here>")
+    (post,) = fake.messages
+    assert post["text"] == "see <\u200b!here>"
+
+
 @pytest.mark.parametrize("lag", [0, 3])
 @pytest.mark.parametrize(
     ("conversation", "thread", "comment"),

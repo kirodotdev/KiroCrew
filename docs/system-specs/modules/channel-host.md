@@ -251,7 +251,10 @@ reading in `text` for notifications, search and clients without blocks
 `&`, `<` and `>` escaped and a `|` in the URL written `%7C`; every other character is
 as written). The block renders Slack's own `<url|label>`
 links, `<@U…>` mentions and `<#C…>` channels as Slack elements, so the text goes in
-unchanged. Slack caps a payload's `markdown` blocks at 12,000
+unchanged, save a channel-wide or user-group ping (`<!channel>`, `<!here>`,
+`<!everyone>`, `<!subteam^…>`): the Python server breaks it with a zero-width space in
+both formats, in posts, edits and an upload's comment, as the built-in reply path does
+(`no_stream_reply`). Slack caps a payload's `markdown` blocks at 12,000
 characters, so a longer post is cut into several messages in the same place
 (`message_ids` lists them), and a longer edit goes out as mrkdwn `text`. A cut falls
 between paragraphs, fenced code blocks and pipe tables, never inside one: a fence
@@ -298,7 +301,10 @@ and marks every occurrence `_meta["io.kirocrew/live"] = false`: no message it br
 is proven live. Its `markdown.rs` posts a bot's text as the Python
 server's `markdown.py` does: one `markdown` block with its mrkdwn reading as the
 `text` fallback, cut between paragraphs, fences and tables past 12,000 characters,
-`format: "mrkdwn"` for classic text, and a refused block sent again as text; every
+`format: "mrkdwn"` for classic text, and a refused block sent again as text. It breaks a
+channel-wide or user-group ping (`<!channel>`, `<!here>`, `<!everyone>`,
+`<!subteam^…>`) with a zero-width space in every post, edit and upload comment, as the
+built-in reply path does (`no_stream_reply`). Every
 further write in one call (a later part, a text retry, a 429 or dropped-connection
 resend) asks the grant and the conversation policy again. Only its text scrub comes
 from elsewhere: it cannot
