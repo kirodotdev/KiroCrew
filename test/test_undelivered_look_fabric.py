@@ -1,4 +1,4 @@
-"""With the Runtime Fabric on, a look over a board asks only about the records there are.
+"""With the Runtime Fabric on, a patrol and a needs-you list ask only about the records there are.
 
 The patrol (``WorkLedgerProbe.observe``) and the needs-you list (``ledger_attention.rows``)
 list the undelivered-call records once per look. What they say is what main says on the same

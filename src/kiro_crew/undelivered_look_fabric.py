@@ -1,9 +1,9 @@
-"""The undelivered-call records one look over a board reads, with the Runtime Fabric on.
+"""The undelivered-call records a patrol or a needs-you list reads, with the Runtime Fabric on.
 
 A worker has a record (:mod:`kiro_crew.work_ledger_undelivered`) only from a call that was
 lost, or a turn that never started, until it gets through again: on most boards nobody has
-one. So a look lists the folder they lie in once and asks the store only about a worker whose
-record is there. What that record says is the store's to decide.
+one. So each of the two lists the folder they lie in once per look and asks the store only
+about a worker whose record is there. What that record says is the store's to decide.
 
 The list lasts as long as its look. A record written after it was taken is told by the next
 look, as one written after the store went to that worker's file is.
