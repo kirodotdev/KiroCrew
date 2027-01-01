@@ -24,11 +24,11 @@ from weakref import WeakKeyDictionary
 
 from kiro_crew import redaction_seams
 from kiro_crew.dashboard import cut_turn
+from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
 from kiro_crew.security.redaction import _token_param_exempt_prefixes
 from kiro_crew.security.redaction_switch import bypassed_in, credential_pass_bypassed
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.slot_row_memo import RowMemoContext
     from kiro_crew.dashboard.state import DashboardState
 
 #: What :func:`as_written_stamp` begins with. A stamp of ``display_redaction_stamp`` begins
@@ -77,8 +77,10 @@ def row_builder(state: DashboardState, ctx: RowMemoContext | None) -> Callable[.
 
     def build(slot: Any, **audience: bool) -> dict:
         if as_written_stamp() != stamp:
-            # The setting or the policy changed since the pass began. Its stamp finds no memo
-            # in the slot's own fields, and what it leaves there nothing finds.
+            # The setting or the policy changed since the pass began: the rest of the pass
+            # keeps nothing. What it left on the slot, another pass that began under the same
+            # stamp would find here, and show after redaction was turned on.
+            ROW_MEMO.set(None)
             return state.serialize_slot(slot, **audience)
         masked = slot._row_summary_memo, slot._row_redacted_memo, slot._slot_links_memo
         slot._row_summary_memo, slot._row_redacted_memo, slot._slot_links_memo = memos.get(

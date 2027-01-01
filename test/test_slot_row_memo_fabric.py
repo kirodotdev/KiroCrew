@@ -484,9 +484,11 @@ def test_the_owners_running_turn_has_memos_of_its_own(
             assert counts["links_hit"] == hits
 
 
-def _rows_around(state: DashboardState, between: Callable[[int], None]) -> list[bool]:
+def _rows_around(
+    state: DashboardState, between: Callable[[int], None], text: str = SECRET
+) -> list[bool]:
     """One pass over the owner's whole list that runs *between* after each row, as the loop
-    runs; whether each row shows the secret. Each shows the status of its pull request."""
+    runs; whether each row shows *text*. Each shows the status of its pull request."""
     rows: list[dict[str, Any]] = []
     build = slots_frame._build_rows(
         state,
@@ -499,7 +501,7 @@ def _rows_around(state: DashboardState, between: Callable[[int], None]) -> list[
     for built, _ in enumerate(build, 1):
         between(built)
     assert all("ci" in row["source_links"][0] for row in rows)
-    return [SECRET in json.dumps(row) for row in rows]
+    return [text in json.dumps(row) for row in rows]
 
 
 def test_redaction_turned_on_between_two_rows_masks_the_rows_after_it(
@@ -519,6 +521,34 @@ def test_a_row_built_while_redaction_was_on_is_kept_for_nobody(
     shown = _rows_around(state, lambda built: redaction_seams.publish(built != 1))
     assert shown == [True, False, True]
     _assert_equal(_frames(state), _from_nothing(state), "the next pass")
+
+
+def test_a_policy_that_changes_between_two_rows_holds_for_the_rows_after_it(
+    state: DashboardState, redaction_off: None
+) -> None:
+    policy = _Policy()
+    set_context(dataclasses.replace(current_context(), credentials=policy))
+    for chat in _three_chats(state):
+        link = ChannelLink("discord", ROOM_LINK, None)
+        state.sessions.set_mirror_link(f"dashboard:{chat.key}", link)
+    _frames(state)
+    shown = _rows_around(
+        state, lambda built: setattr(policy, "addresses", frozenset()), ROOM_LINK[-6:]
+    )
+    assert shown == [True, False, False]
+
+
+def test_a_row_built_while_the_policy_differed_is_kept_for_nobody(
+    state: DashboardState, redaction_off: None
+) -> None:
+    """The policy cannot be read for the second row of one pass. A later pass begins under the
+    same answer as that one, and redaction is turned on after its first row."""
+    policy = _Policy()
+    set_context(dataclasses.replace(current_context(), credentials=policy))
+    _three_chats(state)
+    _rows_around(state, lambda built: setattr(policy, "fails", built == 1))
+    shown = _rows_around(state, lambda built: redaction_seams.publish(False))
+    assert shown == [True, False, False]
 
 
 def test_a_closed_chat_is_let_go(state: DashboardState, redaction_off: None) -> None:
