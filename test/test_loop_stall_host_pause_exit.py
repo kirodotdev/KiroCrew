@@ -470,3 +470,21 @@ def test_a_busy_gateway_whose_loop_still_beats_does_not_exit() -> None:
         assert fx.exits == []
     finally:
         fx.close()
+
+
+def test_a_busy_poll_and_a_host_pause_in_one_silence_each_log_their_line() -> None:
+    cpu = [0.0]
+    fx = _Fixture(cpu_clock=lambda: cpu[0])
+    try:
+        fx.beat()
+        fx.arms.clear()
+        fx.wd._last_check_cpu = cpu[0]
+        fx.poll_at(5.0)
+        cpu[0] += 13.0
+        fx.poll_at(18.0)  # 8s late, 13s of CPU in the 13s gap: its own threads
+        fx.poll_at(36.0)  # 13s late, no CPU: the host paused it
+        assert len([m for m in fx.messages.lines if "held the GIL" in m]) == 1
+        assert len(fx.pause_lines()) == 1
+        assert fx.exits == []
+    finally:
+        fx.close()

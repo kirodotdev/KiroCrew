@@ -761,6 +761,7 @@ class LoopStallWatchdog:
         self._exit_due = exit_after or 0.0
         self._exit_started = False
         self._pause_logged = False
+        self._own_pause_logged = False
         self._last_check_mono: float | None = None
         self._cpu_clock = cpu_clock
         self._last_check_cpu: float | None = None
@@ -1358,6 +1359,7 @@ class LoopStallWatchdog:
             self._exit_due = self._exit_after or 0.0
             self._exit_started = False
             self._pause_logged = False
+            self._own_pause_logged = False
         if prev is None:
             return
         late = mono - prev - self._poll_interval
@@ -1367,8 +1369,8 @@ class LoopStallWatchdog:
         if used >= OWN_CPU_SHARE * (mono - prev):
             # This process ran the whole time: its own threads held the GIL. That is
             # no host pause, so it counts toward the exit like any other silence.
-            if self._decides_exit and not self._pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
-                self._pause_logged = True
+            if self._decides_exit and not self._own_pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
+                self._own_pause_logged = True
                 self._log.warning(
                     "the stall watchdog's own thread could not run for about %.0fs while "
                     "this process used %.0fs of CPU: its other threads held the GIL. The "
