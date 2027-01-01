@@ -100,10 +100,10 @@ crew route.
 - `api_upload_file` in `src/kiro_crew/dashboard/file_api/uploads.py` serves
   `POST /api/upload/file`. It streams video and audio parts to disk through
   `stream_part_to_file` in `dashboard/part_stream.py`. It reads every other part
-  into a `bytearray`. It copies those bytes with `bytes()` for the signature check
-  and again for the write. `_write_file_restricted` then writes them in one
-  `os.write` and does not check the returned count. The docstring of
-  `part_stream.py` lists an ignored short count as failure 1.
+  into a `bytearray`. It copies only the leading `SNIFF_BYTES` for the signature
+  check and hands the original buffer to `_write_file_restricted`, which writes it
+  through `_write_all` (it retries a short write and raises when a write makes no
+  progress) and then calls `fsync`. Re-checked at `d584bdf8d8`.
 - The route accepts any file type since pull request 53045. For an extension with
   a known binary signature it still checks the leading bytes, in
   `_content_matches_ext`.
@@ -204,11 +204,9 @@ off. D2 asks it.
 
 ### Problems
 
-1. A gateway holds a non-media upload in memory twice while it checks and writes
-   it, once as the `bytearray` and once as a `bytes()` copy. That is about 200 MB
-   for a file at the default 100 MB ceiling and about 1 GiB at the 512 MiB bound.
-   These figures come from reading the code, not from a measurement. A short write
-   stores a truncated file under its final name.
+1. A gateway holds a whole non-media upload in memory while it checks and writes
+   it: up to 100 MB at the default ceiling and 512 MiB at the bound. The peak it
+   costs is left to the planned measurement.
 2. The crew window has no Attach. Main tells the person to use the crew's own
    dashboard, which means leaving the chat, opening the crew's pane and continuing
    there. On a hub reached over a tunnel that needs `instances.pane_relay` on as
@@ -332,11 +330,11 @@ gains one refusal and one field.
 The 413 for an oversized file gains a `max_mb` field, so a caller can name the
 limit without parsing the message.
 
-This removes `_write_file_restricted` and its two entries in
-`test/test_dashboard_files_composition_contract.py`. Two tests in
-`test/test_handlers_files_upload.py` call it, and both move to the new path. One
-asserts that a Windows text-mode open cannot change an upload's bytes. The other
-covers `name_too_long`. Phase 1 keeps both properties.
+The composer stops calling `_write_file_restricted`, but Phase 1 keeps it:
+`_copy` in `src/kiro_crew/dashboard/crew_api_chat_files.py` still writes a Crew API
+chat attachment (`POST /v1/crew/chats/{chat_id}/messages`) through it. Two composer tests in
+`test/test_handlers_files_upload.py` call it, and both move to the new path. One asserts that a Windows text-mode open cannot change an upload's
+bytes. The other covers `name_too_long`. Phase 1 keeps both properties.
 
 A gateway killed during an upload leaves `<destination>.part` behind, as a killed
 media upload does today. This RFC adds no cleanup for it. `uploads/` holds the
