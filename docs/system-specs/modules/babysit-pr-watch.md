@@ -471,6 +471,20 @@ The reading itself:
   holds one (`_lane_of`). A mark depends on the row alone, never on the rest of the board.
   Published names carry no mark. A gateway restart changes the keyed marks, so a
   still-red check among them wakes the watch once more.
+* A failing Actions job is marked `|w` plus a digest of its name and one of its workflow
+  (`_lane_mark`), because two workflows can define one job name and run on different
+  commits, where no board shows both. Its workflow is asked for once per run, after every
+  other read of the tick, and the answer goes into the mark alone: the published name and
+  the fold do not change. `_was_delivered` (`monitoring/gated_rules.py`) compares the
+  digests, so a namesake that appears or leaves does not announce the job again. A run whose
+  workflow could not be read is marked without one and leaves the reading whole; then the
+  job's name decides, so a failed lookup wakes nobody. The mark ends on the plain mark the row
+  would have without the digests, so a job delivered before jobs carried them is not announced
+  again. Such a run is asked about again after 15 minutes (`_workflows_for_marks`). A
+  commit status keeps its own mark when it links to an Actions run. If the delivered reading was the one with the failed lookup, another
+  workflow's job of that name stays quiet until the next delivery. The reading digest leaves
+  `failed_identities` out, so a repeated short reading is held only while it shows no new
+  blocker.
 * The identity a row folds under is its WORKFLOW, not the app that posted it. Every
   GitHub Actions row carries one app slug, so the slug cannot separate two workflow
   files that each define a job of the same name, and folding those lets one

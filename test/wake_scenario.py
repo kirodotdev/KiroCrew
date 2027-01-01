@@ -22,6 +22,7 @@ from real_session_manager import fake_provider, real_sessions
 from usage_limit_fakes import kas_402_error
 
 from kiro_crew import members as members_mod
+from kiro_crew.acp import request_limit_gate
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_dir
 from kiro_crew.context import ContextBuilder
@@ -74,6 +75,9 @@ class _Model:
         self.on_refusal: list = []  # called once, before the first of them fails
 
     async def stream(self, prompt: str, **_kw):
+        # The real transports' last steps before the write, whatever the prompt meets then.
+        await request_limit_gate.before_send()
+        request_limit_gate.going_out()
         if "WORKER-TASK-" in prompt:
             n = prompt.split("WORKER-TASK-")[1].split(".")[0]
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"WORKER-RESULT-{n}. All done.")

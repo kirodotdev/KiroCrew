@@ -1,17 +1,20 @@
-"""Worker reports and a spent usage limit, for :mod:`kiro_crew.dashboard.mate_thread_wakes`.
+"""Worker reports whose wake the model did not take, for :mod:`.mate_thread_wakes`.
 
 A limit holds a Bot's reports until its reset (:func:`_limit_holds`). A report wake it
 refused leaves them owed (:func:`_owe_again`). Either way the batch, and any app's or owner's
 program's wake behind it, waits for an ask after the hold (:func:`mark_held`): a turn end or
 report in its chat, or a wake someone asks for (an app's, the owner's program's, a Resume).
-Nothing else starts that turn.
+Nothing else starts that turn. A wake turn that ended before its prompt was sent leaves
+them owed the same way, but no wake waits behind them (:func:`wakes_may_pass`), and until that
+moment the record keeps them (:func:`before_send`).
 """
 
 from __future__ import annotations
 
 import logging
 import weakref
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.dashboard import mate_pending_writer
@@ -27,6 +30,143 @@ def _carried(
     sign-in, until that turn ends. By slot, not key: a chat closed and opened again
     keeps its key while the closed one's turn may still run."""
     return vars(state).setdefault("_crewmate_carried_reports", weakref.WeakKeyDictionary())
+
+
+@dataclass
+class _Unsent:
+    """A wake turn whose prompt the model was not sent: the record still keeps its reports."""
+
+    prompt: str
+    #: Whether the turn that carries it is the newest in its thread.
+    newest: bool = True
+    #: Whether its reports leave the record (:func:`before_send`): written no more, and their
+    #: room kept until the prompt goes out.
+    leaving: bool = False
+
+
+def _unsent(state: Any) -> dict[Any, _Unsent]:
+    """Each slot whose reports (:func:`_carried`) were not sent yet, oldest first."""
+    return vars(state).setdefault("_crewmate_unsent_wakes", {})
+
+
+def unsent(state: Any, *, leaving: bool) -> list[tuple[str, dict[str, dict[str, Any]]]]:
+    """Each of those wakes: its thread key and its reports; with *leaving*, also those
+    that leave the record."""
+    return [
+        (slot.key, _carried(state)[slot][0])
+        for slot, wake in _unsent(state).items()
+        if leaving or not wake.leaving
+    ]
+
+
+def note_wake(
+    state: Any, slot: Any, reports: dict[str, dict[str, Any]], signs_in: set[str], prompt: str
+) -> None:
+    """A wake turn carrying *reports* in *prompt* was started in *slot*."""
+    _carried(state)[slot] = (reports, next(reversed(_rows(slot)), None), signs_in)
+    _refused(state).discard(slot)
+    _unsent(state)[slot] = _Unsent(prompt)
+    mate_pending_writer.changed(state)
+
+
+#: Ends a turn whose reports could not leave the record.
+_NOT_TAKEN_OFF = (
+    "Kiro Crew could not save that this worker report is on its way, so it did not send it. "
+    "It is kept and sent later."
+)
+
+
+def _unsent_in(turn: Any) -> _Unsent | None:
+    """The wake whose reports *turn*'s prompt carries, when they were not sent yet."""
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    waiting = _unsent(turn.state)
+    wake = waiting.get(turn.slot) if waiting else None
+    if wake is not None and (
+        wake.prompt in turn.message
+        or (turn._synthetic_payload and wakes.WORKER_REPORT_PREFIX in turn.message)
+    ):
+        return wake
+    return None
+
+
+def turn_opens(turn: Any) -> None:
+    """*turn* becomes its thread's newest: a wake, its retry, or one that runs before that."""
+    state, slot = turn.state, turn.slot
+    waiting = _unsent(state)
+    wake = waiting.get(slot) if waiting else None
+    if wake is None:
+        return
+    wake.newest = _unsent_in(turn) is wake
+    if wake.newest:
+        # An answer to these reports can only come after this row.
+        reports, _last, signs_in = _carried(state)[slot]
+        _carried(state)[slot] = (reports, next(reversed(_rows(slot)), None), signs_in)
+
+
+def carries_unsent(turn: Any) -> bool:
+    """Whether the record still keeps the reports in *turn*'s prompt. A process that dies now
+    gives them again at its next start, so that turn is not one to resume: it is marked as
+    in flight (``turn_marker``) only by :func:`before_send`."""
+    return _unsent_in(turn) is not None
+
+
+def before_send(turn: Any) -> tuple[Callable[[], Awaitable[None]], Callable[[], None]] | None:
+    """What takes the reports in *turn*'s prompt off the record, for the transport to await
+    last before the write, and what it calls as the frame goes out (``request_limit_gate``);
+    ``None`` when it carries none. Stopped between the two, the prompt was not sent, and its
+    reports go back on the record (:func:`_owe_again`).
+
+    So what a process that dies can lose is a prompt on its way out. Not under the
+    transport's write lock: a slow disk would then hold every chat on that engine, and a
+    writer that waits too long for the lock has the engine taken for dead. When the record
+    cannot be written it raises, and nothing is sent: a report both sent and kept would be given
+    twice.
+    """
+    from kiro_crew.session import SessionClosingError
+
+    state, slot, wake = turn.state, turn.slot, _unsent_in(turn)
+    if wake is None:
+        return None
+
+    def still_unsent() -> bool:
+        if _unsent(state).get(slot) is not wake or wake.leaving:
+            return False  # an earlier prompt of this turn took them, or their Bot is gone
+        if mate_pending_writer.removals_closed(state):
+            raise SessionClosingError
+        return True
+
+    async def take_off() -> None:
+        from kiro_crew.dashboard.chat_runner import _save_local_turn_marker
+
+        if not still_unsent():
+            return
+        # Before the reports leave the record: from then on a restart has to say that this
+        # turn was cut.
+        await _save_local_turn_marker(
+            state,
+            slot,
+            turn._local_turn_marker_generation,
+            getattr(turn, "_current_message", None),
+            required=True,
+        )
+        if not still_unsent():
+            return
+        wake.leaving, landed = True, False
+        try:
+            landed = await mate_pending_writer.written(state, mate_pending_writer.changed(state))
+        finally:
+            if not landed:
+                wake.leaving = False
+                mate_pending_writer.changed(state)
+        if not landed:
+            raise RuntimeError(_NOT_TAKEN_OFF)
+
+    def going_out() -> None:
+        if _unsent(state).get(slot) is wake:
+            del _unsent(state)[slot]
+
+    return take_off, going_out
 
 
 def _rows(slot: Any) -> list[dict[str, Any]]:
@@ -151,7 +291,21 @@ def _ref(slot: Any) -> Callable[[], Any]:
 def mark_held(state: Any, key: str) -> None:
     """A limit holds or refuses *key*'s batch: an ask from before now cannot send it."""
     _limit_marked(state).add(key)
+    _passed(state).discard(key)
     _asked(state).pop(key, None)
+
+
+def _passed(state: Any) -> set[str]:
+    """The marked threads whose batch no limit holds: its prompt was never sent."""
+    return vars(state).setdefault("_crewmate_passed_batches", set())
+
+
+def wakes_may_pass(state: Any, key: str) -> bool:
+    """Whether an app's or the owner's program's wake goes ahead of *key*'s held batch. Its
+    turn's end then asks for the batch. Under a usage limit none does."""
+    return key in _passed(state) and not (
+        _limit_holds(state.get_slot(key)) or _held_when_asked(state, key)
+    )
 
 
 def taken(state: Any, key: str) -> None:
@@ -202,11 +356,23 @@ def forget_thread(state: Any, thread_key: str) -> None:
 
 def _forget(state: Any, of_thread: Callable[[Any], bool]) -> None:
     for slot in [s for s in _carried(state) if of_thread(getattr(s, "key", None))]:
+        if _unsent(state).pop(slot, None) is not None:
+            mate_pending_writer.changed(state)
         _carried(state).pop(slot, None)
         _refused(state).discard(slot)
     _limit_marked(state).difference_update([k for k in _limit_marked(state) if of_thread(k)])
     for key in [k for k in _asked(state) if of_thread(k)]:
         _asked(state).pop(key)
+
+
+def owe_unstarted(state: Any, slot: Any) -> None:
+    """*slot*'s turn ended without having started: the reports it was to carry are owed."""
+    if slot in _unsent(state):
+        from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+        _owe_again(state, slot)
+        if wakes.has_pending(state, slot.key):
+            wakes.schedule_flush(state, slot.key)  # what waits behind them
 
 
 def _owe_again(state: Any, slot: Any) -> None:
@@ -216,10 +382,18 @@ def _owe_again(state: Any, slot: Any) -> None:
     conversation. With the row it started after gone, an answer cannot be told, and the
     reports are owed: sent twice is better than lost. A report still held from the same
     worker is the later one: it is the one sent, and counts the turn ends of both. After a
-    server error the wake's own retry is queued: that retry's end decides."""
-    from kiro_crew.dashboard import mate_thread_wakes as wakes
+    server error the wake's own retry is queued: that retry's end decides.
 
-    refused = slot in _refused(state)
+    A turn that ended before its prompt was sent leaves them owed too, whatever ended it.
+    While the app stops they stay on the record as they are, for the next start."""
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+    from kiro_crew.dashboard.chat_utils import is_synthetic_recovery_item
+    from kiro_crew.dashboard.mate_welcome import app_is_stopping
+
+    refused, wake = slot in _refused(state), _unsent(state).get(slot)
+    if wake is not None and wake.leaving:
+        wake.leaving = False  # its prompt was stopped before the write: the record has them again
+        mate_pending_writer.changed(state)
     _refused(state).discard(slot)
     carried = _carried(state).pop(slot, None)
     if carried is None:
@@ -227,22 +401,37 @@ def _owe_again(state: Any, slot: Any) -> None:
     reports, last, signs_in = carried
     rows = _rows(slot)
     since = _rows_since(rows, last)
-    if _same_session_retry_queued(slot, rows if since is None else since):
+    answered = (wake is None or wake.newest) and any(_is_answer(m) for m in since or ())
+    if wake is not None and app_is_stopping(state):
         _carried(state)[slot] = carried
         return
-    if not refused or any(_is_answer(m) for m in since or ()):
+    if _same_session_retry_queued(slot, rows if since is None else since) or (
+        wake is not None
+        and any(is_synthetic_recovery_item(i) for i in getattr(slot, "_queue", None) or ())
+    ):
+        _carried(state)[slot] = carried
+        return
+    if _unsent(state).pop(slot, None) is not None:
+        mate_pending_writer.changed(state)
+    if answered or (wake is None and not refused):
         return
     # The refused wake told the Bot of no sign-in: the next one names those servers.
     wakes._sign_in_told(state).get(slot.key, set()).difference_update(signs_in)
     # A wake going out now (its removal write is running) takes them over, as one that ran did.
     going = wakes._delivering(state).get(slot.key, {})
     for worker in reports.keys() & going.keys():
-        # Its admitted disk copy stays: the larger count may not fit if the batch comes back.
-        mate_pending_writer.carry_durable(going[worker], going[worker])
-        going[worker].pop(mate_pending_writer._DURABLE, None)
-        going[worker]["turns"] += reports.pop(worker)["turns"]
+        mate_pending_writer.take_over(going[worker], reports.pop(worker), kept=wake is not None)
     if not reports:
         return  # a later wake took them all over
-    mate_pending_writer.put_back(state, slot.key, reports)
-    mark_held(state, slot.key)  # the refused turn's own end asks for nothing
-    logger.info("worker reports owed again on %s: a spent usage limit refused the wake", slot.key)
+    newer = bool(wakes._pending(state).get(slot.key))
+    mate_pending_writer.put_back(state, slot.key, reports, still_kept=wake is not None)
+    if wake is None or not newer:
+        limit = _limit_holds(slot) or _held_when_asked(state, slot.key)
+        mark_held(state, slot.key)  # the refused turn's own end asks for nothing
+        if wake is not None and not limit:
+            _passed(state).add(slot.key)
+    # else a report that came meanwhile asked for a wake of its own: that one brings these too
+    why = (
+        "its prompt was never sent" if wake is not None else "a spent usage limit refused the wake"
+    )
+    logger.info("worker reports owed again on %s: %s", slot.key, why)

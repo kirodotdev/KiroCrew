@@ -4,9 +4,11 @@
 until the thread is idle and not held (``_mate_wakes``). The single writer in
 ``mate_pending_writer`` keeps that mapping in one JSON file of the
 ``worker-reports`` member record (under ``member-records/`` in the data home,
-which no sandbox can read or write). A delivery removes its batch from the file
-before the hidden turn starts, so a restart cannot deliver it twice. The same file
-keeps the worker sessions an adopt fenced (``mate_thread_wakes.hand_over_thread``).
+which no sandbox can read or write). A batch whose hidden turn is starting stays in
+the file, apart from the waiting ones (``waking``), until just before its prompt goes
+to the model (``mate_limited_reports.before_send``). So a process that dies before
+that leaves it for the next start, and one that dies after it cannot deliver it twice.
+The same file keeps the worker sessions an adopt fenced (``mate_thread_wakes.hand_over_thread``).
 
 Only the writer module calls the disk functions here, always off the event loop.
 """
@@ -38,8 +40,12 @@ MAX_FENCE_KEY_CHARS = 512
 #: the two caps reads back.
 _MAX_FENCE_BYTES = MAX_FENCED_KEYS * (MAX_FENCE_KEY_CHARS * 12 + 4) + 32
 _TEXT_FIELDS = ("key", "title", "reply")
+#: The list of the batches whose turn is starting.
+WAKING = "waking"
 
 Pending = dict[str, dict[str, dict[str, Any]]]
+#: Each batch whose turn is starting, oldest first: its thread key and its reports by worker.
+Waking = list[tuple[str, dict[str, dict[str, Any]]]]
 
 
 def record_path() -> Path:
@@ -87,11 +93,14 @@ def load(path: Path) -> Pending:
 def load_record(path: Path) -> tuple[Pending, set[str]]:
     """:func:`load`'s reports, and the fenced worker sessions kept beside them.
 
+    A batch whose turn was starting is among the reports. A later report of the same worker
+    wins and counts the turns of both.
+
     The fenced sessions are the deleted Bots' workers whose reports are never held
     (``mate_thread_wakes.hand_over_thread``); a key that is not a string is left out.
     """
     try:
-        raw = read_bytes_with_retry(path, max_bytes=_MAX_BYTES + _MAX_FENCE_BYTES)
+        raw = read_bytes_with_retry(path, max_bytes=2 * _MAX_BYTES + _MAX_FENCE_BYTES)
     except FileNotFoundError:
         return {}, set()
     data = json.loads(raw.decode("utf-8"))
@@ -105,6 +114,20 @@ def load_record(path: Path) -> tuple[Pending, set[str]]:
         kept = {w: e for w, e in ((w, _entry(r)) for w, r in workers.items()) if e is not None}
         if kept:
             pending[thread_key] = kept
+    waking = data.get(WAKING)
+    for batch in reversed(waking) if isinstance(waking, list) else ():
+        thread_key, workers = (
+            (batch.get("thread"), batch.get("workers")) if isinstance(batch, dict) else ("", None)
+        )
+        if not isinstance(thread_key, str) or not isinstance(workers, dict):
+            continue
+        for worker, raw_entry in workers.items():
+            entry = _entry(raw_entry)
+            if entry is None:
+                continue
+            later = pending.setdefault(thread_key, {}).setdefault(worker, entry)
+            if later is not entry:
+                later["turns"] += entry["turns"]
     fenced = data.get("fenced")
     keys = {key for key in fenced if isinstance(key, str)} if isinstance(fenced, list) else set()
     return pending, keys
@@ -115,12 +138,14 @@ def _bounded_fence(fenced: Iterable[str]) -> list[str]:
     return sorted({key for key in fenced if len(key) <= MAX_FENCE_KEY_CHARS})[:MAX_FENCED_KEYS]
 
 
-def _serialized(pending: Pending, fenced: Iterable[str] = ()) -> str:
+def _serialized(pending: Pending, fenced: Iterable[str] = (), waking: Waking | None = None) -> str:
     ordered = {
         key: {worker: pending[key][worker] for worker in sorted(pending[key])}
         for key in sorted(pending)
     }
     record: dict[str, Any] = {"threads": ordered}
+    if waking:
+        record[WAKING] = [{"thread": key, "workers": workers} for key, workers in waking]
     keys = _bounded_fence(fenced)
     if keys:
         record["fenced"] = keys
@@ -137,15 +162,20 @@ def _fits(serialized: str) -> bool:
     return len(serialized.encode("utf-8")) <= _MAX_BYTES
 
 
-def save(path: Path, pending: Pending, fenced: Iterable[str] = ()) -> bool:
-    """Replace the file with *pending* and the independently bounded fence.
+def save(
+    path: Path, pending: Pending, fenced: Iterable[str] = (), waking: Waking | None = None
+) -> bool:
+    """Replace the file with *pending*, *waking* and the independently bounded fence.
 
     Returns ``False`` without touching the file when the reports would exceed
-    ``_MAX_BYTES``. The caller then keeps the file's current durable reports.
+    ``_MAX_BYTES``. The caller then keeps the file's current durable reports. *waking*
+    is not measured again: its reports were admitted beside *pending*'s
+    (``mate_pending_writer.mark_durable``), and a full record must still take the write
+    that starts their turn.
     """
     if not fits(pending):
         return False
-    serialized = _serialized(pending, fenced)
+    serialized = _serialized(pending, fenced, waking)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         # Defence in depth only: the sandbox mask is the fence.

@@ -25,6 +25,7 @@ def _reset_gh_pr_run_workflows():
         module = sys.modules.get("kiro_crew.probes.gh_pr")
         if module is not None:
             module._RUN_WORKFLOWS.clear()
+            module._RUN_ASK_AGAIN.clear()
 
     clear()
     try:
