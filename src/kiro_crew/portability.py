@@ -113,6 +113,7 @@ from kiro_crew.portability_archive import (
 )
 from kiro_crew.portability_export import (
     MAX_RECORDED_APPS,
+    DatabaseUnverified,
     apps_not_set_up,
     recorded_apps,
     unbundled_apps,

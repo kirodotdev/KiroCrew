@@ -422,9 +422,17 @@ def _same_entry(spelled: str, lower: str) -> bool:
         return False
 
 
-def _unverified(rel: PurePath, why: str) -> OSError:
+class DatabaseUnverified(OSError):
+    """An export that stopped rather than leave a live database out of the archive.
+
+    Its text names the database, and the folder in the way, relative to the data home, so
+    the page that asked for the export may show it.
+    """
+
+
+def _unverified(rel: PurePath, why: str) -> DatabaseUnverified:
     """The error that stops an export rather than leave the database *rel* out of it."""
-    return OSError(f"the export stopped: the database {rel.as_posix()} {why}")
+    return DatabaseUnverified(f"The export stopped: the database {rel.as_posix()} {why}")
 
 
 def _checked_database(root_real: str, rel: PurePath, *, fenced_ok: bool) -> os.stat_result | None:

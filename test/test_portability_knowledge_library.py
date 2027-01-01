@@ -354,7 +354,7 @@ def test_a_database_name_that_is_no_regular_file_stops_the_export_by_name(
 
 
 @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="needs POSIX links and modes")
-@pytest.mark.parametrize("api", ["plan", "zip", "stream"])
+@pytest.mark.parametrize("api", ["plan", "plan-no-chats", "plan-memory", "zip", "stream"])
 @pytest.mark.parametrize(
     ("folder", "database", "kind"),
     [
@@ -372,6 +372,8 @@ def test_an_unwalkable_database_folder_stops_each_export(
 ) -> None:
     if kind == "unreadable" and os.geteuid() == 0:
         pytest.skip("root can read mode-0 folders")
+    if kind == "case-link" and api == "plan-memory":
+        pytest.skip("it opens workspace/knowledge by name, which only a case-blind volume finds")
     home = tmp_path / "home"
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     here = home / folder
@@ -396,8 +398,10 @@ def test_an_unwalkable_database_folder_stops_each_export(
             if kind == "case-link":
                 mp.setattr(portability_export, "_same_entry", lambda *args: True)
             with pytest.raises(OSError) as error:
-                if api == "plan":
-                    portability.plan_export(include_sessions=True)
+                if api.startswith("plan"):
+                    portability.plan_export(
+                        include_sessions=api == "plan", memory_only=api == "plan-memory"
+                    )
                 elif api == "zip":
                     portability.create_export_zip()
                 else:
