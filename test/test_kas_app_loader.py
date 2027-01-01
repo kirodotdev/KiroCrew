@@ -1,12 +1,10 @@
-"""An app's agent with tools joins the KAS process of the gateway's one pool.
+"""An app's agent with tools runs on KAS with the ``tool_search`` loader.
 
-KAS takes Tool Search settings once per process, so a spec that grants no loader
-keyed its own agent and spec (``agent_pins_tool_surface``). App agents are written
-with a short tools list and no loader, so every app turn founded a KAS process of
-its own: a person's two chats and the meetings app's three agents ran on four
-processes. An app's agent with tools now gets the ``tool_search`` loader on KAS and
-shares; a spec that mounts nothing, an explicit exclusion and a non-app agent are
-unchanged, and an app's turn is an origin that shares, as a chat is.
+KAS takes Tool Search settings once per process, so an app's agent without the loader
+keeps a process of its own, and app agents are written with a short tools list and no
+loader. With tools it gets the loader; a spec that mounts nothing, an explicit exclusion
+and a non-app agent are unchanged, and an app's turn is an origin that shares, as a chat
+is. Whose process it then joins: ``test_kas_deferral_loader_agents_fabric``.
 """
 
 from __future__ import annotations
@@ -49,7 +47,7 @@ def agents(monkeypatch):
     return write
 
 
-def test_an_app_agent_with_tools_shares_the_pool_s_process(agents, runtime_fabric_on):
+def test_an_app_agent_with_tools_gets_the_loader(agents, runtime_fabric_on):
     agents(APP_AGENT, tools=TOOLS)
     assert crs.agent_pins_tool_surface(None, APP_AGENT, ON) is False
     spec, _ = kas.resolve_projected_spec(paths.kiro_agents_dir(), APP_AGENT, None)

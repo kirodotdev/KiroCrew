@@ -526,13 +526,17 @@ on and whoever spoke first after a restart: a conductor and an ordinary chat, wh
 tools differ, run on two engines.
 
 - **Groups.** The user's installed agents are split by that rule into groups whose joined
-  list fits every member (`groups`), in a fixed order that names no agent. An agent that
+  list fits every member (`groups`), in a fixed order: the default agent first, so that an
+  agent that fits its list and another lands with the ordinary chats. An agent that
   fits nobody keeps its own list. Three kinds are never in one group: agents that name the
   `tool_search` loader (their list is their job tools), agents that defer behind the
   engine's own loader (`acp/kas_engine_loader.py`), whose engine hosts no sub-agent, and
   agents whose tools are all up front, which every agent's are with Tool Search turned off.
   The default agent shares with agents that reach none of its job tools, a worker with a
-  Bot's worker, and neither with a conductor. An agent of another folder (a Bot's, a work
+  Bot's worker, and neither with a conductor. An installed app's agent shares with the
+  default agent: Kiro Crew gives it the loader (`acp/kas_app_loader.py`) and lists for it
+  the default agent's job tools it reaches (`_app_tools`), on whatever engine it runs. An
+  agent of another folder (a Bot's, a work
   folder's) takes the first of these lists that fits it, else its own. The groups are made
   again when a
   starting agent's own list or reach is not the one they were made from. That pass

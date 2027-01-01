@@ -8483,9 +8483,12 @@ installed app's agent that has tools is projected onto KAS with `tool_search` ad
 to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
 `harness.kas.resolve_projected_spec` and to a bound app spec), told by the file the spec
 was read from (`<app>--<agent>.json`, `kas_app_loader.registered_by_app`), never by the
-agent's name, which a person's own agent can share. So an app's turn
-joins the gateway's one pool of processes as a chat does: the loader reaches only
-tools the spec already grants.
+agent's name, which a person's own agent can share. The loader reaches only tools the
+spec already grants. An app's agent has no row, so beside the loader it keeps up front
+those of the default agent's job tools its `tools` reach
+(`acp/kas_deferral_share_fabric._app_tools`), all of them for one that names
+`@kirocrew-core`. So its turn joins the ordinary chats' process, and sees the same tools
+on any other.
 A spec that mounts nothing, or that lists `tool_search` in `excludedTools`, keeps
 its own process.
 

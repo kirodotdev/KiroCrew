@@ -16,6 +16,7 @@ import asyncio
 import itertools
 import json
 import random
+import shutil
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -40,6 +41,8 @@ from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_sdk import tool_search
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings, spec_grants_tool_search
+from kiro_crew.apps import bridges, manager
+from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 from kiro_crew.providers import chat_share_fabric as placing
@@ -57,6 +60,10 @@ _CHAT, _WORKER, _CONDUCTOR = "kirocrew", "kirocrew-worker", "kirocrew-conductor"
 _BOT_CHAT, _BOT_WORKER = "kirocrew-mate-conductor", "kirocrew-mate-worker"
 #: A person's agent that names these is given neither of Crew's default servers.
 _BARE = ["@kirocrew-core", "@kirocrew-cron"]
+#: The gate's fixture says that no app declares any agent. An installed one answers itself.
+_OWNING_APP = manager.owning_app_for_agent
+_EXAMPLE_APP = Path(__file__).resolve().parents[1] / "docs" / "app-kit" / "examples" / "full-app"
+_APP, _APP_AGENT = "oncall-watchtower", "ticket-analyst"
 
 
 def _key(n: int) -> str:
@@ -169,10 +176,29 @@ class _Shipped(_Gate):
         """A person's own agent beside the shipped ones, as a session of it runs it."""
         spec = {"name": name, "description": name, "prompt": "p"}
         spec |= {"mcpServers": {"srv": {"command": "x"}}, **fields}
+        written = paths_mod.kiro_agents_dir() / f"{name}.json"
+        written.write_text(json.dumps(spec), encoding="utf-8")
+        return self._as_run(name)
+
+    def _as_run(self, name: str) -> str:
         agents = paths_mod.kiro_agents_dir()
-        (agents / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
         self.specs[name] = kas_harness.resolve_projected_spec(agents, name, self.work_dir)[0]
         return name
+
+    def app_agent(self, **fields: Any) -> str:
+        """The agent of the App Kit guide's example, registered as an install registers it.
+        It names ``@kirocrew-core`` alone, or what *fields* say."""
+        root = manager.app_dir(_APP)
+        shutil.copytree(_EXAMPLE_APP, root)
+        written = root / "agents" / f"{_APP_AGENT}.json"
+        spec = json.loads(written.read_text(encoding="utf-8")) | fields
+        written.write_text(json.dumps(spec), encoding="utf-8")
+        manager._write_installed(_APP, manager.InstalledApp(name=_APP, version="1.0.0"))
+        manifest = json.loads((root / "app.json").read_text(encoding="utf-8"))
+        registered = bridges._register_agents(_APP, AppManifest.from_dict(manifest), root)
+        assert registered == [f"{_APP}/{_APP_AGENT}"]
+        self.mp.setattr(manager, "owning_app_for_agent", _OWNING_APP)
+        return self._as_run(_APP_AGENT)
 
     def mounted(self, agent: str) -> set[str]:
         """Every tool *agent*'s chat has, from what the servers it mounts serve."""
@@ -217,8 +243,8 @@ class TestEveryOrder(_Shipped):
                 assert joined is founded, (first, second)
 
     def test_who_shares_an_engine_is_the_same_whoever_speaks_first(self):
-        rng = random.Random(20270101)
-        orders = [_SHIPPED, _SHIPPED[::-1], *(rng.sample(_SHIPPED, len(_SHIPPED)) for _ in "1234")]
+        agents, rng = [*_SHIPPED, app := self.app_agent()], random.Random(20270101)
+        orders = [agents, agents[::-1], *(rng.sample(agents, len(agents)) for _ in "1234")]
 
         async def together(order: list[str]) -> frozenset[frozenset[str]]:
             self.new_gateway()
@@ -230,7 +256,7 @@ class TestEveryOrder(_Shipped):
         found = {asyncio.run(together(order)) for order in orders}
         assert len(found) == 1
         [groups] = found
-        assert frozenset({_CHAT}) in groups and frozenset({_WORKER, _BOT_WORKER}) in groups
+        assert frozenset({_CHAT, app}) in groups and frozenset({_WORKER, _BOT_WORKER}) in groups
 
 
 class TestOrdinaryUse(_Shipped):
@@ -316,7 +342,9 @@ class TestOtherAgents(_Shipped):
 
     @pytest.mark.parametrize("own_first", [True, False])
     def test_a_persons_agent_with_no_job_tool_joins_the_ordinary_chats(self, own_first):
-        """It reaches none of theirs, so it is shown none, whoever started the engine."""
+        """It reaches none of theirs, so it is shown none, whoever started the engine. An
+        app's agent installed beside it, which shares with them too, changes nothing."""
+        self.app_agent()
         main = asyncio.run(self._off(_CHAT))._tool_search_wire
         own = self.own_agent("own", tools=["tool_search", "@srv"], excludedTools=_BARE)
 
@@ -357,35 +385,13 @@ class TestOtherAgents(_Shipped):
 
         asyncio.run(go())
 
-    def test_an_apps_agent_shares_by_its_list_and_a_required_run_of_it_does_not(self):
-        """The run keeps the tools of the agent's file, which names no loader, so what its
-        engine leaves out it could not reach. Its key holds that file, not a list."""
-        mp, app, run = self.mp, self.own_agent("app-agent", tools=["read", "@srv"]), _key(77)
-        mp.setattr("kiro_crew.acp.kas_app_loader.registered_by_app", lambda name, _: name == app)
-        mp.setattr(
-            "kiro_crew.apps.manager.owning_app_for_agent",
-            lambda name, **_: "an-app" if name == app else None,
-        )
-        mp.setattr(
-            "kiro_crew.required_harness.session_pick", lambda key: object() if key == run else None
-        )
-
-        async def go() -> None:
-            chat = await self.open(_CHAT)
-            assert await self.open(app) is chat
-            share, spawn = await self.resolve(app, run)
-            alone = await self.place(share, spawn)
-            assert alone is not chat and alone._tool_search_wire["toolSearch"]["enabled"] is False
-            assert share.key.agent == app
-
-        asyncio.run(go())
-
     def test_an_operators_own_list_is_every_loader_agents(self):
         """Even an empty one is theirs: Kiro Crew adds no tool beside it, for any agent."""
         self.mp.setenv(MANDATORY_MCPS_ENV, "")
+        agents = (_CHAT, _CONDUCTOR, _WORKER, _BOT_CHAT, _BOT_WORKER, self.app_agent())
 
         async def go() -> None:
-            for agent in (_CHAT, _CONDUCTOR, _WORKER, _BOT_CHAT, _BOT_WORKER):
+            for agent in agents:
                 await self.open(agent)
 
         asyncio.run(go())
@@ -467,6 +473,89 @@ class TestOtherAgents(_Shipped):
 
         asyncio.run(go())
         assert len(passes) == 1
+
+
+class TestAnAppsAgent(_Shipped):
+    """Its author names no loader, and with the switch off all its tools are up front. Kiro
+    Crew adds the loader so that it can share, so it is shown what an ordinary chat is."""
+
+    _SRV = {"mcpServers": {"srv": {"command": "x"}}}
+
+    @pytest.mark.parametrize("app_first", [True, False])
+    @pytest.mark.parametrize(
+        ("fields", "count"),
+        [
+            ({}, 10),
+            ({"tools": ["@kirocrew-core/memory_recall", "@srv"], **_SRV}, 1),
+            ({"tools": ["read", "@srv"], **_SRV}, 0),
+        ],
+    )
+    def test_it_sees_the_ordinary_chats_tools_it_reaches_on_their_engine(
+        self, fields, count, app_first
+    ):
+        agent, main = self.app_agent(**fields), asyncio.run(self._off(_CHAT))._tool_search_wire
+        theirs = self.on_main(_CHAT) & self.mounted(agent)
+        assert len(theirs) == count
+
+        async def go() -> None:
+            for name in [agent, _CHAT, agent] if app_first else [_CHAT, agent, _CHAT]:
+                await self.open(name)
+
+        asyncio.run(go())
+        [engine] = self.engines
+        assert engine._tool_search_wire == main and self.shown(agent, engine) == theirs
+
+    def test_it_sees_the_same_tools_whatever_runs_beside_it(self):
+        """Beside a worker or a conductor, and on an engine nobody may join."""
+        agent, theirs = self.app_agent(), self.on_main(_CHAT)
+
+        async def go() -> None:
+            for other in (_WORKER, _CONDUCTOR):
+                self.new_gateway()
+                engine = await self.open(other)
+                own = await self.open(agent)
+                assert own is not engine and self.shown(agent, own) == theirs
+            assert self.shown(agent, await self.told(agent)) == theirs
+
+        asyncio.run(go())
+
+    def test_one_whose_sub_agent_alone_reaches_them_shares_with_the_chats(self):
+        """That sub-agent runs on its engine and is shown them there."""
+        self.own_agent("child", tools=["@kirocrew-core"])
+        lists = {"toolsSettings": {"subagent": {"availableAgents": ["child"]}}}
+        agent = self.app_agent(tools=["read", "subagent"], **lists)
+
+        async def go() -> None:
+            assert await self.open(agent) is await self.open(_CHAT)
+
+        asyncio.run(go())
+
+    def test_a_persons_own_agent_of_its_name_is_shown_what_its_author_wrote(self):
+        """It runs while the app is switched off. That author named the loader, which keeps
+        every tool behind it, and the app still says that it has an agent of that name."""
+        agent = self.app_agent()
+        assert bridges._deregister_agents(_APP) == 1
+        self.own_agent(agent, tools=["tool_search", "@kirocrew-core"])
+        assert manager.owning_app_for_agent(agent) is not None and self.on_main(agent) == set()
+        assert self.shown(agent, asyncio.run(self.open(agent))) == set()
+
+    def test_a_required_run_of_it_keeps_its_file_and_an_engine_of_its_own(self):
+        """The run keeps the tools of the agent's file, which names no loader, so what its
+        engine leaves out it could not reach. Its key holds that file, not a list."""
+        agent, run = self.app_agent(), _key(77)
+        self.mp.setattr(
+            "kiro_crew.required_harness.session_pick", lambda key: object() if key == run else None
+        )
+
+        async def go() -> None:
+            chat = await self.open(_CHAT)
+            assert await self.open(agent) is chat
+            share, spawn = await self.resolve(agent, run)
+            alone = await self.place(share, spawn)
+            assert alone is not chat and alone._tool_search_wire["toolSearch"]["enabled"] is False
+            assert share.key.agent == agent
+
+        asyncio.run(go())
 
 
 class TestAConductorAnotherSessionOpened(_Shipped):

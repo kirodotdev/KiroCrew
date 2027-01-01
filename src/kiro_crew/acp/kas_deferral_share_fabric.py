@@ -10,8 +10,8 @@ describes to each of them what its own would: no tool less, and none more.
 A chat's :class:`Surface` is what its engine would be sent for it alone and what its agent
 reaches. A list **fits** it when it holds all of its own and nothing else its agent, or an
 agent its sub-agent tool starts here, reaches: the prompt is then the one its own engine
-would have built. :func:`groups` splits the installed agents, by that rule and no name, into
-sets whose joined lists fit every member.
+would have built. :func:`groups` splits the installed agents by that rule into sets whose
+joined lists fit every member.
 
 A chat's key holds the settings its engine is sent, in place of its agent and spec.
 :func:`deferral_surface` picks them before the placement; :func:`list_to_send` sends
@@ -39,8 +39,10 @@ from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from kiro_crew import runtime_ownership
 from kiro_crew.acp import chat_runtime_sharing_fabric, kas_engine_loader
+from kiro_crew.acp.kas_engine_subagents import DEFAULT_AGENT
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.tool_search import (
+    JOB_TOOLS,
     _kas_pattern_matches,
     _session_mounted_spec,
     custom_agent_never_defer_ids,
@@ -175,15 +177,17 @@ def list_to_send(runtime: Any, spec: dict[str, Any] | None, own: list[str]) -> l
     keyed, session_key = _FOUNDING.get(), runtime._founder_session_key or ""
     if not spec:
         return own
-    patterns = _patterns(runtime._agent, spec)
-    own = [*own, *_report_tool(own, patterns, session_key)]
+    patterns = reach = _patterns(runtime._agent, spec)
     kind = _kind(runtime._tool_search, spec, runtime.defers_mcp_tools)
-    if not keyed.startswith(f"{SURFACE_PREFIX}{kind}:"):
-        return own
+    joinable = keyed.startswith(f"{SURFACE_PREFIX}{kind}:")
+    if joinable:
+        targets = _targets(runtime._agent, spec, _Reads(runtime._work_dir, session_key))
+        reach = (*patterns, *targets)
+    own = own or _app_tools(runtime._agent, reach)
+    own = [*own, *_report_tool(own, patterns, session_key)]
     listed = _listed(keyed)
-    targets = _targets(runtime._agent, spec, _Reads(runtime._work_dir, session_key))
-    mine = Surface(kind, frozenset(own), (*patterns, *targets))
-    return sorted(listed) if mine.fits(listed) else own
+    fits = joinable and Surface(kind, frozenset(own), reach).fits(listed)
+    return sorted(listed) if fits else own
 
 
 def surface_of(runtime: Any) -> str:
@@ -214,8 +218,8 @@ def child_outgrows(
         agent, work_dir, session_key = child
         spec, added = _spec(agent, work_dir)
         kind = _kind(runtime._tool_search, spec, False)
-        own = _own_list(kind, agent, spec, added, _Reads(work_dir, session_key).tools)
-        grown = Surface(kind, frozenset(own), _patterns(agent, spec)).grows_by(listed)
+        mine = _made(agent, spec, added, kind, (), _Reads(work_dir, session_key))
+        grown = mine.grows_by(listed)
         if not grown:
             return False
         chat = _surface(runtime._tool_search, *parent)
@@ -235,7 +239,8 @@ def groups(surfaces: dict[str, Surface]) -> dict[str, frozenset[str]]:
 
     The rule is pairwise, so the joined list fits every member when each two members' lists
     fit each other. Greedy and in a fixed order, the most refused first, so every gateway
-    start and every folder make the same groups.
+    start and every folder make the same groups. The default agent comes before them: who
+    fits its list and another too lands with the ordinary chats.
     """
     universe = {
         kind: sorted({i for s in surfaces.values() if s.kind == kind for i in s.own})
@@ -255,7 +260,7 @@ def groups(surfaces: dict[str, Surface]) -> dict[str, frozenset[str]]:
 
     degree = {a: sum(apart(a, b) for b in surfaces) for a in surfaces}
     sets: list[list[str]] = []
-    for name in sorted(surfaces, key=lambda n: (-degree[n], n)):
+    for name in sorted(surfaces, key=lambda n: (n != DEFAULT_AGENT, -degree[n], n)):
         home = next((m for m in sets if not any(apart(name, other) for other in m)), None)
         if home is None:
             sets.append([name])
@@ -545,8 +550,8 @@ def _made(
     targets: tuple[str, ...],
     reads: _Reads,
 ) -> Surface:
-    own = _own_list(kind, agent, spec, added, reads.tools)
     reach = (*_patterns(agent, spec), *targets)
+    own = _own_list(kind, agent, spec, added, reads.tools) or _app_tools(agent, reach)
     return Surface(
         kind,
         frozenset(own),
@@ -605,6 +610,24 @@ def _own_list(
     if added:
         return custom_agent_never_defer_ids(spec, tools, added)
     return sorted({*loaderless_never_defer_ids(spec, tools), *session_server_job_ids(agent, spec)})
+
+
+def _app_tools(agent: str, reach: Iterable[str]) -> list[str]:
+    """What the engine of an installed app's agent is sent: the default agent's job tools it
+    reaches. It has no row of its own, and Kiro Crew gives it the loader so that it shares,
+    which alone would hide every tool of it. So it always fits the engine of the ordinary
+    chats, and sees the same tools on any other. Told by its file, as the loader is
+    (``kas_app_loader.registered_by_app``)."""
+    from kiro_crew.acp.harness._common import operator_mandatory_mcps
+    from kiro_crew.acp.kas_agents import _declared_spec
+    from kiro_crew.acp.kas_app_loader import registered_by_app
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    tools = reached(reach, JOB_TOOLS[DEFAULT_AGENT])
+    if not tools or operator_mandatory_mcps() is not None:
+        return []
+    declared = _declared_spec(kiro_agents_dir(), agent)
+    return tools if declared and registered_by_app(agent, declared[0]) else []
 
 
 def _report_tool(own: Collection[str], patterns: Iterable[str], session_key: str) -> list[str]:

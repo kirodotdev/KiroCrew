@@ -1,13 +1,13 @@
 """An installed app's agent runs on KAS with the ``tool_search`` loader.
 
 KAS takes its Tool Search settings and ``neverDefer`` list once per process, in
-``initialize``, from the spec that founded it. A spec that grants no loader therefore
-keys its own agent (``chat_runtime_sharing.agent_pins_tool_surface``): on another
-spec's process its deferred tools would sit behind a loader it cannot call. App agents
-are written with a short tools list and no loader, so every app turn founded a KAS
-process of its own instead of joining the gateway's one pool. The loader lets the session load
-any tool its own spec grants that the process defers, and grants nothing the spec
-does not, so an app agent that has tools gets it, and joins.
+``initialize``. An app's agent that grants no loader keys its own agent and spec: on a
+process started for another agent its deferred tools would sit behind a loader it cannot
+call. App agents are written with a short tools list and no loader, so every app turn
+would found a KAS process of its own. The loader lets the session load any tool its own
+spec grants that the process defers, and grants nothing the spec does not. So an app agent
+that has tools gets it and runs on the ordinary chats' process, and the job tools of theirs
+it reaches are up front for it too (``kas_deferral_share_fabric._app_tools``).
 
 A spec that mounts nothing (``spec_is_toolless``) keeps pinning: there is nothing for
 a loader to load, and on a process with MCP on it would reach servers it never named.
