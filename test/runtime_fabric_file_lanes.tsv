@@ -454,3 +454,4 @@ src/kiro_crew/acp/batch_guard_fabric.py	L6b
 src/kiro_crew/acp/batch_guard.py	L6b
 src/kiro_crew/acp/batch_guard_tokens.py	L6b
 src/kiro_crew/mcp_shared_policy_fabric.py	L5a
+src/kiro_crew/acp/held_elsewhere_fabric.py	L1

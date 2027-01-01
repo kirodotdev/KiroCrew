@@ -36,7 +36,7 @@ kiro_crew.crew_log.projection_work:_work_step	d28958177e681df7	7fe4001e835f		kir
 kiro_crew.crew_log.store_units:_list_slot_index	be4fe07ab53de737	cf6edea6db06		kiro_crew.crew_log.fabric_store_units:_list_slot_index
 kiro_crew.cron_service.service.run_execution:_wait_awake	f868b549df6244a7	9e8c0e59cefa		kiro_crew.cron_wake_fabric:wait_awake
 kiro_crew.dashboard.chat_turn.recovery:_shared_dependency_delay	8016fffbed7de0c3	c0e3a653c34b		kiro_crew.dashboard.chat_recovery_fabric:shared_dependency_delay,kiro_crew.dashboard.chat_recovery_fabric:report_throttle,kiro_crew.dashboard.chat_recovery_fabric:report_throttle_after_output
-kiro_crew.dashboard.chat_turn.stop_recovery:_turn_persist_and_settle	38eb8d16cae26bc1	203801605e72		kiro_crew.dashboard.chat_recovery_fabric:end_dropped_transient_replay
+kiro_crew.dashboard.chat_turn.stop_recovery:_turn_persist_and_settle	38eb8d16cae26bc1	3662db329f4c		kiro_crew.dashboard.chat_recovery_fabric:end_dropped_transient_replay
 kiro_crew.dashboard.crew_api_chats:_remember	09917b1266b63488	47136d7465be		kiro_crew.dashboard.crew_api_chats_fabric:remember
 kiro_crew.dashboard.handlers.work_ledger_read:_read_options	a8dc9942d239c6fa	c0e3a653c34b		kiro_crew.dashboard.handlers.fabric_work_ledger_read:read_options
 kiro_crew.dashboard.handlers.work_ledger_worker:_work_report._under_board._commit_and_record	3380cd38898f907a	3662db329f4c	[["_audit(caller, 'work_report', 'ok'", 3]]	kiro_crew.dashboard.handlers.work_report_turns_fabric:recorded_already
@@ -56,7 +56,7 @@ kiro_crew.mcp_gateway.claim:_send_claim_frame	e1f5f8e1c51a5f5b	c0e3a653c34b		kir
 kiro_crew.mcp_sent_file:copy_for_call	8d97358e763bcf1a	73da60da3ffe		kiro_crew.mcp_gateway.http_sent_file:naming_sent_file
 kiro_crew.mcp_shared_calls:_StepPool.__init__	00720b04882707f2	c0e3a653c34b		kiro_crew.mcp_shared_calls_fabric:RankedStepPool.__init__
 kiro_crew.mcp_shared_policy:_resolve_tool_policy	9ba83f4421a9d746	3662db329f4c	[["if not ignore_negative_cache and (", 1]]	kiro_crew.mcp_shared_policy_fabric:known
-kiro_crew.messaging.driver:TurnDriver._drive	98979fa9278e222e	960c12ad4628	[["gated = {} if self.prompt_gate is None", 3]]	kiro_crew.messaging.driver_fabric:resend_events
+kiro_crew.messaging.driver:TurnDriver._drive	98979fa9278e222e	3662db329f4c	[["gated = {} if self.prompt_gate is None", 3]]	kiro_crew.messaging.driver_fabric:resend_events
 kiro_crew.program_resolution:home_collapsed	5aa15bbfb2629270	907f8116c7a1		kiro_crew.kas_mcp_lazy:_home_collapsed
 kiro_crew.providers.chat_share:ChatSharePlacement.__init__	dc842ff9c6ba4ee1	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:ChatSharePlacement.__init__
 kiro_crew.providers.chat_share:ChatSharePlacement._build_key	fdb13e24ae96e3ec	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._build_key
