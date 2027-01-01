@@ -1,5 +1,6 @@
 ---
 title: Official App Registry + Editorial Feed
+summary: "The official fetch and editorial-driven Discover are live (`apps/official_catalog.py`, `apps/official_editorial.py`); signature verification and tombstone resolution are deliberately absent and fail closed. **§4 diverged** — four of its decisions about categories were reversed in the sibling `KiroCrewApps` repo; the note at its head says which"
 status: partial
 author: KiroCrew contributors
 created: 2026-07-29

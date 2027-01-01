@@ -1,5 +1,6 @@
 ---
 title: Host memory guard — the gateway stops the heaviest non-gateway tree at critical memory, and the conductor keeps the host healthy
+summary: "Accepted when #39188 merged on 2026-11-18. PR A (fast layer: `pressure_reclaim` in `session_memory_guard.py`, `apply_guard_report` in `work_ledger_writes.py`) shipped in [#39270](https://github.com/kirodotdev/KiroCrew/pull/39270) with the follow-up [#39755](https://github.com/kirodotdev/KiroCrew/pull/39755); PR B (per-worker view, posture-change wake, host-health rule) shipped in [#39289](https://github.com/kirodotdev/KiroCrew/pull/39289); the `psi-cgroup` trigger for a memory cgroup out of view shipped in [#40991](https://github.com/kirodotdev/KiroCrew/pull/40991). Re-audited 2026-11-22 against `229e86afa1`."
 status: implemented
 author: zejiangg (drafted with an agent session)
 created: 2026-11-18

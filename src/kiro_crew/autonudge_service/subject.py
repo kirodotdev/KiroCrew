@@ -304,7 +304,7 @@ def infer_monitor(
     does not exist yet.
 
     Budgets stay at their defaults and are NOT enforced here: the wake cap defaults
-    to unlimited, and the runtime, token and provider-error bounds are enforced by
+    to unlimited, and the runtime and token bounds are enforced by
     the decision controller, which has the probe history. A bound applied here
     without it would stop working watches early.
     """

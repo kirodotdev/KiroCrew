@@ -1,5 +1,6 @@
 ---
 title: "A first-party app's own agent calls the app's own declared tools without a prompt"
+summary: "Shipped in [#39500](https://github.com/kirodotdev/KiroCrew/pull/39500): the `app-own-tools` row in `hooks.GATE_TIERS`, its conditions in `apps/own_agent_tools.py`, and the cron turn's `app_run`. Accepted 2026-11-20 by Bolin Chen (maintainer) in [the design sign-off on #39570](https://github.com/kirodotdev/KiroCrew/pull/39570#pullrequestreview-5987012246). Re-audited 2026-11-23 against `d597493a9b5`: `hooks.GATE_TIERS` has the `app-own-tools` row (`_tier_app_own_tools`, conditions in `apps/own_agent_tools.gate_grants`). A first-party app's own agent calls the tools that app declares in `agentTools` without a prompt; it amends the first-party non-goal of `rfc-app-agent-tools-third-party-grant.md`."
 status: implemented
 author: rayrayxu, with kirocrew
 created: 2026-11-19

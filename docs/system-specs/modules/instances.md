@@ -1414,7 +1414,12 @@ modal:
   Where the page has no **My Crews** section (management off, owner or not),
   `SharedCrewsCards` draws the `PERSONAL` entries itself in a **My Crews**
   section above it, only when there is one.
-- **Settings** — **Auto-connect crews** and the default destination crew.
+- **Settings** — the **Use Remote Crew** switch (owner-only
+  under `config.access`, drawn only while the instances list read succeeds;
+  turning it off writes `instances.enabled` false and the page then shows the
+  off card with its restart note, and the same switch, off, alone in a
+  Settings section below `SharedCrewsCards`), **Auto-connect crews** and the
+  default destination crew.
   The personal **Remote Control** card (Turn off) sits below it, at the foot
   of the page: Settings > Advanced is not routed, so it cannot move there.
 

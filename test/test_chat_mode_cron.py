@@ -92,8 +92,9 @@ class _FakeOverride:
         self.deactivate_calls: list[str] = []
         self.is_declared = False
         self.is_cli_launch = False
+        self.off_epoch = 0
 
-    def activate(self, source: str) -> _FakeOverride:
+    def activate(self, source: str, *, off_fence: int | None = None) -> _FakeOverride:
         self.activate_calls.append(source)
         self.active = True
         return self

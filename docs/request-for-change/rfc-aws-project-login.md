@@ -1,5 +1,6 @@
 ---
 title: AWS project login — connect a new AWS experience project to Kiro Crew with the fewest hand steps
+summary: "Accepted 2026-12-08 by maintainer bolichen97, as written, in [the sign-off on #48917](https://github.com/kirodotdev/KiroCrew/pull/48917#pullrequestreview-6232985985). Nothing built; it changes no code. Answers [#48909](https://github.com/kirodotdev/KiroCrew/issues/48909). The sign-off does not name ruling R1 in its §8; R1 stays open with a maintainer, and the entry of PR 2 waits on it. Amended 2026-12-15, after the sign-off: its §7 \"Spend\" line and §12 setup-prompt line follow the 2026-12-09 decision that built-in denied-command rules ship off. Verified at `25b1696aef`: AWS Control sorts an `aws login` profile as `other` and its Reconnect hint is `aws configure --profile <name>` (`reconnect_plan` in `apps/builtins/aws_control/backend/accounts.py`), the project pill says `expired` only for SSO (`aws_project_profile.py`), and the `aws_access` hints name \"ada or SSO\" only. Proposes a `login` profile kind with the `aws login` command and hints, and a Run in terminal button on AWS Control's Reconnect panel that adds `--remote` off a loopback host, in two PRs; the `aws_access` confirm card is unchanged."
 status: accepted
 author: iamwhatever
 created: 2026-12-07

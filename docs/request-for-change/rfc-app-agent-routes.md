@@ -1,5 +1,6 @@
 ---
 title: "App agent routes: an installed app declares which of its routes agents may call"
+summary: "Nothing. Acceptance requested from a maintainer; the status flips to `accepted` when one records it in that document's Open questions. Verified at `098bc0a17`: no file under `src/` names `agentRoutes` and no `app_request` tool exists; `token_auth` honours the internal secret only on `_STRICT_INTERNAL_API_PATHS` and `_MIXED_INTERNAL_API_PATHS` (in `src/kiro_crew/dashboard/server.py` at that SHA, `server_internal_paths.py` since #22867), which enumerate Issue Radar, Ops Mission Control, Dev Fleet and Design Tweak (`/apps/design-tweak/api/thread`) paths; `RouteRegistry.dispatch` in `src/kiro_crew/apps/route_registry.py` hands an app handler no caller session. A reference implementation is open as [#17015](https://github.com/kirodotdev/KiroCrew/pull/17015). Tracks [#16910](https://github.com/kirodotdev/KiroCrew/issues/16910)."
 status: draft
 author: unstablebrainiac
 created: 2026-10-13

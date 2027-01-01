@@ -1,5 +1,6 @@
 ---
 title: Playwright CLI Migration — retire the Playwright MCP proxy for playwright-cli
+summary: "Superseded by [rfc-browser-live-harness.md](rfc-browser-live-harness.md), whose delete lane removed `playwright-cli` outright: `browser/command_bus.py`, the whole `browser_cli/` package and the `playwright-cli.sh`/`.ps1` installers, `dashboard/handlers/browser_view_relay.py`, `dashboard/messaging_api/browser_routes.py`, the `/api/browser/command*` and `/browser-view` routes, the Electron `browser-ops.js`/`browser-control.js`/`browser-agent-channel.js`, the `dashboard.use_builtin_browser` and `dashboard.browser_view_port` keys, and the `playwright-cli-banner.yml` workflow are gone. Nothing in this document describes main any more."
 status: superseded
 author: Bolin Chen
 created: 2026-08-13

@@ -41,9 +41,13 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
+    _RENAMED_KEY_SPELLINGS,
+    _RENAMED_KEYS_READ_AS_REAL_BOOL,
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _SECTION_KEYS_READ_FROM_THE_FILE,
     _deep_merge,
+    _overlay_under_current_names,
+    _reader_uses,
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
 )
@@ -1256,7 +1260,8 @@ def _read_overlay() -> dict:
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
-    return raw if isinstance(raw, dict) else {}
+    # A renamed key counts under its current name, as the load merges it.
+    return _overlay_under_current_names(raw) if isinstance(raw, dict) else {}
 
 
 def _read_base() -> dict:
@@ -1269,7 +1274,7 @@ def _read_base() -> dict:
 
 
 def _overlay_shadowing_keys(
-    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
+    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None, base: dict | None = None
 ) -> set[tuple[str, ...]]:
     """Return the overlay key paths that decide any of *leaf_paths* at load.
 
@@ -1283,17 +1288,36 @@ def _overlay_shadowing_keys(
     when the caller has read it.
     """
     raw = _read_overlay() if overlay is None else overlay
-    found = set()
-    for parts in leaf_paths:
+
+    def shadowing_key(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+        if len(parts) >= 2:
+            section, written = parts[:2]
+            body = raw.get(section)
+            if isinstance(body, dict):
+                for current, older in _RENAMED_KEY_SPELLINGS.get(section, {}).items():
+                    spellings = (current, *older)
+                    if written not in spellings:
+                        continue
+                    stored = (base if base is not None else _read_base()).get(section)
+                    merged = {**stored, **body} if isinstance(stored, dict) else body
+                    real_bool = (section, current) in _RENAMED_KEYS_READ_AS_REAL_BOOL
+                    loaded = next(
+                        (s for s in spellings if _reader_uses(merged, s, real_bool)), None
+                    )
+                    if loaded is not None and loaded in body:
+                        return (section, loaded)
+                    # An unusable overlay value still replaces the base's at that key.
+                    return (section, written) if written in body else None
         cur: object = raw
         for i, part in enumerate(parts):
             if not isinstance(cur, dict) or part not in cur:
                 break
             cur = cur[part]
             if i == len(parts) - 1 or not isinstance(cur, dict):
-                found.add(parts[: i + 1])
-                break
-    return found
+                return parts[: i + 1]
+        return None
+
+    return {key for parts in leaf_paths if (key := shadowing_key(parts)) is not None}
 
 
 def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
@@ -1328,10 +1352,11 @@ def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, .
     """
     overlay = _read_overlay()
     depth = len(key.split("."))
-    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
+    base = _read_base()
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, base)
     return {
         path
-        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay, base)
         if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
         and not any(path[: len(root)] == root for root in not_in_effect)
     }
@@ -1360,11 +1385,17 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
     The overlay's value is not printed; ``config get`` shows what loads.
     """
     for key in keys:
+        section, _, spelling = key.partition(".")
+        command_key = key
+        for current, older in _RENAMED_KEY_SPELLINGS.get(section, {}).items():
+            if spelling in older:
+                command_key = f"{section}.{current}"
+                break
         print(
             f"⚠️  {key} is also set in config.local.json, which overrides config.json, "
             "so the value just saved does not apply until that key is removed there. "
-            f"`kirocrew config get {key}` shows the value that loads; "
-            f"`kirocrew config set --local {key} <value>` changes it.",
+            f"`kirocrew config get {command_key}` shows the value that loads; "
+            f"`kirocrew config set --local {command_key} <value>` changes it.",
             file=sys.stderr,
         )
 
