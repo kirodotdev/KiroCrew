@@ -26,6 +26,7 @@ from test_short_list import (  # noqa: F401 - the autouse fixture rides along
 )
 
 from kiro_crew import history_projection_reads, history_turn_state
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard import short_list
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
 from kiro_crew.dashboard.short_list_store import SavedRow
@@ -58,6 +59,8 @@ def test_a_save_asks_for_the_lines_of(request, tmp_path, monkeypatch, switch, as
     clock = ManualClock()
     clock.install(monkeypatch, short_list)
     state = _live_home(tmp_path, monkeypatch, *NAMES)
+    # A chat made beside them moves the folder, so every open chat is looked at.
+    state.conversation_log.update_metadata(slot_transcript_key("chat-9-other"), {"title": "x"})
     state._slots["chat-2-b"].append("user", "more", "msg")
     state._flush_dirty_slots()
     # A new title changes a row, and no file before the next flush.
@@ -83,7 +86,7 @@ def _replaced(path: Path, head: bytes) -> None:
     new = path.with_suffix(".new")
     new.write_bytes(head.ljust(2000) + b"\n" + rest)
     os.utime(new, ns=(was.st_atime_ns, was.st_mtime_ns))
-    os.replace(new, path)
+    replace_with_retry(new, path)
 
 
 def _one_step(rng: random.Random, state, name: str, line: dict) -> None:
