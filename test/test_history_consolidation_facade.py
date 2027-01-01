@@ -1,7 +1,7 @@
 """``history_consolidation.py`` keeps its BASE surface while the stages of a pass live in owners.
 
 Method bodies live in the owners ``history_consolidation_span``, ``_lease``, ``_memory``,
-``_skills`` and ``_pass``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
+``_skills``, ``_pass`` and ``_busy``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
 member kinds and signatures, one object per mirrored name, the owners' import order, and
 logging on ``kiro_crew.history``. Each structural check has a self-test that can fail.
 """
@@ -82,6 +82,7 @@ _MOVED = frozenset("""
     _acquire_consolidation_lease _renew_consolidation_lease _heartbeat_consolidation_lease
     _release_consolidation_lease _lease_is_current _lease_fence _advance_history_marker
     _advance_history_marker_now _advance_history_marker_fenced _mark_consolidated_fenced
+    _sweep_in_flight _start_busy_checks _rotated_at _pending_head _busy_pass
     """.split())
 #: name -> (kind, coroutine function, async generator, signature) of every member at BASE.
 #: ``_INHERIT_GLOBAL``'s default repr carries an address and its module, so it is
@@ -157,7 +158,22 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str') -> '_ConsolidationRefusedSentinel | None'",
+        "(self, key: 'str', *, live: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
+    ),
+    "_rotated_at": ("function", False, False, "(self, key: 'str') -> 'object'"),
+    "_sweep_in_flight": ("function", False, False, "(self) -> 'int'"),
+    "_start_busy_checks": (
+        "function",
+        False,
+        False,
+        "(self, keys: 'list[str]', now: 'float', max_in_flight: 'int') -> 'None'",
+    ),
+    "_pending_head": ("function", False, False, "(self, key: 'str') -> '_PendingHead | None'"),
+    "_busy_pass": (
+        "function",
+        True,
+        False,
+        "(self, key: 'str') -> 'None'",
     ),
     "_forget_key": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "_heartbeat_consolidation_lease": (

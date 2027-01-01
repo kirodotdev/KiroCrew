@@ -514,7 +514,10 @@ Kiro Crew automatically consolidates conversations into memory:
 - **Preferences/projects**: every 30 messages per session. The pass writes
   `pref.*`, `user.*` and `project.*` facts; only an install whose memory is not
   yet migrated also rewrites `preferences.md` and `projects.md`
-- **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)
+- **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`).
+  A chat that never goes idle, such as a Bot with a heartbeat, gets it once its oldest
+  message not read yet is that old. The next pass goes on from where the last one
+  that finished stopped
 
 No manual action needed — it happens in the background. The manual trigger
 (**Summarize now** on the Memory page, **Settings → Memory**, or `POST /api/memory/consolidate`) refuses
