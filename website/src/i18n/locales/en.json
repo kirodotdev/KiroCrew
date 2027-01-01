@@ -4974,7 +4974,7 @@
       "side_chat_pane_gone": "Couldn't open a Side Chat for that pane — its session is no longer available: {{error}}",
       "slack_link_agent_mismatch": "This Slack channel uses the {{agent}} agent, and this session was not linked to its thread. Send your message here without Slack, or open a session on {{agent}} and link the thread there.",
       "slack_link_agent_mismatch_unknown": "This Slack channel uses a different agent, and this session was not linked to its thread. Send your message here without Slack, or open a session on the channel's agent and link the thread there.",
-      "slack_link_conductor_needs_owner_dm": "Open the chat menu and connect this chat to Slack · Direct Message. A Conductor chat links to Slack only in your Slack DM, not to this Slack thread.",
+      "slack_link_conductor_needs_owner_dm": "This Conductor chat was not linked to the Slack thread you opened: it links only in your Slack DM. Open the chat menu and choose Slack · Direct Message.",
       "slack_link_conductor_target_not_owner_dm": "This Conductor chat is already connected elsewhere and was not linked to this Slack thread. Start a new dashboard Conductor chat and choose Slack · Direct Message there.",
       "slack_link_conductor_unattended": "This Conductor runs in a scheduled or automated tab and was not linked to this Slack thread. Open it in your own dashboard tab, then connect Slack · Direct Message.",
       "enter_split_view": "Enter split view",

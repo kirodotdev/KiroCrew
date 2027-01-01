@@ -2441,7 +2441,7 @@
       "conductor_already_on_owner_dm": "This Conductor chat is already connected to your Slack DM, and that connection stays. {{target}} was not linked.",
       "conductor_mirror_use_owner_dm": "This Conductor chat cannot connect to {{target}} here. Start a new dashboard Conductor chat and choose Slack · Direct Message instead.",
       "conductor_unattended": "This Conductor runs in a scheduled or automated tab. Open it in your own dashboard tab, then connect Slack · Direct Message.",
-      "conductor_already_mirrored": "This Conductor chat is already connected somewhere else. Use Reload session in this menu to show that connection, unlink it, then connect {{label}}.",
+      "conductor_already_mirrored": "This Conductor chat is already connected somewhere else, so {{label}} was not linked. Start a new dashboard Conductor chat and choose Slack · Direct Message there.",
       "unavailable": "This destination is unavailable.",
       "unknown_error": "unknown error",
       "targets_load_failed": "Couldn’t load the channels this session can connect to.",
