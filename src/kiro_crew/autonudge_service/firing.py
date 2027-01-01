@@ -10,7 +10,11 @@ can be spent, lets the gate decide a quiet tick, and runs :func:`_run_fire_cycle
 exactly once, keeps a refused turn owed and decides the re-arm.
 :func:`fire_now` brings the next cycle forward through that same body.
 
-Its functions are :class:`~kiro_crew.autonudge.AutoNudgeService` methods: each is bound
+The steps of a tick are plain functions (:func:`_wait_for_tick`, :func:`_run_admitted`,
+:func:`_tick_prologue`, :func:`_left_to_a_loop_job`, :func:`_tick_rules`) so the
+conductor patrol's runner (:mod:`kiro_crew.events.ledger_patrol`) runs the same ones.
+
+Its other functions are :class:`~kiro_crew.autonudge.AutoNudgeService` methods: each is bound
 on the class by name and runs against the service's state through ``self``, and a call
 to any other service method goes through ``self`` too, so a patch on the instance
 reaches it.
@@ -21,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from kiro_crew import shutdown_event
@@ -65,18 +70,41 @@ logger = logging.getLogger("kiro_crew.autonudge")
 
 
 async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
+    if await _wait_for_tick(self, loop, delay):
+        await _run_admitted(self, loop, self._run_timer_callback)
+
+
+async def _wait_for_tick(svc: AutoNudgeService, loop: NudgeLoop, delay: float | None) -> bool:
+    """Wait out one tick's boot turn and countdown; False when it was cancelled.
+
+    Shared by :func:`_timer` and the conductor patrol's runner.
+    """
     # A re-armed timer may inherit the detached transaction's owner context and
     # its submission token. This task starts a new callback lifetime, so it must
     # not retain that chain or count its writes toward that transaction.
-    self._admitted_transaction_owner.set(None)
-    self._admitted_transaction_submissions.set(None)
+    svc._admitted_transaction_owner.set(None)
+    svc._admitted_transaction_submissions.set(None)
     # A loop due at boot waits its turn ahead of the countdown: the countdown itself
     # can end early on a subject read, which would undo the boot pacing.
     try:
-        await self._boot_pacer.wait_turn(loop.id)
-        await sleep_until_cycle(self, loop, loop.idle_secs if delay is None else delay)
+        await svc._boot_pacer.wait_turn(loop.id)
+        await sleep_until_cycle(svc, loop, loop.idle_secs if delay is None else delay)
     except asyncio.CancelledError:
-        return
+        return False
+    return True
+
+
+async def _run_admitted(
+    svc: AutoNudgeService,
+    loop: NudgeLoop,
+    callback: Callable[[NudgeLoop], Awaitable[None]],
+) -> None:
+    """Run one tick's *callback* past its sleep, under the service's admission.
+
+    Shared by :func:`_timer` and the conductor patrol's runner
+    (:mod:`kiro_crew.events.ledger_patrol`), so a tick of either engine is admitted and
+    drained the same way.
+    """
     if shutdown_event.is_set():
         return
     # The post-sleep boundary is the admission point: a callback that crosses it
@@ -87,51 +115,28 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
     # Bookkeeping a delivery already earned registers the task for the drain
     # itself (``_drained_bookkeeping``). One that wakes after closure does nothing.
     try:
-        admission = self._admit_mutation(allow_multiple_persistence=True)
+        admission = svc._admit_mutation(allow_multiple_persistence=True)
     except NudgeAdmissionRefused:
         return
     owner = _current_task_or_none()
     if owner is not None:
-        self._running_callbacks.add(owner)
-    token = self._mutation_admission.set(admission)
+        svc._running_callbacks.add(owner)
+    token = svc._mutation_admission.set(admission)
     try:
-        await self._run_timer_callback(loop)
+        await callback(loop)
     finally:
-        self._mutation_admission.reset(token)
+        svc._mutation_admission.reset(token)
         # A re-armed timer copied this context while the lease still named the
         # current task. The copied context may retain the lease, but the lease
         # must not retain every completed timer task in the re-arm chain.
         admission.owner_task = None
         if owner is not None:
-            self._running_callbacks.discard(owner)
+            svc._running_callbacks.discard(owner)
 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
-    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
-    # and a mark left by an earlier tick would make a cancel of this one owe a push.
-    self._pushed_running.discard(loop.id)
-    # Ahead of everything else: a held tick re-arms itself and must leave the push
-    # marks and the owed boot replay below for the tick that does run.
-    if await holds_for_critical_memory(self, loop):
-        return
-    # Whether THIS tick is one a worker's push armed. Moved off the armed-timer mark
-    # the moment the tick starts, so a push landing from here on is news this tick may
-    # not see and is free to arm the next one; and reset on every tick, so a tick that
-    # returns early below leaves nothing for a later scheduled tick to inherit.
-    if loop.id in self._pushed_ticks:
-        self._pushed_ticks.discard(loop.id)
-        self._pushed_running.add(loop.id)
-    # A tick has started: it settles any boot replay this loop owed.
-    self._boot_replays.discard(loop.id)
-    # Reached before either dispatch: a fire settles through the same refused writer,
-    # so an unattended turn would go out with no restart able to tell that it had.
-    if self._store.load_refused:
-        logger.error(
-            "AutoNudge: not firing loop %s -- persistence is refused, so a delivered "
-            "cycle could not be recorded; fix the store and restart",
-            loop.id,
-        )
+    if await _tick_prologue(self, loop):
         return
     if is_structured_monitor_loop(loop):
         assert loop.monitor is not None
@@ -165,21 +170,73 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
             ):
                 self._arm_from_deadline(loop)
         return
-    if schedule_bridge.replaced_own(self, loop.id):
+    if await _left_to_a_loop_job(self, loop):
+        return
+    await _tick_rules(self, loop)
+
+
+async def _left_to_a_loop_job(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """Whether a loop job of the chat has this tick instead: True when it stops here.
+
+    Shared by :func:`_run_timer_callback` and the conductor patrol's runner.
+    """
+    if schedule_bridge.replaced_own(svc, loop.id):
         # A loop job of its chat replaced it and its removal has not landed: no wake.
-        await schedule_bridge.retire_own(self, loop)
-        return
-    if schedule_bridge.carried_own(self, loop.id):
+        await schedule_bridge.retire_own(svc, loop)
+        return True
+    if schedule_bridge.carried_own(svc, loop.id):
         # Carried to a loop job whose start could not stop it: the job wakes the chat.
-        self._arm_timer(loop, delay=float(loop.idle_secs))
-        return
+        svc._arm_timer(loop, delay=float(loop.idle_secs))
+        return True
+    return False
+
+
+async def _tick_prologue(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """The first steps of a tick, before any engine's own branch: True when it stops here.
+
+    Shared by :func:`_run_timer_callback` and the conductor patrol's runner.
+    """
+    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
+    # and a mark left by an earlier tick would make a cancel of this one owe a push.
+    svc._pushed_running.discard(loop.id)
+    # Ahead of everything else: a held tick re-arms itself and must leave the push
+    # marks and the owed boot replay below for the tick that does run.
+    if await holds_for_critical_memory(svc, loop):
+        return True
+    # Whether THIS tick is one a worker's push armed. Moved off the armed-timer mark
+    # the moment the tick starts, so a push landing from here on is news this tick may
+    # not see and is free to arm the next one; and reset on every tick, so a tick that
+    # returns early below leaves nothing for a later scheduled tick to inherit.
+    if loop.id in svc._pushed_ticks:
+        svc._pushed_ticks.discard(loop.id)
+        svc._pushed_running.add(loop.id)
+    # A tick has started: it settles any boot replay this loop owed.
+    svc._boot_replays.discard(loop.id)
+    # Reached before either dispatch: a fire settles through the same refused writer,
+    # so an unattended turn would go out with no restart able to tell that it had.
+    if svc._store.load_refused:
+        logger.error(
+            "AutoNudge: not firing loop %s -- persistence is refused, so a delivered "
+            "cycle could not be recorded; fix the store and restart",
+            loop.id,
+        )
+        return True
+    return False
+
+
+async def _tick_rules(svc: AutoNudgeService, loop: NudgeLoop) -> None:
+    """The bounds and holds, the gate and the fire of one tick, with its re-arm.
+
+    Shared by :func:`_run_timer_callback` and the conductor patrol's runner. Every arm
+    goes through the service's ``_arm_timer`` and ``_arm_from_deadline``.
+    """
     # The bounds and holds, in their fixed order (``tick_bounds._tick_bounds``).
-    if await self._tick_bounds(loop):
+    if await svc._tick_bounds(loop):
         return
     # Fire. Update state only if the callback reports actual delivery —
     # otherwise skipped nudges (e.g. slot mid-turn) inflate cycle_count and
     # prematurely trip max_cycles. Missing callback → nothing to deliver.
-    if self._on_fire is None:
+    if svc._on_fire is None:
         return
     # Probe gate: a quiet tick returns here having cost one bounded subprocess and
     # no model call. A loop with no monitor, no probe, or a failed probe falls
@@ -192,12 +249,12 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # wake it; skipping the tick would mute a gate that raises every time.
     # A conductor patrol whose wake is kept on disk (``patrol_keep``) sends a wake it
     # still owes before the gate, so the gate never consumes that wake's marker.
-    keep = self._patrol_keep
+    keep = svc._patrol_keep
     try:
         if keep is not None and await keep.owes(loop):
             tick_is_quiet = False
         else:
-            tick_is_quiet = await self._monitor_tick_is_quiet(loop)
+            tick_is_quiet = await svc._monitor_tick_is_quiet(loop)
     except Exception:  # noqa: BLE001 - an escape here would kill the timer
         logger.exception(
             "AutoNudge: probe gate failed for loop %s -- treating the tick "
@@ -205,8 +262,8 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
             loop.id,
         )
         tick_is_quiet = False
-    pushed = loop.id in self._pushed_running
-    self._pushed_running.discard(loop.id)
+    pushed = loop.id in svc._pushed_running
+    svc._pushed_running.discard(loop.id)
     if tick_is_quiet:
         # A quiet tick must re-arm itself: the delivered paths re-arm through
         # notify_turn_complete or the fire cycle's exit, and a quiet tick reaches
@@ -214,7 +271,7 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
         # refuses to cancel the current task). Only while the loop is live and
         # registered: a terminal verdict also answers quiet after deactivating the
         # loop, and re-arming it would poll a merged pull request forever.
-        if loop.active and loop.id in self._loops:
+        if loop.active and loop.id in svc._loops:
             # Counted inside this guard: a terminal tick is already recorded on
             # ``kirocrew.autonudge.loops.stopped``. Counted here, not in the gate,
             # because the gate is also read on paths that fire; the fire-side
@@ -229,35 +286,35 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
                 loop.next_due_ts = min(loop.next_due_ts, fresh)
             else:
                 loop.next_due_ts = fresh
-            self._persist_soon()
-            self._arm_from_deadline(loop)
+            svc._persist_soon()
+            svc._arm_from_deadline(loop)
             # The dashboard learns a deadline only from a state frame; without one
             # its countdown reads "due" once the old deadline passes.
-            if loop.next_due_ts != previous_due and self._loops.get(loop.id) is loop:
-                self._emit("updated", loop)
+            if loop.next_due_ts != previous_due and svc._loops.get(loop.id) is loop:
+                svc._emit("updated", loop)
         return
-    self._firing.add(loop.id)
+    svc._firing.add(loop.id)
     try:
-        await self._run_fire_cycle(loop)
+        await svc._run_fire_cycle(loop)
     finally:
-        self._firing.discard(loop.id)
+        svc._firing.discard(loop.id)
         # A re-arm requested during the fire window was deferred so it would not
         # cancel this task mid-persist; apply it now, or a dashboard loop is left
         # with no timer. A pull-forward refused in the window is applied here at
         # delay zero (the in-flight cycle read the ledger before the worker's
         # write), and it supersedes a deadline re-arm, which would drop the news.
-        pulled_forward = loop.id in self._pulled_forward
-        self._pulled_forward.discard(loop.id)
-        if loop.id in self._rearm_pending or pulled_forward:
-            self._rearm_pending.discard(loop.id)
-            if loop.active and loop.id in self._loops:
+        pulled_forward = loop.id in svc._pulled_forward
+        svc._pulled_forward.discard(loop.id)
+        if loop.id in svc._rearm_pending or pulled_forward:
+            svc._rearm_pending.discard(loop.id)
+            if loop.active and loop.id in svc._loops:
                 if pulled_forward:
-                    self._arm_timer(loop, delay=0.0)
-                    self._pushed_ticks.add(loop.id)
+                    svc._arm_timer(loop, delay=0.0)
+                    svc._pushed_ticks.add(loop.id)
                 else:
                     # The deferred turn-end re-arm: announce the deadline it sets,
                     # as ``notify_turn_complete`` does when nothing defers it.
-                    self._arm_and_announce_deadline(loop)
+                    svc._arm_and_announce_deadline(loop)
 
 
 async def _settle_refused_claim(

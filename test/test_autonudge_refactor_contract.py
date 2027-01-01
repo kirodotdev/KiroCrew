@@ -1265,6 +1265,7 @@ _OWNER_ORDER = (
     "judge_tick",
     "tick_bounds",
     "firing",
+    "runner_steps",
     "mutations",
     "monitor_records",
     "store_loader",
