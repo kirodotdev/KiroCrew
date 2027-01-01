@@ -166,9 +166,11 @@ async def _start_backend_after_install(name: str) -> str | None:
     Returns the platform refusal (see :func:`_backend_platform_refusal`) for the
     caller's ``backend_refused`` response field, or None.
     """
+    from kiro_crew.apps.checkout_activation import checkout_context
+
     try:
         backend = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), start_app_backend, name
+            subprocess_executor(), checkout_context().run, start_app_backend, name
         )
     except Exception:
         logger.warning("Backend auto-start after install failed for app %s", name, exc_info=True)
@@ -191,7 +193,9 @@ async def _register_app_off_loop(name: str) -> RegistrationResult:
 
     loop = asyncio.get_running_loop()
     box: list = []
-    job = partial(register_app, name)
+    from kiro_crew.apps.checkout_activation import checkout_context
+
+    job = partial(checkout_context().run, register_app, name)
 
     async def _register() -> bool:
         # Under the broker's refresh lock: no spec write between check and publish.
@@ -217,7 +221,11 @@ async def _deregister_app_off_loop(name: str, *, keep_agents: bool = False) -> R
         if keep_agents
         else partial(deregister_app, name)
     )
-    return await asyncio.get_running_loop().run_in_executor(subprocess_executor(), job)
+    from kiro_crew.apps.checkout_activation import checkout_context
+
+    return await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), checkout_context().run, job
+    )
 
 
 async def _stop_backend_and_observe(name: str) -> tuple[int | None, bool]:
@@ -248,7 +256,11 @@ def _awaits_consent(info: dict[str, Any] | None) -> bool:
 
 async def _read_app_record(name: str) -> dict[str, Any] | None:
     """Read *name*'s live installed record off the event loop."""
-    return await asyncio.get_running_loop().run_in_executor(subprocess_executor(), get_app, name)
+    from kiro_crew.apps.checkout_activation import checkout_context
+
+    return await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), checkout_context().run, get_app, name
+    )
 
 
 def _record_damaged_error(name: str, exc: Exception) -> dict[str, str]:
@@ -374,8 +386,12 @@ async def _prune_dropped_resources(name: str) -> None:
             return
         _prune_stale_app_resources(name, manifest, app_root)
 
+    from kiro_crew.apps.checkout_activation import checkout_context
+
     try:
-        await asyncio.get_running_loop().run_in_executor(subprocess_executor(), _prune)
+        await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), checkout_context().run, _prune
+        )
     except Exception:
         # The files are in place; the boot reconcile prunes what this missed.
         logger.warning("Could not prune dropped resources for app %s", name, exc_info=True)

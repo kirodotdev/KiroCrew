@@ -860,6 +860,7 @@ def update_app(
     expected_name: str | None = None,
     source_repository: str = "",
     _adoption: AdoptionProvenance | None = None,
+    in_place: bool = False,
 ) -> AppResult:
     """Update an already-installed app from a local directory path.
 
@@ -879,6 +880,7 @@ def update_app(
     new manifest neither holds back a grant the adoption does not carry
     (``builtin_adoption_checks.held_outside_carried``) nor widens session control,
     so an adopted app keeps its ``enabled`` flag and every approved grant.
+    ``in_place``: *source* is the app's own git-checkout folder (``update_in_place``).
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -921,6 +923,10 @@ def update_app(
     # Guard against path traversal in manifest name
     if not _check_path_safety(name):
         return AppResult(ok=False, error=f"unsafe app name: {name!r}")
+    from kiro_crew.apps import update_in_place  # noqa: PLC0415 - no facade name
+
+    if in_place and (not_checkout := update_in_place.refusal(name, source, dest)):
+        return not_checkout
 
     # Admission: re-gate on update so a policy that tightens after install
     # (e.g. an app is later banned) blocks a subsequent update in place.
@@ -955,6 +961,8 @@ def update_app(
         )
     if not existing:
         return AppResult(ok=False, name=name, error=f"app {name!r} is not installed")
+    if in_place:  # The folder holds only the new manifest: no known baseline below.
+        old_manifest = None
 
     # A marketplace record's ``market:<ref>@<n>`` source and zip sha256 are its
     # provenance and its trust coordinate; the record write below would replace
@@ -1133,7 +1141,9 @@ def update_app(
     # This is the check that binds; the earlier ones only ask before the app is stopped.
     from kiro_crew.apps import update_ask
 
-    asks = update_ask.settled(name, old_manifest, manifest)
+    asks = update_ask.settled(
+        name, old_manifest, manifest, checkout_bytes=manifest_bytes if in_place else None
+    )
     if asks is not None:
         return update_ask.waits(name, asks)
 
@@ -1151,12 +1161,12 @@ def update_app(
             requested_session_approval=requested_session_approval,
             widened_session_approval=widened_session_approval,
         ),
-        source=str(source),
+        source=existing.source if in_place else str(source),
         # A registry update makes the record a registry one; a built-in changes
         # provenance only through adoption, below.
         origin="registry" if source_repository and not builtin_owned else existing.origin,
-        sourceUrl=source_repository.strip(),
-        sourceRegistry="",
+        sourceUrl=existing.sourceUrl if in_place else source_repository.strip(),
+        sourceRegistry=existing.sourceRegistry if in_place else "",
         sourceCommit="",
         sourceSigner="",
         approvedGrantsStored=True,
@@ -1174,6 +1184,135 @@ def update_app(
             sourceUrl=_adoption.repository,
             sourceCommit=_adoption.commit,
         )
+
+    def _finish() -> AppResult:
+        # The swap's record write left the Crew API grant alone; narrow it on the live manifest.
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+        crew_api_grant.after_record_write(name, meta.enabled)
+        if not in_place:
+            app_data_dir(name)
+        # An adoption runs on the boot path before ``register_builtin_apps``, which
+        # publishes every record's config keys before the dashboard serves.
+        if _adoption is None:
+            refresh_app_config_keys()
+            # Before the route's app_reload, so the reloaded dashboard gets the new frame origins.
+            # Deferred: frame_sources stays off an MCP server's pre-list import budget.
+            from kiro_crew.apps.frame_sources import refresh_frame_sources  # noqa: PLC0415
+
+            refresh_frame_sources()
+
+        logger.info(
+            "Updated app %s: v%s -> v%s from %s",
+            name,
+            old_version,
+            manifest.version,
+            source,
+        )
+        # Deferred: an MCP helper's boot path imports this module, not the redaction one.
+        from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
+        from kiro_crew.apps.startup_modules import withdrawal_notice
+
+        startup_notice = (
+            withdrawal_notice(name, "update")
+            if prior_startup_text is not None and not manifest.ui.startup
+            else ""
+        )
+        warnings = unknown_permissions_warnings(manifest.permissions.unknown_keys)
+        if session_control_widening is not None:
+            sel().log_api_access(
+                caller="app_update",
+                operation="session_approval_widened",
+                outcome="disabled",
+                resources=f"name={name!r}",
+                error=f"update added {session_control_widening.keys}; re-enable to consent",
+            )
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"updated {name} v{old_version} -> v{manifest.version}; "
+                    f"disabled because this version newly requests {session_control_widening.words}"
+                    " -- review it on the app page and enable again" + startup_notice
+                ),
+                notice="session_approval_reconsent",
+                warnings=warnings,
+            )
+        if widened_grants and not version_asks:
+            # The page's banner says the same (``grants_reconsent_notice_own_bots``).
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"updated {name} v{old_version} -> v{manifest.version}; "
+                    "it needs your OK for a new permission, which stays off until you "
+                    "approve it on the app page" + startup_notice
+                ),
+                warnings=warnings,
+            )
+        if widened_grants:
+            sel().log_api_access(
+                caller="app_update",
+                operation="grants_widened",
+                outcome="staged",
+                resources=f"name={name!r}",
+                error="update added permissions.api/events entries; approve to grant them",
+            )
+            # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
+            from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+                CONNECT_BLOCKED,
+                update_blocked_words,
+                update_step,
+            )
+
+            step = words = None
+            try:
+                step = update_step(name, manifest, grant_widening)
+                if step in CONNECT_BLOCKED:
+                    words = update_blocked_words(name, manifest, grant_widening)
+            except Exception:  # noqa: BLE001 - the update is already installed
+                logger.warning("Could not read which Connections are connected", exc_info=True)
+            asks = words or {
+                "connect": "this version adds tools of a Connection that is not connected; they "
+                "stay off until you connect it in Settings → Connections and approve them on the "
+                "app page",
+            }.get(
+                step or "",
+                "this version requests new permissions, which stay off until you "
+                "approve them on the app page",
+            )
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"updated {name} v{old_version} -> v{manifest.version}; {asks}" + startup_notice
+                ),
+                warnings=warnings,
+            )
+        return AppResult(
+            ok=True,
+            name=name,
+            message=f"updated {name} v{old_version} -> v{manifest.version}" + startup_notice,
+            warnings=warnings,
+        )
+
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.apps.recorded_outcome import finish_recorded  # noqa: PLC0415
+
+    if in_place:
+        from kiro_crew.apps.checkout_activation import activating_checkout
+
+        with activating_checkout(dest / APP_MANIFEST_FILENAME, manifest):
+            failed, prior_startup_text = update_in_place.write_record(
+                name, dest, meta, existing, approved_grants, manifest, manifest_bytes
+            )
+            if failed:
+                return failed
+            return replace(
+                finish_recorded(name, manifest.version, _finish), checked_manifest=manifest
+            )
+
     # The data directory and app secret stay where they are; only the app's other
     # root entries are replaced.
     data_dir = dest / "data"
@@ -1482,122 +1621,5 @@ def update_app(
             _remove_tree(out_pin)
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
-
-    def _finish() -> AppResult:
-        # The record write inside the swap left the Crew API grant alone (the approved
-        # set reads as empty while the swap is open); narrow it now, on the live manifest.
-        # Deferred: keeps the Crew API grant code off the facade's import path.
-        from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
-
-        crew_api_grant.after_record_write(name, meta.enabled)
-        # Ensure data directory exists
-        app_data_dir(name)
-        # An adoption runs on the boot path before ``register_builtin_apps``, which
-        # publishes every record's config keys before the dashboard serves.
-        if _adoption is None:
-            refresh_app_config_keys()
-            # Before the route announces app_reload, so the reloaded dashboard is
-            # served the updated manifest's frame origins.
-            # Deferred: frame_sources stays off an MCP server's pre-list import budget.
-            from kiro_crew.apps.frame_sources import refresh_frame_sources  # noqa: PLC0415
-
-            refresh_frame_sources()
-
-        logger.info(
-            "Updated app %s: v%s -> v%s from %s",
-            name,
-            old_version,
-            manifest.version,
-            source,
-        )
-        # Deferred: an MCP helper's boot path imports this module, not the redaction one.
-        from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
-        from kiro_crew.apps.startup_modules import withdrawal_notice
-
-        startup_notice = (
-            withdrawal_notice(name, "update")
-            if prior_startup_text is not None and not manifest.ui.startup
-            else ""
-        )
-        warnings = unknown_permissions_warnings(manifest.permissions.unknown_keys)
-        if session_control_widening is not None:
-            sel().log_api_access(
-                caller="app_update",
-                operation="session_approval_widened",
-                outcome="disabled",
-                resources=f"name={name!r}",
-                error=f"update added {session_control_widening.keys}; re-enable to consent",
-            )
-            return AppResult(
-                ok=True,
-                name=name,
-                message=(
-                    f"updated {name} v{old_version} -> v{manifest.version}; "
-                    f"disabled because this version newly requests {session_control_widening.words}"
-                    " -- review it on the app page and enable again" + startup_notice
-                ),
-                notice="session_approval_reconsent",
-                warnings=warnings,
-            )
-        if widened_grants and not version_asks:
-            # The page's banner says the same (``grants_reconsent_notice_own_bots``).
-            return AppResult(
-                ok=True,
-                name=name,
-                message=(
-                    f"updated {name} v{old_version} -> v{manifest.version}; "
-                    "it needs your OK for a new permission, which stays off until you "
-                    "approve it on the app page" + startup_notice
-                ),
-                warnings=warnings,
-            )
-        if widened_grants:
-            sel().log_api_access(
-                caller="app_update",
-                operation="grants_widened",
-                outcome="staged",
-                resources=f"name={name!r}",
-                error="update added permissions.api/events entries; approve to grant them",
-            )
-            # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
-            from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
-                CONNECT_BLOCKED,
-                update_blocked_words,
-                update_step,
-            )
-
-            step = words = None
-            try:
-                step = update_step(name, manifest, grant_widening)
-                if step in CONNECT_BLOCKED:
-                    words = update_blocked_words(name, manifest, grant_widening)
-            except Exception:  # noqa: BLE001 - the update is already installed
-                logger.warning("Could not read which Connections are connected", exc_info=True)
-            asks = words or {
-                "connect": "this version adds tools of a Connection that is not connected; they "
-                "stay off until you connect it in Settings → Connections and approve them on the "
-                "app page",
-            }.get(
-                step or "",
-                "this version requests new permissions, which stay off until you "
-                "approve them on the app page",
-            )
-            return AppResult(
-                ok=True,
-                name=name,
-                message=(
-                    f"updated {name} v{old_version} -> v{manifest.version}; {asks}" + startup_notice
-                ),
-                warnings=warnings,
-            )
-        return AppResult(
-            ok=True,
-            name=name,
-            message=f"updated {name} v{old_version} -> v{manifest.version}" + startup_notice,
-            warnings=warnings,
-        )
-
-    # Function-local, so this facade owner gains no module name.
-    from kiro_crew.apps.recorded_outcome import finish_recorded  # noqa: PLC0415
 
     return finish_recorded(name, manifest.version, _finish)

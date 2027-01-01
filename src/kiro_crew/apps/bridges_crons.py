@@ -102,6 +102,8 @@ def _register_crons(app_name: str, manifest: AppManifest) -> list[str]:
     Returns list of namespaced cron names.
     """
     cron_defs, registered = _cron_defs_from_manifest(app_name, manifest)
+    if _checkout_manifest(app_dir(app_name)) is not None:
+        return registered
     if not cron_defs:
         return []
 
@@ -121,11 +123,20 @@ def _register_crons(app_name: str, manifest: AppManifest) -> list[str]:
 def _deregister_crons(app_name: str) -> int:
     """Remove the app's cron manifest."""
     path = _app_crons_path(app_name)
+    if _checkout_manifest(path.parent) is not None:
+        return 0
     if path.is_file():
         path.unlink()
         logger.info("Removed cron manifest for app %s", app_name)
         return 1
     return 0
+
+
+def _checkout_manifest(root: Path) -> AppManifest | None:
+    from kiro_crew.apps.app_file_reads import activating_manifest
+    from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
+
+    return activating_manifest(root / APP_MANIFEST_FILENAME)
 
 
 def load_app_cron_defs(app_name: str) -> list[dict[str, Any]]:
@@ -710,7 +721,7 @@ def _admitted_app_cron_defs(app_name: str) -> tuple[list[dict[str, Any]], Path]:
         app_root=app_root,
     ):
         return [], app_root
-    if shipped_builtin_app_root(app_name) is not None:
+    if shipped_builtin_app_root(app_name) is not None or _checkout_manifest(app_root) is not None:
         if manifest is None:
             return [], app_root
         defs, _ = _cron_defs_from_manifest(app_name, manifest)
@@ -726,6 +737,8 @@ def _installed_manifest_cron_defs(app_name: str) -> list[dict[str, Any]] | None:
     manifest, root = _registration_source(app_name)
     if manifest is None:
         return None
+    if _checkout_manifest(root) is not None:
+        return _cron_defs_from_manifest(app_name, manifest)[0]
     try:
         raw = loads_user_json(read_bytes_with_retry(root / "app.json").decode("utf-8"))
         crons = raw.get("crons", []) if isinstance(raw, dict) else None

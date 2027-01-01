@@ -113,6 +113,11 @@ async def _update_app(request: web.Request) -> web.Response:
     source = body.get("source")
     if "source" in body and (wrong_type := string_field_error("source", source)) is not None:
         return wrong_type
+    in_place = body.get("inPlace", False)
+    if not isinstance(in_place, bool):
+        return web.json_response(
+            {"error": "inPlace must be true or false", "code": "invalid_in_place"}, status=400
+        )
     if body.get("trustRepository") is not None:
         # The switch moves the app's trust grant to that repository, which the Security
         # page keeps for the owner. An update that moves no grant stays a teammate's.
@@ -141,6 +146,7 @@ async def _update_app(request: web.Request) -> web.Response:
             trust_caller=request.get("user", "dashboard"),
             reach_sessions=_reach_open_chats,
             permissions_consent=body.get("permissionsConsent"),
+            in_place=in_place,
         )
     finally:
         # A committed update can revoke its grant by dropping its last scope, and one
@@ -178,6 +184,7 @@ async def apply_app_update(
     trust_caller: str = "dashboard",
     reach_sessions: Callable[[], Awaitable[None]] | None = None,
     permissions_consent: Any = None,
+    in_place: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Update the installed app *name* and answer ``(http status, body)``.
 
@@ -224,6 +231,10 @@ async def apply_app_update(
     it. The automatic updater does not: where the live sessions cannot apply the
     change in place that reach resets every open chat, which an update nobody
     pressed must not do.
+
+    *in_place* updates the record of an app whose folder is a git checkout from the
+    files already in it, with no *source* (``update_in_place``); the backend restarts
+    as on a folder update.
     """
     # Local: it would otherwise become a name the routes facade serves.
     from kiro_crew.apps.manager import InstalledRecordShapeError
@@ -247,6 +258,11 @@ async def apply_app_update(
     from kiro_crew.apps import update_ask
     from kiro_crew.apps.update_consent import refusing_permission_widening
 
+    if in_place and source is not None:
+        return 400, {
+            "error": "an in-place update reads the app's own folder and takes no source",
+            "code": "invalid_in_place",
+        }
     recorded = info.get("source", "")
     recorded = recorded if isinstance(recorded, str) else ""
     source = source or recorded
@@ -287,7 +303,11 @@ async def apply_app_update(
         else update_ask.asking(permissions_consent)
     )
     with scope:
-        if is_registry_source(source):
+        if in_place:
+            status, body = await _update_from_path(
+                name, "", cron_service, caller, still_idle, state=state, in_place=True
+            )
+        elif is_registry_source(source):
             status, body = await _update_from_registry(
                 name,
                 source,
@@ -310,12 +330,14 @@ async def apply_app_update(
             )
 
     # The take-down removed an enabled app's MCP servers from the agent spec and the
-    # registration wrote the new version's.
+    # registration wrote the new version's. In place, ``info`` already reads the pulled
+    # manifest, so the take-down's own count says what was removed.
+    removed = body.pop("_mcp_removed", 0)
     registration = body.get("registration")
     registered = registration.get("mcp_servers") if isinstance(registration, dict) else None
     manifest = info.get("manifest")
     held = info.get("enabled") and isinstance(manifest, dict) and manifest.get("mcpServers")
-    if status == 200 and reach_sessions is not None and (registered or held):
+    if status == 200 and reach_sessions is not None and (registered or held or removed):
         try:
             await reach_sessions()
         except Exception:  # noqa: BLE001 - the update has committed
@@ -324,13 +346,13 @@ async def apply_app_update(
 
 
 async def _locked_preflight(
-    name: str, still_idle: Callable[[], Awaitable[str]] | None
+    name: str, still_idle: Callable[[], Awaitable[str]] | None, *, in_place: bool = False
 ) -> tuple[int, dict[str, Any]] | None:
     """The checks an update makes once it holds the lifecycle lock, before it stops anything.
 
-    The app must still be installed, its folder must not be a git checkout, no
-    retained startup hook may be running, and *still_idle* (when given) must
-    answer ``""``.
+    The app must still be installed, its folder must not be a git checkout (unless
+    the update is *in_place*, which needs one), no retained startup hook may be
+    running, and *still_idle* (when given) must answer ``""``.
     """
     if await asyncio.to_thread(get_app, name) is None:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
@@ -338,7 +360,12 @@ async def _locked_preflight(
     from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
 
     checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
-    if checkout:
+    if in_place and not checkout:
+        from kiro_crew.apps.update_in_place import NOT_A_CHECKOUT_CODE, not_a_checkout
+
+        error = not_a_checkout(app_dir(name))
+        return 400, {"ok": False, "name": name, "error": error, "code": NOT_A_CHECKOUT_CODE}
+    if checkout and not in_place:
         return 409, {
             "ok": False,
             "name": name,
@@ -540,48 +567,73 @@ async def _update_from_path(
     still_idle: Callable[[], Awaitable[str]] | None = None,
     *,
     state: Any = None,
+    in_place: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    """Copy a local source directory over the installed app."""
+    """Copy a local source directory over the installed app, or *in_place* update its record."""
     # Per-app lifecycle lock: the stop → deregister → copy → re-register
     # sequence must not interleave with another update/install/uninstall of
     # the same app — install and uninstall work in the app folder beside the
     # user's kept ``data/``, so an interleaving can destroy it.
-    async with app_lifecycle_lock(name):
-        refusal = await _locked_preflight(name, still_idle)
+    import contextvars
+    from contextlib import AsyncExitStack
+
+    from kiro_crew.apps.checkout_activation import checkout_context
+
+    async with app_lifecycle_lock(name), AsyncExitStack() as activation:
+        refusal = await _locked_preflight(name, still_idle, in_place=in_place)
         if refusal is not None:
             return refusal
         from kiro_crew.apps import update_ask
 
-        asks = await asyncio.to_thread(update_ask.folder_question, name, source)
-        if asks is not None:
-            return 409, update_ask.refusal(name, asks)
+        if in_place:
+            from kiro_crew.apps.manager import app_dir
 
-        # Stop the backend, then deregister old resources — same order as uninstall and
-        # the disable rollback. Stopping pops the tracking record, so the health watch
-        # cannot re-register the OLD manifest's MCP servers after the scrub
-        # (see app-kit-platform §17).
-        await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), stop_app_backend, name
-        )
-        # The agent configs stay, as on the registry branch: registration rewrites each
-        # in place, so one it cannot rewrite keeps the user's edits (app-kit-platform §3).
-        await _deregister_app_off_loop(name, keep_agents=True)
+            source = str(app_dir(name))
+        else:
+            asks = await asyncio.to_thread(update_ask.folder_question, name, source)
+            if asks is not None:
+                return 409, update_ask.refusal(name, asks)
+
+        mcp_removed = 0
+
+        async def stop_and_deregister() -> None:
+            nonlocal mcp_removed
+            await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), stop_app_backend, name
+            )
+            taken = await _deregister_app_off_loop(name, keep_agents=True)
+            count = getattr(taken, "mcp_removed", 0)
+            mcp_removed = count if isinstance(count, int) else 0
+
+        if not in_place:
+            await stop_and_deregister()
 
         # Off-loop: blocking filesystem copy (see handle_install_app).
         # expected_name makes update_app itself reject a source whose
         # manifest names a different app than the one this lock guards.
         # ``copy_context`` carries the permission-widening scope into the
         # executor thread, which ``run_in_executor`` alone would not.
-        import contextvars
-
         ctx = contextvars.copy_context()
+        mode: dict[str, Any] = {"in_place": True} if in_place else {}
         up_result = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), lambda: ctx.run(update_app, source, expected_name=name)
+            subprocess_executor(), lambda: ctx.run(update_app, source, expected_name=name, **mode)
         )
+        if in_place and up_result.checked_manifest is not None:
+            from kiro_crew.apps.checkout_activation import activating_checkout
+            from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
+
+            activation.enter_context(
+                activating_checkout(
+                    Path(source) / APP_MANIFEST_FILENAME, up_result.checked_manifest
+                )
+            )
+            await stop_and_deregister()
         if not up_result.ok:
             if up_result.record_written:
                 await _prune_dropped_resources(name)
-            restore_refused = await _restore_app_after_failed_update(name)
+            restore_refused = None
+            if not in_place or up_result.checked_manifest is not None:
+                restore_refused = await _restore_app_after_failed_update(name)
             sel().log_api_access(
                 caller=caller,
                 operation="app_update",
@@ -621,7 +673,7 @@ async def _update_from_path(
             # pass applies the same definitions.
             cron_refused = await _resync_app_crons_after_update(cron_service, name, caller)
             backend = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), start_app_backend, name
+                subprocess_executor(), checkout_context().run, start_app_backend, name
             )
             backend_refused = await _backend_platform_refusal(name, backend)
             on_enable = await _rerun_on_enable_after_update_to(state, name)
@@ -638,6 +690,8 @@ async def _update_from_path(
     if up_reg:
         for line in up_reg.left_out:
             resp.setdefault("warnings", []).append(_redact_warning(line))
+    if in_place and mcp_removed:
+        resp["_mcp_removed"] = mcp_removed
     return 200, resp
 
 

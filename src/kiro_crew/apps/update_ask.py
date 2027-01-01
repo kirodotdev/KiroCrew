@@ -201,7 +201,9 @@ def added_names(added: dict[str, Any]) -> list[str]:
     return [*added.get("permissions", {}), *(["desktop"] if added.get("desktop") else [])]
 
 
-def question(old: Any, new: Any, *, early: bool = False) -> dict[str, Any] | None:
+def question(
+    old: Any, new: Any, *, early: bool = False, checkout_bytes: bytes | None = None
+) -> dict[str, Any] | None:
     """What this update must ask before it goes on, as the fields of its answer.
 
     ``None`` when nobody asked for the update, it adds nothing, or the request names
@@ -215,6 +217,8 @@ def question(old: Any, new: Any, *, early: bool = False) -> dict[str, Any] | Non
     if not added:
         return None
     consent = consent_for(new, added)
+    if checkout_bytes is not None:
+        consent = hashlib.sha256(consent.encode("ascii") + checkout_bytes).hexdigest()
     if consent in given:
         return None
     # A build can write another version each time. Then no yes is ever the last one, so the
@@ -264,9 +268,11 @@ def _audit(name: str, version: str, added: dict[str, Any], outcome: str) -> None
     )
 
 
-def settled(name: str, old: Any, new: Any) -> dict[str, Any] | None:
+def settled(
+    name: str, old: Any, new: Any, *, checkout_bytes: bytes | None = None
+) -> dict[str, Any] | None:
     """:func:`question` right before *new* is registered, with the yes on record."""
-    asks = question(old, new)
+    asks = question(old, new, checkout_bytes=checkout_bytes)
     if asks is None and _ASKING.get() and (added := additions(old, new)):
         _audit(name, new.version, added, "allowed")
     return asks
@@ -309,7 +315,9 @@ def folder_question(name: str, source: str) -> dict[str, Any] | None:
         manifest = AppManifest.from_json_file(folder / APP_MANIFEST_FILENAME)
     except (OSError, RuntimeError, ValueError):
         return None
-    return installed_question(name, manifest) if manifest.name == name else None
+    if manifest.name != name:
+        return None
+    return installed_question(name, manifest)
 
 
 def added_lines(added: dict[str, Any]) -> list[str]:
