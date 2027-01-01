@@ -33,6 +33,9 @@ def move(by_chat: ByChat, sess: _Session, session_key: str) -> None:
     """
     was, now = ledger_key(sess.session_key), ledger_key(session_key)
     if was == now:
+        # A turn, and a read of the chat's job list, binds the chat again. Taken out and put
+        # back, the record would be missing for a moment, and the patrol's thread would see a
+        # worker that waits for its job as a stalled one.
         return
     if was:
         rest = tuple(s for s in by_chat.get(was, ()) if s is not sess)

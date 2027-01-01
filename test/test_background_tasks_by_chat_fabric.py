@@ -119,6 +119,18 @@ def test_an_answer_about_one_chat_reads_no_other_chat(monkeypatch) -> None:
     assert folded == ["chat-w7"]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_bind_to_the_same_chat_leaves_its_records_in_place() -> None:
+    """A turn, and a read of the chat's job list, binds the chat again while the patrol asks on
+    a thread of its own: a record taken out and put back would be missing for a moment."""
+    store = bt.BackgroundTaskStore()
+    store.bind("sid-1", "dashboard:chat-1", _hear)
+    held = store._by_chat["chat-1"]
+    for same_chat in ("dashboard:chat-1", "chat-1"):
+        store.bind("sid-1", same_chat, _hear)
+        assert store._by_chat["chat-1"] is held
+
+
 @pytest.mark.usefixtures("runtime_fabric_off")
 def test_with_the_switch_off_nothing_is_kept_by_chat() -> None:
     store = bt.BackgroundTaskStore()
