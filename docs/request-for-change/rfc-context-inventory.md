@@ -1,5 +1,6 @@
 ---
 title: Context inventory — every object a turn sends, with its source, size in characters and duplicates, in a composer popover and /context
+summary: "Nothing built; it changes no code. Answers [#54922](https://github.com/kirodotdev/KiroCrew/issues/54922); a maintainer sign-off is requested. Today the context views show per-block or per-category sizes and overall fullness only, and nothing lists objects one by one or flags content sent twice; this proposes a per-object inventory in characters, not tokens, in a composer popover and `/context`."
 status: draft
 author: quickdraw6906
 created: 2026-12-17
