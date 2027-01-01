@@ -7,7 +7,9 @@ import {
   ALL_TABS_CURRENT_TITLE_CLASS,
   type AllTabsGroup,
   type AllTabsMenuProps,
+  type AllTabsCloseProps,
 } from '../components/AllTabsMenu'
+import { useConfirm } from '../components/ConfirmDialog'
 
 const LABEL = 'List all tabs'
 
@@ -21,9 +23,9 @@ const GROUPS: AllTabsGroup[] = [
   { id: 'dynamic', rows: [{ id: 'd', title: <em data-testid="live-title">Delta live</em>, badge: <span data-testid="badge-d">3</span> }] },
 ]
 
-function renderMenu(overrides: Partial<AllTabsMenuProps> = {}) {
+function renderMenu(overrides: Partial<AllTabsMenuProps> | AllTabsCloseProps & Partial<AllTabsMenuProps> = {}) {
   const onSelect = vi.fn()
-  const props: AllTabsMenuProps = { groups: GROUPS, currentId: 'b', onSelect, label: LABEL, ...overrides }
+  const props = { groups: GROUPS, currentId: 'b', onSelect, label: LABEL, ...overrides } as AllTabsMenuProps
   const utils = render(<AllTabsMenu {...props} />)
   const rerender = (next: Partial<AllTabsMenuProps>) =>
     utils.rerender(<AllTabsMenu {...props} {...next} />)
@@ -486,6 +488,13 @@ describe('AllTabsMenu footer', () => {
   })
 })
 
+function ConfirmHost() {
+  const { confirm, confirmDialog } = useConfirm()
+  confirmAsk = () => confirm({ title: 'Discard?', confirmLabel: 'Discard' } as never)
+  return <>{confirmDialog}</>
+}
+let confirmAsk: () => Promise<boolean> = async () => true
+
 describe('AllTabsMenu close control', () => {
   const CLOSABLE: AllTabsGroup[] = [
     { id: 'fixed', rows: [{ id: 'a', title: 'Alpha' }] },
@@ -510,7 +519,7 @@ describe('AllTabsMenu close control', () => {
 
   it('closes the row on click without selecting it, and keeps the menu open on the next row', () => {
     const onCloseRow = vi.fn()
-    const { onSelect } = renderMenu({ groups: CLOSABLE, currentId: 'c', onCloseRow })
+    const { onSelect } = renderMenu({ groups: CLOSABLE, currentId: 'c', onCloseRow, closeLabel: 'Close tab' })
     openMenu()
     act(() => { fireEvent.click(closeBtn('b')!) })
     expect(onCloseRow).toHaveBeenCalledWith('b')
@@ -521,7 +530,7 @@ describe('AllTabsMenu close control', () => {
 
   it('closes the focused closable row on Delete, and ignores Delete on a fixed row', () => {
     const onCloseRow = vi.fn()
-    renderMenu({ groups: CLOSABLE, onCloseRow })
+    renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
     openMenu()
     act(() => { rowById('a').focus() })
     fireEvent.keyDown(rowById('a'), { key: 'Delete' })
@@ -532,14 +541,33 @@ describe('AllTabsMenu close control', () => {
     expect(document.activeElement).toBe(rowById('c'))
   })
 
+  it('ignores a held-down Delete, so one press closes one tab', () => {
+    const onCloseRow = vi.fn()
+    renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { rowById('b').focus() })
+    fireEvent.keyDown(rowById('b'), { key: 'Delete' })
+    fireEvent.keyDown(rowById('c'), { key: 'Delete', repeat: true })
+    expect(onCloseRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the menu when the close raises a confirm', async () => {
+    render(<ConfirmHost />)
+    const onCloseRow = vi.fn(() => { void confirmAsk() })
+    renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { fireEvent.click(closeBtn('b')!) })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
   it('leaves the menu to the existing focus rule when the last row closes', () => {
     const onCloseRow = vi.fn()
-    const { rerender } = renderMenu({ groups: CLOSABLE, onCloseRow })
+    const { rerender } = renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
     openMenu()
     act(() => { rowById('c').focus() })
     fireEvent.keyDown(rowById('c'), { key: 'Delete' })
     expect(onCloseRow).toHaveBeenCalledWith('c')
-    rerender({ groups: [CLOSABLE[0], { id: 'dynamic', rows: [CLOSABLE[1].rows[0]] }], onCloseRow })
+    rerender({ groups: [CLOSABLE[0], { id: 'dynamic', rows: [CLOSABLE[1].rows[0]] }], onCloseRow, closeLabel: 'Close tab' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(document.activeElement).toBe(trigger())
   })

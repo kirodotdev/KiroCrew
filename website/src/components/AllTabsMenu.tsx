@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu'
 import { IconButton } from './ui'
+import { hearConfirms } from './ConfirmDialog'
 import { keepRowInMenuView } from '../lib/menuRowReveal'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import { offlineMenuRow } from '../utils/offline'
@@ -38,17 +39,19 @@ export interface AllTabsGroup {
   rows: AllTabsRow[]
 }
 
-export interface AllTabsMenuProps {
+/** Without `onCloseRow` no row shows a close control. */
+export type AllTabsCloseProps =
+  | { onCloseRow?: undefined; closeLabel?: undefined }
+  /** Closes a `closable` row's tab. The menu stays open and focus moves to the next row, unless the close asks the person something: the menu then closes so the dialog holds focus. */
+  | { onCloseRow: (id: string) => void; closeLabel: string }
+
+export type AllTabsMenuProps = AllTabsCloseProps & {
   /** Empty groups are dropped, and separators sit only between surviving groups. */
   groups: AllTabsGroup[]
   currentId: string | null
   /** Called for every selection, including the current row. */
   onSelect: (id: string) => void
   label: string
-  /** Closes a `closable` row's tab. The menu stays open; focus moves to the next row. Without it no row shows a close control. */
-  onCloseRow?: (id: string) => void
-  /** Accessible name of a row's close control. */
-  closeLabel?: string
   /** Set while the gateway is unreachable, to what a pick would do. Refused picks keep the menu open: closing it would read as though they ran. */
   offlineVerb?: string
   /** One action below the rows (e.g. close every tab), after a separator. It
@@ -88,6 +91,36 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
     setOpen(next)
   }, [])
 
+  // A close that asks the person something (unsaved edits, a live shell) raises a confirm. A modal menu's focus trap would pull focus back off that dialog, so the menu closes first and focus returns to the trigger once the person has answered, if it fell to the page.
+  const { armSkipRestore } = layer
+  useEffect(() => {
+    if (!open || !onCloseRow) return
+    return hearConfirms((answered) => {
+      armSkipRestore()
+      focusedIdRef.current = null
+      setOpen(false)
+      void answered.finally(() => {
+        // The dialog hands focus back on unmount, to the row that is gone, so wait for it to leave.
+        let tries = 0
+        const timer = setInterval(() => {
+          const active = document.activeElement
+          if (active == null || active === document.body) { triggerRef.current?.focus({ preventScroll: true }); clearInterval(timer) }
+          else if (++tries > 20) clearInterval(timer)
+        }, 100)
+      })
+    })
+  }, [open, onCloseRow, armSkipRestore])
+
+  // A close moves focus to the next row; the row the tab switch makes current must not pull the menu back to itself.
+  const holdRevealRef = useRef(false)
+  const closeRow = useCallback((id: string) => {
+    const els = Array.from(contentEl?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
+    els[els.indexOf(rowEls.current.get(id) as HTMLElement) + 1]?.focus()
+    holdRevealRef.current = true
+    setTimeout(() => { holdRevealRef.current = false }, 500)
+    onCloseRow?.(id)
+  }, [contentEl, onCloseRow])
+
   // The focused row's tab is gone: close and return focus to the trigger.
   useEffect(() => {
     const focusedId = focusedIdRef.current
@@ -103,13 +136,12 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
 
   // Keep the current row in view while the menu settles its height after it opens.
   useLayoutEffect(() => {
-    if (!open || !contentEl || currentId == null) return
+    if (!open || !contentEl || currentId == null || holdRevealRef.current) return
     return keepRowInMenuView(contentEl, () => rowEls.current.get(currentId))
   }, [open, currentId, contentEl])
 
-  // Non-modal when rows can close: a confirm that close raises then takes focus and dismisses the menu, where a modal menu's focus trap would pull focus back off the dialog.
   return (
-    <DropdownMenu open={open} onOpenChange={handleOpenChange} modal={onCloseRow ? false : undefined} guideScope={guideScope} guideProbe={guideProbe}>
+    <DropdownMenu open={open} onOpenChange={handleOpenChange} guideScope={guideScope} guideProbe={guideProbe}>
       <DropdownMenuTrigger asChild ref={triggerRef} onPointerDown={layer.rememberOpener} onKeyDown={layer.rememberOpener} onClick={layer.rememberOpener}>
         {trigger ?? (
         <IconButton
@@ -138,7 +170,7 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
               separatorBefore={i > 0}
               currentId={currentId}
               onSelect={onSelect}
-              onCloseRow={onCloseRow}
+              closeRow={onCloseRow ? closeRow : undefined}
               closeLabel={closeLabel}
               offlineVerb={offlineVerb}
               rowEls={rowEls.current}
@@ -170,12 +202,12 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
   )
 }
 
-function GroupRows({ group, separatorBefore, currentId, onSelect, onCloseRow, closeLabel, offlineVerb, rowEls, focusedIdRef, contentEl }: {
+function GroupRows({ group, separatorBefore, currentId, onSelect, closeRow, closeLabel, offlineVerb, rowEls, focusedIdRef, contentEl }: {
   group: AllTabsGroup
   separatorBefore: boolean
   currentId: string | null
   onSelect: (id: string) => void
-  onCloseRow?: (id: string) => void
+  closeRow?: (id: string) => void
   closeLabel?: string
   offlineVerb?: string
   rowEls: Map<string, HTMLElement>
@@ -188,13 +220,7 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, onCloseRow, cl
       {group.rows.map(row => {
         const current = row.id === currentId
         const refused = offlineVerb != null && !current
-        const closable = row.closable === true && onCloseRow != null
-        // Focus goes to the next row first, so the "focused row is gone" rule does not close the menu. The last row has no next one, and that rule closes it.
-        const closeRow = () => {
-          const els = Array.from(contentEl?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
-          els[els.indexOf(rowEls.get(row.id) as HTMLElement) + 1]?.focus()
-          onCloseRow?.(row.id)
-        }
+        const closable = row.closable === true && closeRow != null
         return (
           <DropdownMenuRadioItem
             key={row.id}
@@ -207,7 +233,8 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, onCloseRow, cl
               else rowEls.delete(row.id)
             }}
             className={closable ? 'group' : undefined}
-            onKeyDown={closable ? (e) => { if (e.key === 'Delete') { e.preventDefault(); closeRow() } } : undefined}
+            aria-keyshortcuts={closable ? 'Delete' : undefined}
+            onKeyDown={closable ? (e) => { if (e.key === 'Delete') { e.preventDefault(); if (!e.repeat) closeRow?.(row.id) } } : undefined}
             onFocus={() => { focusedIdRef.current = row.id }}
             onBlur={(e) => {
               // A removed row's blur has no target, and the focus rule above depends on that id surviving.
@@ -229,8 +256,8 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, onCloseRow, cl
                 data-testid="all-tabs-close-row"
                 aria-label={closeLabel ?? ''}
                 title={closeLabel}
-                onClick={(e) => { e.stopPropagation(); closeRow() }}
-                className="shrink-0 flex items-center justify-center w-[18px] h-[18px] rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70"
+                onClick={(e) => { e.stopPropagation(); closeRow?.(row.id) }}
+                className="shrink-0 flex items-center justify-center w-6 h-6 rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70 [@media(pointer:coarse)]:opacity-70"
               >
                 <X size={12} aria-hidden="true" />
               </IconButton>

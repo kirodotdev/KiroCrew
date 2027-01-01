@@ -315,7 +315,7 @@ describe('side panel "List all tabs" menu', () => {
       expect(screen.getByRole('menu')).toBeTruthy()
     })
 
-    it('goes through the chip guard: a file with unsaved edits asks first and stays open', async () => {
+    it('goes through the chip guard: a file with unsaved edits asks first, the menu makes way for the dialog, and the tab stays open', async () => {
       const ctl = renderPanel()
       act(() => { ctl().openFile('/repo/a.md', 'a', SLOT) })
       const id = 'file:/repo/a.md'
@@ -323,6 +323,7 @@ describe('side panel "List all tabs" menu', () => {
       openAllTabs()
       act(() => { fireEvent.click(xFor(id)!) })
       expect((await screen.findAllByText(/unsaved/i)).length).toBeGreaterThan(0)
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
       expect(ctl().tabs.some(t => t.id === id)).toBe(true)
     })
 

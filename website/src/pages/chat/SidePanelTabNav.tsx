@@ -9,6 +9,7 @@ import { useWheelToHorizontal } from '../../hooks/useWheelToHorizontal'
 import type { PanelTab } from '../../hooks/usePanelTabs'
 import { useTerminalTitle } from '../../utils/terminalRegistry'
 import { EDGE_FADE_PX, revealChip } from './sidePanelReveal'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { makeRelative } from '../../components/FilePickerMenu'
 
 export const TAB_CHIP_ID_ATTR = 'data-tab-chip-id'
@@ -62,6 +63,7 @@ export function useSidePanelTabNav({
     wheelDynamic(node)
   }, [attachTabEdges, wheelDynamic])
 
+  const paneOnline = usePaneOnline()
   const closableIds = useMemo(() => new Set(dynamicTabs.map(t => t.id)), [dynamicTabs])
 
   const reveal = useCallback((id: string) => {
@@ -104,9 +106,9 @@ export function useSidePanelTabNav({
         rows: (leadingTabs ?? []).map(lt => ({ id: lt.id, glyph: lt.icon, title: lt.title, badge: lt.badge, tooltip: lt.title })),
       },
       { id: 'pinned', rows: pinnedTabs.map(t => fromTab(t)) },
-      { id: 'dynamic', rows: dynamicTabs.map(t => fromTab(t, true)) },
+      { id: 'dynamic', rows: dynamicTabs.map(t => fromTab(t, paneOnline || !(t.kind === 'terminal' && t.sessionId))) },
     ]
-  }, [leadingTabs, pinnedTabs, dynamicTabs, glyphFor, projectDir])
+  }, [leadingTabs, pinnedTabs, dynamicTabs, glyphFor, projectDir, paneOnline])
 
   // `requestActive` returns early on the same id, so a pick of the current tab
   // reveals its chip directly: a resize or manual scroll may have clipped it.
