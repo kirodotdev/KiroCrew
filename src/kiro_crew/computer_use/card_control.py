@@ -135,9 +135,11 @@ def reading_of(snap: Snapshot) -> Reading:
 
 def own_title(rec: ElementRec) -> str:
     """*rec*'s title, or ``""`` when it is what *rec* holds, or can be: some Linux fields give
-    their text as their name too."""
+    their text as their name too. Nor is it one as a sign, where *rec* says more
+    (``ElementRec.iconic``)."""
     same = rec.title.strip()[:MAX_NAME] == rec.value.strip()[:MAX_NAME]
-    return "" if rec.unread or (same and not what_changed.holds_no_text(rec)) else rec.title
+    held = rec.unread or rec.iconic or (same and not what_changed.holds_no_text(rec))
+    return "" if held else rec.title
 
 
 def _name_of(rec: ElementRec) -> str:
@@ -150,7 +152,7 @@ def _name_of(rec: ElementRec) -> str:
     if rec.secure:
         return ""
     title, value = own_title(rec).strip(), rec.value.strip()
-    name = title or (value if rec.described or rec.role == _LIST_ITEM else "")
+    name = title or (value if rec.described or rec.iconic or rec.role == _LIST_ITEM else "")
     return name if len(name) <= MAX_NAME else name[: MAX_NAME - 1].rstrip() + "…"
 
 

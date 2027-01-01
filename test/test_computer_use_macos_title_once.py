@@ -16,6 +16,7 @@ not drift.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -26,9 +27,9 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 )
 from test_computer_use_ffi import _Fakes
 
-from kiro_crew.computer_use import commit_rule
+from kiro_crew.computer_use import card_control, commit_rule
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import render, snapshot_macos
+from kiro_crew.computer_use import render, snapshot_macos, structured
 
 # The fakes fixture replaces ctypes.CDLL and find_library, so the shared macOS handle
 # caches are put back after each test (see conftest.py).
@@ -75,6 +76,61 @@ def test_a_node_without_a_title_shows_its_value_then_its_description(fakes: _Fak
     shown = [(rec.title, rec.value) for rec in snap.elements if rec.role != "AXWindow"]
     assert shown == [("", "Total"), ("", "Share"), ("Save", "Save")]
     assert [rec.value for rec in snap.elements if rec.described] == ["Share"]
+
+
+@pytest.mark.parametrize(
+    ("title", "shows", "says", "value", "name", "asks"),
+    [
+        ("", "\u27a4", "Send", "Send", "Send", True),
+        ("X", "", "Delete", "Delete", "Delete", True),
+        ("X", "\u27a4", "Delete", "Delete", "Delete", True),
+        ("", "\u27a4", "Next", "Next", "Next", False),
+        ("X", "", "Close", "Close", "Close", False),
+        # A word that it shows is its name, whatever its description says.
+        ("X", "Delete", "", "Delete", "Delete", True),
+        ("\u27a4", "Send", "arrow", "Send", "Send", True),
+        ("", "OK", "checkmark", "OK", "OK", False),
+        ("", "\u53d1", "arrow", "\u53d1", "\u53d1", False),
+        ("Inbox", "3", "Opens the inbox", "3", "Inbox", False),
+        ("", "0:34", "Play", "Play", "Play", False),
+        ("", "0:34", "34 %", "0:34", "", False),
+        ("Delete", "", "Delete", "Delete", "Delete", True),
+        ("", "\u27a4", "", "\u27a4", "", False),
+    ],
+)
+def test_a_button_with_no_word_of_its_own_is_called_by_its_description(
+    fakes: _Fakes, title: str, shows: str, says: str, value: str, name: str, asks: bool
+) -> None:
+    """A click by its number is judged by that, and so is a run's. The card says it."""
+    spec = {"role": "AXButton", "title": title, "value": shows, "actions": ["AXPress"]}
+    window = _stage_window(fakes, children=[spec])
+    (button,) = fakes.heap.payload(fakes.ax.attrs[(window, "AXChildren")])
+    fakes.ax.attrs[(button, "AXDescription")] = fakes.new_string(says)
+    snap = snapshot_macos.build_snapshot(_APP, _req())
+    rec = next(rec for rec in snap.elements if rec.role == "AXButton")
+    assert (rec.title, rec.value, rec.described) == (title, value, bool(says) and value == says)
+    assert structured.name_of(rec) == (name or value)
+    assert structured.export(snap).rows[rec.index].label == (name or value)
+    heading = (_APP.name, _APP.bundle_id, "")
+    cu_index.get_shared_index().put(replace(snap, heading=heading), session_key="s")
+    click = {"app": _APP.name, "element_index": rec.index}
+    assert commit_rule.commits("s", "computer_click", click) is asks
+    named = card_control.name_for("s", _APP.name, rec.index)
+    assert named is not None and named.name == name
+
+
+def test_a_field_titled_by_a_letter_keeps_it(fakes: _Fakes) -> None:
+    """The two of a coordinate have the same description."""
+    window = _stage_window(fakes, children=[{"role": "AXTextField", "title": "X"}])
+    (field,) = fakes.heap.payload(fakes.ax.attrs[(window, "AXChildren")])
+    fakes.ax.attrs[(field, "AXDescription")] = fakes.new_string("Required")
+    snap = snapshot_macos.build_snapshot(_APP, _req())
+    rec = next(rec for rec in snap.elements if rec.role == "AXTextField")
+    heading = (_APP.name, _APP.bundle_id, "")
+    cu_index.get_shared_index().put(replace(snap, heading=heading), session_key="s")
+    named = card_control.name_for("s", _APP.name, rec.index)
+    assert (rec.title, rec.value, rec.described) == ("X", "Required", True)
+    assert named is not None and named.name == "X"
 
 
 def _labelled_form(fakes: _Fakes, field: dict, label: "dict | None" = None) -> tuple[int, int, int]:

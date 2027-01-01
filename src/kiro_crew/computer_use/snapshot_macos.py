@@ -60,6 +60,7 @@ from kiro_crew.computer_use import (
     walk_stop,
 )
 from kiro_crew.computer_use.types import (
+    AX_BUTTON,
     AX_CHILD_ATTRIBUTES,
     AX_CHILDREN,
     AX_DESCRIPTION,
@@ -93,6 +94,7 @@ from kiro_crew.computer_use.types import (
     ListRows,
     Snapshot,
     SnapshotRequest,
+    is_word,
 )
 
 logger = logging.getLogger(__name__)
@@ -234,9 +236,6 @@ MAX_WALK_SECS = 10.0
 # that fits ``max_nodes`` reads exactly as it would with no hold.
 SIBLING_ROWS_HELD = 16
 
-# The attributes a node's value text comes from, first non-empty wins. ``AXTitle`` is
-# not one: the walk reads it once per node, into the record's title.
-_VALUE_ATTRIBUTES: tuple[str, ...] = (AX_VALUE, AX_DESCRIPTION)
 # The attribute naming a control's label element: the static text a form lays out
 # beside a field that has no title of its own (``Name:`` before a text field).
 AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
@@ -1937,14 +1936,15 @@ def holds_focus(app: AppRef, element: object) -> bool:
 
 
 def _first_text(element: object, role: str, title: str) -> tuple[str, bool]:
-    """First non-empty text attribute of *element* (value, then description), and whether it
-    is the description. Icon-only buttons carry their meaning ONLY there. The one that is the
-    *title* of a field (:func:`_title`) is not told twice."""
-    for name in _VALUE_ATTRIBUTES:
-        text = macos_ffi.ax_str(element, name)
-        if text and (name == AX_VALUE or text != title or role not in AX_TEXT_ROLES):
-            return text, name == AX_DESCRIPTION
-    return "", False
+    """*element*'s value, else its description, and whether it is that. An icon button has its
+    meaning ONLY there, also beside a sign. A field's *title* (:func:`_title`) is not told twice."""
+    value = macos_ffi.ax_str(element, AX_VALUE)
+    if value and (role != AX_BUTTON or is_word(title) or is_word(value)):
+        return value, False
+    text = macos_ffi.ax_str(element, AX_DESCRIPTION)
+    if text and (not value or is_word(text)) and (text != title or role not in AX_TEXT_ROLES):
+        return text, True
+    return value, False
 
 
 def _is_elidable(

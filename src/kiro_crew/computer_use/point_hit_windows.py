@@ -68,6 +68,7 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     AppRef,
     ElementRec,
+    is_word,
 )
 
 #: Roles where the point a click lands on is itself the input, so no pattern call on the
@@ -85,7 +86,7 @@ HIT_PROPERTIES: tuple[int, ...] = (
     windows_ffi.UIA_IsControlElementPropertyId,
 )
 
-#: What says what a control with no word in its name does, as an icon has none: the first of them
+#: What says what a control with no word in its name does, as an icon or an "X": the first of them
 #: with a word. Read live, of the control found alone: a system that does not know one of them gives
 #: no answer, where a cache request that names it would fail.
 SAYS_PROPERTIES: tuple[int, ...] = (
@@ -130,9 +131,9 @@ def hit(
             # you send it".
             says = name
             for one in SAYS_PROPERTIES:
-                if any(map(str.isalnum, says)):
+                if is_word(says):
                     break
-                says = _text(windows_ffi.prop_value_ex(element, one)[2])
+                says = _text(windows_ffi.prop_value_ex(element, one)[2]) or says
     return point_click.PointHit(
         role=role,
         title=name,

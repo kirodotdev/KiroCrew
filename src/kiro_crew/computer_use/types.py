@@ -18,6 +18,7 @@ beside the dataclasses means a caller needs exactly one import.
 from __future__ import annotations
 
 import itertools
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -1193,6 +1194,15 @@ class LaunchIdentity:
         )
 
 
+def is_word(text: str) -> bool:
+    """Whether *text* can say what a control does. An arrow, a number or an "X" does not; one
+    letter of Chinese, a wide one, does."""
+    said = unicodedata.normalize("NFKC", text).strip()
+    one = len(said) == 1 and unicodedata.east_asian_width(said) != "W"
+    return any(map(str.isalpha, text)) and not one
+
+
+AX_BUTTON = "AXButton"
 #: The elements that a press turns on or off.
 TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
 TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
@@ -1266,6 +1276,14 @@ class ElementRec:
         """Compact role for rendering: ``AXButton`` -> ``button``."""
         role = self.role[2:] if self.role.startswith("AX") else self.role
         return role.lower() if role else "?"
+
+    @property
+    def iconic(self) -> bool:
+        """macOS: its title does not say what it is, and its :attr:`value` does: the description of
+        an icon, and of a button with only a sign as its title also a word that it shows."""
+        if self.role != AX_BUTTON:
+            return self.described and not self.title.strip()
+        return not is_word(self.title) and (self.described or is_word(self.value))
 
     @property
     def toggles(self) -> bool:

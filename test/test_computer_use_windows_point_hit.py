@@ -343,17 +343,28 @@ class TestWhatAnIconSaysItDoes:
     def test_the_ids_are_the_ones_of_the_system(self) -> None:
         assert (_HELP, _FULL) == (30013, 30159)
 
-    @pytest.mark.parametrize("name", ["", "\u27a4", "\ue724"], ids=["none", "arrow", "icon font"])
+    @pytest.mark.parametrize(
+        "name",
+        ["", "\u27a4", "\ue724", "X", "\uff38 ", "\u00fb", "12", "\u2121"],
+        ids=[
+            *("none", "arrow", "icon font", "a letter", "a wide letter", "an accent", "a number"),
+            "a sign of letters",
+        ],
+    )
     @pytest.mark.parametrize(
         ("says", "told"),
         [
             ({_HELP: "Send"}, ("Send",)),
             ({_HELP: "", _FULL: "Send"}, ("Send",)),
             ({_HELP: "\ue724", _FULL: "Send"}, ("Send",)),
+            ({_HELP: "\u662f", _FULL: ""}, ("\u662f",)),
             ({_HELP: ctypes.c_void_p(1), _FULL: None}, ()),
             ({}, ()),
         ],
-        ids=["help", "description", "a sign as help", "not supported", "not known to the system"],
+        ids=[
+            *("help", "description", "a sign as help", "a yes of one letter"),
+            *("not supported", "not known to the system"),
+        ],
     )
     def test_a_button_with_no_word_in_its_name_is_told_by_them(
         self,

@@ -3032,7 +3032,11 @@ node, into `title`, and the value is the first non-empty of `AXValue` and
 `AXDescription` (`snapshot_macos._first_text`). So a node never shows its title twice,
 and an untitled node, which is most of a tree, does not pay a second round trip for
 the title it already found empty. `AXDescription` comes last because an icon-only
-button carries its meaning only there. A secure field's value is not read at all.
+button carries its meaning only there. So does one with an arrow, a number or an "X" as its title
+or its value: where neither has a word (`types.is_word`), a button's description comes
+before its value. Where its title has none, what its value field then holds is its name
+(`ElementRec.iconic`): on the card, for the rule of what a press commits, for a run of the
+desktop agent, and right before a press. A secure field's value is not read at all.
 An untitled form control (a role in `snapshot_macos.LABELLED_ROLES`: text fields and
 areas, pop-up and menu buttons, check boxes, sliders and the like) takes its title
 from `AXTitleUIElement`, the label a form lays out beside it (`Name:` before a text
@@ -3432,7 +3436,7 @@ turn-boundary signal kiro-cli does not have:
    there. Either compares `render.fingerprint` of the record it found with the
    addressed one before anything is pressed, focused, typed, set or scrolled, so
    the check is made on the element the action would reach. macOS compares the description too
-   of a control that was shown by that alone, as an icon button is: Play can be Pause by then. On a mismatch, or no
+   of a control that was named by that alone, as an icon button is, and the value of a button whose title has no word: Play can be Pause by then. On a mismatch, or no
    element at the index or position (or a Windows record with no position, -1), it
    performs nothing and returns `lookup_drift.refused`, a `DriftResult` carrying
    `DriftFact(index, now)` (`now` is `None` when the element is gone; on Windows a
@@ -10130,8 +10134,8 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   delete your account" and "Your order has shipped" do not, also in a row that takes a press. While none lists a press it goes by
   the name of each part around it too, but not by that of one that says what it is, as a dialog, a
   region or an article does: that is a title. Of a field around it nothing is read
-  (`point_hit_macos.hit`). On Windows a control with no letter and no digit in its name, as an icon
-  has none, goes by its help text too, or else by its full description. Beside a name they are not
+  (`point_hit_macos.hit`). On Windows a control with no word in its name, as an icon or an "X",
+  goes by its help text too, or else by its full description. Beside a name they are not
   read, since a tooltip tells of more than the press ("See how it looks before you send it"). Of the
   rest nothing tells of an act, and the press goes, with the engine's
   judgement as on a system with no such rule: what has no name, a point where the hit test has no answer, also after it had
