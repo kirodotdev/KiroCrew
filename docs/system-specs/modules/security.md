@@ -5060,9 +5060,10 @@ transfer may hold its worker for a long time on a healthy mount.
   - The agent-spec fence, `agent_parts/spec_lookup._spec_path_shape_refusal`, is a
     reader of the second shape: it asks about a spec's `Path.resolve()`, after one
     `lstat` found that the spec's own name is no link. With the runtime fabric on it
-    resolves the spec's folder alone and puts that name behind it. That is the same
-    path, because a name that is no link leaves nothing to follow. A path that is not
-    directly in the folder is resolved by itself, and so is every path on Windows,
+    resolves the spec's folder alone, looks at the name once more and puts it behind
+    the folder. That is the same path, because a name that is no link leaves nothing to
+    follow. Three kinds of path are resolved by themselves: one whose name has become a
+    link by then, one that is not directly in the folder, and every path on Windows,
     where `resolve()` gives the spelling on the disk as well.
   - The Copilot git-root check, `acp/harness/copilot._is_git_root`, is a reader
     of the second shape: before it opens a `.git` pointer file it asks

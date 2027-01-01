@@ -98,13 +98,18 @@ def resolved_in_folder(path: Path, folder: Path) -> tuple[Path, Path]:
     """*path* and *folder* resolved, when the caller found no link at *path* itself.
 
     A name that is no link, directly in the folder, lies in the folder's real place under
-    that same name. So the folder alone is resolved, each time it is asked. Windows
-    resolves a name to the spelling on the disk, so there both are resolved. The answer
-    is about the moment of the caller's look, as a resolve is about its own: the spec
-    readers judge the file they open themselves, so a link put there later meets them.
+    that same name. So the folder alone is resolved, each time it is asked. The name is
+    looked at once more after that, where a resolve of *path* looks at it: a link that
+    came since the caller's look is followed and judged as main does it. Windows resolves
+    a name to the spelling on the disk, so there both are resolved.
     """
     real = folder.resolve()
-    if os.name != "nt" and path.parent == folder and path.name not in ("", ".."):
+    if (
+        os.name != "nt"
+        and path.parent == folder
+        and path.name not in ("", "..")
+        and not os.path.islink(path)
+    ):
         return real / path.name, real
     return path.resolve(), real
 

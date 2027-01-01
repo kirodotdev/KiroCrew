@@ -21,7 +21,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew import agent as agent_mod
 from kiro_crew import crew_log as lg
-from kiro_crew import resolved_pass_fabric
+from kiro_crew import platform_compat, resolved_pass_fabric
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger as wl
 from kiro_crew.config import paths
@@ -455,6 +455,34 @@ def test_a_spec_folder_that_leads_to_a_secret_is_refused(tmp_path, monkeypatch):
     for folder in (secrets, tmp_path / "agents"):
         verdicts = _spec_verdicts(folder / "bot.json", folder, monkeypatch)
         assert verdicts == ["the path resolves to a sensitive target"] * 2
+
+
+@requires_symlinks
+@pytest.mark.parametrize(
+    ("target", "verdict"),
+    [
+        ("outside.json", "the path resolves outside the agents directory"),
+        ("agents/beside.json", None),
+    ],
+)
+def test_a_link_put_at_a_spec_after_the_look_at_it_is_judged_as_main_judges_it(
+    target, verdict, tmp_path, monkeypatch
+):
+    """Main looks at the name and then resolves it, which follows a link that came between."""
+    spec = tmp_path / "agents" / "bot.json"
+    spec.parent.mkdir()
+    look = platform_compat.stat_unless_absent
+
+    def then_a_link(path, **asked):
+        spec.unlink(missing_ok=True)
+        spec.write_text("{}", encoding="utf-8")
+        found = look(path, **asked)
+        spec.unlink()
+        spec.symlink_to(tmp_path / target)
+        return found
+
+    monkeypatch.setattr(platform_compat, "stat_unless_absent", then_a_link)
+    assert _spec_verdicts(spec, spec.parent, monkeypatch) == [verdict, verdict]
 
 
 @posix_only
