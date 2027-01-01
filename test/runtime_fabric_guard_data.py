@@ -919,7 +919,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_subagent_patch"),
         ("kiro_crew.dashboard.state_parts.slots_push", "_do_slots_broadcast"),
         ("kiro_crew.dashboard.state_parts.slots_push", "_trailing_slots_flush"),
-        ("kiro_crew.dashboard.state_parts.slots_push", "push_slot_title"),
         ("kiro_crew.dashboard.state_parts.slots_push", "push_slots_update"),
         # The signature class: main's signatures, the fabric reached through one seam each.
         ("kiro_crew.dashboard.chat_api.slot_create", "api_chat_slot_create"),
@@ -963,6 +962,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.session_control_replay", "once"),
         ("kiro_crew.dashboard.state_parts.slots_push", "_broadcast"),
         ("kiro_crew.dashboard.state_parts.slots_push", "broadcast_ws"),
+        ("kiro_crew.mcp_gateway.daemon.connection", "_teardown_connection"),
+        ("kiro_crew.mcp_shared_listing", "caller_tool_policy"),
     }
 )
 

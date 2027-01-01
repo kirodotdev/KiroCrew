@@ -55,6 +55,7 @@ kiro_crew.mcp_gateway.backend_wire:_declares_vault_reference	d0da63e6fdbb5809	2b
 kiro_crew.mcp_gateway.claim:_send_claim_frame	e1f5f8e1c51a5f5b	c0e3a653c34b		kiro_crew.mcp_gateway.http_session:_ask
 kiro_crew.mcp_sent_file:copy_for_call	8d97358e763bcf1a	73da60da3ffe		kiro_crew.mcp_gateway.http_sent_file:naming_sent_file
 kiro_crew.mcp_shared_calls:_StepPool.__init__	00720b04882707f2	c0e3a653c34b		kiro_crew.mcp_shared_calls_fabric:RankedStepPool.__init__
+kiro_crew.mcp_shared_policy:_resolve_tool_policy	9ba83f4421a9d746	3662db329f4c	[["if not ignore_negative_cache and (", 1]]	kiro_crew.mcp_shared_policy_fabric:known
 kiro_crew.messaging.driver:TurnDriver._drive	98979fa9278e222e	960c12ad4628	[["gated = {} if self.prompt_gate is None", 3]]	kiro_crew.messaging.driver_fabric:resend_events
 kiro_crew.program_resolution:home_collapsed	5aa15bbfb2629270	907f8116c7a1		kiro_crew.kas_mcp_lazy:_home_collapsed
 kiro_crew.providers.chat_share:ChatSharePlacement.__init__	dc842ff9c6ba4ee1	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:ChatSharePlacement.__init__
