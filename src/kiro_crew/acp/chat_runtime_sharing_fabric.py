@@ -579,10 +579,12 @@ class ChatRuntimeKey:
         on sharing takes a pool of its own that no other key names
         (``providers.chat_share_fabric.ChatSharePlacement._place_alone``).
     ``tool_surface_pinned``
-        Whether the session's agent decides the process's MCP Tool Search alone
-        (:func:`agent_pins_tool_surface`: Tool Search on, spec grants no loader).
-        Such a session keys ``agent`` and ``spec_generation`` even on KAS, so it
-        neither joins another spec's process nor lets another spec join its own.
+        Whether the process may serve only the sessions its Tool Search settings are
+        right for: every KAS session while such settings are sent, and one whose spec
+        mounts nothing. Such a session keys ``agent`` and ``spec_generation`` even on
+        KAS. Where sessions of several agents fit one list, ``agent`` is empty and
+        ``spec_generation`` holds the settings the process is sent
+        (``acp.kas_deferral_share_fabric``), so those sessions share and no other does.
     ``mask_tree``
         The session tree of a session its edition hides or seals a directory for
         (``providers.chat_share_fabric.mask_tree``), ``""`` for one with no masks. The masks

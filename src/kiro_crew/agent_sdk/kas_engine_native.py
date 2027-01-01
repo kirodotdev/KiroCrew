@@ -49,7 +49,7 @@ async def warm_tool_lists(agent_cfg: Any) -> None:
         settings = ToolSearchSettings.from_config(
             agent_cfg.tool_search, agent_cfg.tool_search_min_pct, agent_cfg.tool_search_min_tokens
         )
-        if settings.enabled and resolve_selected_backend(agent_cfg.acp_backend) == ACP_BACKEND_KAS:
+        if resolve_selected_backend(agent_cfg.acp_backend) == ACP_BACKEND_KAS:
             from kiro_crew.acp import kas_deferral_share_fabric
 
             await asyncio.get_running_loop().run_in_executor(

@@ -83,7 +83,7 @@ class TestGroups:
                 ]
                 whole = [f"@{s}" for s in servers if rng.random() < 0.3]
                 own = frozenset(p[1:].replace("/", "::") for p in picks)
-                kind = rng.choice((share.DEFERS, share.DIRECT))
+                kind = rng.choice((share.LOADER, share.DEFERS, share.DIRECT))
                 surfaces[f"a{n}"] = share.Surface(kind, own, tuple(picks + whole))
             lists = share.groups(surfaces)
             assert lists.keys() == surfaces.keys()
@@ -142,6 +142,17 @@ class TestTheInstalledAgents(_Admitted):
             after
         )
 
+    def test_an_engine_that_may_still_hold_the_chat_comes_first_whatever_its_list(self):
+        """No other engine serves that session. One of another kind could not either."""
+        whole, joined = self.surface("whole"), self.surface("one")
+        direct = joined.replace(share.DEFERS, share.DIRECT, 1)
+
+        def ask(*stays: str) -> str:
+            return share.deferral_surface(_ON, "whole", "/work", _CHAT.format(2), (whole,), stays)
+
+        assert ask("", direct, joined) == joined != direct
+        assert ask("", direct) == ask() == whole
+
     def test_settings_edited_again_and_again_keep_a_bounded_number_of_reads(self):
         for pct in range(1, 3 * share._MAX_GROUPS):
             settings = ToolSearchSettings(enabled=True, min_pct=pct)
@@ -163,6 +174,13 @@ class TestTheInstalledAgents(_Admitted):
         assert self.surface("local") == self.surface("one")
         self.specs["local"] = self.spec(tools=["@srv/unlisted"])
         assert self.listed("local") == {"srv::unlisted"}
+        # A list of another kind is no engine's it could join: the first of its own kind is.
+        installed["a-whole"] = self.specs["a-whole"] = installed.pop("whole")
+        installed["kirocrew"] = self.specs["kirocrew"] = self.spec(
+            tools=["tool_search", "@kirocrew-core"]
+        )
+        self.specs["local"] = self.spec(tools=["tool_search", "@far"])
+        assert self.surface("local") == self.surface("kirocrew")
 
     @pytest.mark.parametrize(
         ("child", "together"),
@@ -387,7 +405,7 @@ class TestTheInstalledAgents(_Admitted):
 class TestAChildOnItsChatsEngine(_Specs):
     """A ``spawn_run`` sub-agent or a workflow step runs under the engine's list too."""
 
-    def _asked(self, child: dict[str, Any], *, parent: str = "lead") -> bool:
+    def _asked(self, child: dict[str, Any], *, parent: str = "lead", loader: bool = False) -> bool:
         self.specs.clear()
         self.specs["lead"] = self.spec(tools=["subagent", "@srv/one"])
         self.specs["child"] = child
@@ -395,7 +413,7 @@ class TestAChildOnItsChatsEngine(_Specs):
             _tool_search=_ON,
             defers_mcp_tools=False,
             _tool_search_wire=share.kas_client_meta_settings(
-                _ON, loader_granted=False, never_defer=["srv::one", "far::two"]
+                _ON, loader_granted=loader, never_defer=["srv::one", "far::two"]
             ),
         )
         return share.child_outgrows(
@@ -417,6 +435,10 @@ class TestAChildOnItsChatsEngine(_Specs):
 
     def test_an_unreadable_one_takes_its_own(self):
         assert self._asked(self.spec(tools=["@far"]), parent="gone") is True
+
+    def test_on_a_loaders_engine_every_one_rides(self):
+        """Its list is a few job tools: an engine of the child's own would cost more."""
+        assert self._asked(self.spec(tools="*"), loader=True) is False
 
     @pytest.mark.parametrize("outgrows", [True, False])
     def test_the_verdict_asks_it(self, monkeypatch, outgrows):
@@ -502,9 +524,10 @@ class TestThePassOverTheInstalledAgents(_Gate):
             names = [p.stem.removeprefix("pkg-") for p in self.folder.iterdir()]
             alone = {name: share._surface(_ON, name, None, chat) for name in names}
             assert found == {name: s for name, s in alone.items() if s is not None}
-            assert {"tag", "whole", "shut", "lead"} <= found.keys() and "loader" not in found
-        kinds = {found_kind.kind for found_kind in found.values()}
-        assert kinds == {share.DIRECT}
+            assert {"tag", "whole", "shut", "lead"} <= found.keys() and "none" in alone
+            loaders = {name for name, surface in found.items() if surface.kind == share.LOADER}
+            assert loaders == {"loader"}
+        assert {surface.kind for surface in found.values()} == {share.DIRECT, share.LOADER}
 
     def test_an_edit_makes_only_that_agents_answer_again(self, monkeypatch):
         share._installed(_ON, _CHAT.format(1))
@@ -523,24 +546,25 @@ class TestThePassOverTheInstalledAgents(_Gate):
         assert "agent-5" not in share._installed(_ON, _CHAT.format(5))
         assert (True, "agent-5") not in share._LAST
 
-    def test_a_chat_after_the_gateways_start_reads_no_other_agent(self, monkeypatch):
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_a_chat_after_the_gateways_start_reads_no_other_agent(self, monkeypatch, enabled):
         cfg = SimpleNamespace(
-            tool_search=True,
+            tool_search=enabled,
             tool_search_min_pct=5,
             tool_search_min_tokens=50_000,
             acp_backend=ACP_BACKEND_KAS,
         )
         asyncio.run(warm_tool_lists(cfg))
         passes = self.counted(monkeypatch, share, "_installed")
-        text = share.deferral_surface(_ON, "agent-4", "/work", _CHAT.format(1))
-        assert {f"srv::t{n}" for n in range(12)} <= share._listed(text) and passes == []
+        settings = ToolSearchSettings(enabled, 5, 50_000)
+        text = share.deferral_surface(settings, "agent-4", "/work", _CHAT.format(1))
+        # Turned off, no agent defers, and ``lead`` keeps its sub-agents' two tools apart.
+        assert {f"srv::t{n}" for n in range(3, 12)} <= share._listed(text) and passes == []
 
-    @pytest.mark.parametrize("change", [{"acp_backend": "claude"}, {"tool_search": False}])
-    def test_a_gateway_with_no_use_for_them_reads_nothing(self, monkeypatch, change):
+    def test_a_gateway_with_no_use_for_them_reads_nothing(self, monkeypatch):
         passes = self.counted(monkeypatch, share, "_installed")
         cfg = {"tool_search": True, "tool_search_min_pct": 5, "tool_search_min_tokens": 1}
-        cfg |= {"acp_backend": ACP_BACKEND_KAS, **change}
-        asyncio.run(warm_tool_lists(SimpleNamespace(**cfg)))
+        asyncio.run(warm_tool_lists(SimpleNamespace(acp_backend="claude", **cfg)))
         assert passes == [] and share._GROUPS == {}
 
     def test_a_failure_at_the_start_leaves_it_to_the_first_chat(self, monkeypatch):

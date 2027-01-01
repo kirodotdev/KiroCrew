@@ -170,13 +170,9 @@ class ChatSharePlacement:
         # KAS a Bot session's own member and store (``trust_scope_for``).
         self._principal = principal or session_key
         self._member_scope = member_scope
-        # An agent whose spec decides the process's Tool Search keeps its agent and
-        # spec keyed (``agent_pins_tool_surface``), so it never joins another spec.
+        # A chat whose engine is sent a Tool Search list keys that list, or its own agent
+        # and spec where the list can serve no other agent (``kas_deferral_share_fabric``).
         self._tool_surface_pinned = tool_surface_pinned
-        # A harness that takes the spec per session does not key it, so it is not re-read.
-        self._keys_spec = tool_surface_pinned or "spec_generation" not in per_session_fields(
-            provider._client.backend
-        )
         # codex and claude read their own credential, never Kiro's, so their era is
         # their own (:func:`_self_signed_era`), read and re-read in place of Kiro's.
         self._self_signed_backend = (
@@ -235,7 +231,7 @@ class ChatSharePlacement:
         p = self._provider
         return ChatRuntimeKey.build(
             work_dir=self._work_dir,
-            # A chat whose spec names no loader shares by the settings, not by the agent.
+            # It shares by the settings its engine is sent, not by the agent.
             agent="" if self._shares_by_surface else self._agent,
             sandbox_mode=self._sandbox_tier,
             spawn_sandbox_mode=self._sandbox_mode,
@@ -262,7 +258,7 @@ class ChatSharePlacement:
             mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
 
-    def _deferral_key(self) -> str:
+    def _deferral_key(self, stays: tuple[str, ...] = ()) -> str:
         """:func:`_deferral_key` for this chat as its spec stands now: the value it was
         placed under while that still fits. Blocking."""
         if not self._tool_surface_pinned:
@@ -273,6 +269,7 @@ class ChatSharePlacement:
             self._agent,
             self.session_key,
             (self._spec_generation,),
+            stays,
         )
 
     @property
@@ -280,6 +277,15 @@ class ChatSharePlacement:
         """Whether the key's spec field holds the Tool Search settings this chat's engine is
         sent (``kas_deferral_share_fabric.deferral_surface``) in place of its spec."""
         return self._spec_generation.startswith(kas_deferral_share_fabric.SURFACE_PREFIX)
+
+    @property
+    def _keys_spec(self) -> bool:
+        """Whether the key holds the agent's spec: not where a harness takes it per session,
+        nor where the key holds a Tool Search list instead. Only a keyed one is read again."""
+        return not self._shares_by_surface and (
+            self._tool_surface_pinned
+            or "spec_generation" not in per_session_fields(self._provider._client.backend)
+        )
 
     @property
     def tree_kind(self) -> str:
@@ -383,10 +389,6 @@ class ChatSharePlacement:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
         from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
-        if self._tool_surface_pinned and self._agent == MATE_WORKER_AGENT:
-            # The Bot's own file, merged in per session, decides this worker's tool
-            # surface, and no key field observes it.
-            return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         if runtime_recovery_fabric.starts_alone(self.session_key):
             return await self._place_alone(
                 spawn, "two shared processes in a row ended under this session's turns"
@@ -395,6 +397,16 @@ class ChatSharePlacement:
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         skills = await self._leave_replaced_skills(table)
         for _ in range(_PLACEMENT_ATTEMPTS):
+            if (
+                self._tool_surface_pinned
+                and not self._shares_by_surface
+                and self._agent == MATE_WORKER_AGENT
+            ):
+                # The Bot's own file, merged in per session, decides this worker's tool
+                # surface, and this key observes neither it nor the list it leads to.
+                return await self._place_alone(
+                    spawn, "the Bot's own file decides this worker's tools"
+                )
             with engine_start_load_fabric.arriving(self._servers):
                 placed = await table.acquire(
                     self.key,
@@ -415,7 +427,15 @@ class ChatSharePlacement:
                     codex_sandbox,
                 ) = await self._read_confirmation()
                 if self._tool_surface_pinned:
-                    generation = await asyncio.to_thread(self._deferral_key) or generation
+                    stays = _resident_surfaces(self.session_key)
+                    # Where no list fits its spec now, the chat keys the spec instead.
+                    generation = (
+                        await asyncio.to_thread(self._deferral_key, stays)
+                        or generation
+                        or await asyncio.to_thread(
+                            agent_spec_generation, self._work_dir, self._agent
+                        )
+                    )
                 turn_timing.lap("place", "_read_confirmation")
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
@@ -604,7 +624,8 @@ class ChatSharePlacement:
         (the same rule as the admission, :func:`_refuses_native_subagents`, so a KAS
         engine that routes their frames lets them share here too), or the spec now
         fixes the process's tool surface (``agent_pins_tool_surface``) though the key
-        was built without.
+        was built without. A key that holds what its engine is sent is read again by
+        :meth:`_deferral_key`.
         """
         backend = self._provider._client.backend
         try:
@@ -612,7 +633,7 @@ class ChatSharePlacement:
                 self._provider, self._work_dir, self._agent, backend
             ):
                 return True
-            if not keys_tool_surface(backend):
+            if self._tool_surface_pinned or not keys_tool_surface(backend):
                 return False
             return await asyncio.to_thread(
                 agent_pins_tool_surface,
@@ -956,13 +977,14 @@ def _deferral_key(
     agent: str,
     session_key: str,
     live: tuple[str, ...],
+    stays: tuple[str, ...] = (),
 ) -> str:
-    """What a KAS chat whose spec names no loader keys in place of it: the Tool Search
-    settings its engine is sent, one of *live* when that fits. ``""`` for every other chat.
-    Blocking."""
+    """What a KAS chat keys in place of its agent and spec: the Tool Search settings its
+    engine is sent, one of *stays*, or of *live* when that fits. ``""`` for a chat that must
+    key its own, and off KAS. Blocking."""
     if provider._client.backend == ACP_BACKEND_KAS:
         return kas_deferral_share_fabric.deferral_surface(
-            provider._tool_search_settings(), agent, work_dir, session_key, live
+            provider._tool_search_settings(), agent, work_dir, session_key, live, stays
         )
     return ""
 
@@ -979,6 +1001,16 @@ def _live_surfaces() -> tuple[str, ...]:
             if isinstance(key, ChatRuntimeKey)
             and key.spec_generation.startswith(kas_deferral_share_fabric.SURFACE_PREFIX)
         }
+    )
+
+
+def _resident_surfaces(session_key: str) -> tuple[str, ...]:
+    """The Tool Search settings of the engines that may still hold *session_key*'s session
+    (``FabricRuntimeOwnership.resident_engines``). On the event loop."""
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+    return tuple(
+        kas_deferral_share_fabric.surface_of(engine)
+        for engine in table.resident_engines(session_key)
     )
 
 
@@ -1226,7 +1258,7 @@ async def resolve_chat_share(
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
     per_session = per_session_fields(backend)
-    live_surfaces = _live_surfaces()
+    live_surfaces, stays = _live_surfaces(), _resident_surfaces(session_key)
 
     def _read_placement_inputs() -> tuple[
         str,
@@ -1243,12 +1275,19 @@ async def resolve_chat_share(
     ]:
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
-        pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
-            work_dir, agent, provider._tool_search_settings(), session_key=session_key
+        settings = provider._tool_search_settings()
+        # Settings on the wire carry one list for every chat of the engine, so each keys
+        # its own; with none sent, only an agent that mounts nothing needs an engine apart.
+        pinned = keys_tool_surface(backend) and (
+            settings is not None
+            or agent_pins_tool_surface(work_dir, agent, settings, session_key=session_key)
         )
         return (
             (
-                (pinned and _deferral_key(provider, work_dir, agent, session_key, live_surfaces))
+                (
+                    pinned
+                    and _deferral_key(provider, work_dir, agent, session_key, live_surfaces, stays)
+                )
                 or agent_spec_generation(work_dir, agent)
                 if pinned or "spec_generation" not in per_session
                 else ""

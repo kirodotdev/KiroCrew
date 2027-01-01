@@ -8433,7 +8433,11 @@ chat starts, so a session on a process another agent founded runs on that founde
 default (`agent.session_sharing`). With the `chat_runtime_sharing` preview on, a
 loader-granting agent whose chat joins such a process can find its own row's tools (a
 worker's `spawn_run` among them) behind the loader there
-(`acp/chat_runtime_sharing.agent_pins_tool_surface`).
+(`acp/chat_runtime_sharing.agent_pins_tool_surface`). With the Runtime Fabric on it does
+not: a chat joins only a process whose list holds its whole row and no other tool it can
+reach, and starts one where none does
+([runtime-ownership](../system-specs/modules/runtime-ownership.md), *Chats share by the
+Tool Search list their engine is sent*).
 
 A sub-agent's session leaves out one listed tool, `autonudge_stop`, which refuses every
 `subagent:` caller. No session can shorten its process's `neverDefer`, so the start

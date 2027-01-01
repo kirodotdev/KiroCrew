@@ -1,9 +1,8 @@
-"""KAS chats whose agent names no ``tool_search`` share by the settings their engine is sent.
+"""KAS chats share an engine by the Tool Search settings it is sent, not by their agent.
 
 KAS reads ``toolSearch`` once, at ``initialize``, so a process keeps one never-defer list
-for its life. Most installed agents name no loader, and each chat of theirs founded an
-engine of its own. Two chats may share one when its list describes to each what its own
-engine would have: the key holds those settings, not the agent's name.
+for its life. Two chats may share one when its list describes to each what its own engine
+would have: the key holds those settings, not the agent's name.
 """
 
 from __future__ import annotations
@@ -41,6 +40,9 @@ class _Specs(_Gate):
             "agent-same": {**self.spec(), "prompt": "another agent"},
             # Picks one tool of a server agent-a grants whole: together agent-a would see it up front.
             "agent-other": self.spec(tools=["read", "@srv/one"]),
+            # Shipped names, for their rows of job tools (``tool_search.JOB_TOOLS``).
+            "kirocrew": self.spec(tools=["tool_search", "@kirocrew-core", "@srv"]),
+            "kirocrew-worker": self.spec(tools=["tool_search", "@kirocrew-core", "@kirocrew-work"]),
             "loader": self.spec(tools=["tool_search", "@srv"]),
         }
         _floor_monkeypatch.setattr(
@@ -64,11 +66,12 @@ class _Specs(_Gate):
     def engine(self, agent: str, pid: int = 7001) -> _PlacedRuntime:
         """An engine as the handshake leaves it for *agent*'s spec."""
         rt = _PlacedRuntime(pid=pid, backend=ACP_BACKEND_KAS)
-        rt.defers_mcp_tools = self.surface(agent).startswith(share.SURFACE_PREFIX + share.DEFERS)
+        sent = self.surface(agent)
+        rt.defers_mcp_tools = sent.startswith(share.SURFACE_PREFIX + share.DEFERS)
         rt._tool_search_wire = kas_client_meta_settings(
             _ON,
-            loader_granted=False,
-            never_defer=share._listed(self.surface(agent)),
+            loader_granted=sent.startswith(share.SURFACE_PREFIX + share.LOADER),
+            never_defer=share._listed(sent),
         )
         rt.chat_joinable = True
         return rt
@@ -99,15 +102,15 @@ class TestTheKey(_Specs):
         assert key == self.placement("agent-same", 2).key != self.placement("agent-other", 3).key
         assert key.agent == "" and "agent-a" not in repr(key)
 
-    @pytest.mark.parametrize("agent", ["agent-a", "agent-other"])
+    @pytest.mark.parametrize("agent", ["agent-a", "agent-other", "kirocrew", "kirocrew-worker"])
     def test_it_is_what_the_handshake_sends(self, monkeypatch, agent):
         monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)
         rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=_CHAT.format(1))
         rt._agent, rt._tool_search, rt._work_dir = agent, _ON, "/work"
         rt._harness.bundle_engine_version = "0.66.179-node22.23.4"
         asyncio.run(rt._handshake_client_capabilities())
-        assert rt.defers_mcp_tools is True
-        assert self.surface(agent) == share.surface_of(rt)
+        assert rt.defers_mcp_tools is agent.startswith("agent-")
+        assert self.surface(agent) == share.surface_of(rt) != ""
 
     def test_the_same_spec_reads_the_same_after_a_restart(self):
         before = self.surface("agent-a")
@@ -118,13 +121,29 @@ class TestTheKey(_Specs):
         other = ToolSearchSettings(True, 6, 50_000)
         assert self.surface("agent-a") != self.surface("agent-a", settings=other)
 
-    @pytest.mark.parametrize("settings", [None, ToolSearchSettings(False, 5, 50_000)])
-    def test_tool_search_off_has_none(self, settings):
-        assert self.surface("agent-a", settings=settings) == ""
+    def test_with_no_settings_sent_or_no_readable_agent_it_is_none(self):
+        assert self.surface("agent-a", settings=None) == "" == self.surface("loader", settings=None)
+        assert self.surface("missing") == ""
 
-    def test_an_agent_whose_spec_names_the_loader_keeps_its_own_key(self):
-        assert self.surface("loader") == ""
-        assert share.deferral_surface(_ON, "missing", "/work", _CHAT.format(1)) == ""
+    def test_of_an_agent_that_names_the_loader_it_holds_the_job_tools(self):
+        loaders = {a: self.surface(a) for a in ("kirocrew", "kirocrew-worker", "loader")}
+        assert {t.split(":")[1] for t in loaders.values()} == {share.LOADER}
+        chat, worker = (share._listed(loaders[a]) for a in ("kirocrew", "kirocrew-worker"))
+        assert "kirocrew-core::memory_recall" in chat - worker
+        assert "kirocrew-work::work_report" in worker - chat
+        # One with no job tool, which reaches none of theirs, joins either.
+        assert loaders["loader"] in (loaders["kirocrew"], loaders["kirocrew-worker"])
+
+    def test_tool_search_turned_off_holds_every_tool_of_every_agent(self, monkeypatch):
+        """A list that leaves one out has the engine hide it behind its own loader."""
+        tools = {"srv": ["one", "two"], "kirocrew-core": ["wait"], "kirocrew-work": ["work_brief"]}
+        names = "kiro_crew.acp.runtime_spawn_launch._known_server_tool_names"
+        monkeypatch.setattr(names, tools.get)
+        off = {a: self.surface(a, settings=ToolSearchSettings(False)) for a in self.specs}
+        [text] = set(off.values())
+        assert text.startswith(share.SURFACE_PREFIX + share.DIRECT)
+        every = {f"{server}::{name}" for server, names in tools.items() for name in names}
+        assert share._listed(text) >= every | {"other::pick"}
 
     def test_a_chat_that_keeps_every_tool_up_front_never_meets_one_that_defers(self, monkeypatch):
         deferring = self.surface("agent-a")
@@ -226,7 +245,7 @@ def test_a_bots_chat_counts_its_session_level_dashboard_among_what_stays_direct(
     spec = {"tools": ["read", "@kirocrew-core", "@kirocrew-work"]}
 
     def own(agent: str) -> set[str]:
-        return set(share._own_list(agent, spec, (), {}.get, defers=False))
+        return set(share._own_list(share.DIRECT, agent, spec, (), {}.get))
 
     job = "kirocrew-dashboard::work_dispatch"
     assert job in own("kirocrew-mate-conductor") and job not in own("kirocrew-mate-worker")

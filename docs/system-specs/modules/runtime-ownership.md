@@ -174,7 +174,10 @@ key's next start back there first, whatever closed the engine to joins, its star
 age or its class, a new conversation included. The cap and the pool key still hold, a second
 start of the session never shares its process, and the record lapses with the engine's end or
 a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
-other. No other chat joins that engine. A start that failed after its placement
+other. No other chat joins that engine. On KAS the start is keyed by that engine's Tool
+Search list even when the chat's agent was switched in between and has another list
+(`_resident_surfaces`): no other engine can serve the session, and a tool left off the list
+costs one request. A start that failed after its placement
 (`ChatSharePlacement.abandon`) is judged the same way on every harness: a teardown returns
 whether or not it was answered, so `teardown_confirmed` decides. A `session/load` its chat
 gave up (`acp/abandoned_load_fabric.py`) counts the same until it settled and was closed: the
@@ -426,7 +429,9 @@ leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none o
 and each session writes its own settings seed and envelope from its own agent and
 model, after the spec freshness gate for its own agent (`ClaudeHarness.prepare_session`).
 Only a harness whose founder's spec decides the process's tool surface keys the spec
-for it (`keys_tool_surface`, KAS). A Bot worker pinned there takes a process of its
+for it (`keys_tool_surface`, KAS), and with the runtime fabric on it keys the list that
+spec leads to instead (*Chats share by the Tool Search list their engine is sent*, below).
+A Bot worker whose spec is keyed takes a process of its
 own, because the Bot's own file, merged into its spec per session, is not a key field.
 `chat_runtime_cap`
 reads `agent.chat_runtime_sharing_max_sessions` (0 is no cap; clamped to 0..512),
@@ -506,21 +511,29 @@ handed back to the engine, and `all` otherwise. No fact names a person. Every jo
 (`metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`); `test_fabric_session_verdict.py`
 reads the codes from the source, so a code missing there fails.
 
-**Chats whose agent names no `tool_search` share by the settings their engine is sent**
+**Chats share by the Tool Search list their engine is sent**
 (`acp/kas_deferral_share_fabric.py`). KAS reads `toolSearch` once per process: a second
 `initialize` and a session's own settings change nothing (run on 0.66.179). Its never-defer
 list decides only which granted tools are described up front; a session's catalogue holds
-its own agent's tools whatever the list says. So one engine serves several such agents when
-its list *fits* each: it holds every tool the agent's own engine would be sent, and no other
+its own agent's tools whatever the list says, and a tool left off the list costs a request
+to load. So one engine serves several agents when its list *fits* each: it holds every tool
+the agent's own engine would be sent, and no other
 tool the agent reaches. Reach is the spec's `tools` read by the engine's own matcher, never
 a server's name, and takes in every agent the spec's sub-agent tool may start there. An
 agent file that cannot be read, or a `*`, reaches everything, so only its own list fits.
+A chat is therefore shown the tools its own engine would show it, whoever spoke first after
+a restart: a conductor and an ordinary chat, whose job tools differ, run on two engines.
 
 - **Groups.** The user's installed agents are split by that rule into groups whose joined
   list fits every member (`groups`), in a fixed order that names no agent. An agent that
-  fits nobody keeps its own list. Agents that defer behind the engine's loader
-  (`acp/kas_engine_loader.py`) and agents whose tools are all up front are never in one
-  group: an engine that defers hosts no sub-agent. The groups are made again when a
+  fits nobody keeps its own list. Three kinds are never in one group: agents that name the
+  `tool_search` loader (their list is their job tools), agents that defer behind the
+  engine's own loader (`acp/kas_engine_loader.py`), whose engine hosts no sub-agent, and
+  agents whose tools are all up front, which every agent's are with Tool Search turned off.
+  The default agent shares with agents that reach none of its job tools, a worker with a
+  Bot's worker, and neither with a conductor. An agent of another folder (a Bot's, a work
+  folder's) takes the first of these lists that fits it, else its own. The groups are made
+  again when a
   starting agent's own list or reach is not the one they were made from. That pass
   reads each agent file once and asks what every agent shares (the gate's host rows, the
   settings files, the sub-agent preview) once, and an agent whose inputs did not change
@@ -535,15 +548,20 @@ agent file that cannot be read, or a `*`, reaches everything, so only its own li
   (`FabricRuntimeOwnership.keys_with_room`), the bound on servers still connecting
   included, so chats of one group opened together spread over engines, and once those have
   connected a later chat goes back to the first. An agent that is installed, edited or
-  removed makes another joined list, and engines on the earlier one serve on.
+  removed makes another joined list, and engines on the earlier one serve on. A spec that
+  mounts no tool, and an app's agent in a required run, which runs without the loader, keep
+  their own agent and spec keyed.
 - **Checked where it is used.** The fit is asked on the spec as it stands before the
   placement, after it, and at the handshake. A founder whose spec moved in between sends its
   own list. An engine sent anything but its key, in either direction, is closed to joins.
 - **Children.** A sub-agent or workflow step rides its chat's engine only when the list
   shows it no tool up front that neither its own engine nor its chat's own would
-  (`child_outgrows`); a deferring engine still takes none.
+  (`child_outgrows`); a deferring engine still takes none. On the engine of an agent that
+  names the loader every one rides: that list is a few job tools, and an engine of the
+  child's own costs more.
 
-Pinned by `test_kas_deferral_share.py` and `test_kas_deferral_groups.py`.
+Pinned by `test_kas_deferral_share.py`, `test_kas_deferral_groups.py` and, for every ordered
+pair of the shipped agents, `test_kas_deferral_loader_agents_fabric.py`.
 
 **An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
 (`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from

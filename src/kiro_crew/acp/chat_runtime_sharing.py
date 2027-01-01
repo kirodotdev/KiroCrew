@@ -810,6 +810,8 @@ def agent_pins_tool_surface(
     # ``neverDefer`` list, which KAS applies even with ``enabled`` false.
     if tool_search is None:
         return False
+    # With the Runtime Fabric on, a chat of an engine that is sent settings keys the list they
+    # carry (``kas_deferral_share_fabric``), so a joiner's job tools are on its engine's list.
     return not spec_grants_tool_search(spec)
 
 
