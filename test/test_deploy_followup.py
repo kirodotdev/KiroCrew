@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shlex
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,6 +117,68 @@ class TestNew1Pricing:
         first = len(calls)
         pricing.get_unit_prices("p1", "us-west-2")
         assert len(calls) == first
+
+    @pytest.fixture
+    def clock(self, monkeypatch, manual_clock):
+        manual_clock.install(monkeypatch, pricing)
+        return manual_clock
+
+    @pytest.fixture
+    def cli(self, monkeypatch, clock):
+        """A Pricing API that fails for the services in ``failing``: at once, like an
+        expired SSO session, or after the call's whole timeout when ``slow``."""
+        state = SimpleNamespace(
+            calls=0, slow=False, failing={"AmazonS3", "AWSLambda", "AmazonCloudFront"})
+
+        def fake_run_aws(args, profile, timeout):
+            state.calls += 1
+            if args[args.index("--service-code") + 1] in state.failing:
+                if state.slow:
+                    clock.advance(timeout)
+                return 255, "", "Error when retrieving token from sso: Token has expired"
+            return 0, json.dumps({"PriceList": [_price_doc("0.5")]}), ""
+        monkeypatch.setattr(pricing.engine, "run_aws", fake_run_aws)
+        return state
+
+    def test_failed_round_is_not_kept_for_the_day(self, cli, clock):
+        assert pricing.get_unit_prices("p1", "us-west-2").source == "fallback"
+        cli.failing.clear()
+        asked = cli.calls
+        clock.advance(pricing._CACHE_TTL_SECS - 1)
+        prices = pricing.get_unit_prices("p1", "us-west-2")
+        assert prices.source == "live"
+        assert cli.calls > asked
+
+    def test_failed_round_is_kept_for_a_few_minutes_after_it_ends(self, cli, clock):
+        cli.slow = True
+        pricing.get_unit_prices("p1", "us-west-2")
+        cli.failing.clear()
+        asked = cli.calls
+        clock.advance(pricing._INCOMPLETE_TTL_SECS - 1)
+        assert pricing.get_unit_prices("p1", "us-west-2").source == "fallback"
+        assert cli.calls == asked
+        clock.advance(2)
+        assert pricing.get_unit_prices("p1", "us-west-2").source == "live"
+
+    def test_partial_round_asks_again_for_the_missing_price(self, cli, clock):
+        cli.failing = {"AmazonS3"}
+        prices = pricing.get_unit_prices("p1", "us-west-2")
+        assert prices.source == "live"
+        assert prices.s3_gb_month == pricing._FALLBACK.s3_gb_month
+        cli.failing.clear()
+        clock.advance(pricing._INCOMPLETE_TTL_SECS + 1)
+        assert pricing.get_unit_prices("p1", "us-west-2").s3_gb_month == pytest.approx(0.5)
+
+    @pytest.mark.parametrize("region", ["us-west-2", "xx-unlisted-1"])
+    def test_round_whose_every_lookup_answered_is_kept_for_the_day(self, cli, clock, region):
+        # An unlisted region asks only the CloudFront prices; the regional
+        # fields it never asked for do not count as failed lookups.
+        cli.failing.clear()
+        pricing.get_unit_prices("p1", region)
+        asked = cli.calls
+        clock.advance(pricing._CACHE_TTL_SECS - 1)
+        assert pricing.get_unit_prices("p1", region).source == "live"
+        assert cli.calls == asked
 
     def test_pricing_api_always_queried_in_us_east_1(self, monkeypatch):
         seen = []

@@ -6,6 +6,7 @@ its module on the gateway boot path.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from importlib import import_module
 from typing import TYPE_CHECKING
@@ -145,9 +146,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     """Register API routes used by MCP tools (spawn, lessons, crons, etc.)."""
     # Both entrypoints register this table, so both start reading the conductor mode
     # pause file off-loop at startup; the hook returns at once.
-    from kiro_crew import crew_pause, mcp_listing_gateway
+    from kiro_crew import crew_pause, mcp_listing_gateway, worker_ended
 
     app.on_startup.append(crew_pause.startup_preload)
+    # The same for the workers a person stopped or closed before the restart.
+    app.on_startup.append(worker_ended.startup_load)
     # The same shape: the listing relay's code stamp is read off-loop at startup, and
     # until it is in, a server that asks builds its own list.
     app.on_startup.append(mcp_listing_gateway.startup_stamp)
@@ -157,6 +160,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # MCP Apps (SEP-1865): embedded app iframe -> gateway tool callback.
     app.router.add_post("/api/mcp-apps/call", _deferred("mcp_apps", "api_mcp_apps_call"))
     app.router.add_post("/api/mcp-apps/message", _deferred("mcp_apps", "api_mcp_apps_message"))
+    # A claimed app's render payload again, for a reload or an unattended turn.
+    app.router.add_post("/api/mcp-apps/rebuild", _deferred("mcp_apps", "api_mcp_apps_rebuild"))
     app.router.add_get("/api/spawn", handlers.api_spawn_list)
     app.router.add_post("/api/spawn/stop-all", handlers.api_spawn_stop_all)
     # Fairness: the resume-hold, lanes and adaptive routes
@@ -306,6 +311,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear-items",
+        _deferred(_screen, "api_desktop_agent_screen_clear_items"),
     )
     # Asked by the tool servers before a call that names no session starts work
     # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
@@ -619,6 +628,15 @@ def _register_mcp_routes(app: web.Application) -> None:
     from kiro_crew.dashboard import full_chat_waits
 
     app.on_startup.append(full_chat_waits.startup_warm)
+
+    async def _stop_channel_card_redraws(app: web.Application) -> None:
+        # A change card's redraws in Slack or Discord end with the gateway. Only a
+        # gateway that showed a card in a channel loaded the module that keeps them.
+        posts = sys.modules.get("kiro_crew.dashboard.change_card_channel_posts")
+        if posts is not None:
+            await posts.stop(app)
+
+    app.on_shutdown.append(_stop_channel_card_redraws)
     # ``request_server`` (kirocrew-core): any template session asks for an MCP
     # server; MCP-only under the same strict "/api/cards/agent" prefix.
     for _method, _path, _name in (
@@ -948,6 +966,18 @@ def _register_mcp_routes(app: web.Application) -> None:
     # _STRICT_INTERNAL_API_PATHS -- a browser is its only caller, so it stays on
     # the same cookie auth as GET /api/autonudge.
     app.router.add_get("/api/monitor-contract", api_monitor_contract)
+    # A chat's schedules, for the nudge popover's list: the owner gate of the routes above.
+    from kiro_crew.dashboard.handlers.chat_schedules import (
+        api_chat_schedule_delete,
+        api_chat_schedule_run,
+        api_chat_schedule_update,
+        api_chat_schedules_get,
+    )
+
+    app.router.add_get("/api/chat-schedules/slot/{slot_key}", api_chat_schedules_get)
+    app.router.add_patch("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_update)
+    app.router.add_delete("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_delete)
+    app.router.add_post("/api/chat-schedules/slot/{slot_key}/{job_id}/run", api_chat_schedule_run)
 
     # Agent questions. The MCP ask_question tool opens a BLOCKING card through
     # /api/agent-ask/* (strict internal paths, the caller's attested session

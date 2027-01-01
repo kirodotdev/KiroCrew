@@ -384,7 +384,19 @@ class TestRunnerBranch:
         # The happy-path reset only runs when a cycle COMPLETES, so each arm that
         # ENDS the turn clears it too — otherwise the slot reads "recovering" on
         # the health panel until some later turn happens to land.
-        assert src.count("slot._infra_retries = 0") == src.count("slot._transient_5xx_retries = 0")
+        #
+        # One reset is left out, because it ends no turn: a refusal by Kiro's per-user
+        # limit after output queues a continue, and its 5xx count starts over so that the
+        # next refusal waits a full window. The slot is still recovering there.
+        continues = re.compile(
+            r"if request_limit_gate\.paces\(exc\) or slot\._transient_ladder_paced:\n"
+            r"(?:[ \t]*#.*\n)*[ \t]*slot\._transient_5xx_retries = 0\n"
+        )
+        exits, left_out = continues.subn("", src)
+        assert left_out == 1
+        assert src.count("slot._infra_retries = 0") == exits.count(
+            "slot._transient_5xx_retries = 0"
+        )
 
     def test_first_turn_history_debt_arms_only_on_a_fresh_non_resumed_claim(self, src):
         # Armed from the FRESH observation; a natively-resumed session replayed

@@ -39,7 +39,6 @@ from kiro_crew.apps.manager import (
     uninstall_app,
     update_app,
 )
-from kiro_crew.testing.links import make_dir_link
 
 APP = "guarded-app"
 OLD_API = "/api/sessions"
@@ -286,18 +285,19 @@ def test_a_builtin_registered_after_the_import_approves_what_it_declares(app_hom
     assert staged_app_grants("late-builtin", "api", lambda: [OLD_API]) == [OLD_API]
 
 
-def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_home):
+def _delete_refused(dest, **_kwargs):
+    """Fail an uninstall after it withdrew the app's grants."""
+    raise OSError("the file is in use")
+
+
+def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_home, monkeypatch):
     _install(tmp_path)
     assert disable_app(APP).ok
     before = protected_app_state.grants_path(APP).read_text(encoding="utf-8")
-    data = app_dir(APP) / "data"
-    if data.exists():
-        data.rmdir()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    make_dir_link(data, elsewhere)
+    monkeypatch.setattr(manager_mod, "_rmtree_app_dir", _delete_refused)
 
-    assert not uninstall_app(APP, keep_data=True).ok
+    result = uninstall_app(APP, keep_data=True)
+    assert not result.ok and "the file is in use" in result.error
 
     assert protected_app_state.grants_path(APP).read_text(encoding="utf-8") == before
     assert protected_app_state.owner_disabled(APP)
@@ -376,12 +376,7 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
     from kiro_crew.platform_lock_compat import release_lock, try_acquire_lock
 
     _install(tmp_path)
-    data = app_dir(APP) / "data"
-    if data.exists():
-        data.rmdir()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    make_dir_link(data, elsewhere)
+    monkeypatch.setattr(manager_mod, "_rmtree_app_dir", _delete_refused)
 
     reached = threading.Event()
     real_hold = manager_records.hold_app_record_lock
@@ -412,7 +407,8 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
         lock_was_held.append(not got)
 
     monkeypatch.setattr(protected_app_state, "forget_grants", _forget_then_disable)
-    assert not uninstall_app(APP, keep_data=True).ok
+    result = uninstall_app(APP, keep_data=True)
+    assert not result.ok and "the file is in use" in result.error
     disabler.join(30)
 
     assert lock_was_held == [True]

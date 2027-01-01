@@ -208,6 +208,7 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   subagent_health: true,
   terminal_run: true,
+  card_result: true,
   approval_answered: true,
   webhook: true,
 }
@@ -449,6 +450,9 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.
     if (isModelUnavailable(m) && !sawLaterOpener) return false
+    // A decision card's news is an error row (a Bot's chat draws no
+    // notice row), but no turn ended in it. Mirrors `is_turn_interrupted`.
+    if (m.role === 'error' && m.meta?.notice === 'decision_card_save_failed') continue
     if (m.role === 'error') { sawTrailingError = true; continue }
     // An inject row that DISPATCHED a turn (a queued continuation, a recovery,
     // a synthesis, a cron prompt) opens it exactly as a user row does, so one
@@ -521,13 +525,13 @@ const WAKE_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['cron', 'we
 const RESUME_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['recovery', 'user_replay'])
 
 /** Whether `m` opened a turn no person asked for: a wake-up the chat set for itself
- *  (its inbox ids begin with `sch_` or `schq_`) or a program's message. */
+ *  (its inbox ids begin with `sch_`, `schq_` or `schp_`) or a program's message. */
 const isWakeRow = (m: ChatMessage): boolean => {
   const meta = m.meta as { injectKind?: unknown; inboxDeliveryId?: unknown } | undefined
   if (!m.content) return false
   if (m.role === 'inject') return WAKE_INJECT_KINDS.has(meta?.injectKind)
   const ids = [meta?.inboxDeliveryId].flat()
-  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^schq?_/.test(id))
+  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^sch[qp]?_/.test(id))
 }
 
 /** Whether only wake-ups followed a turn that a restart cut: that turn still waits for

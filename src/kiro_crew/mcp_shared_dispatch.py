@@ -33,6 +33,7 @@ from kiro_crew.mcp_caller import (
     set_current_caller,
     set_current_tenant_nonce,
     set_current_tool_call_id,
+    set_current_tool_call_received_at,
     tenant_nonce_from_meta,
 )
 from kiro_crew.mcp_shared_calls import (
@@ -107,17 +108,15 @@ def _tool_call_name(params: dict[str, Any]) -> str | None:
 def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None") -> str:
     """The harness ACP ``toolCallId`` a ``tools/call`` was approved under, or ``""``.
 
-    The gateway-authored caller block wins; the request's own
-    ``_meta.progressToken`` (the same value, before the gateway promoted it) is
-    the fallback for the non-pooled topology, where no block is injected.
+    The gateway-authored caller block wins; the id the request's own ``_meta``
+    names (:func:`harness_call_id`, the same value before the gateway promoted it)
+    is the fallback for the non-pooled topology, where no block is injected.
     """
+    from kiro_crew.mcp_caller import harness_call_id
+
     if caller is not None and caller.tool_call_id:
         return caller.tool_call_id
-    meta = params.get("_meta")
-    token = meta.get("progressToken") if isinstance(meta, dict) else None
-    if isinstance(token, bool) or not isinstance(token, (str, int)):
-        return ""
-    return str(token)
+    return harness_call_id(params.get("_meta"))
 
 
 #: Backstop wait while only a worker runs. Not a latency: the wake pipe ends
@@ -221,9 +220,10 @@ def _run_stdio_dispatch_loop(
     _current_caller_key: str = ""
     _current_caller_ctx: "CallerContext | None" = None
     _current_tenant_nonce: str = ""
-    # The running call's harness toolCallId and ``_meta.progressToken``, kept for
-    # its ``_DeferredEntry`` if it parks.
+    # The running call's harness toolCallId, monotonic receive time and
+    # ``_meta.progressToken``, kept for its ``_DeferredEntry`` if it parks.
     _current_tool_call_id: str = ""
+    _current_received_at: float | None = None
     _current_progress_token: Any = None
     _cancel_event: Optional[threading.Event] = None
     _worker_thread: Optional[threading.Thread] = None
@@ -240,8 +240,9 @@ def _run_stdio_dispatch_loop(
     _current_tool_name: str = ""
     _current_started: float = 0.0  # time.monotonic() when the worker started
     _worker_audited: list = [False]  # [bool], guarded by _result_lock
-    # tools/call requests received while a worker was busy, dispatched FIFO.
-    _pending_calls: collections.deque[dict[str, Any]] = collections.deque()
+    # tools/call requests received while a worker was busy, dispatched FIFO
+    # with the monotonic time each frame reached this dispatcher.
+    _pending_calls: collections.deque[tuple[dict[str, Any], float]] = collections.deque()
     # Set by ``_dispatch`` when a pruned install answered every call and the
     # loop must stop so the pool respawns this server.
     _pruned_exit = False
@@ -269,7 +270,7 @@ def _run_stdio_dispatch_loop(
         if _current_req_id is not None:
             ids.add(str(_current_req_id))
         ids.update(_deferred)
-        for _pc in _pending_calls:
+        for _pc, _received_at in _pending_calls:
             _pcid = _pc.get("id")
             if _pcid is not None:
                 ids.add(str(_pcid))
@@ -357,6 +358,7 @@ def _run_stdio_dispatch_loop(
         tenant_nonce: str = "",
         tool_call_id: str = "",
         call_meta: Any = None,
+        received_at: float | None = None,
     ) -> None:
         """Worker thread: run tool, store result unless cancelled."""
         # Install the verified per-call caller for identity resolvers. A
@@ -371,6 +373,9 @@ def _run_stdio_dispatch_loop(
         # The harness ACP toolCallId this call was approved under, for the one
         # tool (kirocrew-secrets) whose host-side claim is keyed by it.
         set_current_tool_call_id(tool_call_id)
+        # The frame's own receive time keeps queue wait inside this call's
+        # budget. Direct table calls never install one and start when asked.
+        set_current_tool_call_received_at(received_at)
         CURRENT_CALL_META.set(call_meta)
         try:
             result = call_tool_fn(tool_name, tool_args)
@@ -386,6 +391,7 @@ def _run_stdio_dispatch_loop(
             )
             set_current_caller(None)
             set_current_tool_call_id("")
+            set_current_tool_call_received_at(None)
             set_current_tenant_nonce("")
             _result_ready.set()
             _wake.wake()
@@ -398,6 +404,7 @@ def _run_stdio_dispatch_loop(
         finally:
             set_current_caller(None)
             set_current_tool_call_id("")
+            set_current_tool_call_received_at(None)
             set_current_tenant_nonce("")
         # Audit decision is made atomically with the cancellation check, under
         # the same lock that guards response delivery: exactly ONE audit event
@@ -502,7 +509,7 @@ def _run_stdio_dispatch_loop(
         }
         respond(first_req_id, None, error=error)
         while _pending_calls:
-            queued = _pending_calls.popleft()
+            queued, _received_at = _pending_calls.popleft()
             queued_id = queued.get("id")
             queued_params = queued.get("params")
             queued_params = queued_params if isinstance(queued_params, dict) else {}
@@ -585,11 +592,11 @@ def _run_stdio_dispatch_loop(
             return None
         return method, req_id, params
 
-    def _dispatch(method: str, req_id: Any, params: dict[str, Any]) -> None:
+    def _dispatch(method: str, req_id: Any, params: dict[str, Any], received_at: float) -> None:
         """Serve one request while no tool is running (the idle path)."""
         nonlocal _worker_thread, _current_req_id, _current_tool_name, _current_started
         nonlocal _current_caller_key, _current_caller_ctx, _current_tenant_nonce
-        nonlocal _current_tool_call_id, _current_progress_token
+        nonlocal _current_tool_call_id, _current_received_at, _current_progress_token
         nonlocal _cancel_event, _pruned_exit, _client_wants_inflight
         if method == "initialize":
             _client_wants_inflight = reports_inflight and _declares_inflight_capability(params)
@@ -965,6 +972,7 @@ def _run_stdio_dispatch_loop(
                 _current_caller_ctx = _caller_ctx
                 _current_tenant_nonce = _tenant_nonce
                 _current_tool_call_id = _tool_call_id
+                _current_received_at = received_at
                 _current_progress_token = request_progress_token(params)
                 _current_started = time.monotonic()
                 _worker_audited[0] = False
@@ -981,6 +989,7 @@ def _run_stdio_dispatch_loop(
                         _tenant_nonce,
                         _tool_call_id,
                         params.get("_meta"),
+                        received_at,
                     ),
                     daemon=True,
                 )
@@ -1028,6 +1037,7 @@ def _run_stdio_dispatch_loop(
                         _current_tenant_nonce,
                         boxed,
                         tool_call_id=_current_tool_call_id,
+                        received_at=_current_received_at,
                         progress_token=_current_progress_token,
                     )
                     # The handler decides the result type, so admission bounds retention.
@@ -1068,14 +1078,17 @@ def _run_stdio_dispatch_loop(
         entry.step_started = time.monotonic()
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
-        # As the worker had it: a step's heartbeat names its call.
+        # As the worker had it: a step's heartbeat names its call, and a
+        # session post shares the original frame's deadline.
         set_current_tool_call_id(entry.tool_call_id)
+        set_current_tool_call_received_at(entry.received_at)
         try:
             return entry.deferred.step()
         finally:
             set_current_caller(None)
             set_current_tenant_nonce("")
             set_current_tool_call_id("")
+            set_current_tool_call_received_at(None)
 
     def _settle_deferred(key: str, entry: _DeferredEntry, payload: Any, *, error: bool) -> None:
         """Answer a parked call and forget it. ``payload`` is response text, or
@@ -1300,12 +1313,12 @@ def _run_stdio_dispatch_loop(
         """Take the queued ``tools/call`` requests the client cancelled out of the
         queue, settled as ``_dispatch`` settles one it reaches: no response, one
         ``cancelled`` audit row. The live ones keep their order."""
-        live: collections.deque[dict[str, Any]] = collections.deque()
+        live: collections.deque[tuple[dict[str, Any], float]] = collections.deque()
         while _pending_calls:
-            queued = _pending_calls.popleft()
+            queued, received_at = _pending_calls.popleft()
             queued_id = queued.get("id")
             if queued_id is None or str(queued_id) not in _cancelled_ids:
-                live.append(queued)
+                live.append((queued, received_at))
                 continue
             queued_params = queued.get("params")
             queued_params = queued_params if isinstance(queued_params, dict) else {}
@@ -1332,7 +1345,7 @@ def _run_stdio_dispatch_loop(
             return []
         return [
             pc["id"]
-            for pc in _pending_calls
+            for pc, _received_at in _pending_calls
             if pc.get("id") is not None and str(pc["id"]) not in _cancelled_ids
         ]
 
@@ -1487,9 +1500,10 @@ def _run_stdio_dispatch_loop(
                 # Worker just finished: deliver (or register a deferred).
                 _deliver_finished_worker(0.1)
             req: dict[str, Any] | _Skipped | _NoFrame | None
+            received_at = 0.0
             if not worker_busy and _pending_calls:
                 # Dispatch a queued tools/call (FIFO) before reading new input.
-                req = _pending_calls.popleft()
+                req, received_at = _pending_calls.popleft()
             elif worker_busy or _deferred:
                 # Something is in flight: wait for stdin with a timeout so the
                 # loop can also deliver the worker, step parked calls and
@@ -1513,6 +1527,7 @@ def _run_stdio_dispatch_loop(
                     else:
                         timeout = _WORKER_WAIT_SECS
                     req = _next_frame(timeout)
+                    received_at = time.monotonic()
                 if isinstance(req, _NoFrame):
                     if worker_busy and _result_ready.is_set():
                         _deliver_finished_worker(1.0)
@@ -1541,6 +1556,7 @@ def _run_stdio_dispatch_loop(
                     continue
             else:
                 req = _next_frame(None)
+                received_at = time.monotonic()
                 if req is None:
                     break
                 # An untimed read never answers NO_FRAME; the check narrows it.
@@ -1599,7 +1615,7 @@ def _run_stdio_dispatch_loop(
                                 },
                             )
                         else:
-                            _pending_calls.append(req)
+                            _pending_calls.append((req, received_at))
                     # Any other request with an id gets the answer the idle path
                     # gives it: _dispatch serves tools/list, initialize and the like
                     # inline and answers an unknown method (a client's version
@@ -1607,13 +1623,13 @@ def _run_stdio_dispatch_loop(
                     # unanswered, the client would wait out its own timeout.
                     # Notifications without an id are dropped.
                     elif req_id is not None:
-                        _dispatch(method, req_id, params)
+                        _dispatch(method, req_id, params, received_at)
                 except Exception:  # noqa: BLE001 - one message must not end the server
                     _answer_internal_error(method, req_id)
                 continue
 
             try:
-                _dispatch(method, req_id, params)
+                _dispatch(method, req_id, params, received_at)
             except Exception:  # noqa: BLE001 - one message must not end the server
                 _answer_internal_error(method, req_id)
             if _pruned_exit:

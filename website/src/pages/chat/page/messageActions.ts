@@ -26,6 +26,7 @@ import type { RefusedPressAction } from './turnActions'
 import { i18nT } from '../../../i18n/t'
 import { speakReply } from '../speakReply'
 import { restoreToComposer } from '../../../utils/composerRestore'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 
 interface PageSelectionActionsOptions {
   dispatch: AppDispatch
@@ -126,6 +127,8 @@ export function useMessageActions({
     // truncated or sent until the pane is back.
     if (!paneOnline) return false
     const snapshot = [...messagesRef.current]
+    // A decision card's answer is the gateway's words, never the owner's to rewrite.
+    if (answersDecisionCard(snapshot[index]?.meta)) return false
     // The edited row's own id, never a guess: a just-sent row has none yet.
     const mid = snapshot[index]?.ts === ts ? snapshot[index].meta?.mid : undefined
     dispatch(truncateAfterIndex(index))

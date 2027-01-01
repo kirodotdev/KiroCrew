@@ -34,10 +34,38 @@ from kiro_crew.install_liveness import is_pooled_backend
 
 logger = logging.getLogger(__name__)
 
-#: The ``kirocrew-core`` tools whose files the stub reads, to the paths in the arguments.
-SENT_FILES: dict[str, Callable[[dict[str, Any]], list[str]]] = {
-    "file_send": lambda args: [args["path"]],
+#: What a ``task_run`` spec starts with when it is the text itself, not a path.
+INLINE_SPEC = "__inline__:"
+#: The most a ``task_run`` spec may take in the request, below the gateway's 60 MB.
+SPEC_SEND_MAX_MB = 59
+
+
+def _card_pictures(args: dict[str, Any]) -> list[tuple[str, str]]:
+    """The picture files of a ``decision_card``, in the order the tool reads them.
+
+    The tool stops at an image whose path is not absolute; an answer's may be a drawing.
+    """
+    paths: list[tuple[str, str]] = []
+    for i, image in enumerate(args.get("images") or []):
+        if not os.path.isabs(path := image["path"].strip()):
+            return paths
+        paths.append((f"images[{i}].path", path))
+    for i, answer in enumerate(args["answers"]):
+        picture = answer.get("picture")
+        if isinstance(picture, str) and os.path.isabs(path := picture.strip()):
+            paths.append((f"answers[{i}].picture", path))
+    return paths
+
+
+#: The tools whose files the stub reads, to where each path is and the path. A call with one
+#: file leaves the place out.
+SENT_FILES: dict[str, Callable[[dict[str, Any]], list[tuple[str, str]]]] = {
+    "file_send": lambda args: [("", args["path"])],
+    "task_run": lambda args: [] if args["spec"].startswith(INLINE_SPEC) else [("", args["spec"])],
+    "decision_card": _card_pictures,
 }
+#: The server of a tool that is not on ``kirocrew-core``.
+_SERVERS = {"decision_card": "kirocrew-mate"}
 #: The ``params._meta`` key a stub writes its token under. It names a copy, not a caller.
 SENT_FILE_META_KEY = "kirocrew.sent-file"
 #: Set beside it when the stub gave up on the copy (:data:`_COPY_TIMEOUT_SECS`).
@@ -54,13 +82,19 @@ TOO_SLOW_HINT = (
     f"Reading took longer than {_COPY_TIMEOUT_SECS:.0f} seconds. Send a smaller file or fewer "
     "files, or ask the user to put them on a faster disk."
 )
-_READ, _TOO_LARGE, _REFUSED = b"r", b"l", b"n"
+_READ, _TOO_LARGE, _REFUSED, _LINK = b"r", b"l", b"n", b"k"
 #: What the seal adds to a file: AES-GCM's nonce and tag, and the state byte.
 _SEAL_NONCE, _SEAL_ADDS = 12, 12 + 16 + 1
+#: Room for the path in front of a ``task_run`` spec.
+_PATH_ADDS = 128 * 1024
 
 
 class NotCopiedError(Exception):
     """A shared server has no copy it can use, which says nothing about the file."""
+
+
+class LinkedFileError(Exception):
+    """The path of a card's picture is a link, not the file itself."""
 
 
 def not_copied_hint(token: str) -> str:
@@ -75,13 +109,72 @@ def key_for(nonce: str) -> str:
     return hashlib.sha256(b"kirocrew.sent-file:" + nonce.encode()).hexdigest()
 
 
-def _name(token: str, path: str) -> str:
+def _name(token: str, path: str, where: str = "") -> str:
     """The name of the copy of *path* for the call with *token*, on both sides.
 
+    *where* tells apart the places of one call that name the same file.
     The dot keeps it out of what a pattern on this folder picks (``upload``'s walk).
     """
-    named = f"{token}:{Path(path)}".encode("utf-8", "surrogatepass")
+    named = f"{token}{where}:{Path(path)}".encode("utf-8", "surrogatepass")
     return f".sent-copy-{hashlib.sha256(named).hexdigest()}"
+
+
+def _read(tool: str, path: str) -> bytes | None:
+    """The file as *tool* reads it. ``None`` is a file that was refused.
+
+    For ``task_run`` its real path and a NUL come first; a refusal has no path, and its
+    reason follows. A path with ``..`` is not opened, nor a file with another hard link.
+    """
+    from kiro_crew import hooks
+
+    if tool == "decision_card":
+        return _read_picture(path)
+    if tool != "task_run":
+        return hooks.safe_read_file_bytes(path)
+    if ".." in Path(path).parts:
+        return b"\0path_traversal"
+    try:
+        real = hooks.validate_file_path(os.path.abspath(os.path.expanduser(path)))
+    except (OSError, ValueError, RuntimeError):
+        real = None
+    if real is None:
+        return b"\0name_validation_rejected"
+    data = hooks.safe_read_file_bytes_nolink(real, os.path.dirname(real))
+    return b"\0descriptor_gate_rejected" if data is None else os.fsencode(real) + b"\0" + data
+
+
+def _read_picture(path: str) -> bytes | None:
+    """A card's picture, through the gate a chat's own pictures are read by."""
+    from kiro_crew import hooks, mcp_mate_decision_cards
+
+    limit = mcp_mate_decision_cards.SOURCE_MAX_BYTES
+    try:
+        data = hooks.safe_read_file_bytes_nolink(path, max_bytes=limit)
+    except hooks.FileTooLargeError:
+        raise
+    except (OSError, ValueError):
+        return None
+    if data is None:
+        return None  # Resolving a refused path would still reach a network share it names.
+    # The gate follows a link to a file it allows. A folder above may be a link; the file itself may not.
+    folder, name = os.path.split(path)
+    itself = os.path.join(os.path.realpath(folder), name)
+    if os.path.normcase(os.path.realpath(path)) != os.path.normcase(itself):
+        raise LinkedFileError(path)
+    return data
+
+
+def _names_a_picture(args: dict[str, Any]) -> bool:
+    """Whether a card, not checked yet, may name a picture file."""
+    answers = args.get("answers")
+    named = [
+        one.get("picture")
+        for one in (answers if isinstance(answers, list) else [])
+        if isinstance(one, dict)
+    ]
+    return bool(args.get("images")) or any(
+        isinstance(path, str) and os.path.isabs(path.strip()) for path in named
+    )
 
 
 async def copy_for_call(server: str, key: str, msg: dict[str, Any]) -> bytes | None:
@@ -90,9 +183,13 @@ async def copy_for_call(server: str, key: str, msg: dict[str, Any]) -> bytes | N
     if not key or msg.get("method") != "tools/call" or not isinstance(params, dict):
         return None
     args, tool = params.get("arguments"), str(params.get("name"))
-    if server != "kirocrew-core" or not isinstance(args, dict):
+    if server != _SERVERS.get(tool, "kirocrew-core") or not isinstance(args, dict):
         return None
     if tool not in SENT_FILES and not (tool == "browser" and args.get("op") == "upload"):
+        return None
+    if tool == "task_run" and str(args.get("spec")).startswith(INLINE_SPEC):
+        return None
+    if tool == "decision_card" and not _names_a_picture(args):
         return None
     token, proc, slow = secrets.token_hex(16), None, False
     try:
@@ -121,8 +218,23 @@ async def copy_for_call(server: str, key: str, msg: dict[str, Any]) -> bytes | N
     return text.encode("utf-8", "backslashreplace") + b"\n"
 
 
+def _checked(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """*args* as *tool*'s server checks and tidies them, so both mean one path."""
+    from kiro_crew.validation_parts import field_engine, opt_in_server_schemas, server_registries
+
+    if tool == "decision_card":
+        schema = opt_in_server_schemas.MCP_MATE_SCHEMAS[tool]
+    else:
+        schema = server_registries.MCP_CORE_SCHEMAS[tool]
+        args = field_engine.coerce_mcp_tool_args(args, schema)
+    return field_engine.validate_tool_args(args, schema)
+
+
 def _copy(key: str, token: str, tool: str, args: dict[str, Any]) -> None:
-    """In the child: seal a copy of each file *tool* sends, or a note of why there is none."""
+    """In the child: seal a copy of each file *tool* sends, or a note of why there is none.
+
+    It stops where the tool will: at a file with a note, or past what one card may hold.
+    """
     if tool == "browser":
         from kiro_crew.browser_harness import op_classes, upload
 
@@ -133,26 +245,27 @@ def _copy(key: str, token: str, tool: str, args: dict[str, Any]) -> None:
         return
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+    from kiro_crew.hooks import FileTooLargeError
     from kiro_crew.mcp_gateway import temp_result_copy
-    from kiro_crew.validation_parts import field_engine, server_registries
+    from kiro_crew.mcp_mate_decision_cards import SOURCES_MAX_BYTES
+    from kiro_crew.validation_parts.field_engine import ValidationError
 
-    # As the server does it, so both mean one path. The server answers a call this refuses.
-    schema = server_registries.MCP_CORE_SCHEMAS[tool]
     try:
-        args = field_engine.coerce_mcp_tool_args(args, schema)
-        paths = SENT_FILES[tool](field_engine.validate_tool_args(args, schema))
-    except field_engine.ValidationError:
-        return
+        paths = SENT_FILES[tool](_checked(tool, args))
+    except ValidationError:
+        return  # The server answers a call this refuses.
+    room = SOURCES_MAX_BYTES
     with contextlib.closing(temp_result_copy._open_spill_dir()) as root:
         with platform_compat.pinned_directory(root.path, links_only=True) as held:
-            for path in paths:
+            for where, path in paths:
                 try:
-                    data = safe_read_file_bytes(path)
+                    data = _read(tool, path)
                     plain = _REFUSED if data is None else _READ + data
                 except FileTooLargeError:
                     plain = _TOO_LARGE
-                name, nonce = _name(token, path), os.urandom(_SEAL_NONCE)
+                except LinkedFileError:
+                    plain = _LINK
+                name, nonce = _name(token, path, where), os.urandom(_SEAL_NONCE)
                 sealed = AESGCM(bytes.fromhex(key)).encrypt(nonce, plain, name.encode())
                 try:
                     with os.fdopen(held.create_file(name), "wb") as out:
@@ -161,6 +274,9 @@ def _copy(key: str, token: str, tool: str, args: dict[str, Any]) -> None:
                     with contextlib.suppress(OSError):
                         held.unlink(name)
                     raise
+                room -= len(plain) - 1
+                if plain[:1] != _READ or room < 0:
+                    return
 
 
 def call_token() -> str:
@@ -180,12 +296,12 @@ def copy_timed_out() -> bool:
     return isinstance(meta, dict) and meta.get(SENT_FILE_SLOW_META_KEY) is True
 
 
-def read_chat_file(path: str) -> bytes | None:
-    """``safe_read_file_bytes`` as the calling chat, by the stub's copy on a shared server."""
-    from kiro_crew.hooks import MAX_FILE_BYTES, FileTooLargeError, safe_read_file_bytes
+def read_chat_file(path: str, tool: str = "file_send", where: str = "") -> bytes | None:
+    """*tool*'s file as the calling chat reads it, by the stub's copy on a shared server."""
+    from kiro_crew.hooks import MAX_FILE_BYTES, FileTooLargeError
 
     if not is_pooled_backend():
-        return safe_read_file_bytes(path)
+        return _read(tool, path)
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -196,10 +312,11 @@ def read_chat_file(path: str) -> bytes | None:
     try:
         if not nonce or not token:
             raise ValueError("the call names no copy")
-        name = _name(token, path)
+        name = _name(token, path, where)
+        adds = _SEAL_ADDS + (_PATH_ADDS if tool == "task_run" else 0)
         with platform_compat.pinned_directory(spill._spill_dir(), links_only=True) as held:
             try:
-                blob = held._read_bytes(name, MAX_FILE_BYTES + _SEAL_ADDS)
+                blob = held._read_bytes(name, MAX_FILE_BYTES + adds)
             finally:
                 with contextlib.suppress(OSError):
                     held.unlink(name)
@@ -208,10 +325,21 @@ def read_chat_file(path: str) -> bytes | None:
     except (OSError, ValueError, InvalidTag) as exc:
         logger.warning("a chat's copy of a file was refused (%s)", type(exc).__name__)
         hint = TOO_SLOW_HINT if copy_timed_out() else not_copied_hint(token)
-        raise NotCopiedError(f"the file could not be copied for sending. {hint}") from exc
+        raise NotCopiedError(f"the file could not be copied. {hint}") from exc
     if plain[:1] == _TOO_LARGE:
         raise FileTooLargeError(f"File exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB safety cap")
+    if plain[:1] == _LINK:
+        raise LinkedFileError(path)
     return plain[1:] if plain[:1] == _READ else None
+
+
+def read_chat_spec(spec: str) -> tuple[str, bytes]:
+    """A ``task_run`` spec's real path and bytes, as the calling chat read them.
+
+    A refused one is ``""`` and the reason.
+    """
+    real, _, data = (read_chat_file(spec, "task_run") or b"").partition(b"\0")
+    return os.fsdecode(real), data
 
 
 if __name__ == "__main__":

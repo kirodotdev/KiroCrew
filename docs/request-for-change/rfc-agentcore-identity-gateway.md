@@ -1,5 +1,6 @@
 ---
 title: AgentCore Identity and Gateway — Crew agent identity and token vending
+summary: "Phase 1 is on main: `platform/interfaces.py` defines `AgentIdentityProvider`, `defaults.py` supplies the disabled public implementation, `bootstrap.py` wires it, `platform/agentcore_schema.py` validates policy fields, and governance carries default-off `capabilities.agentcore`. No AWS adapter, IAM document helper, Gateway session injection, consent flow, or Settings surface exists at `80bd0a81f`."
 status: partial
 author: kyle
 created: 2026-08-27

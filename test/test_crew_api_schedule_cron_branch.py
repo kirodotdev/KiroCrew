@@ -46,11 +46,11 @@ from kiro_crew.slack import gateway
 from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 
-async def _execute(gw, job, tmp_path) -> None:
+async def _execute(gw, job, tmp_path, claim=None) -> None:
     service = CronService(base_dir=tmp_path)
     async with _gateway_callback(gw) as (on_job, _stream, _command):
         service._on_job = on_job
-        await service._execute(job)
+        await service._execute(job, claim)
 
 
 async def _drain(schedule_runs) -> None:

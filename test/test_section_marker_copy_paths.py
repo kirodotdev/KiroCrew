@@ -1040,9 +1040,9 @@ class TestPeerLabelIsBoundedBeforeValidation:
 def _four_mib_host(st, monkeypatch) -> None:
     """A 4 MiB host where only the per-row allowance counts, so a refusal can only
     come from rows."""
-    monkeypatch.setattr(st, "_cgroup_memory_bounds", lambda: (None, None))
-    monkeypatch.setattr(st.platform_compat, "host_total_mib", lambda: 4)
-    monkeypatch.setattr(st.platform_compat, "host_available_mib", lambda: 4)
+    from session_transfer_helpers import read_faked_memory
+
+    read_faked_memory(st, monkeypatch, total_mib=lambda: 4, available_mib=lambda: 4)
     monkeypatch.setattr(st, "_MEMORY_HEADROOM_BYTES", 0)
     monkeypatch.setattr(st, "_memory_reserved", 0)
     monkeypatch.setattr(st, "_PER_VALUE_BYTES", 0)

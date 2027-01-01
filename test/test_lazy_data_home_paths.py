@@ -165,7 +165,7 @@ def _transitive_path_factories_for(src: Path, paths_module: Path) -> frozenset[s
             tree = ast.parse(text)
         except SyntaxError:
             continue
-        for node in ast.walk(tree):
+        for node in source_corpus.iter_statements(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             if node.name.startswith("__") or node.returns is None:
@@ -248,7 +248,8 @@ def _frozen_path_constants_for(src: Path, paths_module: Path) -> tuple[str, ...]
                 f"{rel}:{node.lineno}  [{kind}] {','.join(targets)} " f"= ...{sorted(used)[0]}()"
             )
 
-        for node in ast.walk(tree):
+        # The module, its classes and its functions are the only nodes read below.
+        for node in (tree, *source_corpus.iter_statements(tree)):
             # module-level and class-body assignments
             if isinstance(node, (ast.Module, ast.ClassDef)):
                 kind = "module" if isinstance(node, ast.Module) else "class-body"

@@ -32,10 +32,10 @@ that page; it does not tell them to edit `kirocrew.json` or run `jq`/`sed` on it
    chat. If the tools are still missing, see
    [Tools register only in a fresh session](#tools-register-only-in-a-fresh-session).
 
-If the browser step fails closed with a "credential or exfiltration pattern"
-error, the provider's authorization host is not on Kiro Crew's recognized set
-and you need the [`oauth_endpoints.json`](#if-the-host-is-not-recognized-the-oauth-endpoint-allowlist)
-keystone. Each section below is one of those moves and its trap.
+If the browser step fails closed with "Kiro Crew did not open this sign-in
+page", you need the [`oauth_endpoints.json`](#if-the-host-is-not-recognized-the-oauth-endpoint-allowlist)
+keystone: usually the provider's authorization host is not on Kiro Crew's
+recognized set. Each section below is one of those moves and its trap.
 
 ## Add it to the right config for your agent
 
@@ -301,22 +301,26 @@ OAuth banner in the chat reads like this (host and path are the refused
 authorization endpoint):
 
 ```text
-Authentication failed: URL contained credential or exfiltration pattern
+Authentication failed: Kiro Crew did not open this sign-in page. For this sign-in,
+its address must first be on your own list of sign-in pages
 (endpoint: <host><path>). If you trust this identity provider, add
 {"host": "<host>", "path": "<path>"} to "additional_authorization_endpoints"
 in <Kiro Crew data home>/oauth_endpoints.json and retry
 ```
 
 The failed banner renders the message's `error` field, so that is the on-screen
-text. The last sentence appears only when writing the entry would clear the
-rejection; a URL refused for a fixed credential, `http`, an explicit port or a
-host the file cannot hold (an IP literal, or a name without a letter TLD) shows
-the bare reason. The transcript row's own `content` is a longer prose version
-of the same notice. A sign-in URL on this machine (`localhost`, `127.0.0.1`,
-`::1`) is the one case with a different hint: the file cannot hold a loopback
-host, so the banner says that a local MCP server that needs no sign-in usually
-lands here when its first connection failed and the MCP client fell back to
-OAuth, and suggests checking that the server is running and starting a new chat.
+text. These words appear only when writing the entry would clear the
+rejection. That can include a recognized provider whose `client_id` passes only
+at an endpoint you listed yourself; the same entry fixes it. A URL
+refused for a fixed credential, `http`, an explicit port or a host the file
+cannot hold (an IP literal, or a name without a letter TLD) shows
+"URL contained credential or exfiltration pattern" and no advice. The transcript
+row's own `content` is a longer prose version of the same notice. A sign-in URL
+on this machine (`localhost`, `127.0.0.1`, `::1`) is the one case
+with a different hint: the file cannot hold a loopback host, so the banner says
+that a local MCP server that needs no sign-in usually lands here when
+its first connection failed and the MCP client fell back to OAuth, and suggests
+checking that the server is running and starting a new chat.
 The authorization URL was rejected by Kiro Crew's gate, not by the provider.
 Kiro Crew scans consent URLs for credential-exfiltration patterns, and it
 relaxes the base64-blob / query-length heuristics **only** for authorization

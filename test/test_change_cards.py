@@ -17,6 +17,7 @@ import pytest
 from change_cards_helpers import (
     REPO,
     SECRET_VALUE,
+    SK,
     SLOT,
     Clock,
     _propose,
@@ -85,7 +86,14 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("session.pool_agent", "", "builder", "code_exec"),
                 ("telemetry.enabled", False, True, "normal"),
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
+                # On, an older build that takes a waiting wake runs it unjudged.
+                ("channel_servers.wake_policy_at_claim", False, True, "widen"),
+                ("channel_servers.wake_policy_at_claim", True, False, "tighten"),
                 ("browser.choice", "auto", "headless", "tighten"),
+                # On keeps loops waking through restarts; off gives new ones the old
+                # engine's rights: each way asks for the acknowledgement.
+                ("channel_servers.loops_on_schedule", False, True, "widen"),
+                ("channel_servers.loops_on_schedule", True, False, "widen"),
                 ("browser.live.mask_passwords", True, False, "widen"),
                 ("browser.local_network_access", False, True, "widen"),
                 ("browser.local_network_access", True, False, "tighten"),
@@ -195,8 +203,15 @@ def test_a_trust_card_names_the_repository_it_sends():
     p = catalog.validate_params(
         "trust.app", {"name": "radar", "repository": "github.com/acme/radar"}
     )
-    preview = catalog.build_preview("trust.app", p, {"trusted": False}, {})
-    assert {"label": "Repository", "after": "github.com/acme/radar"} in preview["changes"]
+    before = {"trusted": False, "known": True, "repository": "github.com/acme/radar"}
+    preview = catalog.build_preview("trust.app", p, before, {})
+    # The install card's words for the code a trust grant covers, localized by its field.
+    assert {
+        "field": "app_trust",
+        "label": "Code from",
+        "after": "github.com/acme/radar",
+    } in preview["changes"]
+    assert preview["apply"][0]["body"] == {"repository": "github.com/acme/radar"}
 
 
 def test_a_schedule_card_shows_the_message_in_full():
@@ -219,11 +234,92 @@ def test_installing_or_adding_an_mcp_server_is_code_exec_and_shows_everything_it
     assert preview["risk"] == "code_exec"
     # Apply sends the env value, so the card shows it (a credential-shaped one
     # never gets this far: check_param_text refuses it at propose).
-    assert {"label": "gh env", "add": [f"TOKEN={SECRET_VALUE}"]} in preview["changes"]
+    assert {
+        "label": "gh env",
+        "add": [f"TOKEN={SECRET_VALUE}"],
+        "pair_names": [{"name": "TOKEN", "change": "added"}],
+    } in preview["changes"]
     p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
-    assert catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})["risk"] == (
-        "code_exec"
+    preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
+    assert preview["risk"] == "code_exec"
+    # ``field`` is what the dashboard translates the row's label by (``changeLabel``).
+    assert {"field": "enabled", "label": "Enabled", "after": False} in preview["changes"]
+    # An edition package is installed switched on, so its card has no such row.
+    p = catalog.validate_params("mcp.install", {"provider": "capability", "id": "x"})
+    preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
+    assert [r["label"] for r in preview["changes"]] == ["Source"]
+
+
+def test_an_install_card_stored_without_its_enabled_row_is_kept_and_gains_it():
+    p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
+    before = {"exists": False, "name": "x"}
+    rec = CardStore(None, clock=Clock()).propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind="mcp.install",
+        params=p,
+        reason="",
+        preview=catalog.build_preview("mcp.install", p, before, {}),
+        before=before,
+        context={},
     )
+    source = {"label": "Source", "after": "official: io.github/x"}
+    enabled = {"field": "enabled", "label": "Enabled", "after": False}
+    for stored in ([source], [source, enabled]):
+        rebuilt = cards.rebuild_record({**rec, "changes": stored})
+        assert rebuilt is not None and rebuilt["changes"] == [source, enabled]
+    for forged in ([enabled], [source, {**enabled, "after": True}]):
+        assert cards.rebuild_record({**rec, "changes": forged}) is None
+
+
+def _without_entry_names(rows: list[dict]) -> list[dict]:
+    return [{k: v for k, v in r.items() if k != "pair_names"} for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "before"),
+    [
+        (
+            "mcp.server",
+            {
+                "action": "add",
+                "server": "notes",
+                "entry": {"command": "notes-mcp", "env": {"TOKEN": "abc"}},
+                "uses_chat_folder": False,
+            },
+            {"exists": False},
+        ),
+        (
+            "mcp.add_custom",
+            {
+                "servers": {
+                    "remote": {"url": "https://mcp.example.com/sse", "headers": {"X-Team": "a"}}
+                }
+            },
+            {"exists": {"remote": False}},
+        ),
+    ],
+)
+def test_a_server_card_stored_before_its_rows_named_their_entries_is_kept(kind, params, before):
+    p = catalog.validate_params(kind, params)
+    preview = catalog.build_preview(kind, p, before, {})
+    assert any("pair_names" in r for r in preview["changes"])
+    rec = CardStore(None, clock=Clock()).propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=kind,
+        params=p,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    stored = _without_entry_names(rec["changes"])
+    rebuilt = cards.rebuild_record({**rec, "changes": stored})
+    assert rebuilt is not None, "an earlier build's card keeps its history and Undo"
+    assert rebuilt["changes"] == preview["changes"], "and shows the current rows"
+    forged = [{**r, "add": ["TOKEN=other"]} if "add" in r else r for r in stored]
+    assert cards.rebuild_record({**rec, "changes": forged}) is None
 
 
 def test_a_custom_mcp_card_shows_the_full_launch_line_headers_and_extra_fields():
@@ -247,7 +343,11 @@ def test_a_custom_mcp_card_shows_the_full_launch_line_headers_and_extra_fields()
     assert len(launch) > 300 and launch.endswith("'--last '\"'\"'quoted arg'\"'\"''")
     assert "…" not in launch
     assert {"label": "remote", "after": "https://mcp.example.com/sse"} in rows
-    assert {"label": "remote headers", "add": ["X-Team: infra"]} in rows
+    assert {
+        "label": "remote headers",
+        "add": ["X-Team: infra"],
+        "pair_names": [{"name": "X-Team", "change": "added"}],
+    } in rows
     assert {"label": "local timeout", "after": "30"} in rows
 
 
@@ -611,12 +711,17 @@ def test_every_hooked_route_is_a_real_registered_route():
             REPO / "src/kiro_crew/dashboard/server.py",
             *sorted((REPO / "src/kiro_crew/dashboard/server_runtime").glob("*.py")),
             REPO / "src/kiro_crew/dashboard/handlers/secrets.py",
+            # The App Store's routes an app card calls.
+            REPO / "src/kiro_crew/apps/routes.py",
         ]
     )
     for method, template in catalog.HOOKED_ROUTES:
         verb = method.lower()
+        # A parameter may be registered with a pattern (``{name:.+}``); the hook keys
+        # the route by its canonical template, the pattern dropped.
+        registered = re.sub(r"\\\{(\w+)\\\}", r"\\{\1(?::[^}]*)?\\}", re.escape(template))
         assert re.search(
-            rf'add_{verb}\(\s*"{re.escape(template)}"', sources
+            rf'add_{verb}\(\s*"{registered}"', sources
         ), f"{method} {template} is not registered"
 
 

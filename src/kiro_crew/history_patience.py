@@ -49,7 +49,7 @@ _NEXT_SILENT_AFTER_S = 0.5
 #: How long the chats behind one chat wait for its files.
 OTHERS_WAIT_S = 5.0
 #: How long a file may take to answer before its own chat goes without it. From the first
-#: read that asked for it, whoever that was.
+#: read that asked for it, whoever that was. A pass gives a file as long once it has answered.
 ANSWER_LIMIT_S = 15.0
 #: How long the files of one chat may take in all, when they do answer.
 READ_LIMIT_S = 60.0
@@ -57,7 +57,7 @@ READ_LIMIT_S = 60.0
 #: the start's restore.
 SILENT_MAX = 3
 #: This many silent files in one pass are the folder too: each one costs a thread.
-_SILENT_IN_A_PASS_MAX = 32
+SILENT_IN_A_PASS_MAX = 32
 #: The name of the threads :func:`read_each` reads on.
 THREAD_NAME = "mc-transcripts"
 
@@ -216,6 +216,11 @@ class Reader:
         file = self._file
         return "" if file is None else file.path
 
+    def has_heard(self) -> bool:
+        """Whether the file in hand has answered, and is being read."""
+        file = self._file
+        return file is not None and file.heard
+
     def waited(self) -> float:
         """How long the thread has been at it."""
         if self._file is None:
@@ -366,7 +371,9 @@ class _Pass(Generic[K, T]):
         while not self._ended.is_set():
             with self._lock:
                 left = max(0.0, self._left())
-            _wait(self._ended, left)
+            # Never longer than the next file may be silent: this one may end meanwhile. The
+            # files of one chat may all be silent for as long as this one.
+            _wait(self._ended, left if self._patient else min(left, SILENT_AFTER_S))
             self._go_on_without_a_silent_one()
         if self._error is not None:
             raise self._error
@@ -376,6 +383,8 @@ class _Pass(Generic[K, T]):
         """How much longer the item in hand may take. Under the lock."""
         if self._patient:
             return ANSWER_LIMIT_S if self._reading is None else self._reading.left()
+        if self._reading is not None and self._reading.has_heard():
+            return self._since + ANSWER_LIMIT_S - time.monotonic()  # slow, not silent
         others_answer = self._silent and not self._in_a_row
         limit = _NEXT_SILENT_AFTER_S if others_answer else SILENT_AFTER_S
         return self._since + limit - time.monotonic()
@@ -441,7 +450,7 @@ class _Pass(Generic[K, T]):
             self._reader = None
             self._reading.give_up()
             silent = self._name(self._items[self._at])
-            whole_folder = self._in_a_row >= SILENT_MAX or self._silent >= _SILENT_IN_A_PASS_MAX
+            whole_folder = self._in_a_row >= SILENT_MAX or self._silent >= SILENT_IN_A_PASS_MAX
         logger.warning("Session file %s gives no answer; going on without it", silent)
         if whole_folder:
             raise FolderNotAnswering(f"{self._silent} session files gave no answer")

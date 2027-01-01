@@ -1384,7 +1384,7 @@ async def api_steering(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     project_dir, project_state = active_project_state(state, _read_session_key(request))
     # A tree walk + per-file stat/head-read over two roots is browser-triggerable
-    # blocking FS work: keep it off the event loop (same pool as /api/skills).
+    # blocking FS work: keep it off the event loop (same pool as /api/prompts).
     result = await _offload(list_steering_blocking, project_dir)
     # Kiro cloud's documents, list-only. Added here and not in the scan above: that
     # scan also feeds the per-chat steering list, whose rows a chat can switch off.

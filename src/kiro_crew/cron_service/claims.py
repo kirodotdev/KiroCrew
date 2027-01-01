@@ -16,10 +16,12 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
     from kiro_crew.cron_service.model import CronJob
@@ -35,6 +37,10 @@ async def _manual_run_refused() -> bool:
     wrap in a task, so it gets this instead of the claimed body.
     """
     return False
+
+
+async def _begun() -> None:
+    """``_RunClaim.begins`` of a run that has begun."""
 
 
 @dataclass(eq=False)
@@ -72,8 +78,35 @@ class _RunClaim:
     #: None while a manual claim is still parked in its store refresh (the
     #: reaper then measures on the wall clock from ``claimed_at``).
     started_monotonic: float | None = None
-    #: Jitter seconds the run slept before executing; the reaper's allowance.
+    #: The write of the run's in-flight marker that began last.
+    marker_write: "asyncio.Future[None] | None" = field(default=None, repr=False)
+    #: Seconds the run waited before executing, its jitter and a routine's wait for the
+    #: person's screen; the reaper's allowance.
     jitter: float | None = None
+    #: When the time of a routine's scheduled run came (``schedule.routine_time``), which the
+    #: scheduler can have found late. None: as it was claimed.
+    due_at: float | None = None
+    #: How the wait of a routine's run for the person's screen ended (``set_routine_gate``).
+    gate_said: tuple[str, str] = ("", "")
+    #: Whether the job was on when it was claimed. One by hand works on a paused job too, and a
+    #: pause that comes after it ends its wait.
+    #: None: the job was not listed.
+    was_on: bool | None = None
+    #: The job's ``user_pause_generation`` then.
+    pauses: int = 0
+    #: The job was changed while a routine's run waited, so that this is no run of it any more: the
+    #: run ends and leaves the job's last run as it was.
+    superseded: bool = False
+    #: Awaited by a routine's run right before its work begins, which it does not at its first
+    #: step: until then a gateway that ends leaves a run that has done nothing.
+    begins: "Callable[[], Awaitable[None]]" = field(default=_begun, repr=False)
+    #: ``platform_compat.awake_now()`` as the claim was taken: a Stop from before it is not its.
+    claimed_awake: float = field(default_factory=platform_compat.awake_now)
+    #: The same clock when a routine's run first found the panel's page not loaded. None: it
+    #: did not, or something else kept the run since.
+    no_panel_since: float | None = None
+    #: The run found the screen taken after all, did nothing and waits for it again.
+    waits_again: bool = False
     #: ``platform_compat.awake_now()`` at which the execution deadline ends the run, set
     #: when ``_execute_with_timeout`` arms it; a run waiting for its background jobs
     #: stops them before it (``held_fires.background_jobs_until``). None until armed.
@@ -81,7 +114,8 @@ class _RunClaim:
     #: The run waits for the app that owns the job to start, which has no bound: the
     #: reaper leaves it alone. Nothing of the run is on record yet.
     waits_for_app: bool = False
-    #: Epoch time the run's jitter wait ends, while it is in that wait; None before
+    #: Epoch time the run's jitter wait (or a routine's wait for the person's screen) ends at
+    #: the latest, while it is in that wait; None before
     #: the wait and from the moment it ends. A run that holds this has executed
     #: nothing yet, so a reader shows it as waiting, not running.
     waiting_until: float | None = None

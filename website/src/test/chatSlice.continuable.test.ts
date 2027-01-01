@@ -362,6 +362,13 @@ describe('selectTurnInterrupted', () => {
     expect(selectTurnInterrupted(s)).toBe(false)
   })
 
+  it("reads past a decision card's news to how the turn itself ended", () => {
+    const news = msg('error', 'its card is not back yet', { notice: 'decision_card_save_failed' })
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'done'), news] }))).toBe(false)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('error', 'boom'), news] }))).toBe(true)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'x'), msg('error', 'boom'), news] }))).toBe(true)
+  })
+
   it('is false after a force-quit that left no error row', () => {
     // Honest, and the reason `selectContinuable` cannot key on this: the turn
     // WAS killed mid-flight, but nothing recorded it, so the copy stays neutral
@@ -688,6 +695,7 @@ describe('selectResumeInterrupted below wake-ups', () => {
   it.each([
     ['a reminder', reminder],
     ['reminders in one turn', [msg('user', 'wake', { inboxDeliveryId: ['sch_a_1', 'schq_b_1'] }), msg('assistant')]],
+    ['a kept pause', [msg('user', 'You waited for this', { inboxDeliveryId: 'schp_a_1' }), msg('assistant', 'read it')]],
     ['a webhook message', [msg('inject', 'build failed', { injectKind: 'webhook' }), msg('assistant')]],
     ['a cron report', [msg('inject', 'report', { injectKind: 'cron' }), msg('assistant')]],
     ['a Resume that failed and a reminder', [msg('inject', 'continue', { injectKind: 'recovery' }), msg('assistant', 'The fi'), msg('error', 'throttled'), ...reminder]],

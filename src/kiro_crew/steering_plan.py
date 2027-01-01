@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import itertools
 import logging
 import os
 import re
@@ -114,29 +115,16 @@ def declared_steering_targets(agent: str | None, project: str | None) -> frozens
     Read the way :func:`kiro_crew.context._load_steering_resources` reads
     ``kirocrew.json``: through the hardened agent-spec reader, each entry anchored by
     ``_steering_glob_anchor``. ``None`` means the plan cannot tell which spec kiro-cli
-    serves, so the caller must not claim either way: a pinned name, a project spec of
-    that name (kiro-cli reads it first), or a spec that cannot be read.
+    serves (:func:`_served_spec`), so the caller must not claim either way.
     """
-    from kiro_crew import context as ctx
-    from kiro_crew.agent_discovery import _read_agent_spec
-    from kiro_crew.agent_spec_pins import spec_pin_for
-    from kiro_crew.config.paths import project_agents_dir
     from kiro_crew.context_assembly.agent_spec import _steering_glob_anchor
     from kiro_crew.file_uri import file_uri_path_text
 
-    name = agent or "kirocrew"
-    if spec_pin_for(name) is not None:
+    served = _served_spec(agent, project)
+    if served is None:
         return None
     project_root = Path(project).expanduser() if project else None
-    if project_root and (project_agents_dir(project_root) / f"{name}.json").exists():
-        return None
-    spec_path = ctx.kiro_agents_dir() / f"{name}.json"
-    if not spec_path.is_file():
-        return None
-    spec = _read_agent_spec(spec_path, operation="steering_plan", source="dashboard")
-    if spec is None:
-        return None
-    declared = spec.get("resources", [])
+    declared = served[1].get("resources", [])
     targets: set[Path] = set()
     for res in declared if isinstance(declared, list) else []:
         if not isinstance(res, str) or not res.startswith("file://"):
@@ -153,6 +141,80 @@ def declared_steering_targets(agent: str | None, project: str | None) -> frozens
         except (OSError, ValueError, RuntimeError):
             continue
     return frozenset(targets)
+
+
+def _served_spec(agent: str | None, project: str | None) -> tuple[Path, dict[str, Any]] | None:
+    """The spec file kiro-cli serves for *agent* and what it holds, or ``None`` for one that
+    cannot be told: a pinned name, a project spec of that name (kiro-cli reads it first),
+    or a spec that cannot be read."""
+    from kiro_crew import context as ctx
+    from kiro_crew.agent_discovery import _read_agent_spec
+    from kiro_crew.agent_spec_pins import spec_pin_for
+    from kiro_crew.config.paths import project_agents_dir
+
+    name = agent or "kirocrew"
+    if spec_pin_for(name) is not None:
+        return None
+    if project and (project_agents_dir(Path(project).expanduser()) / f"{name}.json").exists():
+        return None
+    spec_path = ctx.kiro_agents_dir() / f"{name}.json"
+    if not spec_path.is_file():
+        return None
+    spec = _read_agent_spec(spec_path, operation="steering_plan", source="dashboard")
+    return None if spec is None else (spec_path, spec)
+
+
+def may_load(path: Path, agent: str | None, project: str) -> bool:
+    """Whether a session of *agent* in *project* can load *path*, by the agent's own
+    ``file://`` resources and prompt or a ``CLAUDE.md``. Blocking; a disk error is raised.
+
+    ``True`` when the spec cannot be told. Each file is looked for as the loader looks for it
+    (``_steering_glob_anchor``, with the entries it adds itself; the walk of the imports), so a
+    link that it follows counts for what it leads to.
+    """
+    from kiro_crew.agent_sdk.agent_specs import expand_prompt_ref, spec_prompt
+    from kiro_crew.config.paths import at_or_under
+    from kiro_crew.context_assembly import agent_spec
+    from kiro_crew.file_uri import file_uri_path_text
+
+    served = _served_spec(agent, project)
+    if served is None or not isinstance(served[1].get("resources", []), list):
+        return True
+    spec_path, spec = served
+    places = [*_claude_memory_targets(project, with_missing=True)]
+    prompt = spec_prompt(spec)
+    if isinstance(prompt, str) and prompt.startswith("file://"):
+        places.append(spec_path.parent / expand_prompt_ref(file_uri_path_text(prompt)))
+    is_new = not os.path.lexists(path)
+    project_root = Path(project).expanduser() if project else None
+    for entry in (
+        *spec.get("resources", []),
+        agent_spec._GLOBAL_DEFAULT_RESOURCE,
+        *agent_spec._PROJECT_DEFAULT_RESOURCES,
+    ):
+        if not isinstance(entry, str) or not entry.startswith("file://"):
+            continue
+        anchor, pattern = agent_spec._steering_glob_anchor(file_uri_path_text(entry), project_root)
+        places += anchor.glob(pattern)
+        if is_new:
+            places += _places_of_a_new_file(anchor, Path(pattern), path.suffix)
+    plain = (strip_extended_length_prefix(place.resolve()) for place in places)
+    return any(at_or_under(path, place, candidate=True) for place in plain)
+
+
+def _places_of_a_new_file(anchor: Path, pattern: Path, ending: str) -> Iterator[Path]:
+    """Where *pattern* can find a file with *ending* that is not there yet: the place it names,
+    or the folder where its wildcards start and each one that they find. *anchor* is no pattern."""
+
+    def is_open(text: str) -> bool:
+        return any(mark in text for mark in "*?[")
+
+    named = list(itertools.takewhile(lambda part: not is_open(part), pattern.parts))
+    asked = pattern.suffix.casefold()
+    if len(named) == len(pattern.parts) or asked in ("", ending) or is_open(asked):
+        yield anchor.joinpath(*named)
+        if is_open(str(pattern.parent)):
+            yield from anchor.glob(str(pattern.parent))
 
 
 def entries_matching_a_file(entries: Sequence[str], project: str | None) -> list[str]:
@@ -291,7 +353,7 @@ def _inside_tree(target: Path, entry: dict[str, Any], project: str | None) -> bo
         return False
 
 
-def _claude_memory_targets(project: str | None) -> frozenset[Path]:
+def _claude_memory_targets(project: str | None, *, with_missing: bool = False) -> frozenset[Path]:
     """Resolved targets of the memory files Claude Code reads by itself.
 
     ``CLAUDE.md`` in the user's Claude config directory (the one the ``claude``
@@ -300,7 +362,8 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     above it. A memory file that is a link into a steering tree makes that tree
     file natively read, and so does every file it imports: ``@path`` imports are
     followed relative to the importing file, ``~/`` expanded, outside fenced code
-    blocks, up to five hops and :data:`_CLAUDE_IMPORT_TARGETS` targets.
+    blocks, up to five hops and :data:`_CLAUDE_IMPORT_TARGETS` targets. *with_missing*
+    adds what would be read once a file is there: the names and imports with none yet.
     """
     # The resolution the ``claude`` CLI makes; ``acp.claude_settings_sources`` holds
     # the same rule, which application code may not import.
@@ -315,16 +378,19 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
             names += [folder / "CLAUDE.md", folder / "CLAUDE.local.md"]
             names.append(folder / ".claude" / "CLAUDE.md")
     found: set[Path] = set()
+    missing: set[Path] = set()
     held: list[Path] = []
     for name in names:
         try:
             if name.is_file():
                 found.add(strip_extended_length_prefix(name.resolve()))
                 held.append(name)
+            elif with_missing:
+                missing.add(strip_extended_length_prefix(name.resolve()))
         except (OSError, RuntimeError):
             continue
-    _walk_claude_imports(held, found)
-    return frozenset(found)
+    _walk_claude_imports(held, found, missing=missing)
+    return frozenset(found | missing) if with_missing else frozenset(found)
 
 
 def claude_imports_inside(holders: Sequence[Path], root: Path) -> list[Path]:
@@ -343,13 +409,18 @@ def claude_imports_inside(holders: Sequence[Path], root: Path) -> list[Path]:
 
 
 def _walk_claude_imports(
-    held: list[Path], found: set[Path], *, inside: Path | None = None
+    held: list[Path],
+    found: set[Path],
+    *,
+    inside: Path | None = None,
+    missing: set[Path] | None = None,
 ) -> list[Path]:
     """Follow the ``@`` imports of *held*, adding each admitted target to *found*.
 
     Up to :data:`_CLAUDE_IMPORT_HOPS` hops and :data:`_CLAUDE_IMPORT_TARGETS` targets.
     Returns the targets newly reached, resolved, in walk order; with *inside*, only
-    those under it.
+    those under it. *missing* receives each target that the path gate lets through and
+    where nothing is yet.
     """
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 
@@ -366,6 +437,8 @@ def _walk_claude_imports(
             # inline (off the loop here), not one resolver round trip per token.
             canonical = validate_file_path(_share_as_drive(str(target)), canonical_gate=True)
             if not _claude_import_admitted(canonical):
+                if missing is not None and canonical and not os.path.lexists(canonical):
+                    missing.add(Path(strip_extended_length_prefix(canonical)))
                 continue
             plain = Path(strip_extended_length_prefix(canonical))
             if plain in found or (inside is not None and not plain.is_relative_to(inside)):

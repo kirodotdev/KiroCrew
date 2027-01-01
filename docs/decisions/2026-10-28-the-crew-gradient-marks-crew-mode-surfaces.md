@@ -1,5 +1,6 @@
 # The crew gradient marks Crew Mode's surfaces
 
+Summary: The crew gradient (`--aim` to `--info`, `.crew-grad`) is the one mark of a chat run by a crew, worn by every Crew Mode surface (session row, filter chip, composer chip, Crew panel cards), and the one decorative gradient the flat-fill rule admits.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-28
 

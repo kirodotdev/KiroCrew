@@ -383,8 +383,9 @@ def _positive_or(value: object, default: float) -> float:
 def create_embedder_from_config(config: dict) -> InProcessEmbedder:
     """Create the knowledge embedder (embeddings are always-on).
 
-    Reads the raw ``config.json`` dict so it works in the MCP server process
-    without a full config load. Every legacy ``embedding_provider`` value
+    Reads the ``knowledge`` section of the document it is handed: the gateway
+    passes the two embed settings of the config it loaded, so the loader's
+    reading of each value is the one used. Every legacy ``embedding_provider`` value
     ("ollama", "none") is treated as enabled — matching the loader's
     ``_coerce_embedding_provider`` so knowledge and vector memory never
     split-brain on the same config file.

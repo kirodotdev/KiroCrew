@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable, Mapping
 
 from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
 from kiro_crew.acp import runtime_process_tree, tool_commands
@@ -35,10 +35,12 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.sandbox import release_bound_agent_workspace
 from kiro_crew.session_pid import (
+    _marked_group_members,
     _pgroup_has_member_besides,
     _pid_gone_or_unmanaged,
     _replace_child_pids,
     _signal_orphaned_runtime_group,
+    _track_child_pids,
     _untrack_child_pids,
     _untrack_pid,
     _untrack_pid_if_dead,
@@ -227,7 +229,7 @@ async def _root_exits(process: asyncio.subprocess.Process, timeout: float) -> No
         await asyncio.sleep(_GROUP_EXIT_POLL_SECS)
 
 
-def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
+def _prune_dead_descendants(saved: Mapping[int, object]) -> list[int]:
     """Untrack the descendants that are gone; return the ones still alive.
 
     A descendant's entry is pruned by ITS OWN liveness, never by the root's
@@ -986,24 +988,35 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # this kill; an unreadable identity alone is not.
         exited_first = not root_held and self._process.returncode is not None
 
-        async def escalate_spawn_group() -> None:
-            if instance:
-                await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(),
-                    functools.partial(
-                        signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
-                    ),
-                )
+        async def escalate_spawn_group() -> tuple[dict[int, str | None], dict[int, str | None]]:
+            """SIGKILL what is left of this spawn's group: the members found, and those it got."""
+            if not instance:
+                return {}, {}
+            return await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(),
+                functools.partial(
+                    signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
+                ),
+            )
+
+        async def group_reaped() -> None:
+            """A killed member still counts for the checks below until it is reaped."""
+            reaped_by = asyncio.get_running_loop().time() + self._KILL_REAP_TIMEOUT
+            await _wait_for_group_exit(pid, reaped_by)
 
         grace_ends = asyncio.get_running_loop().time() + self._KILL_TERM_TIMEOUT
         orphaned_group = await self._signal_tree(pid, platform_compat.SIGTERM, instance=instance)
+        # The group's members found here, which no scan may have listed as children.
+        found = dict(orphaned_group)
         escalated = False
         try:
             try:
                 await asyncio.wait_for(self._process.wait(), timeout=self._KILL_TERM_TIMEOUT)
             except asyncio.TimeoutError:
                 escalated = True
-                await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
+                found.update(
+                    await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
+                )
                 # Reap the child so a delivered SIGKILL doesn't leave a zombie
                 # that the liveness probe below would misread as a survivor.
                 try:
@@ -1046,6 +1059,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate())
                 raise
             await escalate()
+            await group_reaped()
         elif root_held:
             # A late member may hold the root's pipes open past wait()'s timeout,
             # or outlive a root whose wait() returns inside the grace. Both paths
@@ -1059,7 +1073,10 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate_spawn_group())
                 raise
             if not group_empty:
-                await escalate_spawn_group()
+                members, signalled = await escalate_spawn_group()
+                found.update(members)
+                if signalled or escalated:
+                    await group_reaped()
         # An engine that died before this kill, or that did not end cleanly on its
         # SIGTERM (an OOM kill or abort inside the grace), ran no cleanup of its
         # own, so its shell commands are ended here; the death path may have done
@@ -1117,7 +1134,15 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # Runs on BOTH branches above: whether the root died or survived says
         # nothing about a descendant that left the process group, and the
         # entry of one still running is what the sweep needs to reap it.
-        saved_children = dict(self._child_pids)
+        if not root_held:
+            # A member whose signal the kernel refused is in no answer above.
+            left = functools.partial(_marked_group_members, pid, instance)
+            found.update(
+                await asyncio.get_running_loop().run_in_executor(subprocess_executor(), left)
+            )
+        found.pop(pid, None)  # the root has its own checks
+        saved_children = {**found, **self._child_pids}
+        unlisted = found.keys() - self._child_pids.keys()
         self._child_pids = {}
         survivors: list[int] = []
         if saved_children:
@@ -1129,6 +1154,11 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                     len(survivors),
                     survivors,
                 )
+                if new := {p: saved_children[p] for p in survivors if p in unlisted}:
+                    try:
+                        await asyncio.to_thread(_track_child_pids, new, pid)
+                    except Exception:
+                        logger.warning("AcpRuntime: PIDs %s not recorded", list(new), exc_info=True)
         # A shell command still running is a survivor too: it has no line of its own.
         survivors += [p for p in commands_left if p not in survivors]
         self._process_tree_confirmed_dead = root_confirmed_dead and not survivors

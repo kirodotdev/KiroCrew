@@ -196,6 +196,10 @@ def _note_tool_dispatch(
     call already held as a trusted wait (opencode's permission request, which
     carries no wire title) keeps that identity and the seconds already read.
     """
+    # A folder round is a question about a call already in flight, not a new call
+    # (``AcpEvent.folder_round``): the call stays the judged one.
+    if getattr(event, "folder_round", False) is True:
+        return
     server, tool_name = ToolCallState.identity_of(event, backend=backend, servers=servers)
     call_id = getattr(event, "tool_call_id", "") or ""
     prior = info._tool_tracker.active_calls.get(call_id) if call_id and not server else None

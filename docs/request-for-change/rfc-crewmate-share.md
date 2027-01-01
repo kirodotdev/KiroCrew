@@ -1,5 +1,6 @@
 ---
 title: Share one crewmate — a `.crewmate` bundle with Export and Import in the owner's crewmate UI
+summary: "Owner Import ([#23424](https://github.com/kirodotdev/KiroCrew/pull/23424)) and Export ([#23223](https://github.com/kirodotdev/KiroCrew/pull/23223): `crewmate_bundle_export.py`, `dashboard/handlers/member_export.py`) are on main; export writes `.crewjam` since [#26601](https://github.com/kirodotdev/KiroCrew/pull/26601), import still takes `.crewmate`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: gjjnn
 created: 2026-10-17

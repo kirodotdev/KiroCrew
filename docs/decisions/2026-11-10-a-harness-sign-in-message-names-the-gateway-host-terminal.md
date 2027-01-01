@@ -1,5 +1,6 @@
 # A third-party harness's sign-in message names the gateway host and the Terminal panel
 
+Summary: A third-party harness's sign-in message says it runs in a terminal on the gateway host and that, after setup, the gateway owner can open such a terminal from the dashboard's Terminal panel where that panel is on; the Strands key messages name its Model provider card; per-vendor Sign in and Install buttons are not planned.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

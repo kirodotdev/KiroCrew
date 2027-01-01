@@ -1,16 +1,24 @@
-"""Bounded, complete V2 persona and project documents; no memory search."""
+"""Bounded, complete V2 persona and project documents; no memory search.
+
+This module stays the import path. It is a mirror facade (:mod:`kiro_crew._facade_mirror`)
+over three owners: ``member_essential_limits`` (the caps and the errors),
+``member_essential_roots`` (the managed-source screen) and ``member_essential_notes``
+(the in-band notes that name a left-out source). A patch through this module reaches the
+owner code that reads the name.
+"""
 
 from __future__ import annotations
 
-import contextlib
-import contextvars
 import fnmatch
+import importlib as _importlib
 import logging
 import os
-from collections.abc import Callable, Iterator
+import sys as _sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import _facade_mirror
 from kiro_crew import agent as agent_mod
 from kiro_crew import agent_spec_pins
 from kiro_crew.agent_discovery import (
@@ -20,53 +28,66 @@ from kiro_crew.agent_discovery import (
     project_agent_files,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
-from kiro_crew.config import KiroCrewConfig, config_dir, load_memo
-from kiro_crew.config.loader import workspace_dir_for
+from kiro_crew.config import KiroCrewConfig, config_dir, load_memo  # noqa: F401 - re-exported
+from kiro_crew.config.loader import workspace_dir_for  # noqa: F401 - re-exported
 from kiro_crew.config.paths import project_agents_dir, spec_dir_for
 from kiro_crew.file_uri import file_uri_path_text, is_windows_drive_uri
 from kiro_crew.frontmatter import STEERING_LOADER, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.member_essential_limits import (  # noqa: F401 - re-exported
+    _MAX_DIRECTORY_ENTRIES,
+    _MAX_DOCUMENTS,
+    _MAX_SOURCE_BYTES,
+    ESSENTIAL_MAX_CHARS,
+    MemberEssentialContextError,
+    _ManagedEssentialSourceError,
+    _OutsideRootEssentialSourceError,
+    _OversizedEssentialSourceError,
+    _UnreadableEssentialSourceError,
+)
+from kiro_crew.member_essential_notes import (  # noqa: F401 - re-exported
+    _MAX_SKIPPED_LISTED,
+    ESSENTIAL_LINKED_SKIP_SOURCE,
+    ESSENTIAL_MANAGED_SKIP_SOURCE,
+    ESSENTIAL_MISSING_SKIP_SOURCE,
+    ESSENTIAL_OMISSION_SOURCE,
+    ESSENTIAL_OUTSIDE_SKIP_SOURCE,
+    ESSENTIAL_OVER_CAP_SKIP_SOURCE,
+    ESSENTIAL_OVERSIZED_SKIP_SOURCE,
+    ESSENTIAL_UNREADABLE_SKIP_SOURCE,
+    _missing_declared_note,
+    _omitted_guide,
+    _outside_declared_note,
+    _skipped_linked_note,
+    _skipped_managed_note,
+    _skipped_over_cap_note,
+    _skipped_oversized_note,
+    _skipped_unreadable_note,
+)
+from kiro_crew.member_essential_roots import (  # noqa: F401 - re-exported
+    _MANAGED_EXACT_NAMES,
+    _MANAGED_NAME_STEMS,
+    _admitted_root,
+    _admitted_workspaces,
+    _comparable_root,
+    _is_consolidation_run_dir,
+    _is_prefix_collision,
+    _managed_root_table,
+    _managed_roots,
+    _managed_roots_scope,
+    _refuse_managed_candidate,
+    _refuse_managed_source,
+    _RootTable,
+    _scoped_roots,
+    _share_as_drive,
+)
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
-from kiro_crew.session_work_dir import DERIVED_NAME_RE
+from kiro_crew.session_work_dir import DERIVED_NAME_RE  # noqa: F401 - re-exported
 from kiro_crew.steering_selection import file_match_selected, guide_mentions, selection_pointer
 from kiro_crew.validation import is_registered_agent_name
 
 logger = logging.getLogger(__name__)
 
-ESSENTIAL_MAX_CHARS = 65_000
-_MAX_SOURCE_BYTES = ESSENTIAL_MAX_CHARS * 4
-#: Source label of the in-band notice that names guides left out of the envelope.
-ESSENTIAL_OMISSION_SOURCE = "essential-context#omitted"
-#: Source-label prefix of the in-band notice that names wildcard entries pruned as
-#: managed state; the full label appends ``:<template>``.
-ESSENTIAL_MANAGED_SKIP_SOURCE = "essential-context#managed-skipped"
-#: Source label of the in-band notice that names linked entries the implicit
-#: steering scan left out instead of refusing the whole turn.
-ESSENTIAL_LINKED_SKIP_SOURCE = "essential-context#linked-skipped"
-#: Source-label prefix of the in-band notice that names declared literal
-#: resources skipped because they do not exist; the full label appends ``:<template>``.
-ESSENTIAL_MISSING_SKIP_SOURCE = "essential-context#missing-skipped"
-#: Source-label prefix of the in-band notice that names paths an ABSOLUTE
-#: declaration reaches through a link whose target is outside the admitted root
-#: (home, reached through a linked folder such as ``~/workplace``), left out unread
-#: instead of refusing the whole turn; the full label appends ``:<template>``.
-ESSENTIAL_OUTSIDE_SKIP_SOURCE = "essential-context#outside-skipped"
-#: Source-label prefix of the in-band notice that names steering documents the
-#: no-follow descriptor read refused (a hard link, a reparse point that is not a
-#: link) and that were left out instead of refusing the whole turn; the full
-#: label appends ``:<template>``.
-ESSENTIAL_UNREADABLE_SKIP_SOURCE = "essential-context#unreadable-skipped"
-#: Source-label prefix of the in-band notice that names steering documents over
-#: the per-file read cap, left out instead of refusing the whole turn; the full
-#: label appends ``:<template>``.
-ESSENTIAL_OVERSIZED_SKIP_SOURCE = "essential-context#oversized-skipped"
-#: Source-label prefix of the in-band notice that names steering documents left
-#: out because the snapshot already holds ``_MAX_DOCUMENTS`` documents, instead
-#: of refusing the whole turn; the full label appends ``:<template>``.
-ESSENTIAL_OVER_CAP_SKIP_SOURCE = "essential-context#over-cap-skipped"
-_MAX_SKIPPED_LISTED = 10
-_MAX_DIRECTORY_ENTRIES = 2048
-_MAX_DOCUMENTS = 64
 _CONDITIONAL_INCLUSIONS = frozenset({"manual", "filematch", "auto"})
 
 
@@ -98,10 +119,6 @@ ResourceDeclaration = str | dict[str, object]
 def _file_uri_path(uri: str) -> Path:
     """The path a ``file://`` declaration names, ``~`` expanded."""
     return Path(file_uri_path_text(uri)).expanduser()
-
-
-class MemberEssentialContextError(ValueError):
-    """A declared essential source cannot be included completely and safely."""
 
 
 def _declared_document_count(resources: list[ResourceDeclaration]) -> int:
@@ -138,207 +155,6 @@ def _resources_by_scheme(resources: object) -> dict[str, int]:
     return counts
 
 
-class _ManagedEssentialSourceError(MemberEssentialContextError):
-    """A managed source is excluded from wildcard discovery, never readable.
-
-    *workspace_entry* is the top-level workspace entry name that matched the
-    managed-name prefix, or ``None`` when the source sits under an admin root.
-    """
-
-    def __init__(self, message: str, *, workspace_entry: str | None = None) -> None:
-        super().__init__(message)
-        self.workspace_entry = workspace_entry
-
-
-class _UnreadableEssentialSourceError(MemberEssentialContextError):
-    """An admitted, contained source the no-follow descriptor read refused, or not UTF-8.
-
-    Raised only after the path screen, the admitted-root containment check and
-    the managed-state isolation have all passed, when
-    :func:`safe_read_file_bytes_nolink` still returns nothing (the file is a hard
-    link, carries a reparse point the read does not open, changed shape between
-    the walk and the open, or is otherwise not a regular file it may read), or
-    when the bytes it returns are not UTF-8 text. A steering document refused
-    this way is left out and named; every other source keeps failing closed.
-    """
-
-
-class _OversizedEssentialSourceError(_UnreadableEssentialSourceError):
-    """An admitted source larger than the per-file read cap, ``_MAX_SOURCE_BYTES``.
-
-    Nothing past the cap is read. A steering document refused this way is left
-    out and named with its *size*, like any other unreadable steering, because
-    it could never fit the essentials envelope whole and a truncated prefix would
-    present partial rules as complete. Every other source keeps failing closed,
-    and the message names the file, its size and the cap.
-    """
-
-    def __init__(self, message: str, *, size: int) -> None:
-        super().__init__(message)
-        self.size = size
-
-
-class _OutsideRootEssentialSourceError(MemberEssentialContextError):
-    """A source whose real path is not inside its admitted root; nothing was read.
-
-    Raised by :func:`_read` only for the containment failure, after the path
-    screen admitted both the source and the root. A resource the template
-    declares by absolute path and that fails this way is left out unread and
-    named (see :func:`_outside_declared_note`); every other source keeps
-    failing closed.
-    """
-
-
-#: Top-level workspace names the product itself writes as managed state. An entry
-#: the prefix prune catches under one of these names is the store working as
-#: intended; any other name is a prefix collision with ordinary project content.
-_MANAGED_EXACT_NAMES = frozenset({"memory", "lessons", ".lessons"})
-#: Managed files whose name may carry a suffix (SQLite ``-wal``/``-shm`` sidecars).
-_MANAGED_NAME_STEMS = ("memory.db", "memory_index.db", "lessons.jsonl")
-
-
-def _is_prefix_collision(name: str) -> bool:
-    """Whether a pruned top-level *name* is ordinary content, not managed state."""
-    folded = name.casefold()
-    return folded not in _MANAGED_EXACT_NAMES and not folded.startswith(_MANAGED_NAME_STEMS)
-
-
-def _is_consolidation_run_dir(name: str) -> bool:
-    """Whether a top-level workspace *name* is the directory one memory pass runs in.
-
-    A member's consolidation call is keyed ``memory-consolidation:<store>:<call id>``
-    and runs in that key's directory under the workspace root, so its project IS this
-    name and starts with ``memory``. It is not the store: the store's own entries are
-    ``memory``, ``memory.db*``, ``memory_index.db*`` and the lessons files, none of which
-    has this shape. The name is judged by the exact pattern ``session_work_dir`` mints
-    (lowercase store, 32 hex call id, nothing after it), so a near miss stays managed.
-    """
-    return name.startswith("memory-consolidation_") and DERIVED_NAME_RE.match(name) is not None
-
-
-_RootTable = tuple[list[Path], list[Path], dict[Path, Path]]
-#: The root table of the one :func:`documents_for_member` read running on this
-#: context, or ``None`` outside one.
-_managed_roots: contextvars.ContextVar[_RootTable | None] = contextvars.ContextVar(
-    "kirocrew_member_managed_roots", default=None
-)
-
-
-def _managed_root_table(*, refuse_unverifiable: bool = False) -> _RootTable:
-    """The admin roots, the workspace roots, and their compared spellings, read now.
-
-    With *refuse_unverifiable*, a root the path screen cannot admit raises
-    :class:`_ManagedEssentialSourceError` instead of keeping its lexical spelling.
-    """
-    cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
-    roots = [config_dir(), Path.home() / ".kiro/crew", Path.home() / ".kirocrew"]
-    workspaces = [config_dir() / "workspace"]
-    workspaces.extend(workspace_dir_for(name) for name in cfg.workspaces)
-    resolved_roots = {
-        root: (
-            _comparable_root(root, refuse_unverifiable=True)
-            if refuse_unverifiable
-            else _comparable_root(root)
-        )
-        for root in dict.fromkeys([*roots, *workspaces])
-    }
-    return roots, workspaces, resolved_roots
-
-
-@contextlib.contextmanager
-def _managed_roots_scope() -> Iterator[None]:
-    """Read the root table once for one document read; nested scopes reuse it.
-
-    One member turn checks ~37 paths, and each fresh table costs a config load per
-    workspace plus a guarded resolve per root (~16 ms). The table lives only for
-    this read: the next turn reads configuration and link targets again.
-    """
-    if _managed_roots.get() is not None:
-        yield
-        return
-    token = _managed_roots.set(_managed_root_table())
-    try:
-        yield
-    finally:
-        _managed_roots.reset(token)
-
-
-def _refuse_managed_source(path: Path, *, discovery: bool = False) -> None:
-    """Resources cannot reopen Global V1 or a peer's managed member state.
-
-    The ROOTS are compared in their realpath spelling; the CANDIDATE is only
-    ``abspath``-normalized. The asymmetry is deliberate on both sides.
-
-    Roots must resolve because ``abspath`` follows no link: a candidate that
-    arrived resolved -- as an expanded glob match does -- matches no root whose
-    spelling still carries a symlink, which skips this isolation entirely on a
-    host whose home is reached through one. A workspace root is configuration,
-    but configuration a dashboard caller can write (an absolute ``dir``), so it
-    is resolved through the same ``validate_file_path`` screen as everything
-    else here (:func:`_comparable_root`): a UNC-shaped root is compared
-    lexically instead of being resolved, because ``realpath`` on it would be
-    the outbound SMB probe.
-
-    The candidate must NOT resolve, because it can be an unvalidated caller path
-    and ``realpath`` on one is itself an outbound probe for a UNC target on
-    Windows -- the same reason ``validate_file_path`` screens UNC shapes BEFORE
-    resolving anything. Callers that hold a validated path pass it already
-    resolved, so those comparisons are exact; ``_read`` additionally re-checks the
-    validated path, so the pre-validation call never has to be the deciding one.
-
-    *discovery* is set only where a wildcard walk decides whether to descend into an
-    entry it found. There a consolidation run directory is still pruned like any other
-    ``memory*`` name: leftovers from finished calls hold no guide, and descending
-    into them would spend the walk's entry cap on residue. Everywhere else the path
-    was named, so it is the exact run-directory name that is allowed, not the prefix.
-    """
-    _refuse_managed_candidate(
-        path, _managed_roots.get() or _managed_root_table(), discovery=discovery
-    )
-
-
-def _refuse_managed_candidate(path: Path, table: _RootTable, *, discovery: bool = False) -> None:
-    """:func:`_refuse_managed_source` against one already-read root *table*."""
-    roots, workspaces, resolved_roots = table
-    candidate = Path(os.path.abspath(path))
-    in_workspace = False
-    for workspace in workspaces:
-        workspace = resolved_roots[workspace]
-        admin_overlap = False
-        for admin in roots:
-            admin = resolved_roots[admin]
-            if admin.is_relative_to(workspace):
-                admin_overlap = True
-            elif workspace.is_relative_to(admin):
-                top = workspace.relative_to(admin).parts[0].casefold()
-                if top in {
-                    "members",
-                    "member-rules",
-                    "member-records",
-                    "backups",
-                    "trust",
-                } or top.startswith(("memory", "lessons")):
-                    admin_overlap = True
-        if admin_overlap:
-            continue
-        if candidate.is_relative_to(workspace):
-            parts = candidate.relative_to(workspace).parts
-            if (
-                parts
-                and parts[0].casefold().startswith(("memory", "lessons", ".lessons"))
-                and (discovery or not _is_consolidation_run_dir(parts[0]))
-            ):
-                raise _ManagedEssentialSourceError(
-                    f"Essential source {path}: managed memory/member state cannot be a project resource",
-                    workspace_entry=parts[0],
-                )
-            in_workspace = True
-    if not in_workspace and any(candidate.is_relative_to(resolved_roots[root]) for root in roots):
-        raise _ManagedEssentialSourceError(
-            f"Essential source {path}: managed memory/member state cannot be a project resource"
-        )
-
-
 def member_context_identity(member: str, *, member_is_id: bool = True) -> tuple[str, str]:
     """Resolve an explicit ID or configured name without touching learned memory."""
     if not member:
@@ -354,50 +170,6 @@ def member_context_identity(member: str, *, member_is_id: bool = True) -> tuple[
         member_id = configured.member_id if configured else ""
     _, configured_member = member_config_for_id(cfg, member_id)
     return member_id, configured_member.kiro_agent or "kirocrew"
-
-
-def _share_as_drive(raw: str) -> str:
-    """:func:`kiro_crew.dashboard.chat_folders_paths._share_as_drive`, imported when first used."""
-    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
-
-    return _share_as_drive(raw)
-
-
-def _comparable_root(root: Path, *, refuse_unverifiable: bool = False) -> Path:
-    """The spelling a root is compared against in :func:`_refuse_managed_source`.
-
-    Resolved through ``validate_file_path`` when that screen admits the root, so
-    a symlinked spelling matches resolved candidates. A root the screen refuses
-    (a UNC share not on the trusted list, a sensitive path) is never handed to
-    ``realpath`` -- on Windows that resolution is itself the network probe --
-    and keeps the lexical ``abspath`` comparison this check always had, unless
-    *refuse_unverifiable* asks for :class:`_ManagedEssentialSourceError` instead.
-    """
-    admitted = _admitted_root(root)
-    if admitted is None and refuse_unverifiable:
-        raise _ManagedEssentialSourceError(
-            f"Essential source {root}: managed root cannot be verified"
-        )
-    return admitted if admitted is not None else Path(os.path.abspath(root))
-
-
-def _admitted_root(root: Path) -> Path | None:
-    """Normalize a declared root to the spelling admitted paths are compared against.
-
-    ``validate_file_path`` returns a fully RESOLVED path, so a root that still carries a symlink in
-    its own spelling matches no document at all: on a host whose ``$HOME`` is ``/home/<user>``
-    linking to ``/local/home/<user>``, ``Path.home()`` IS the link, every admitted path resolves
-    past it, and the containment check below is false for every source. The ``project`` root is
-    already stored resolved by ``documents_for_member``; this gives a root taken from
-    ``Path.home()`` the same treatment instead of leaving the caller to remember it.
-
-    Containment stays exact -- a document's real path must still sit inside the real root -- and
-    this says nothing about paths BELOW the root, which the walk still refuses when they are, or sit
-    under, a link. Only the declared root's own spelling is normalized, and that root comes from
-    configuration rather than from scanned content.
-    """
-    admitted = validate_file_path(_share_as_drive(str(root)))
-    return None if admitted is None else Path(admitted)
 
 
 def _read(path: Path, root: Path) -> str:
@@ -480,162 +252,6 @@ def _read_implicit_guide(path: Path, root: Path) -> str | None:
         return None
 
 
-def _omitted_guide(path: Path, root: Path) -> tuple[str, str]:
-    """The in-band note that stands in for a guide :func:`_read_implicit_guide` refused."""
-    return (
-        f"{path}#omitted",
-        f"PROJECT GUIDE NOT LOADED. {path.name} in {root} could not be read safely: it is "
-        "a link to a file outside this project, a link whose target is missing, a managed "
-        "memory file, a hard link, or otherwise unreadable. Do not assume its contents. "
-        f"If it should apply, ask the user to make {path.name} a regular file inside {root}.",
-    )
-
-
-def _skipped_managed_note(skipped: list[Path], template: str) -> tuple[str, str] | None:
-    """The in-band note naming wildcard entries pruned as managed state, or ``None``.
-
-    The prune is a name-prefix heuristic and stays fail-safe: an entry whose
-    top-level name starts with ``memory``/``lessons`` in a managed workspace is
-    never read. An ordinary project entry can share that prefix, so -- like the
-    ``#omitted`` note for a refused guide -- the agent is told which entries were
-    left out instead of the snapshot dropping them without a trace.
-
-    The source is keyed by *template*: a turn that merges the owner template's
-    documents with a different execution template's must see two distinct
-    sources, since each template's globs can skip different entries.
-    """
-    unique = list(dict.fromkeys(skipped))
-    if not unique:
-        return None
-    listed = ", ".join(str(path) for path in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        f"{ESSENTIAL_MANAGED_SKIP_SOURCE}:{template}",
-        f"PROJECT ENTRIES NOT LOADED. {len(unique)} entr{'y' if len(unique) == 1 else 'ies'} "
-        f"matched a declared resource pattern but were skipped because the name matches "
-        f"managed memory/lessons state: {listed}. Do not assume their contents. If one is "
-        "project content, ask the user to rename it so its name does not start with "
-        "'memory' or 'lessons'.",
-    )
-
-
-def _skipped_linked_note(linked: list[Path]) -> tuple[str, str] | None:
-    """The in-band note naming steering links the implicit scan left out, or ``None``.
-
-    Global and project steering are read because they exist, not because a
-    template names them -- the same footing as the project-root ``AGENTS.md`` in
-    :func:`_read_implicit_guide`. A link there therefore must not refuse every
-    session start of the member; it is left out, still unread, and named here so
-    the agent does not assume its contents. kiro-cli itself follows the link and
-    may load the file natively.
-    """
-    unique = list(dict.fromkeys(linked))
-    if not unique:
-        return None
-    listed = ", ".join(str(path) for path in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        ESSENTIAL_LINKED_SKIP_SOURCE,
-        f"LINKED STEERING NOT IN THIS SNAPSHOT. {len(unique)} "
-        f"entr{'y' if len(unique) == 1 else 'ies'} on the steering scan path "
-        f"{'is a link' if len(unique) == 1 else 'are links'}, which this snapshot does "
-        f"not read: {listed}. The host may still load linked steering natively, so its "
-        "text can appear elsewhere in your context; this note only says the snapshot "
-        "does not carry it.",
-    )
-
-
-def _skipped_unreadable_note(unreadable: list[Path], template: str) -> tuple[str, str] | None:
-    """The in-band note naming steering documents the descriptor read refused, or ``None``.
-
-    An installer that places steering by hard link (or a file that carries a
-    reparse point that is not a link) passes the path screen and containment,
-    then is refused by :func:`safe_read_file_bytes_nolink`. The file is still
-    not read; only the consequence differs: it is left out and named here, so
-    the member starts and the agent does not assume its contents. kiro-cli
-    reads the file natively.
-    """
-    unique = list(dict.fromkeys(unreadable))
-    if not unique:
-        return None
-    listed = ", ".join(str(path) for path in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        f"{ESSENTIAL_UNREADABLE_SKIP_SOURCE}:{template}",
-        f"STEERING NOT IN THIS SNAPSHOT. {len(unique)} steering "
-        f"file{'' if len(unique) == 1 else 's'} could not be read safely (a hard link, "
-        f"a reparse point that is not a link, or otherwise unreadable) and "
-        f"{'was' if len(unique) == 1 else 'were'} left out: {listed}. The host may "
-        "still load them natively, so their text can appear elsewhere in your context; "
-        "this note only says the snapshot does not carry them.",
-    )
-
-
-def _skipped_oversized_note(
-    oversized: list[tuple[Path, int]], template: str
-) -> tuple[str, str] | None:
-    """The in-band note naming steering documents over the read cap, or ``None``.
-
-    Each entry is ``(path, measured size in bytes)``. The file is not read past
-    the cap and is left out whole, so the member starts and the agent does not assume
-    its contents; the note gives the size and the cap so the user knows what to
-    trim. kiro-cli applies its own limits when it loads the file natively.
-    """
-    unique = list(dict.fromkeys(oversized))
-    if not unique:
-        return None
-    listed = ", ".join(f"{path} ({size:,} bytes)" for path, size in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        f"{ESSENTIAL_OVERSIZED_SKIP_SOURCE}:{template}",
-        f"STEERING NOT IN THIS SNAPSHOT. {len(unique)} steering "
-        f"file{'' if len(unique) == 1 else 's'} {'is' if len(unique) == 1 else 'are'} "
-        f"over the {_MAX_SOURCE_BYTES:,}-byte per-file limit and "
-        f"{'was' if len(unique) == 1 else 'were'} left out: {listed}. The host may "
-        "still load them natively, so their text can appear elsewhere in your context; "
-        "this note only says the snapshot does not carry them. To load one here, "
-        "ask the user to shorten it or split it into smaller files.",
-    )
-
-
-def _skipped_over_cap_note(over_cap: list[Path], template: str) -> tuple[str, str] | None:
-    """The in-band note naming steering left out past the document cap, or ``None``.
-
-    Global and project steering are read because they exist, so a steering folder
-    with more than ``_MAX_DOCUMENTS`` files must not stop every member turn. The
-    first files in the scan's sorted order are kept, the rest are left out unread,
-    and this note says how many and names the first few. A member's own sources
-    (persona, ``SOUL.md``, declared non-steering resources) take a slot from the
-    last kept steering file before they would be refused.
-    """
-    # Sorted, so the first files named are the ones right after the last kept one.
-    unique = sorted(dict.fromkeys(over_cap), key=str)
-    if not unique:
-        return None
-    listed = ", ".join(str(path) for path in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        f"{ESSENTIAL_OVER_CAP_SKIP_SOURCE}:{template}",
-        f"STEERING NOT IN THIS SNAPSHOT. {len(unique)} steering "
-        f"file{'' if len(unique) == 1 else 's'} {'was' if len(unique) == 1 else 'were'} "
-        f"left out because this snapshot holds at most {_MAX_DOCUMENTS} documents: "
-        f"{listed}. The host may still load them natively, so their text can appear "
-        "elsewhere in your context; this note only says the snapshot does not carry "
-        "them. To load them here, ask the user to merge small steering files or move "
-        "ones this agent does not need out of the steering folder.",
-    )
-
-
 def _is_absent(path: Path, admitted_root: Path) -> bool:
     """Whether a declared literal *path* below *admitted_root* simply does not exist.
 
@@ -666,59 +282,6 @@ def _is_absent(path: Path, admitted_root: Path) -> bool:
             # Present but not probeable (an unsearchable parent): not absent.
             return False
     return False
-
-
-def _missing_declared_note(missing: list[Path], template: str) -> tuple[str, str] | None:
-    """The in-band note naming declared resources that do not exist, or ``None``.
-
-    kiro-cli skips a declared ``file://`` resource that is absent, so a template
-    shipping ``file://AGENTS.md`` (or a subagent starting in an empty folder)
-    must not refuse the session here either. Like the ``#omitted`` note for a
-    refused guide, the agent is told which declared files were not there.
-    """
-    unique = list(dict.fromkeys(missing))
-    if not unique:
-        return None
-    listed = ", ".join(str(path) for path in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        f"{ESSENTIAL_MISSING_SKIP_SOURCE}:{template}",
-        f"DECLARED RESOURCES NOT FOUND. {len(unique)} "
-        f"file{'' if len(unique) == 1 else 's'} the agent template declares "
-        f"{'does' if len(unique) == 1 else 'do'} not exist and "
-        f"{'was' if len(unique) == 1 else 'were'} skipped: {listed}. Do not assume "
-        "their contents.",
-    )
-
-
-def _outside_declared_note(outside: list[Path], template: str) -> tuple[str, str] | None:
-    """The in-band note naming absolute declarations left out as outside home, or ``None``.
-
-    On a cloud desktop a folder under home (such as ``~/workplace``) is often
-    a link to another volume. kiro-cli follows the link and loads what the
-    template declares there; the snapshot does not read outside its root, so the
-    link is left out unread and named here, and the member still starts.
-    """
-    unique = list(dict.fromkeys(outside))
-    if not unique:
-        return None
-    listed = ", ".join(str(path) for path in unique[:_MAX_SKIPPED_LISTED])
-    more = len(unique) - _MAX_SKIPPED_LISTED
-    if more > 0:
-        listed += f", and {more} more"
-    return (
-        f"{ESSENTIAL_OUTSIDE_SKIP_SOURCE}:{template}",
-        f"DECLARED RESOURCES NOT IN THIS SNAPSHOT. {len(unique)} "
-        f"path{'' if len(unique) == 1 else 's'} the agent template declares by absolute "
-        f"path {'resolves' if len(unique) == 1 else 'resolve'} outside the home folder "
-        f"(for example through a linked folder) and {'was' if len(unique) == 1 else 'were'} "
-        f"left out unread: {listed}. The host may still load them natively, so their text "
-        "can appear elsewhere in your context; this note only says the snapshot does not "
-        "carry them. To load one here, ask the user to keep a regular copy of it inside "
-        "the home folder and declare that path.",
-    )
 
 
 def _matches(
@@ -1090,6 +653,7 @@ def _managed_template_target_refused(agents_dir: Path) -> Callable[[Path], bool]
         table: _RootTable | None = _managed_root_table(refuse_unverifiable=True)
     except _ManagedEssentialSourceError:
         table = None
+    workspaces = [] if table is None else _admitted_workspaces(table)
 
     def refused(path: Path) -> bool:
         if agents_root is not None and Path(os.path.abspath(path)).is_relative_to(agents_root):
@@ -1097,7 +661,7 @@ def _managed_template_target_refused(agents_dir: Path) -> Callable[[Path], bool]
         if table is None:
             return True
         try:
-            _refuse_managed_candidate(path, table)
+            _refuse_managed_candidate(path, table, workspaces)
         except _ManagedEssentialSourceError:
             return True
         return False
@@ -1985,3 +1549,18 @@ def render_essentials(
             f"largest sources: {names}. Shorten these sources before continuing."
         )
     return result
+
+
+# A write of a name the owners share with this module reaches every owner binding it
+# (test_member_essential_context_facade).
+_OWNERS = (
+    "kiro_crew.member_essential_limits",
+    "kiro_crew.member_essential_roots",
+    "kiro_crew.member_essential_notes",
+)
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))

@@ -186,7 +186,8 @@ _ACP = "kiro_crew.acp."
 #: session id.
 _CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
     _ACP + "client_transport": ("_SAID_OMITTED",),
-    _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
+    _ACP + "harness.claude": ("_STDIN_SETTINGS_REFUSED",),
+    _ACP + "harness.pi": ("_pi_gate_launcher_cache", "_HELD_MCP_HANDOFFS"),
     _ACP + "launch": ("_self_served_bin_caches",),
     _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
     _ACP + "skill_projection_parts.view_ownership": ("_PROVED_CURRENT",),
@@ -577,3 +578,16 @@ def _no_request_limit_gate():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_given_up_engines():
+    """No test waits for the engine ends an earlier one left under way, on a closed loop."""
+
+    def clear() -> None:
+        hung_start = sys.modules.get("kiro_crew.acp.kas_hung_start")
+        getattr(hung_start, "_ENDING", {}).clear()
+
+    clear()
+    yield
+    clear()

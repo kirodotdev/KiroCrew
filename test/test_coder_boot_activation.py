@@ -97,6 +97,8 @@ def test_config_applier_subscribes_the_activation_callback(monkeypatch):
     monkeypatch.setattr(owner, "_on_channel_config_change", Mock())
     monkeypatch.setattr(owner, "_on_slack_config_change", Mock())
     monkeypatch.setattr(owner, "_on_default_agent_config_change", Mock())
+    owner._approval_mode = None
+    owner._no_dashboard = False
     gateway.GatewayOrchestrator._register_config_appliers(owner)
     assert (
         (

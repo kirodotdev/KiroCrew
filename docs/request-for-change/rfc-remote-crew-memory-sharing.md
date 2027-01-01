@@ -1,5 +1,6 @@
 ---
 title: Opt-in memory sharing between connected Kiro Crew instances
+summary: "Proposal for [#18593](https://github.com/kirodotdev/KiroCrew/issues/18593); no implementation in this change. Audited at `766c658641`: local memory import and selective seed operations exist, but the connected-peer chat proxy and capability reader do not admit memory transfer. Sharing authority, durable remote identity, reconciliation, and controls require maintainer decisions."
 status: draft
 author: djman-aws
 created: 2026-10-16

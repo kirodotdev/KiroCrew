@@ -72,10 +72,11 @@ describe('DoNotDisturbRow', () => {
     expect(names).toEqual(['Off', 'For 1 hour', 'For 2 hours', expect.stringMatching(/^Until \d/), 'Until I turn it off'])
   })
 
-  it('shows what still comes through on the row itself, not only in the info tip', async () => {
+  it('shows whom it covers and what still comes through on the row itself, with no info tip', async () => {
     renderRow()
     await waitFor(() => expect(select().textContent).toBe('Off'))
-    expect(screen.getByText('Critical notifications, approvals, and a chat that asks you something or fails still come through.')).toBeTruthy()
+    expect(screen.getByText('For everyone on this install. Critical alerts, approvals, and a chat’s questions and failures still come through.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
   it('turns it on with no end time and shows that it waits for Off', async () => {

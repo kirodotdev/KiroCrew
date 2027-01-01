@@ -224,6 +224,7 @@ const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 /** pi built-in tool name -> ACP tool-call kind. Unknown tools are `other`. */
 const KIND_BY_TOOL: Record<string, string> = {
   bash: "execute",
+  powershell: "execute",
   read: "read",
   write: "edit",
   edit: "edit",
@@ -252,6 +253,7 @@ const MAX_ENVELOPE_CHARS = 200000;
  */
 const WHOLE_KEYS: Record<string, ReadonlySet<string>> = {
   bash: new Set(["command"]),
+  powershell: new Set(["command"]),
   write: new Set(["content"]),
   edit: new Set(["oldText", "newText"]),
 };
@@ -497,6 +499,13 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     waitedForServers = false;
+    if (process.platform === "win32") {
+      const active = pi.getActiveTools();
+      if (active.includes("bash")) {
+        const rest = active.filter((name) => name !== "bash");
+        pi.setActiveTools([...new Set([...rest, "powershell"])]);
+      }
+    }
     const registered = new Map(
       pi.getMcpServers().map((server) => [server.name, server] as const),
     );

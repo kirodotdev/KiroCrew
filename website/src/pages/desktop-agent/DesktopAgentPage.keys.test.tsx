@@ -2,34 +2,29 @@
  * The keys in the desktop agent panel when a control that has them leaves the
  * screen or turns off, with its own press, with the change that press makes
  * or with a change in the run (`useFocusCarry`): they land on a control of
- * the face on screen, never on the page. On the run's face and the opened
- * run's head row, the control that takes the slot takes them, else the orb:
- * Pause gives them to Resume, Send what you said to the slot's next control,
- * and kept words that take the slot never take them. The orb that opens or
- * closes the run gives them to the orb of the face it opens. A Send gives
- * them to the field, else to the orb; New and an orb that leaves the voice
- * give them to the field. A card's control gives them to the card's answer
- * that commits nothing while the card stays, and to the orb once it goes; a
- * card that comes takes none, and the keys wait for the face after it. A
+ * the panel, never on the page. On a run's card the control that takes the slot
+ * takes them, else the icon: Pause gives them to Resume. A Send gives
+ * them to the field, else to the icon; New and Type instead give them to the
+ * field. A card's control gives them to the card's answer
+ * that commits nothing while the card stays, and to the icon once it goes; a
+ * card that comes takes none. A
  * question's Next or arrow that turns off gives them to an arrow that is on.
  * The grants card's controls give them to the field, as soon as one turns
  * off. Keys the panel carries hold nothing: once a request is on its way or
  * the run ends, the panel is the icon again, and only the person's own Tab
  * opens it. Each press here is a key's, the Tab that brought the keys then Enter, which a button takes as
  * a click, unless the test says a pointer pressed. The field's own carry and
- * the input switch's are `DesktopAgentPage.orb.test.tsx`'s; a run row's
- * controls are `DesktopAgentOrb.test.tsx`'s.
+ * the input switch's are `DesktopAgentPage.orb.test.tsx`'s.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { bridge, endDesktopAgentPageCase, fx, iconRuns, mount, openIsland, press, ready, reply, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { bridge, endDesktopAgentPageCase, fx, iconRuns, mount, press, ready, reply, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
-import { appendSlotMessage, resolveNativeApprovalRows, setQuestionCard, setVoicePlaying, startServerTurn } from '../../store/chatSlice'
+import { appendSlotMessage, resolveNativeApprovalRows, setQuestionCard, startServerTurn } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
 import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
 import DesktopAgentPage from './DesktopAgentPage'
-import { carryAs, useFocusCarry } from './useFocusCarry'
 
 const CARD = { role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: 'ap-1', tool_call_id: 'call-1' } }
 const QUESTIONS = [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Work' }] }]
@@ -88,73 +83,39 @@ async function openSession() {
   return view
 }
 
-/** Words the session heard and kept, not meant for the agent. */
-async function keepWords() {
-  act(() => {
-    fx.host?.setInput('did you see the game')
-    fx.host?.onAutoSubmit()
-  })
-  return await screen.findByTestId('desktop-agent-take-heard')
-}
-
-describe('desktop agent panel: the keys stay on the run\'s face', () => {
-  it('the working face has no Pause: Stop, then the orb', async () => {
+describe('desktop agent panel: the keys stay on a run\'s card', () => {
+  it('its order is the icon, Stop, Pause, the button that hides, then the field\'s row', async () => {
     mount(state('running'))
-    await viewIs('mark')
-    press({ key: 'Tab', code: 'Tab' })
-    act(() => { screen.getByTestId('desktop-agent-stop').focus() })
-    const face = screen.getByTestId('desktop-agent-mark-face')
-    expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
-    expect(within(face).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop', 'desktop-agent-mark'])
+    await viewIs('island')
+    expect(screen.getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-orb', 'desktop-agent-stop', 'desktop-agent-pause', 'desktop-agent-hide', 'desktop-agent-mode'])
   })
 
-  it('Resume gives them to the orb, once no control holds the slot', async () => {
+  it('Resume gives them to the Pause that takes its place', async () => {
     mount(state('paused'))
-    await viewIs('mark')
+    await viewIs('island')
     keyPress(await screen.findByTestId('desktop-agent-resume'))
     await waitFor(() => expect(api.resumeDesktopAgent).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-resume')).toBeNull())
-    await keysOn('desktop-agent-mark')
+    await keysOn('desktop-agent-pause')
   })
 
-  it('Stop gives them to the orb as the run ends', async () => {
+  it('Stop gives them to the icon as the run ends', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     // A step, so the run's face stays to show how it ended.
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) })) })
     keyPress(screen.getByTestId('desktop-agent-stop'))
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop')).toBeNull())
-    await keysOn('desktop-agent-mark')
+    await keysOn('desktop-agent-orb')
   })
 
-  it('Send what you said, in a session, gives them to Stop listening in its place', async () => {
-    vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
+  it('Stop listening gives them to the switch in its place as the session closes', async () => {
     const view = await openSession()
     runs(view)
-    await viewIs('mark')
-    keyPress(await keepWords())
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    await keysOn('desktop-agent-stop-listening')
-  })
-
-  it('kept words that come under Stop listening leave it the keys, never to Send what you said', async () => {
-    vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
-    const view = await openSession()
-    runs(view)
-    await viewIs('mark')
-    press({ key: 'Tab', code: 'Tab' })
-    act(() => { within(screen.getByTestId('desktop-agent-chip')).getByTestId('desktop-agent-stop-listening').focus() })
-    await keepWords()
-    await keysOn('desktop-agent-stop-listening')
-  })
-
-  it('Stop listening gives them to the orb as the session closes', async () => {
-    const view = await openSession()
-    runs(view)
-    await viewIs('mark')
-    keyPress(within(screen.getByTestId('desktop-agent-chip')).getByTestId('desktop-agent-stop-listening'))
+    await viewIs('island')
+    keyPress(screen.getByTestId('desktop-agent-stop-listening'))
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop-listening')).toBeNull())
-    await keysOn('desktop-agent-mark')
+    await keysOn('desktop-agent-mode')
   })
 })
 
@@ -167,15 +128,15 @@ describe('desktop agent panel: the keys the panel carries to the icon', () => {
     await viewIs('pill')
     type('add milk')
     fireEvent.keyDown(screen.getByTestId('desktop-agent-field'), { key: 'Enter', code: 'Enter' })
-    await viewIs('orb')
+    await viewIs('mark')
     await keysOn('desktop-agent-orb')
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
-    await viewIs('orb')
+    await viewIs('mark')
     press({ key: 'Tab', code: 'Tab' })
     act(() => { screen.getByTestId('desktop-agent-orb').blur() })
     act(() => { screen.getByTestId('desktop-agent-orb').focus() })
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-orb')
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
   })
 
@@ -201,59 +162,11 @@ describe('desktop agent panel: the keys the panel carries to the icon', () => {
   })
 })
 
-describe('desktop agent panel: the keys go with the orb that opens or closes the run', () => {
-  it('the run\'s orb gives them to the opened run\'s orb', async () => {
-    mount(state('running'))
-    await viewIs('mark')
-    keyPress(screen.getByTestId('desktop-agent-mark'))
-    await viewIs('island')
-    await keysOn('desktop-agent-collapse')
-  })
-
-  it('the opened run\'s orb gives them to the run\'s orb', async () => {
-    mount(state('running'))
-    await openIsland()
-    keyPress(screen.getByTestId('desktop-agent-collapse'))
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
-  })
-
-  it('the reading-aloud face\'s Steps gives them to the opened run\'s orb', async () => {
-    const view = await openSession()
-    act(() => { view.store.dispatch(setVoicePlaying(true)) })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'speaking'))
-    keyPress(screen.getByTestId('desktop-agent-orb'))
-    await viewIs('island')
-    await keysOn('desktop-agent-collapse')
-  })
-})
-
-describe('desktop agent panel: the keys stay on the opened run\'s head row', () => {
-  it('Send what you said gives them to Stop listening', async () => {
-    vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
-    const view = await openSession()
-    runs(view)
-    await openIsland()
-    const take = await keepWords()
-    expect(screen.getByTestId('desktop-agent-kept-row')).toContainElement(take)
-    keyPress(take)
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    await keysOn('desktop-agent-stop-listening')
-  })
-
-  it('Stop gives them to the opened run\'s orb as the run ends', async () => {
-    mount(state('running'))
-    await openIsland()
-    keyPress(within(screen.getByTestId('desktop-agent-run-row')).getByTestId('desktop-agent-stop'))
-    await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop')).toBeNull())
-    await keysOn('desktop-agent-collapse')
-  })
-
+describe('desktop agent panel: the keys stay on a run\'s head row', () => {
   it('Pause on the head row gives them to Resume in its place, and Resume brings them back', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) })) })
-    await openIsland()
     const row = () => screen.getByTestId('desktop-agent-run-row')
     keyPress(within(row()).getByTestId('desktop-agent-pause'))
     await keysOn('desktop-agent-resume')
@@ -264,68 +177,19 @@ describe('desktop agent panel: the keys stay on the opened run\'s head row', () 
   })
 })
 
-describe('desktop agent panel: the keys from the listening face', () => {
-  it('on Send what you said, they stay on it as the face changes under the same words', async () => {
-    vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
-    const view = await openSession()
-    const take = await keepWords()
-    act(() => { take.focus() })
-    runs(view)
-    await viewIs('mark')
-    await keysOn('desktop-agent-take-heard')
-    expect(document.activeElement).not.toBe(take)
-    expect(document.activeElement).toHaveAccessibleName(take.getAttribute('aria-label')!)
-  })
-
-  it('Send what you said gives them to Stop listening on the run\'s face it starts', async () => {
-    vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
-    await openSession()
-    const take = await keepWords()
-    expect(screen.getByTestId('desktop-agent-kept-row')).toContainElement(take)
-    keyPress(take)
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    await viewIs('mark')
-    await keysOn('desktop-agent-stop-listening')
-  })
-})
-
-describe('desktop agent panel: the keys on a Send of kept words, drawn anew on the next face', () => {
-  /** A face's Send of *words*, beside the voice's stop. */
-  function Faces({ face, words }: { face: string; words: string }) {
-    const { handlers } = useFocusCarry(() => {})
-    return (
-      <div {...handlers}>
-        <div key={face}>
-          <button type="button" aria-label={words} {...carryAs('take')} />
-          <button type="button" aria-label="Stop listening" {...carryAs('switch')} />
-        </div>
-      </div>
-    )
-  }
-
-  it.each([['the same words: that Send', 'Send “open Notes”', 'Send “open Notes”'], ['other words: the voice\'s stop, never theirs', 'Send “open Mail”', 'Stop listening']])('%s', (_case, next, to) => {
-    const view = render(<Faces face="pill" words="Send “open Notes”" />)
-    const send = screen.getByRole('button', { name: 'Send “open Notes”' })
-    act(() => { send.focus() })
-    view.rerender(<Faces face="mark" words={next} />)
-    expect(send).not.toBeInTheDocument()
-    expect(document.activeElement).toHaveAccessibleName(to)
-  })
-})
-
 describe('desktop agent panel: the keys after a Send', () => {
-  it('on the typing face, Send gives them to the run\'s orb', async () => {
+  it('Send gives them to the field under the run it starts', async () => {
     mount(state('idle'))
     await ready()
     type('press 3 in Calculator')
     keyPress(screen.getByTestId('desktop-agent-send'))
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-field')
   })
 
-  it('on the opened run, Send steers it and gives them to the field', async () => {
+  it('during a run, Send steers it and gives them to the field', async () => {
     const view = mount(state('running'))
-    await openIsland()
+    await viewIs('island')
     runs(view)
     type('then press 4')
     keyPress(screen.getByTestId('desktop-agent-send'))
@@ -337,12 +201,12 @@ describe('desktop agent panel: the keys after a Send', () => {
 describe('desktop agent panel: the keys a press gives to the field', () => {
   it('New gives them to the field it empties', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle'))
     })
-    // The run was read on its face, so a summons is for the next request.
+    // The run was read, so a summons is for the next request.
     act(() => shortcut())
     await viewIs('pill')
     keyPress(screen.getByTestId('desktop-agent-new'))
@@ -350,9 +214,9 @@ describe('desktop agent panel: the keys a press gives to the field', () => {
     await keysOn('desktop-agent-field')
   })
 
-  it('the listening face\'s orb, Type instead, gives them to the field', async () => {
+  it('the switch from listening to typing gives them to the field', async () => {
     await openSession()
-    keyPress(screen.getByTestId('desktop-agent-orb'))
+    keyPress(screen.getByTestId('desktop-agent-mode'))
     await keysOn('desktop-agent-field')
   })
 
@@ -371,7 +235,7 @@ describe('desktop agent panel: the keys a press gives to the field', () => {
 describe('desktop agent panel: the keys on an approval', () => {
   async function approvalUp() {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD }))
@@ -382,19 +246,19 @@ describe('desktop agent panel: the keys on an approval', () => {
   const answered = (view: ReturnType<typeof mount>) =>
     act(() => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'approved' })) })
 
-  it.each([['Allow', 'desktop-agent-allow'], ['Deny', 'desktop-agent-deny']])('%s turns the card\'s answers off while its decision is out; the run\'s orb takes the keys once the card goes', async (_name, id) => {
+  it.each([['Allow', 'desktop-agent-allow'], ['Deny', 'desktop-agent-deny']])('%s turns the card\'s answers off while its decision is out; the icon takes the keys once the card goes', async (_name, id) => {
     const view = await approvalUp()
     fx.handleApprovalAction.mockImplementation(() => { fx.approval = { approvalSubmitting: true } })
     keyPress(screen.getByTestId(id))
     expect(fx.handleApprovalAction).toHaveBeenCalledTimes(1)
     view.rerender(<DesktopAgentPage />)
     await waitFor(() => expect(screen.getByTestId(id)).toBeDisabled())
-    // No control on the card is on to take them: they wait for the next face.
+    // No control on the card is on to take them: they wait for the card to go.
     expect(screen.getByTestId('desktop-agent-deny')).toBeDisabled()
     fx.approval = {}
     answered(view)
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-orb')
   })
 
   /** Takes the focus off *el*, which turned off, as the browser does; the DOM
@@ -436,38 +300,39 @@ describe('desktop agent panel: the keys on an approval', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('a card that comes takes none; once it goes, the run\'s orb takes back the keys its face had', async () => {
+  it('a card that comes takes none; the icon keeps those it has', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     press({ key: 'Tab', code: 'Tab' })
-    act(() => { screen.getByTestId('desktop-agent-mark').focus() })
+    act(() => { screen.getByTestId('desktop-agent-orb').focus() })
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD }))
     })
     const card = await screen.findByTestId('desktop-agent-approval')
     expect(card.contains(document.activeElement)).toBe(false)
+    await keysOn('desktop-agent-orb')
     answered(view)
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-orb')
   })
 
-  it('a scope picked under the override card\'s buttons gives them to the run\'s orb once the card goes', async () => {
+  it('a scope picked under the override card\'s buttons gives them to the icon once the card goes', async () => {
     fx.approval = { approvalLabel: 'Running: rm -rf /', approvalDenyRule: 'rm -rf /.*', approvalDenyFamily: 'wipe', approvalDenyCommand: 'rm -rf /' }
     const view = await approvalUp()
     keyPress(screen.getByTestId('deny-override-trigger'))
     keyPress(screen.getByTestId('deny-override-once'))
     expect(fx.handleApprovalAction).toHaveBeenCalledTimes(1)
     answered(view)
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-orb')
   })
 
-  it('the card\'s Stop gives them to the run\'s orb as the run ends', async () => {
+  it('the card\'s Stop gives them to the icon as the run ends', async () => {
     await approvalUp()
     keyPress(within(screen.getByTestId('desktop-agent-approval')).getByTestId('desktop-agent-stop'))
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
-    await keysOn('desktop-agent-mark')
+    await keysOn('desktop-agent-orb')
   })
 
   it('the dismissed error gives them to Deny, the card\'s answer that commits nothing', async () => {
@@ -487,26 +352,26 @@ describe('desktop agent panel: the keys on a question', () => {
   async function questionUp(questions = QUESTIONS) {
     vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions })) })
     return await screen.findByTestId('compact-question-card')
   }
 
-  it('Submit gives them to the run\'s orb once the card goes', async () => {
+  it('Submit gives them to the icon once the card goes', async () => {
     const card = await questionUp()
     fireEvent.click(within(card).getByText('Groceries'))
     keyPress(within(card).getByTestId('compact-question-submit'))
     await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledTimes(1))
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-orb')
   })
 
-  it('Dismiss gives them to the run\'s orb once the card goes', async () => {
+  it('Dismiss gives them to the icon once the card goes', async () => {
     const card = await questionUp()
     keyPress(within(card).getByTestId('compact-question-dismiss'))
     await waitFor(() => expect(screen.queryByTestId('compact-question-card')).toBeNull())
-    await viewIs('mark')
-    await keysOn('desktop-agent-mark')
+    await viewIs('island')
+    await keysOn('desktop-agent-orb')
   })
 
   it('a pick that moves to the next question gives them to the choices, which commit nothing', async () => {

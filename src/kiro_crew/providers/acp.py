@@ -154,6 +154,10 @@ class AcpProvider(LLMProvider):
     #: harness shared only for chats (``acp_lifecycle._chat_takes_shared_runtime``),
     #: consumed by the runtime start. None otherwise.
     _prejoined_chat_share: Any = None
+    #: Every runtime the current start launched for this provider alone, a respawn
+    #: included: what one left running still counts once the next replaced it. Never a
+    #: shared runtime, which other chats live on. Read by ``fenced_start``.
+    _starting_runtimes: tuple[Any, ...] = ()
     #: Forwarded from the inner ``AcpSessionProvider`` after ``shutdown()``.
     #: Set to True when a shared-KAS ``session/close`` was not confirmed (timeout
     #: or refusal).  Read by ``discard_conversation(confirm_teardown=True)``
@@ -403,6 +407,11 @@ class AcpProvider(LLMProvider):
         actually exposes, never the one it was asked for.
         """
         return self._client.work_scratch_dir
+
+    @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        return self._client.sandbox_level
 
     @property
     def sandbox_mode(self) -> str | None:

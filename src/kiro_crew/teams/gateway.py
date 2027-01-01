@@ -21,7 +21,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew import extras
-from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
+from kiro_crew.approval_mode_live import transport_approval_mode as _resolve_approval_mode
 from kiro_crew.messaging.queue_drain import unregister_drain
 from kiro_crew.teams.client import HAS_JWT, TeamsClient
 from kiro_crew.teams.transport import TeamsTransport
@@ -45,19 +45,6 @@ def _client_close_hook(dispatcher: TeamsDispatcher) -> "Callable[[], None]":
     """
     drain_hook = dispatcher._drain_queue
     return lambda: unregister_drain(_CHANNEL, drain_hook)
-
-
-def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
-    """Resolve the transport approval mode (mirrors the Slack/Webex path).
-
-    YOLO -> auto-approve; otherwise the CLI ``--approval`` override or the
-    configured ``agent.approval_mode`` decides, collapsing anything that isn't
-    ``auto`` to interactive (deny-by-default unless a decider/hook approves).
-    """
-    if getattr(orch, "_approval_mode", None) == "yolo":
-        return APPROVAL_AUTO
-    mode = getattr(orch, "_approval_mode", None) or orch._cfg.agent.approval_mode
-    return APPROVAL_AUTO if mode == APPROVAL_AUTO else APPROVAL_INTERACTIVE
 
 
 async def maybe_start_teams(orch: "GatewayOrchestrator") -> "TeamsClient | None":
@@ -106,7 +93,7 @@ async def maybe_start_teams(orch: "GatewayOrchestrator") -> "TeamsClient | None"
             cfg=orch._cfg,
             agent=None,
             conv_log=getattr(orch, "conv_log", None),
-            approval_mode=_resolve_approval_mode(orch),
+            approval_mode=lambda: _resolve_approval_mode(orch),
             # The allow-list decides `/sessions`' owner: a dashboard session is the
             # operator's whole transcript, so it is listable only when exactly one
             # identity is configured (see teams/session_resume.py).
@@ -134,6 +121,7 @@ async def maybe_start_teams(orch: "GatewayOrchestrator") -> "TeamsClient | None"
         # gates, so this records nothing an ordinary message would not have.
         client.on_route = transport.note_route
         dispatcher.client = client
+        client.waiting = lambda: dispatcher.waiting
         client.on_close = _client_close_hook(dispatcher)
 
         if orch.dashboard_state is not None:

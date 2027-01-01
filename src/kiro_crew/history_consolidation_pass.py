@@ -884,6 +884,10 @@ async def _consolidate(
                 for row in current_semantic
             }
             del current_semantic, semantic_entries
+            from kiro_crew import memory_pref_kind_routing as _pref_kinds
+            from kiro_crew.consolidation_fact_age import SAID_RULE
+            from kiro_crew.memory_kind_routing import configured_kind_routing_mode
+
             semantic_fields = (
                 '"delete": false, "metadata": {"category": "contact", "subject": "user", '
                 '"predicate": "work_email", "scope": "", "source_ref": "brief evidence", '
@@ -894,11 +898,8 @@ async def _consolidate(
                 "Keep one atomic fact per key. The subject/predicate/scope tuple is exact identity, "
                 "so retain it for updates and do not reuse it for a different person or project. "
                 if private_policy
-                else '"delete": false}. '
+                else SAID_RULE
             )
-            from kiro_crew import memory_pref_kind_routing as _pref_kinds
-            from kiro_crew.memory_kind_routing import configured_kind_routing_mode
-
             # The prompt asks for no kind under any mode: enforce labels the items
             # in one separate call.
             routing_mode = await asyncio.to_thread(configured_kind_routing_mode)
@@ -1365,9 +1366,8 @@ async def _consolidate(
                 facets=facets,
                 snapshot=semantic_snapshot,
                 visible_keys=semantic_visible,
-                # A prefs-only pass verifies a correction quote against the
-                # chunk the model read, not the whole window.
                 messages=_prompt_rows(unconsolidated if include_history else chunk),
+                prompted=_prompt_rows(chunk),
                 commit_state=commit_state,
             )
             # Its own hold: an answer with no semantic or episodic row took none.

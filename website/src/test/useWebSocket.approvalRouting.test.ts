@@ -8,7 +8,7 @@
  * background window elapses ("approval request expired").
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { renderHook, act, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -17,6 +17,7 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import { setActiveSlot } from '../store/chatSlice'
 import type { RootState } from '../store'
+import { api } from '../api/client'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -27,6 +28,8 @@ vi.mock('../api/client', () => ({
     chatSlotDetail: vi.fn().mockResolvedValue({ messages: [], running: false, has_more: false, total: 0, queue: [] }),
   },
 }))
+
+const FLAGGED = "Kiro's safety check flagged this step."
 
 const WS_INSTANCES: MockWebSocket[] = []
 
@@ -75,6 +78,7 @@ describe('useWebSocket unowned approval routing', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.approvals).mockResolvedValue([])
     WS_INSTANCES.length = 0
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.stubGlobal('WebSocket', MockWebSocket)
@@ -152,12 +156,13 @@ describe('useWebSocket unowned approval routing', () => {
     expect(card!.meta?.source).toBe('cron')
   })
 
-  // What a yes covers travels on the frame: the row's buttons and the feed note's name it.
+  // It travels on the frame: what a yes covers, and what the card and the note warn of.
   it.each([
     ['a dangerous cloud command', { soft_confirm: 'aws-ec2-terminate', session_allow: 'aws ec2' }, { session_allow: 'aws ec2' }],
     ['a denied command under Trust', { deny_override_rule: 'chmod', deny_override_session_only: '1' }, { deny_override: true }],
     ['a rule held for a person', { deny_override_rule: 'disk-wipe', deny_override_once_only: '1' }, { deny_override: true }],
-  ])('carries how long a yes lasts to the chat row and the feed note: %s', (_name, sent, note) => {
+    ['a call the safety check flagged', { safety_flagged: '1' }, { body: expect.stringContaining(FLAGGED) }],
+  ])('carries what the person must know to the chat row and the feed note: %s', (_name, sent, note) => {
     const store = storeViewingSlot1()
     const { ws } = mount(store)
 
@@ -167,6 +172,15 @@ describe('useWebSocket unowned approval routing', () => {
     expect(store.getState().notifications.items.find(n => n.approval_id === 'ap-owned-2')).toMatchObject(note)
   })
 
+  it('says that a waiting call was flagged after a reload too', async () => {
+    vi.mocked(api.approvals).mockResolvedValue([{ ...cronApproval({ slot: 'slot-1', id: 'ap-owned-4' }).data, safety_flagged: '1' }] as never)
+    const store = storeViewingSlot1()
+    mount(store)
+
+    await waitFor(() => expect(store.getState().chat.messages.find(m => m.role === 'permission')?.meta).toMatchObject({ approval_id: 'ap-owned-4', safety_flagged: '1' }))
+    expect(store.getState().notifications.items.find(n => n.approval_id === 'ap-owned-4')!.body).toContain(FLAGGED)
+  })
+
   it('names no scope on a request that sends none', () => {
     const store = storeViewingSlot1()
     const { ws } = mount(store)
@@ -174,7 +188,9 @@ describe('useWebSocket unowned approval routing', () => {
     act(() => { ws.simulateMessage(cronApproval({ slot: 'slot-1', id: 'ap-owned-3' })) })
 
     const meta = store.getState().chat.messages.find(m => m.role === 'permission')!.meta!
-    for (const field of ['session_allow', 'deny_override_session_only', 'deny_override_once_only']) expect(meta).not.toHaveProperty(field)
-    expect(store.getState().notifications.items.find(n => n.approval_id === 'ap-owned-3')).not.toHaveProperty('session_allow')
+    for (const field of ['session_allow', 'deny_override_session_only', 'deny_override_once_only', 'safety_flagged']) expect(meta).not.toHaveProperty(field)
+    const note = store.getState().notifications.items.find(n => n.approval_id === 'ap-owned-3')!
+    expect(note).not.toHaveProperty('session_allow')
+    expect(note.body).not.toContain(FLAGGED)
   })
 })

@@ -1,5 +1,6 @@
 ---
 title: Crewmate abilities at create — say what a new Bot's worker can reach before its first run fails
+summary: "Nothing built; it changes no code. Filed from [#37508](https://github.com/kirodotdev/KiroCrew/issues/37508), parked `tier:T3` pending a design sign-off; the status flips to `accepted` when a maintainer records it on the document's Status line. It amends `rfc-crewmate-goals` (\"New crewmate card\") and the `[Goal set]` kickoff (`rfc-crewmate-heartbeat`, 2026-10-29) and extends `rfc-crewmate-profile-settings` §3 in its own document. Verified at `fb275ee031`: `NewCrewmateDialog.tsx` offers no abilities at create, `goal_setup.kickoff_prompt` dispatches without having the Bot read its worker's reach through `worker_capabilities` (which every conductor has), and `conductor.mate_tools_identity_manual` does not tell a preview-off Bot to; `EnrollAsBotDialog.tsx` already carries the create-then-add step the design reuses."
 status: draft
 author: garohop
 created: 2026-11-15

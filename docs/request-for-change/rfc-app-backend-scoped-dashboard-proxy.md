@@ -1,5 +1,6 @@
 ---
 title: App backends lose the gateway secret; a scoped dashboard-proxy grant replaces it
+summary: "Accepted 2026-12-19 by maintainer buluoray ([comment on #40809](https://github.com/kirodotdev/KiroCrew/pull/40809#issuecomment-7871845547)). Nothing built: sandboxed app backends still read the gateway secret on main. It removes that access and replaces it with a scoped `dashboard_proxy` grant. The implementation restarts from [#40783](https://github.com/kirodotdev/KiroCrew/pull/40783) on a fresh branch off main. Added 2026-11-22 and verified against `e7ab2e7ac6`."
 status: accepted
 kind: decision
 author: kirocrew-worker (drafted for maintainer decision)

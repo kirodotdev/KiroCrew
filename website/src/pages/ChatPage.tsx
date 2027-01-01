@@ -50,7 +50,7 @@ import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
 import { usePageSelectionActions, useMessageActions } from './chat/page/messageActions'
 import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
-import { useReplyUnreadMark } from './chat/page/replyUnreadMark'
+import { useReplyUnreadMark } from './chat/replyUnreadMark'
 import { useSessionsDrawer } from './chat/page/sessionsDrawer'
 import { useTranscriptAway, useWelcomeState } from './chat/page/welcomeState'
 import { useSessionRosters } from './chat/page/sessionRosters'
@@ -101,7 +101,8 @@ import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
 import ChatDropOverlay, { READ_ONLY_DROP } from '../components/ChatDropOverlay'
-import SessionGridView from '../components/SessionGridView'
+import { lazyRetry } from '../components/lazyRetry'
+import { ContentSkeleton } from '../components/ui'
 import { mcpAppTabTitle } from '../lib/mcpAppSrcdoc'
 import { holdChatTranscriptMount } from '../lib/mountedChatTranscript'
 import { slotApprovalMode } from '../utils/slotApprovalMode'
@@ -130,6 +131,22 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { linkSlotKey } from '../utils/sessionKeys'
 import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
 import { FilePopoutHost } from '../components/FilePopoutHost'
+import { useBotChatLinkRedirect } from '../lib/botChatLink'
+
+/**
+ * The split view, loaded the first time a chat is split instead of with the
+ * dashboard. Split View is off by default and a split never survives a reload,
+ * so the first screen draws none of it; it brings its own pane, transcript and
+ * composer code (`ChatPane`), which the single-chat surface does not use.
+ * A chunk that fails to load shows its notice where the grid would be.
+ * No hand-off: the panes' composers may hold unsent drafts.
+ */
+const SessionGridView = lazyRetry(() => import('../components/SessionGridView'), {
+  layout: 'block',
+  title: () => i18nT('components.sessionGridView.load_failed'),
+  scope: 'session-grid',
+  askAgent: false,
+})
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -180,6 +197,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = useChatPageEnvironment({
     embedded, embedMode, popout,
   })
+  // A link to a Bot's chat opens it on the Bots page, at the message.
+  useBotChatLinkRedirect(searchParams, !!(embedded || popout || noUrlSync), activeSlot)
   // Tool-call ids already routed to a tab, so re-renders of the same app don't
   // yank focus back to the panel on every streaming update.
   useEffect(() => {
@@ -1348,6 +1367,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
         />
         {splitMode && splitFeatureEnabled ? (
           <SessionGridView
+            loading={<div aria-busy="true" className="flex-1 min-h-0 p-4"><ContentSkeleton rows={8} /></div>}
             paneDropRef={paneDropRef}
             seedSlot={splitAnchor ?? activeSlot}
             seedDir={splitSeedDir}

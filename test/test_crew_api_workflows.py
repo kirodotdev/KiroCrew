@@ -22,7 +22,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -31,6 +30,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 from jsonschema import Draft202012Validator
 from taskrunner_helpers import _make_mock_sessions
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
@@ -64,7 +64,7 @@ SCOPE = "workflows:run"
 ENTITLEMENT = "workflows.run"
 KEYS = (cw.LIST_KEY, cw.START_KEY, cw.READ_KEY, cw.CANCEL_KEY)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
 
 
 class _Service:
@@ -1240,7 +1240,7 @@ async def test_the_service_names_the_run_before_it_runs(
     if task is not None:
         await await_until(task, what="the workflow run")
     if source_format == "task-plan":
-        await runner._tasks[out["task_id"]]
+        await await_until(runner._tasks[out["task_id"]], what="the task-plan run")
     assert named == ran == [out["run_id"]]
 
 
@@ -1268,9 +1268,13 @@ def plan_world(world, tmp_path, task_runner_on):
     world.runner, world.work_dir = runner, work_dir
     world.release, svc.release = world.svc.release, world.svc.release
     world.svc = svc
-    world.restored = lambda: list(
-        TaskRunner(sessions=sessions, auto_test=False, work_dir=work_dir)._runs
-    )
+
+    def restored() -> list[str]:
+        # On Windows a read that meets a run's snapshot replace fails, and the load starts empty.
+        assert all(task.done() for task in runner._tasks.values()), "a run still writes runs.json"
+        return list(TaskRunner(sessions=sessions, auto_test=False, work_dir=work_dir)._runs)
+
+    world.restored = restored
     return world
 
 
@@ -1299,9 +1303,9 @@ async def test_a_task_plan_stopped_around_its_key_leaves_no_plan(
     assert plan_world.svc.registry.handles() == [] and not list(plan_world.work_dir.glob("plan_*"))
     plan_world.idem = idempotency.IdempotencyStore(directory=plan_world.idem.directory)
     status, body = await _start(plan_world, {"workflow": "nightly"}, headers=_KEYED)
+    await await_until(asyncio.gather(*plan_world.runner._tasks.values()), what="the started run")
     if stopped == "before the key":
         assert (status, len(plan_world.restored())) == (202, 1)
-        await asyncio.gather(*plan_world.runner._tasks.values())
     else:
         assert (status, body["error"]["code"]) == (404, "idempotency_result_gone")
         assert plan_world.restored() == []
@@ -1331,6 +1335,7 @@ async def test_a_task_plan_on_a_full_disk_is_never_there_twice(
     assert plan_world.ran == []
     kept = [handle.run_id for handle in plan_world.svc.registry.handles()]
     status, body = await _start(plan_world, {"workflow": "nightly"}, headers=_KEYED)
+    await await_until(asyncio.gather(*runner._tasks.values()), what="the started run")
     assert (status, len(runner._runs), len(plan_world.restored())) == (202, 1, 1)
     if full_from == "the start":
         # The disk took the plan and not its removal: the key names the plan that is there.
@@ -1338,7 +1343,6 @@ async def test_a_task_plan_on_a_full_disk_is_never_there_twice(
         assert plan_world.ran == []
     else:
         assert kept == []
-        await asyncio.gather(*runner._tasks.values())
         assert [body["id"]] == [cw.public_id(run_id) for run_id in plan_world.ran]
 
 
@@ -1373,7 +1377,7 @@ async def test_a_task_plan_that_gets_no_run_id_does_not_start(plan_world, monkey
     assert (status, body["error"]["code"]) == (503, "instance_unavailable")
     assert (plan_world.runner._runs, plan_world.runner._tasks, plan_world.ran) == ({}, {}, [])
     status, _body = await _start(plan_world, {"workflow": "nightly"}, headers=_KEYED)
-    await asyncio.gather(*plan_world.runner._tasks.values())
+    await await_until(asyncio.gather(*plan_world.runner._tasks.values()), what="the started run")
     assert (status, len(plan_world.ran)) == (202, 1)
 
 

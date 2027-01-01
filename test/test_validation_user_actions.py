@@ -245,13 +245,16 @@ class TestMcpCoreUserActions:
     @pytest.mark.parametrize(
         "task_id, spec",
         [
-            pytest.param("my-task_123", "/path/to/TASK.md", id="from_file"),
+            pytest.param("my-task_123", "TASK.md", id="from_file"),
             pytest.param(
                 "inline_123", "__inline__:# Goal\nRefactor the session module", id="inline"
             ),
         ],
     )
-    def test_task_run(self, task_id, spec):
+    def test_task_run(self, task_id, spec, tmp_path):
+        if spec == "TASK.md":
+            (tmp_path / spec).write_text("# Goal\n", encoding="utf-8")
+            spec = str(tmp_path / spec)
         with patch("kiro_crew.mcp_core._post") as mock_post:
             mock_post.return_value = {"task_id": task_id}
             result = self._simulate_tool_call("task_run", {"spec": spec})

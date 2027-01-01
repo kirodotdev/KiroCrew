@@ -80,20 +80,24 @@ async def test_shutdown_success_sets_event(app, shutdown_event):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("body", "restart"),
+    ("body", "restart", "overnight"),
     [
-        ({"restart": True}, True),
-        ({"restart": True, "user_stop": True}, False),
-        ({"restart": "yes"}, False),
-        (None, False),
+        ({"restart": True}, True, False),
+        ({"restart": True, "overnight": True}, True, True),
+        ({"overnight": True}, False, False),
+        ({"restart": True, "overnight": "yes"}, True, False),
+        ({"restart": True, "user_stop": True}, False, False),
+        ({"restart": True, "overnight": True, "user_stop": True}, False, False),
+        ({"restart": "yes"}, False, False),
+        (None, False, False),
     ],
 )
 async def test_only_a_relaunch_stop_is_recorded_as_a_planned_restart(
-    app, shutdown_event, body, restart
+    app, shutdown_event, body, restart, overnight
 ):
     from types import SimpleNamespace
 
-    state = SimpleNamespace(_shutdown_is_restart=False)
+    state = SimpleNamespace(_shutdown_is_restart=False, _shutdown_is_overnight=False)
     app["state"] = state
     with patch("kiro_crew.dashboard.handlers.core._sel") as mock_sel, \
          patch("kiro_crew.kept_grants.mark_user_stop", return_value=True), \
@@ -110,15 +114,18 @@ async def test_only_a_relaunch_stop_is_recorded_as_a_planned_restart(
             # reads it (``test_restart_yields_to_a_stop.py``).
             assert state._shutdown_accepted is True
     assert state._shutdown_is_restart is restart
+    # Only the overnight update's relaunch keeps the session yeses; Quit never does.
+    assert state._shutdown_is_overnight is overnight
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "fields"),
     [
-        ({"restart": True}, "restart=True user_stop=False"),
-        ({"user_stop": True}, "restart=False user_stop=True"),
-        (None, "restart=False user_stop=False"),
+        ({"restart": True}, "restart=True overnight=False user_stop=False"),
+        ({"restart": True, "overnight": True}, "restart=True overnight=True user_stop=False"),
+        ({"user_stop": True}, "restart=False overnight=False user_stop=True"),
+        (None, "restart=False overnight=False user_stop=False"),
     ],
 )
 async def test_the_stop_line_says_whether_it_is_a_restart_or_a_user_stop(

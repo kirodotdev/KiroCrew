@@ -35,13 +35,12 @@ import { parseErrorCode, parseErrorField, reportForError, sendErrorToChat } from
 import { PttTestStrip } from '../../components/PttTestStrip'
 import { PointerHoldConfig } from './SttPointerHoldSettings'
 import AwsConsentGate from '../../components/AwsConsentGate'
-import SttRetentionNote from './SttRetentionNote'
+import { sttRetentionNote } from './SttRetentionNote'
 import SpeechProviderNotice from '../../components/SpeechProviderNotice'
 import { parseSpeechProviders, speechProviderNotice, speechProviderOptions } from '../../lib/speechProviders'
 import {
   BARE_CODE_LABEL_KEY,
   BARE_CODE_LABEL_KEY_OTHER,
-  PTT_COPY_KEY,
   bindingLabel,
   clampHoldMs,
   defaultBinding,
@@ -437,7 +436,6 @@ function TranscribeVocabularyPicker({
     <>
       <SettingsSelect
         label={i18nT('pages.settings.sttSettings.transcribe_vocabulary')}
-        hint={i18nT('pages.settings.sttSettings.transcribe_vocabulary_hint')}
         value={value}
         options={options}
         optionLabels={optionLabels}
@@ -537,7 +535,6 @@ function TranscribeLanguagesPicker({
     <>
       <SettingsMultiSelect
         label={i18nT('pages.settings.sttSettings.transcribe_languages')}
-        hint={i18nT('pages.settings.sttSettings.transcribe_languages_hint')}
         options={options}
         selected={selected}
         onToggle={(code, on) => onChange(nextTranscribeLanguages(value, code, on))}
@@ -622,27 +619,18 @@ function DecoderDownloadProgress({ download }: { download: FfmpegDownload }) {
 }
 
 /**
- * Catalog KEY for each push-to-talk mode's option label and its explainer.
+ * Catalog KEY for each push-to-talk mode's option label.
  *
  * Keys, not strings, and module scope, not inside the component: an `i18nT()`
  * call evaluated at import would freeze the boot language, and a table rebuilt
  * on every render is pointless churn. Flat `Record`s indexed inline at the
  * `i18nT()` call — the shape `scripts/check-i18n-keys.mjs` resolves statically,
  * so these sites stay OUT of the dynamic-key population the gate cannot check.
- *
- * The explainer is per-mode rather than one sentence for the row because the
- * option names cannot carry the semantics: a first-run reader seeing "Both" cold
- * had no way to learn what it combined.
  */
 const PTT_MODE_LABEL_KEY: Record<PttMode, string> = {
   toggle: 'pages.settings.sttSettings.ptt_mode_toggle',
   ptt: 'pages.settings.sttSettings.ptt_mode_hold',
   hybrid: 'pages.settings.sttSettings.ptt_mode_hybrid',
-}
-const PTT_MODE_DESC_KEY: Record<PttMode, string> = {
-  toggle: 'pages.settings.sttSettings.ptt_mode_desc_toggle',
-  ptt: 'pages.settings.sttSettings.ptt_mode_desc_hold',
-  hybrid: 'pages.settings.sttSettings.ptt_mode_desc_hybrid',
 }
 const PTT_MODES: readonly PttMode[] = ['toggle', 'ptt', 'hybrid']
 
@@ -705,8 +693,6 @@ function PushToTalkConfig() {
     const name = IS_MAC ? i18nT(BARE_CODE_LABEL_KEY[code]) : i18nT(BARE_CODE_LABEL_KEY_OTHER[code])
     return code === recommended ? i18nT('pages.settings.sttSettings.ptt_key_recommended', { name }) : name
   })
-  const headingDescKey = IS_MAC ? PTT_COPY_KEY.headingDescMac : PTT_COPY_KEY.headingDescOther
-  const keyDescKey = IS_MAC ? PTT_COPY_KEY.keyDescMac : PTT_COPY_KEY.keyDescOther
   const keyFieldLabel = i18nT('pages.settings.sttSettings.ptt_key')
   const modeLabel = i18nT(PTT_MODE_LABEL_KEY[cfg.mode])
 
@@ -715,15 +701,9 @@ function PushToTalkConfig() {
        feature -- without a name the rows below are settings for something the page
        never identifies, which was the first-run review's biggest finding -- but a
        whole sub-feature nobody has to configure should not spend five rows of the
-       surface saying so. Its own copy admits as much: the default combination works
-       out of the box and the text tells you to leave it alone.
-
-       The heading's explanation moves inside, where a reader who opened this has
-       already said they want it. */
-    /* The intro says the key "works out of the box"; that is only true while
-       the key is on, so once the user opts out the heading's tip drops it rather
-       than claiming the key works. The toggle's own hint covers the off state. */
-    <SettingsSection title={i18nT('pages.settings.sttSettings.ptt_heading')} hint={cfg.enabled ? i18nT(headingDescKey) : undefined} collapsible>
+       surface saying so: the default combination works
+       out of the box. */
+    <SettingsSection title={i18nT('pages.settings.sttSettings.ptt_heading')} collapsible>
 
       {/* The off switch. Default ON — the key trigger has always been on, and a
           T2 fix leaves that default alone — so this is purely an opt-out for the
@@ -733,7 +713,6 @@ function PushToTalkConfig() {
           turned it off can still see WHICH key they turned off. */}
       <SettingsToggle
         label={i18nT('pages.settings.sttSettings.ptt_enabled')}
-        hint={i18nT('pages.settings.sttSettings.ptt_enabled_hint')}
         checked={cfg.enabled}
         onChange={v => patch({ enabled: v })}
       />
@@ -743,7 +722,6 @@ function PushToTalkConfig() {
 
       <SettingsSelect
         label={i18nT('pages.settings.sttSettings.ptt_key')}
-        hint={i18nT(keyDescKey)}
         value={bare ? cfg.binding.code : '__chord__'}
         options={options}
         optionLabels={optionLabels}
@@ -751,12 +729,8 @@ function PushToTalkConfig() {
         disabled={!cfg.enabled}
       />
 
-      {/* The description below the picker changes with the selection, because
-          the option NAMES cannot carry the semantics on their own — a reviewer
-          reading "Both" cold had no way to learn what it combined. */}
       <SettingsButtonGroup
         label={i18nT('pages.settings.sttSettings.ptt_mode')}
-        hint={i18nT(PTT_MODE_DESC_KEY[cfg.mode])}
         value={cfg.mode}
         options={PTT_MODES.map(m => ({ value: m, label: i18nT(PTT_MODE_LABEL_KEY[m]) }))}
         onChange={v => patch({ mode: v as PttMode })}
@@ -770,7 +744,6 @@ function PushToTalkConfig() {
       {cfg.enabled && cfg.mode === 'hybrid' && (
         <SettingsStepper
           label={i18nT('pages.settings.sttSettings.ptt_hold_threshold')}
-          hint={i18nT('pages.settings.sttSettings.ptt_hold_threshold_desc')}
           value={i18nT('pages.settings.sttSettings.ptt_hold_seconds', { secs: toSeconds(cfg.holdMs) })}
           onIncrement={() => patch({ holdMs: clampHoldMs(cfg.holdMs + HOLD_MS_STEP) })}
           onDecrement={() => patch({ holdMs: clampHoldMs(cfg.holdMs - HOLD_MS_STEP) })}
@@ -783,7 +756,6 @@ function PushToTalkConfig() {
         <div className="flex flex-col gap-1.5 py-1.5">
           <span className="flex items-center gap-1.5">
             <span className="text-[13px] font-semibold text-text">{i18nT('components.pttTestStrip.title')}</span>
-            <InfoTip text={i18nT('pages.settings.sttSettings.ptt_try_desc')} placement="top" />
           </span>
           <PttTestStrip
             binding={cfg.binding}
@@ -1143,10 +1115,7 @@ export default function SttSettings({ cardIndex }: {
     && backend.name !== BACKEND_UNKNOWN
     && SLOW_WITHOUT_ACCELERATION.includes(stt.model)
 
-  // The acceleration, as a badge beside Status. One glanceable fact, and the only
-  // one of the engine readings that changes what a user would DO -- the threads and
-  // the last decode's cost answer "why is it slow", which is a question you go
-  // looking for, so they belong in the tip rather than on the surface.
+  // The acceleration, shown under Fine-tuning > Advanced. Status above stays one word.
   const engineBadge = !isLocal || !backend ? null
     : backend.name === BACKEND_UNKNOWN
       // Never reported as CPU. An unreadable build is a build we know nothing
@@ -1160,13 +1129,15 @@ export default function SttSettings({ cardIndex }: {
           // `muted`: a CPU-only build is the normal published state, not a fault.
           : <Badge variant="muted">{i18nT('pages.settings.sttSettings.backend_cpu_only')}</Badge>
 
-  // Everything else the engine knows, as one tip. Joined rather than stacked so it
-  // stays a sentence a user can skim, and each part is omitted when it has nothing
-  // to say instead of rendering an empty label.
+  // The threads in use, only when the picker does not already read that number: the
+  // engine lowers a stored count to this host's cores. Then the last decode's cost,
+  // absent until someone has dictated once: an invented number is worse than none.
+  // Above 1.0 the recogniser is slower than the speech it transcribes.
+  const shownThreads = Number(stt.threads_env) || stt.threads || stt.threads_auto
   const engineDetail = !isLocal || !backend ? '' : [
-    i18nT('pages.settings.sttSettings.decode_threads_value', { n: backend.threads }),
-    // Absent until someone has dictated once: an invented number is worse than
-    // none. Above 1.0 the recogniser is slower than the speech it transcribes.
+    backend.threads !== shownThreads
+      ? i18nT('pages.settings.sttSettings.decode_threads_value', { n: backend.threads })
+      : '',
     lastFinal && lastFinal.rtf > 0
       ? i18nT('pages.settings.sttSettings.last_recognition_value', {
         duration: fmtUnit(lastFinal.wall_ms / 1000, 'second', { maximumFractionDigits: 1 }),
@@ -1245,7 +1216,7 @@ export default function SttSettings({ cardIndex }: {
         actionPlacement="below-on-phone"
       />
       <SettingsCard index={cardIndex}>
-        <SettingsToggle label={i18nT('pages.settings.sttSettings.enabled')} hint={i18nT('pages.settings.sttSettings.transcribe_voice_into_the_message_box_when_you_c')} checked={stt.enabled} onChange={v => set({ enabled: v })} disabled={saving} />
+        <SettingsToggle label={i18nT('pages.settings.sttSettings.enabled')} checked={stt.enabled} onChange={v => set({ enabled: v })} disabled={saving} />
 
         <InfoRow label={i18nT('pages.settings.sttSettings.status')}>
           <div className="flex items-center gap-1.5">
@@ -1275,14 +1246,6 @@ export default function SttSettings({ cardIndex }: {
                   // the reason line right under it.
                   ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_not_working')}</Badge>
                   : <Badge variant="warn">{i18nT('pages.settings.sttSettings.not_installed')}</Badge>}
-            {/* The engine truth rides on the row a user already reads to answer
-                "is this working", rather than in a section of its own. Three
-                read-only numbers each given a labelled row of their own was the
-                panel's problem, not its fix: the acceleration is the only one that
-                changes a decision, so it is the only one shown, and the rest live
-                in the tip beside it. */}
-            {engineBadge}
-            {engineDetail && <InfoTip text={engineDetail} />}
           </div>
         </InfoRow>
         {/* The REASON, not just the badge. Every refusal has a different remedy
@@ -1314,22 +1277,26 @@ export default function SttSettings({ cardIndex }: {
           />
         )}
 
-        <SettingsSelect
-          label={i18nT('pages.settings.sttSettings.microphone')}
-          hint={i18nT('pages.settings.sttSettings.input_device_used_to_capture_your_voice')}
-          value={micValue}
-          options={['', ...selectableMics.map(d => d.deviceId)]}
-          optionLabels={[
-            defaultName
-              ? i18nT('pages.settings.sttSettings.system_default_named', { device: defaultName })
-              : i18nT('pages.settings.sttSettings.system_default'),
-            ...selectableMics.map((d, i) => d.label || i18nT('pages.settings.sttSettings.microphone_2', { n: i + 1 })),
-          ]}
-          onChange={changeMic}
-          disabled={saving}
-        />
         {/* No hand-off while the AWS profile/region drafts below are unsaved: see `awsDraftsSaved`. */}
-        <MicTestStrip deviceId={micValue} onDevicesMayHaveChanged={refreshMics} askAgent={awsDraftsSaved} />
+        <MicTestStrip deviceId={micValue} onDevicesMayHaveChanged={refreshMics} askAgent={awsDraftsSaved}>
+          {(testButton, testStatus) => (
+            <SettingsSelect
+              label={i18nT('pages.settings.sttSettings.microphone')}
+              description={testStatus}
+              value={micValue}
+              options={['', ...selectableMics.map(d => d.deviceId)]}
+              optionLabels={[
+                defaultName
+                  ? i18nT('pages.settings.sttSettings.system_default_named', { device: defaultName })
+                  : i18nT('pages.settings.sttSettings.system_default'),
+                ...selectableMics.map((d, i) => d.label || i18nT('pages.settings.sttSettings.microphone_2', { n: i + 1 })),
+              ]}
+              onChange={changeMic}
+              disabled={saving}
+              beside={testButton}
+            />
+          )}
+        </MicTestStrip>
         {micsNeedGrant && (
           <button
             type="button"
@@ -1340,11 +1307,9 @@ export default function SttSettings({ cardIndex }: {
           </button>
         )}
 
-        <SettingsSelect label={i18nT('pages.settings.sttSettings.provider')} hint={i18nT('pages.settings.sttSettings.provider_desc')} value={provider} options={providerChoices.options} optionLabels={providerChoices.labels} onChange={handleProvider} disabled={saving} configKey="stt.provider" />
+        <SettingsSelect label={i18nT('pages.settings.sttSettings.provider')} description={sttRetentionNote(provider)} value={provider} options={providerChoices.options} optionLabels={providerChoices.labels} onChange={handleProvider} disabled={saving} configKey="stt.provider" />
         {/* No hand-off while the AWS profile/region drafts below are unsaved: see `awsDraftsSaved`. */}
         {providerNotice && <SpeechProviderNotice entry={providerNotice} testId="stt-provider-notice" askAgent={awsDraftsSaved} />}
-
-        <SttRetentionNote provider={provider} />
 
         {/* Gated on a NON-EMPTY catalog, not just on the provider: the catalog is
             the status endpoint's to serve, and a picker with no options is worse
@@ -1361,7 +1326,6 @@ export default function SttSettings({ cardIndex }: {
                 two rows below. */}
             <SettingsSelect
               label={i18nT('pages.settings.sttSettings.model')}
-              hint={i18nT('pages.settings.sttSettings.larger_models_are_more_accurate_but_slower_to_ru')}
               value={stt.model}
               options={[...models.filter(m => m.name !== CUSTOM_MODEL).map(m => m.name), CUSTOM_MODEL]}
               optionLabels={[
@@ -1445,7 +1409,6 @@ export default function SttSettings({ cardIndex }: {
                       />
                     )}
                   </>}
-                  hint={i18nT('pages.settings.sttSettings.custom_model_path_hint')}
                   value={localCustomPath}
                   onChange={setLocalCustomPath}
                   onBlur={() => set({ custom_model_path: localCustomPath.trim() })}
@@ -1462,7 +1425,6 @@ export default function SttSettings({ cardIndex }: {
                     syntax in it is copied as a literal argument and never runs. */}
                 <SettingsInput
                   label={i18nT('pages.settings.sttSettings.custom_model_sha256')}
-                  hint={i18nT('pages.settings.sttSettings.custom_model_sha256_hint')}
                   after={
                     <div className="mt-1 text-[12px] text-muted">
                       <details>
@@ -1535,7 +1497,6 @@ export default function SttSettings({ cardIndex }: {
                 <Btn className="whitespace-nowrap" onClick={() => prepareMut.mutate(selectedModel.name)} disabled={prepareMut.isPending}>
                   <Download className="lucide-inline" /> {i18nT('pages.settings.sttSettings.download_model')}
                 </Btn>
-                <InfoTip text={i18nT('pages.settings.sttSettings.model_download_prompt', { size: fmtBytes(selectedModel.size_bytes) })} placement="top" />
               </div>
             ) : null}
             {/* A finished-and-failed transfer (the job's own `error`). Status
@@ -1555,7 +1516,7 @@ export default function SttSettings({ cardIndex }: {
           </>
         )}
 
-        {provider !== PROVIDER_CODEX && <SettingsSelect configKey="stt.language_code" label={i18nT('pages.settings.sttSettings.language')} hint={i18nT('pages.settings.sttSettings.bcp_47_language_code_for_speech_recognition')} value={stt.language_code || defaultLanguage} options={languageOptions} optionLabels={languageOptions.map(code => code === 'auto' ? i18nT(provider === PROVIDER_LOCAL ? 'pages.settings.sttSettings.language_auto' : 'pages.settings.sttSettings.language_auto_provider') : languageOptionLabel(code))} onChange={v => set({ language_code: v })} disabled={saving} />}
+        {provider !== PROVIDER_CODEX && <SettingsSelect configKey="stt.language_code" label={i18nT('pages.settings.sttSettings.language')} value={stt.language_code || defaultLanguage} options={languageOptions} optionLabels={languageOptions.map(code => code === 'auto' ? i18nT(provider === PROVIDER_LOCAL ? 'pages.settings.sttSettings.language_auto' : 'pages.settings.sttSettings.language_auto_provider') : languageOptionLabel(code))} onChange={v => set({ language_code: v })} disabled={saving} />}
         {/* Still editable: voice messages and dictation with streaming off keep
             using it, so the line says where it applies rather than greying it out. */}
         {mixedLanguagesOn && (
@@ -1579,12 +1540,11 @@ export default function SttSettings({ cardIndex }: {
 
         {/* Kept on the surface, not in Advanced, because it is the one setting here
             that changes where the words GO: the transcript (never the audio) leaves
-            this machine. The short description says exactly that, on the row, for the
-            same reason -- consent a user has to hover to read is not consent. The tip
-            only adds what the tidy-up does to the text. */}
+            this machine. The description says exactly that, on the row:
+            consent a user has to hover to read is not consent. */}
         <SettingsToggle
           label={i18nT('pages.settings.sttSettings.polish')}
-          description={i18nT('pages.settings.sttSettings.polish_desc_summary')} hint={i18nT('pages.settings.sttSettings.polish_desc')}
+          description={i18nT('pages.settings.sttSettings.polish_desc_summary')}
           checked={!!stt.polish}
           onChange={v => set({ polish: v })}
           disabled={saving}
@@ -1595,19 +1555,15 @@ export default function SttSettings({ cardIndex }: {
             every one has a default that works, so on the surface they only compete
             for attention with the six decisions above them. A heading was the first
             attempt and it did not help: the rows still rendered, still carried their
-            own explanations, and the panel was as tall as before.
-
-            Their explanations moved into `hint` tips at the same time. A sentence
-            that tells you what a control IS belongs behind a "?"; only a sentence you
-            need in order to CHOOSE earns permanent space. */}
+            own explanations, and the panel was as tall as before. */}
         <SettingsSection title={i18nT('pages.settings.sttSettings.section_fine_tuning')} collapsible>
           {canStream && (
-            <SettingsToggle label={i18nT('pages.settings.sttSettings.streaming')} hint={i18nT('pages.settings.sttSettings.streaming_desc')} checked={!!stt.streaming} onChange={v => set({ streaming: v })} disabled={saving} configKey="stt.streaming" />
+            <SettingsToggle label={i18nT('pages.settings.sttSettings.streaming')} checked={!!stt.streaming} onChange={v => set({ streaming: v })} disabled={saving} configKey="stt.streaming" />
           )}
 
           {canStream && stt.streaming && (
             <>
-              <SettingsToggle label={i18nT('pages.settings.sttSettings.endpointing')} hint={i18nT('pages.settings.sttSettings.endpointing_desc')} checked={!!stt.endpointing} onChange={v => set({ endpointing: v })} disabled={saving} configKey="stt.endpointing" />
+              <SettingsToggle label={i18nT('pages.settings.sttSettings.endpointing')} description={i18nT('pages.settings.sttSettings.endpointing_note')} checked={!!stt.endpointing} onChange={v => set({ endpointing: v })} disabled={saving} configKey="stt.endpointing" />
 
               {/* No duration steppers here at all, and that is the point of this
                   block rather than an omission.
@@ -1637,53 +1593,67 @@ export default function SttSettings({ cardIndex }: {
           {/* Outside the streaming block: a deliberate stop ends batch and
               streaming dictation alike, so this works on every provider. Kept
               apart from Auto-submit above, which judges the speech itself. */}
-          <SettingsToggle label={i18nT('pages.settings.sttSettings.submit_on_release')} hint={i18nT('pages.settings.sttSettings.submit_on_release_desc')} checked={!!stt.submit_on_release} onChange={v => set({ submit_on_release: v })} disabled={saving} configKey="stt.submit_on_release" />
+          <SettingsToggle label={i18nT('pages.settings.sttSettings.submit_on_release')} checked={!!stt.submit_on_release} onChange={v => set({ submit_on_release: v })} disabled={saving} configKey="stt.submit_on_release" />
 
           {/* The phone hold bar's up-right send. Opt-in: with it off, sliding up
               any way cancels, which is the gesture people already know. It only
               applies while letting go keeps a draft, so it is greyed out while
               the toggle above already makes letting go send. */}
-          <SettingsToggle label={i18nT('pages.settings.sttSettings.slide_to_send')} hint={i18nT('pages.settings.sttSettings.slide_to_send_desc')} checked={!!stt.slide_to_send} onChange={v => set({ slide_to_send: v })} disabled={saving || !!stt.submit_on_release} configKey="stt.slide_to_send" />
+          <SettingsToggle label={i18nT('pages.settings.sttSettings.slide_to_send')} checked={!!stt.slide_to_send} onChange={v => set({ slide_to_send: v })} disabled={saving || !!stt.submit_on_release} configKey="stt.slide_to_send" />
 
-          <SettingsToggle label={i18nT('pages.settings.sttSettings.dictation_panel')} hint={i18nT('pages.settings.sttSettings.show_an_animated_panel_while_recording_instead_of')} checked={stt.dictation_panel !== false} onChange={v => set({ dictation_panel: v })} disabled={saving} />
-
-          <SettingsToggle label={i18nT('pages.settings.sttSettings.dictation_note')} hint={i18nT('pages.settings.sttSettings.dictation_note_desc')} checked={!!stt.dictation_note} onChange={v => set({ dictation_note: v })} disabled={saving} configKey="stt.dictation_note" />
-
-          {/* The thread picker is the local provider's alone: the others run their
-              recogniser somewhere this setting cannot reach. Its options come from
-              the gateway, sized to the host's cores, so it offers no new count the
-              engine would lower. A stored count above the cores (a config from a
-              larger machine) stays listed so the picker shows it, and the engine
-              clamps it at load. */}
-          {isLocal && (stt.thread_options?.length ?? 0) > 1 && (
-            <>
-              <SettingsSelect
-                label={i18nT('pages.settings.sttSettings.decode_threads')}
-                hint={i18nT('pages.settings.sttSettings.decode_threads_desc')}
-                value={String(stt.threads ?? 0)}
-                options={(stt.thread_options ?? []).map(String)}
-                optionLabels={(stt.thread_options ?? []).map(n => (n !== 0
-                  ? fmtNumber(n)
-                  : stt.threads_auto
-                    ? i18nT('pages.settings.sttSettings.decode_threads_auto_count', { n: fmtNumber(stt.threads_auto) })
-                    : i18nT('pages.settings.sttSettings.decode_threads_auto')))}
-                onChange={v => set({ threads: Number(v) })}
-                // While KIROCREW_STT_THREADS overrides the stored value, a choice
-                // here has no effect, so the picker is disabled and the note below
-                // says why.
-                disabled={saving || Boolean(stt.threads_env)}
-                configKey="stt.threads"
-              />
-              {stt.threads_env && (
-                <p className="text-[12px] text-warn -mt-1 mb-1">
-                  {i18nT('pages.settings.sttSettings.decode_threads_env_override', { value: fmtNumber(Number(stt.threads_env)) })}
-                </p>
-              )}
-            </>
-          )}
+          <SettingsToggle label={i18nT('pages.settings.sttSettings.dictation_panel')} checked={stt.dictation_panel !== false} onChange={v => set({ dictation_panel: v })} disabled={saving} />
 
           {stt.enabled && <PushToTalkConfig />}
           {stt.enabled && <PointerHoldConfig />}
+
+          {/* Folded once more: few people can judge these, and each has a default
+              that works. */}
+          <SettingsSection title={i18nT('pages.settings.chatPanel.advanced')} collapsible>
+            <SettingsToggle label={i18nT('pages.settings.sttSettings.dictation_note')} checked={!!stt.dictation_note} onChange={v => set({ dictation_note: v })} disabled={saving} configKey="stt.dictation_note" />
+
+            {/* The thread picker is the local provider's alone: the others run their
+                recogniser somewhere this setting cannot reach. Its options come from
+                the gateway, sized to the host's cores, so it offers no new count the
+                engine would lower. A stored count above the cores (a config from a
+                larger machine) stays listed so the picker shows it, and the engine
+                clamps it at load. */}
+            {isLocal && (stt.thread_options?.length ?? 0) > 1 && (
+              <>
+                <SettingsSelect
+                  label={i18nT('pages.settings.sttSettings.decode_threads')}
+                  value={String(stt.threads ?? 0)}
+                  options={(stt.thread_options ?? []).map(String)}
+                  optionLabels={(stt.thread_options ?? []).map(n => (n !== 0
+                    ? fmtNumber(n)
+                    : stt.threads_auto
+                      ? i18nT('pages.settings.sttSettings.decode_threads_auto_count', { n: fmtNumber(stt.threads_auto) })
+                      : i18nT('pages.settings.sttSettings.decode_threads_auto')))}
+                  onChange={v => set({ threads: Number(v) })}
+                  // While KIROCREW_STT_THREADS overrides the stored value, a choice
+                  // here has no effect, so the picker is disabled and the note below
+                  // says why.
+                  disabled={saving || Boolean(stt.threads_env)}
+                  configKey="stt.threads"
+                />
+                {stt.threads_env && (
+                  <p className="text-[12px] text-warn -mt-1 mb-1">
+                    {i18nT('pages.settings.sttSettings.decode_threads_env_override', { value: fmtNumber(Number(stt.threads_env)) })}
+                  </p>
+                )}
+              </>
+            )}
+
+            {/* What the engine runs on and how fast it was, for "why is it slow": a
+                reading, not a choice. */}
+            {engineBadge && (
+              <InfoRow label={i18nT('pages.settings.voicePanel.engine')}>
+                <div className="flex flex-wrap items-center justify-end gap-1.5 text-[12px] text-muted">
+                  {engineBadge}
+                  {engineDetail && <span>{engineDetail}</span>}
+                </div>
+              </InfoRow>
+            )}
+          </SettingsSection>
         </SettingsSection>
 
         {isTranscribe && (
@@ -1694,7 +1664,7 @@ export default function SttSettings({ cardIndex }: {
               // vocabulary list read under the previous answer is stale.
               onConsentChange={() => qc.invalidateQueries({ queryKey: ['sttVocabularies'] })}
             />
-            <SettingsInput label={i18nT('pages.settings.sttSettings.aws_profile_transcribe')} hint={i18nT('pages.settings.sttSettings.aws_credentials_profile_for_transcribe_blank_def')} value={localProfile} onChange={setLocalProfile} onBlur={() => set({ transcribe_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.sttSettings.default')} disabled={saving} />
+            <SettingsInput label={i18nT('pages.settings.sttSettings.aws_profile_transcribe')} value={localProfile} onChange={setLocalProfile} onBlur={() => set({ transcribe_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.sttSettings.default')} disabled={saving} />
             <SettingsInput label={i18nT('pages.settings.sttSettings.aws_region_transcribe')} value={localRegion} onChange={setLocalRegion} onBlur={() => set({ transcribe_region: localRegion.trim() })} placeholder={i18nT('pages.settings.sttSettings.us_east_1')} disabled={saving} />
             {/* Below the profile and region because it is read FROM them. Shown once
                 AWS may be asked for the list, or while a vocabulary is stored, so a
@@ -1811,7 +1781,6 @@ export default function SttSettings({ cardIndex }: {
                     <Btn className="whitespace-nowrap border-border-strong bg-bg-elevated" onClick={() => decoderMut.mutate()} disabled={decoderMut.isPending}>
                       <Download className="lucide-inline" /> {i18nT('pages.settings.sttSettings.download_decoder')}
                     </Btn>
-                    <InfoTip text={i18nT('pages.settings.sttSettings.decoder_fetch_prompt')} placement="top" />
                   </div>
                 )}
                 {/* The manual route, for a platform with no pinned executable

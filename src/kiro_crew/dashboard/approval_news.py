@@ -237,12 +237,37 @@ def ask_for_report(state: Any, slot: Any, text: str) -> str:
     return text + _REPORT_AGAIN if is_worker(state, slot) else text
 
 
-def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
+def _in_panel(slot: Any, card: Any) -> bool:
+    """Whether the desktop agent's panel shows the request of the row *card* of *slot*: no other
+    one, and no other run of the routine, began since. The page reads the rows so, too
+    (``desktopAgentFeed``)."""
+    from kiro_crew.dashboard.desktop_agent_sessions import is_desktop_chat
+
+    for row in reversed(slot.messages if is_desktop_chat(slot) else []):
+        meta = row.get("meta") or {}
+        if row is card or meta.get("routine") or (row["role"] == "user" and not meta.get("steer")):
+            return row is card
+    return False
+
+
+async def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
     """Tell *slot*'s agent of a plain rejection of the card *entry*, which no turn was told."""
+    from kiro_crew.dashboard import desktop_replies
+    from kiro_crew.dashboard.state import append_and_surface
+
     if is_worker(state, slot):
         start_turn(state, slot, text, entry.asked_by, saves_nothing=entry.saves_nothing)
-    else:
-        slot._pending_subagent_failures.append(_note(entry, rejected_note(entry.named)))
+        return
+    slot._pending_subagent_failures.append(_note(entry, rejected_note(entry.named)))
+    if not _in_panel(slot, entry.row):
+        return
+    # It shows the agent's last words, which say that the card waits.
+    line = await desktop_replies.not_allowed(slot)
+    # Still, once the settings are read. One line does for all of its cards.
+    shown = _in_panel(slot, entry.row) and slot.messages[-1]["content"] != line
+    if shown and not slot.is_closing:
+        meta = {"localCommand": True, "ending": "not-done"}
+        append_and_surface(state, slot, "assistant", line, "msg msg-a", meta=meta)
 
 
 def tell_stopped(state: Any, slot: Any, entry: Any) -> None:

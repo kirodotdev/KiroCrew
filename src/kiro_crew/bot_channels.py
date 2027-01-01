@@ -152,8 +152,8 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         user_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
         # No conversation list: the Bot takes its one-to-one chats (``u:<user id>``).
         conversation_id=re.compile(r"^$"),
-        # No owner id: a WeCom turn never follows the chat's grants, and the owner's
-        # label rides only on one that does (``boot.deliver``).
+        # No owner id: it would pick a label on the line the model reads, never what a
+        # turn may take, so a listed WeCom sender's line says ``allowed sender``.
         owner_id=re.compile(r"^$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
         conversations=False,
@@ -292,7 +292,12 @@ def _relay_channel_refusal() -> ChannelRequestError:
 
 
 def parse_request(
-    kind: str, body: dict[str, Any], *, creating: bool, relay: bool = False
+    kind: str,
+    body: dict[str, Any],
+    *,
+    creating: bool,
+    relay: bool = False,
+    senders_optional: bool = False,
 ) -> dict[str, Any]:
     """Validate a PUT body into ``{tokens, allow_senders, allow_conversations, owner_id}``.
 
@@ -305,7 +310,10 @@ def parse_request(
     edit reads as ``None`` (keep the stored list), and ``add_senders`` are ids appended
     to, and ``remove_senders`` ids taken from, the list the save finds under the config
     lock (:func:`build_entry`), so a save made from an older read never puts back a
-    sender removed since. Raises
+    sender removed since. ``add_conversations`` and ``remove_conversations`` change the
+    conversation list the same way. *senders_optional* (the ``bot_channels_tab``
+    Feature Preview) lets any chat app's list be empty: the Bot then hears nobody.
+    Raises
     :class:`ChannelRequestError` naming the field, never echoing a value.
     """
     ct = channel_type(kind)
@@ -337,7 +345,7 @@ def parse_request(
     senders = body.get("allow_senders")
     if senders is None and not creating and "allow_senders" not in body:
         pass  # an edit that keeps the stored list
-    elif not isinstance(senders, list) or not (senders or ct.senders_optional):
+    elif not isinstance(senders, list) or not (senders or ct.senders_optional or senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
     added = body.get("add_senders", [])
     removed = body.get("remove_senders", [])
@@ -354,6 +362,17 @@ def parse_request(
     if "allow_conversations" in body and not isinstance(conversations, list):
         raise ChannelRequestError(
             "invalid_allow_conversations", "allow_conversations must be a list"
+        )
+    added_conversations = body.get("add_conversations", [])
+    removed_conversations = body.get("remove_conversations", [])
+    if not isinstance(added_conversations, list) or not isinstance(removed_conversations, list):
+        raise ChannelRequestError(
+            "invalid_allow_conversations",
+            "add_conversations and remove_conversations must be lists",
+        )
+    if not ct.conversations and (added_conversations or removed_conversations):
+        raise ChannelRequestError(
+            "invalid_allow_conversations", f"a {ct.name} Bot lists no conversations"
         )
     owner_id = body.get("owner_id")
     if "owner_id" in body:
@@ -374,6 +393,13 @@ def parse_request(
         if conversations is None
         else _ids(conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS)
     )
+    conversation_edits = {
+        key: _ids(values, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS)
+        for key, values in (
+            ("add_conversations", added_conversations),
+            ("remove_conversations", removed_conversations),
+        )
+    }
     # A list left out on an edit keeps the stored one, which build_entry checks.
     if relay and (
         (allow_conversations is None and creating)
@@ -387,6 +413,7 @@ def parse_request(
         "add_senders": add_senders,
         "remove_senders": remove_senders,
         "allow_conversations": allow_conversations,
+        **conversation_edits,
     }
 
 
@@ -401,6 +428,7 @@ def build_entry(
     current: object = None,
     python: str = "",
     relay: bool = False,
+    senders_optional: bool = False,
 ) -> dict[str, Any]:
     """The ``channel_servers.servers`` entry for Bot *bot* (slug *slug*) on *kind*.
 
@@ -473,8 +501,26 @@ def build_entry(
         s for s in request.get("add_senders") or () if s not in kept_senders
     ]
     # Two edits that each remove one sender may leave none between them.
-    if not grant["allow_senders"] and not ct.senders_optional:
+    if not grant["allow_senders"] and not (ct.senders_optional or senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
+    added = request.get("add_conversations") or ()
+    removed = request.get("remove_conversations") or ()
+    if added or removed:
+        base = conversations if conversations is not None else stored.get("allow_conversations", [])
+        # A blank stored id is a malformed restriction: refused, never read as no list.
+        if not isinstance(base, list) or not all(isinstance(c, str) and c.strip() for c in base):
+            raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+        # Changed against the list as it is now, as the senders are, each id as the host
+        # reads it (trimmed), so a hand-edited " C0AAA" is removed like "C0AAA". An empty
+        # list is every conversation, so taking out the last one would widen the Bot.
+        base = [c.strip() for c in base]
+        gone_conversations = set(removed)
+        listed = [c for c in base if c not in gone_conversations]
+        conversations = listed + [c for c in added if c not in listed]
+        if base and not conversations:
+            raise ChannelRequestError(
+                "last_conversation", "removing the last channel would hear every channel"
+            )
     if conversations is None:
         if "allow_conversations" in stored:
             grant["allow_conversations"] = stored["allow_conversations"]

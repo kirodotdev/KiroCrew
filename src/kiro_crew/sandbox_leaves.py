@@ -240,11 +240,12 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
     # than merely READONLY. The whole directory covers its lock and write temps.
     "mcp-resource-subscriptions",
-    # The Event service's rows (``events/events.db``) and the MCP event holders'
-    # Registers (``events/mcp-event-holders.json``): a row picks which session/server
-    # holder the unsandboxed gateway restores, and a Register carries a server's launch
-    # environment. Only the gateway reads or writes them, so the whole directory is
-    # HIDDEN, as the resource-subscription store is.
+    # The Event service's rows (``events/events.db``), the MCP event holders'
+    # Registers (``events/mcp-event-holders.json``) and the pull request watches' kept
+    # turn ends (``events/mcp-watch-turn-ends.jsonl``): a row picks which session/server
+    # holder the unsandboxed gateway restores, a Register carries a server's launch
+    # environment, and a kept end is replayed onto its row. Only the gateway reads or
+    # writes them, so the whole directory is HIDDEN, as the resource-subscription store is.
     "events",
     # The durable task queue (``tasks/tasks.db`` + SQLite siblings). Fenced
     # from agent file tools by ``security._CREW_SECRET_LEAVES``; masked here so

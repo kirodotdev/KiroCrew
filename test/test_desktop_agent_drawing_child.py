@@ -3,8 +3,8 @@
 ``computer_use.annotation_proc`` runs its real window and layer code against the recording
 ObjC runtime of the overlay tests, so the selectors that keep a drawing harmless (clicks go
 through, no capture shows it, no fill, never in front) are assertions.
-``computer_use.annotation`` runs its real lifecycle against a fake process: a Stop that
-lands first wins, and a child that does not answer is ended.
+``computer_use.annotation`` runs its real lifecycle against a fake process: a stop ends it
+whatever it does, and a child that does not answer is ended.
 """
 
 from __future__ import annotations
@@ -35,13 +35,20 @@ def _item(name="1.1", **changes):
         "color": "red",
         "width": 4.5,
         "size": 0,
+        "until": 65.0,
+        "fresh": True,
     }
     return {**item, **changes}
 
 
-def _scene(*items, displays=DISPLAYS, seconds=15, late=1e9):
-    command = {"type": "scene", "displays": displays, "items": list(items)}
-    return {**command, "seconds": seconds, "late": late}
+def _scene(*items, displays=DISPLAYS, at=1e9):
+    return {"type": "scene", "displays": displays, "items": list(items), "at": at}
+
+
+def _looked(windows, clock) -> None:
+    """The gateway's word that the screen was read just now."""
+    windows.apply({"type": "keep", "at": clock.now})
+    windows.tick()
 
 
 class _Runtime(_FakeRuntime):
@@ -157,102 +164,121 @@ def test_a_scene_keeps_what_it_still_names_and_drops_the_rest() -> None:
     assert windows.count == 0 and "orderOut:" in runtime.selectors()
 
 
-def _tick(windows, clock, seconds) -> int:
-    """Until *seconds* later, told all the time that it may stay."""
-    for _ in range(round(seconds / 0.1)):
-        clock.now += 0.1
-        windows.tick()
-        windows.apply({"type": "keep", "late": 1e9})
-    return windows.count
-
-
-def test_all_goes_at_the_scenes_end() -> None:
-    windows, _runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), seconds=300))
-    windows.apply(_scene(_item("a"), _item("b"), seconds=2))
-    assert _tick(windows, clock, 1.9) == 2
-    assert _tick(windows, clock, 0.2) == 0
-
-
-def test_all_goes_half_a_second_after_the_read_that_allowed_it() -> None:
-    """The gateway stalls: nobody tells this process, and it keeps the end by itself."""
-    windows, _runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), seconds=300, late=clock.now + 0.4))
-    clock.now += 0.3
-    windows.tick()
-    assert windows.count == 1
-    # A measurement, and what it does not know, renew nothing.
-    windows.measure({"texts": [["ab", 18]]})
-    windows.apply({"type": "other", "late": 1e9})
-    windows.apply({"type": "keep", "late": clock.now + 0.2})
-    clock.now += 0.15
-    windows.tick()
-    assert windows.count == 1
-    clock.now += 0.1
-    windows.tick()
-    assert windows.count == 0
-
-
-def test_a_keep_that_comes_too_late_brings_nothing_back() -> None:
-    windows, _runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), seconds=300, late=clock.now + 0.4))
-    clock.now += 0.6
-    windows.apply({"type": "keep", "late": 1e9})
-    assert windows.count == 0
-
-
-def test_a_scene_that_waited_too_long_is_not_shown() -> None:
+def test_each_item_goes_at_its_own_end() -> None:
+    """Nobody tells this process, so also when the gateway is busy."""
     windows, runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), late=clock.now + 0.4))
-    # The next one, with the first in it, came out of the pipe too late.
-    clock.now += 0.1
-    shown = runtime.selectors().count("orderFrontRegardless")
-    windows.apply(_scene(_item("a"), _item("b"), late=clock.now))
+    windows.apply(_scene(_item("a", until=52.0), _item("b", until=350.0)))
+    clock.now = 51.9
+    _looked(windows, clock)
+    assert windows.count == 2 and "orderOut:" not in runtime.selectors()
+    clock.now = 52.0
+    _looked(windows, clock)
+    assert list(windows._shown) == ["b"] and "orderOut:" not in runtime.selectors()
+    clock.now = 350.0
+    windows.tick()
     assert windows.count == 0 and "orderOut:" in runtime.selectors()
-    windows.apply(_scene(_item("c"), late=clock.now - 1))
-    assert windows.count == 0
-    assert runtime.selectors().count("orderFrontRegardless") == shown
 
 
-def test_a_scene_that_took_too_long_to_make_is_not_shown() -> None:
+def test_it_is_out_of_sight_while_nobody_looks_and_comes_back() -> None:
+    """The gateway stalls, and a password field can have the focus by now."""
     windows, runtime, clock = _windows()
-    told = runtime.msg
 
-    def slow(receiver, selector, *rest):
-        clock.now += 0.3 if selector == "setPath:" else 0.0
-        return told(receiver, selector, *rest)
+    def shown() -> int:
+        sent = runtime.selectors()
+        return sent.count("orderFrontRegardless") - sent.count("orderOut:")
 
-    runtime.msg = slow
-    windows.apply(_scene(_item("a"), late=clock.now + 0.4))
-    assert windows.count == 0 and "orderFrontRegardless" not in runtime.selectors()
+    windows.apply(_scene(_item("a", until=350.0), at=50.0))
+    clock.now = 52.0
+    windows.tick()
+    assert shown() == 1
+    clock.now = 52.1
+    windows.tick()
+    windows.measure({"texts": [["ab", 18]]})
+    assert shown() == 0 and windows.count == 1
+    # An old reading that comes late, and one that is none, show nothing.
+    clock.now = 60.0
+    for at in (57.0, None, "x", math.nan):
+        windows.apply({"type": "keep", "at": at})
+        assert shown() == 0
+    drawn = runtime.selectors().count("addAnimation:forKey:")
+    windows.apply({"type": "keep", "at": 59.9})
+    assert shown() == 1 and windows.count == 1
+    assert runtime.selectors().count("addAnimation:forKey:") == drawn
+    # A scene on an old reading is kept, and waits as well.
+    windows.apply(_scene(_item("a", until=350.0), _item("b", until=350.0), at=50.0))
+    assert shown() == 0 and windows.count == 2
 
 
-def test_a_long_measurement_does_not_hold_the_end_up() -> None:
+@pytest.mark.parametrize("then", ["nothing", "another", "moved"])
+def test_after_a_stall_nothing_old_is_shown_before_the_first_new_look(then) -> None:
+    """The rule: what comes into sight again is what the newest reading allows, and no other, not
+    for a moment. A password field can have the focus by then."""
     windows, runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), late=clock.now + 0.4))
-    told = runtime.msg
+    windows.apply(_scene(_item("a", until=None), at=50.0))
+    clock.now = 60.0
+    windows.tick()
+    assert runtime.selectors()[-1] == "orderOut:"
+    seen: list[dict] = []
+    show = windows._show
 
-    def slow(receiver, selector, *rest):
-        clock.now += 0.3 if selector == "size" else 0.0
-        return told(receiver, selector, *rest)
+    def showing(window, on) -> None:
+        show(window, on)
+        if window.visible:
+            seen.append({name: shown.item for name, shown in windows._shown.items()})
 
-    runtime.msg = slow
-    windows.measure({"texts": [["a", 18], ["b", 18], ["c", 18]]})
-    assert windows.count == 0
+    windows._show = showing
+    new = {
+        "nothing": [],
+        "another": [_item("b", until=None)],
+        "moved": [_item("a", until=None, strokes=[[[30, 20], [130, 20]]])],
+    }[then]
+    for command in ({"type": "other"}, {"type": "keep", "at": 57.0}):
+        windows.apply(command)
+    windows.measure({"texts": [["ab", 18]]})
+    windows.tick()
+    assert seen == []
+    windows.apply(_scene(*new, at=59.9))
+    allowed = {item.id: item for item in proc.read_scene(_scene(*new))[1]}
+    assert all(one == allowed for one in seen) and bool(seen) is bool(new)
+    assert windows.in_sight
 
 
-@pytest.mark.parametrize("late", [None, "x", math.nan, math.inf, 1e9])
-def test_the_end_is_at_most_half_a_second_away_and_none_is_none(late) -> None:
+def test_a_new_process_shows_nothing_before_a_reading_allows_it() -> None:
+    windows, runtime, clock = _windows()
+    windows.tick()
+    windows.apply(_scene(_item("a"), at=clock.now - 5))
+    assert windows.count == 1 and not windows.in_sight
+    assert "orderFrontRegardless" not in runtime.selectors()
+
+
+def test_a_scene_sets_the_end_of_what_is_there_anew() -> None:
+    windows, runtime, _clock = _windows()
+    windows.apply(_scene(_item("a", until=52.0)))
+    opened = len(runtime.opened)
+    windows.apply(_scene(_item("a", until=60.0, fresh=False)))
+    assert windows._shown["a"].item.until == 60.0 and len(runtime.opened) == opened
+
+
+def test_what_moved_or_comes_back_is_there_at_once() -> None:
+    windows, runtime, _clock = _windows()
+    windows.apply(_scene(_item("a")))
+    drawn = runtime.selectors().count("addAnimation:forKey:")
+    assert drawn
+    windows.apply(_scene(_item("a", strokes=[[[20, 20], [120, 20]]], fresh=False)))
+    assert windows.count == 1 and runtime.opened[-1] == ((20.0, 880.0), (120.0, 880.0))
+    windows.apply(_scene())
+    windows.apply(_scene(_item("a", fresh=False)))
+    assert windows.count == 1 and runtime.selectors().count("addAnimation:forKey:") == drawn
+    assert set(runtime.args_for("setDisableActions:")) == {(True,)}
+
+
+@pytest.mark.parametrize("until", [None, 1e308])
+def test_an_item_with_no_end_stays(until) -> None:
     windows, _runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), late=late))
-    assert windows._late == (clock.now + proc.LATE_SECS if late == 1e9 else 0.0)
-
-
-@pytest.mark.parametrize("seconds, there", [(10**9, 300), (-4, 0), (math.inf, 0), (None, 0)])
-def test_a_scenes_time_is_clamped_and_none_is_none(seconds, there) -> None:
-    windows, _runtime, clock = _windows()
-    windows.apply(_scene(_item("a"), seconds=seconds))
-    assert windows._until == clock.now + there
+    windows.apply(_scene(_item("a", until=until)))
+    clock.now = 1e9
+    windows.tick()
+    assert windows.count == 1
 
 
 def test_changed_displays_get_new_windows() -> None:
@@ -324,13 +350,13 @@ def test_a_fault_while_measuring_gets_a_short_answer() -> None:
 
 def test_a_schedule_is_in_order_and_short_however_much_there_is() -> None:
     _displays, items = proc.read_scene(_scene(*[_item(str(i)) for i in range(60)]))
-    rows = proc.schedule(items, 15)
+    rows = proc.schedule(items, 50.0)
     flat = [part for row in rows for part in row]
     assert all(a[0] + a[1] <= b[0] + 1e-6 for a, b in zip(flat, flat[1:]))
     assert flat[-1][0] + flat[-1][1] <= proc.SCENE_SECS + 1e-6
-    assert proc.schedule((), 15) == []
+    assert proc.schedule((), 50.0) == []
     # A short life shows it all too: the last stroke is done halfway.
-    last = proc.schedule(items[:24], 1)[-1][-1]
+    last = proc.schedule(items[:24], 64.0)[-1][-1]
     assert last[0] + last[1] <= 0.5 + 1e-6
 
 
@@ -346,6 +372,9 @@ BAD = [
     (_item(color=["red"]),),
     (_item(width="4"),),
     (_item(width=math.nan),),
+    ({k: v for k, v in _item().items() if k != "until"},),
+    (_item(until=math.inf),),
+    (_item(until="9"),),
     (_item(strokes=[]),),
     (_item(strokes="x"),),
     (_item(strokes=[[[0, 0]]]),),
@@ -404,7 +433,7 @@ def _serve(monkeypatch, text, windows=None):
 def test_the_process_answers_each_command_and_ends_with_its_input(monkeypatch) -> None:
     lines = [
         _scene(_item("a"), _item("b", color="pink")),
-        {"type": "keep", "late": 1e9},
+        {"type": "keep", "at": 50.0},
         {"type": "other"},
     ]
     lines.append({"type": "measure", "texts": [["ab", 18]]})
@@ -412,11 +441,21 @@ def test_the_process_answers_each_command_and_ends_with_its_input(monkeypatch) -
     said, windows = _serve(monkeypatch, text)
     assert said == [
         f"{OVERLAY_READY_LINE} 1 1",
-        *["KIROCREW_DRAWN 1"] * 3,
+        *["KIROCREW_DRAWN 1 1"] * 3,
         "KIROCREW_MEASURED [[0.0,10.0,20.1]]",
         "",
     ]
     assert windows.count == 0 and windows._windows == []
+
+
+def test_an_item_whose_time_runs_out_as_it_is_made_was_taken(monkeypatch) -> None:
+    """Else the gateway would take a sound process for a broken one, and start it again."""
+    windows = _windows()[0]
+    scene = _scene(_item("a", until=50.0), _item("b", until=None), at=50.0)
+    said, _windows_ = _serve(monkeypatch, json.dumps(scene) + "\n", windows)
+    assert said[1] == "KIROCREW_DRAWN 2 1"
+    windows.apply(scene)
+    assert list(windows._shown) == ["b"]
 
 
 def test_a_line_too_long_ends_it(monkeypatch) -> None:
@@ -488,7 +527,7 @@ class _Out:
 
 
 def _count(command) -> bytes:
-    return f"KIROCREW_DRAWN {len(command.get('items', []))}\n".encode()
+    return f"KIROCREW_DRAWN {len(command.get('items', []))} 1\n".encode()
 
 
 class _Process:
@@ -517,7 +556,7 @@ class _Process:
 def spawned(monkeypatch):
     made: list[_Process] = []
     killed: list[int] = []
-    made_with: dict = {"answers": _count, "dies": True}
+    made_with: dict = {"answers": _count}
 
     async def spawn(*argv, **kw):
         assert argv[-1] == "kiro_crew.computer_use.annotation_proc"
@@ -526,94 +565,133 @@ def spawned(monkeypatch):
 
     async def kill(pid, _signal):
         killed.append(pid)
-        if made_with["dies"]:
-            made[-1].end()
-        else:
-            raise ProcessLookupError
+        made[-1].end()
 
     monkeypatch.setattr(overlay.asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(annotation_mod.platform_compat, "kill_process_tree_async", kill)
+    monkeypatch.setattr(overlay.platform_compat, "kill_process_tree_async", kill)
     monkeypatch.setattr(annotation_mod, "ANSWER_SECS", 0.02)  # flake-ok: a child that never answers
     yield made, killed, made_with
     overlay.set_drawing_child(None)
-
-
-def _no() -> bool:
-    return False
 
 
 SCENE = {"displays": DISPLAYS, "items": [_item("a"), _item("b")]}
 
 
 @pytest.mark.asyncio
-async def test_a_child_is_started_once_and_stop_kills_it(spawned) -> None:
+async def test_a_child_is_started_once_and_stop_ends_it(spawned) -> None:
     made, killed, _with = spawned
     child = annotation_mod.DrawingChild()
     await child.stop()
-    assert await child.show(SCENE, _no) == await child.keep(1e9) == 0 and made == []
-    await child.start()
-    await child.start()
+    assert await child.show(SCENE) is None and made == []
+    assert await child.start() and not await child.start()
     assert len(made) == 1 and child.running
-    assert await child.show(SCENE, _no) == 2 and await child.keep(1e9) == 0
+    assert await child.show(SCENE) == (2, True)
+    assert await child.show({**SCENE, "items": []}) == (0, True)
+    assert await child.keep(7.5) and made[0].commands[-1] == {"type": "keep", "at": 7.5}
     assert overlay.drawing_pid() == 4242
     await child.stop()
-    assert [c["type"] for c in made[0].commands] == ["scene", "keep"]
-    assert overlay.drawing_pid() == 0 and not child.running and killed == [4242]
-    # One that ended by itself is not killed: its pid may be another program's now.
+    # The end of its input ends it, so it is not killed.
+    assert overlay.drawing_pid() == 0 and not child.running and killed == []
+    # One that ended by itself is noticed, and the next start makes another.
     await child.start()
     made[1].end()
-    assert await child.keep(1e9) == 0
-    await child.start()
-    assert len(made) == 3 and killed == [4242]
-
-
-@pytest.mark.asyncio
-async def test_a_scene_that_is_over_is_not_sent_and_the_child_stays(spawned) -> None:
-    made, killed, _with = spawned
-    child = annotation_mod.DrawingChild()
-    await child.start()
-    assert await child.show(SCENE, lambda: True) == 0
-    assert made[0].commands == [] and killed == [] and child.running
-
-
-@pytest.mark.asyncio
-async def test_a_child_is_ours_until_it_has_exited(spawned, monkeypatch) -> None:
-    """A kill that is slow to land: no command goes to it, and no other starts beside it."""
-    made, killed, made_with = spawned
-    monkeypatch.setattr(overlay, "OVERLAY_STOP_TIMEOUT_SECS", default_timeout())
-    child = annotation_mod.DrawingChild()
-    await child.start()
-    made_with["dies"], made[0].stdin.close = False, lambda: None
-    going = asyncio.ensure_future(child.stop())
-    await async_wait_until(lambda: bool(killed))
-    assert child.running and overlay.drawing_pid() == 4242 and await child.keep(1e9) == 0
-    again = asyncio.ensure_future(child.start())
-    await asyncio.sleep(0)
-    assert len(made) == 1
-    made[0].end()
-    await going
-    await again
-    assert len(made) == 2 and child.running and await child.show(SCENE, _no) == 2
+    assert await child.show(SCENE) is None
+    assert await child.start() and len(made) == 3 and await child.show(SCENE) == (2, True)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "answers", [None, lambda c: b"", lambda c: b"KIROCREW_DRAWN x\n", lambda c: b"hello there\n"]
+    "answers",
+    [
+        None,
+        lambda c: b"",
+        lambda c: b"KIROCREW_DRAWN x 1\n",
+        lambda c: b"KIROCREW_DRAWN 2 x\n",
+        lambda c: b"hello there\n",
+    ],
 )
-async def test_a_child_that_does_not_answer_is_killed_and_the_next_request_tries_again(
+async def test_a_child_that_does_not_answer_is_ended_and_the_next_start_tries_again(
     spawned, answers
 ) -> None:
-    made, killed, made_with = spawned
+    made, _killed, made_with = spawned
     made_with["answers"] = answers
     child = annotation_mod.DrawingChild()
     for _ in range(4):
-        await child.start()
-        assert await child.show(SCENE, _no) == 0
+        assert await child.start()
+        assert await child.show(SCENE) is None
         assert overlay.drawing_pid() == 0
-    assert len(made) == 4 and killed == [4242] * 4
+    assert len(made) == 4 and all(one.returncode == 0 for one in made)
     made_with["answers"] = _count
     await child.start()
-    assert await child.show(SCENE, _no) == 2
+    assert await child.show(SCENE) == (2, True)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_came_while_the_loop_stalled_counts(spawned, monkeypatch) -> None:
+    made, _killed, made_with = spawned
+    made_with["answers"] = None
+    child = annotation_mod.DrawingChild()
+    await child.start()
+    loop = asyncio.get_running_loop()
+    now = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: now[0])  # it moves only here
+    # Longer than a step of any clock: the loop takes a shorter wait for over at once.
+    monkeypatch.setattr(annotation_mod, "ANSWER_SECS", default_timeout())
+    going = asyncio.ensure_future(child.show(SCENE))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert made[0].commands and not going.done()
+    # It takes a few steps of the loop to get here, as the pipe's own line does.
+    loop.call_soon(loop.call_soon, loop.call_soon, made[0].said.put_nowait, _count(SCENE))
+    now[0] += annotation_mod.ANSWER_SECS + 1  # the loop stalls for longer than the child has
+    assert await going == (2, True) and child.running
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_ignores_the_end_of_its_input_is_killed(spawned, monkeypatch) -> None:
+    made, killed, _with = spawned
+    monkeypatch.setattr(overlay, "OVERLAY_STOP_TIMEOUT_SECS", 0.01)  # flake-ok: it never exits
+    child = annotation_mod.DrawingChild()
+    await child.start()
+    made[0].stdin.close = lambda: None
+    assert await child.stop()
+    assert killed == [4242] and not child.running and overlay.drawing_pid() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_does_not_exit_is_kept_and_none_starts_beside_it(
+    spawned, monkeypatch
+) -> None:
+    made, _killed, _with = spawned
+    monkeypatch.setattr(overlay, "OVERLAY_STOP_TIMEOUT_SECS", 0.01)  # flake-ok: it never exits
+    child = annotation_mod.DrawingChild()
+    await child.start()
+    end, made[0].end = made[0].end, lambda: None
+    assert not await child.stop() and child.stuck and overlay.drawing_pid() == 4242
+    assert await child.start() and len(made) == 1
+    assert await child.show(SCENE) is None and await child.keep(1.0) is None
+    assert made[0].commands == []
+    end()
+    assert not child.stuck and await child.stop()
+    assert await child.start() and len(made) == 2 and await child.show(SCENE) == (2, True)
+
+
+@pytest.mark.asyncio
+async def test_a_second_stop_waits_for_the_end_the_first_one_asked_for(
+    spawned, monkeypatch
+) -> None:
+    made, killed, _with = spawned
+    monkeypatch.setattr(overlay, "OVERLAY_STOP_TIMEOUT_SECS", default_timeout())
+    child = annotation_mod.DrawingChild()
+    await child.start()
+    end, made[0].end = made[0].end, lambda: None
+    stops = [asyncio.ensure_future(child.stop()) for _ in range(2)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not any(stop.done() for stop in stops) and overlay.drawing_pid() == 4242
+    end()
+    assert await asyncio.gather(*stops) == [True, True]
+    assert overlay.drawing_pid() == 0 and killed == []
 
 
 TEXTS = (("ab", 18.0), ("4", 28.0))
@@ -659,43 +737,11 @@ async def test_a_stop_while_an_answer_is_awaited_ends_the_wait(spawned, monkeypa
     await child.start()
     made[0].answers = None
     monkeypatch.setattr(annotation_mod, "ANSWER_SECS", default_timeout())
-    going = asyncio.ensure_future(child.show(SCENE, _no))
+    going = asyncio.ensure_future(child.show(SCENE))
     await async_wait_until(lambda: bool(made[0].commands))
     await child.stop()
-    assert await going == 0
-    assert not child.running and killed == [4242] and len(made) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_kill_from_another_thread_needs_no_loop(spawned) -> None:
-    made, killed, _with = spawned
-    child = annotation_mod.DrawingChild()
-    await asyncio.to_thread(child.kill)
-    await child.start()
-    await child.show(SCENE, _no)
-    await asyncio.to_thread(child.kill)
-    assert killed == [4242] and not child.running and await child.keep(1e9) == 0
-    await child.start()
-    assert len(made) == 2 and await child.show(SCENE, _no) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_child_that_does_not_exit_is_kept_and_none_starts_beside_it(
-    spawned, monkeypatch
-) -> None:
-    made, _killed, made_with = spawned
-    monkeypatch.setattr(overlay, "OVERLAY_STOP_TIMEOUT_SECS", 0.01)  # flake-ok: it never exits
-    child = annotation_mod.DrawingChild()
-    await child.start()
-    made_with["dies"], made[0].stdin.close = False, lambda: None
-    await child.stop()
-    assert child.stuck and overlay.drawing_pid() == 4242
-    await child.start()
-    assert len(made) == 1 and await child.show(SCENE, _no) == 0
-    made[0].end()
-    assert not child.stuck
-    await child.start()
-    assert len(made) == 2 and await child.show(SCENE, _no) == 2
+    assert await going is None
+    assert not child.running and killed == [] and len(made) == 1
 
 
 def test_the_point_guard_does_not_see_the_drawing(monkeypatch) -> None:

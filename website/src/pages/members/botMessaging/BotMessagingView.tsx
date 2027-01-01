@@ -377,6 +377,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           className="flex-1 resize-none bg-transparent text-[14px] text-text outline-none placeholder:text-muted"
           spellCheck={spellCheck}
           data-testid="bot-messaging-input"
+          data-composer-editor=""
           {...ime.bindComposition<HTMLTextAreaElement>()}
           onChange={e => { edit(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
           // A caret moved by a key or a click asks the list again.

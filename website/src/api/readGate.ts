@@ -45,7 +45,8 @@
  *
  * While a page load puts its first screen together (`lib/firstScreen`), only the reads
  * that screen is made of go out (`asFirstScreenRead`): the session list, the open chat and
- * the workspace's look. Every other read is kept back whole, holding no place, and they all
+ * the workspace's look, and in a browser that never finished setup the reads that say
+ * whether it gets a setup screen instead (`setupRead`). Every other read is kept back whole, holding no place, and they all
  * go out when the first screen is over: what a person may have to decide first, then
  * the front reads, then the ordinary ones.
  *

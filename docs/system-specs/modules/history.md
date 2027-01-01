@@ -222,6 +222,8 @@ binds from them. New work goes to the owner of its responsibility:
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
 | `history_turn_state.py` | the small file beside a transcript for what changes on every turn (`overlay` reads it, `record` writes it, `forget` removes it), the comparison of two first lines without those times (`same_line`) and whether a recorded turn was still running (`anchor_holds`) |
+| `history_state_line.py` | `closed`, `closed_at`, `closed_id` and `queued_prompts` as one line at the end of a transcript: how it is read in place of line 0's fields (`head_with_state`) and put back on line 0 by a whole write (`folded`, `rows_only`). This release reads the line and never writes it; the next one does |
+| `history_state_places.py` | the file that remembers where each chat's last state line is (`<sessions>/.index/state-lines.jsonl`); a shortcut only, checked against the chat file before use. A whole write notes its new file there (`replaced`). A start puts its passes' searches off (`search_later`): the row of a chat that was not searched leaves `closed` out and says so itself (`ListingRow.unsearched`), a read of one chat searches that chat (the start does so for each filed, pinned or recent one before it decides), and `search_rest` finds the rest once the chats are back. The listing index never saves such a row, and a background thread reads it again once its file was searched. A search that fails or does not end is tried again by a later reconcile, after a wait that starts at 60 s, doubles with each failed try and is never over an hour. A search of the rest that stops halfway, or meets a folder that gives no answer, goes on at the next start. The file is read once per process (`load`); one that gives no answer counts as empty and is left alone. So does one whose `.index` folder is a link that leads out of the sessions folder (`places_path`). A read on the event loop searches nothing: a chat that grew or was replaced since its last search raises `NoAnswer` there (`without_a_search`) |
 | `history_late_results.py` | a tool call's result saved on a later row (`meta.crew_tool.late`): how a row carries it (`carrying`), and how a reader of whole rows puts it back (`merged`, `completed`, `newest_first`, `oldest_first`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
 | `history_locks.py` | the transcript lock: `_locked`, `locked_stems`, `atomic_appends`, the per-stem reentrant lock and cross-process `flock` (`_locked_stem`, `_try_acquire_named_sidecar`, `HistoryLockTimeout`, the acquire bounds), the one-attempt mode `lock_no_wait` and its `HistoryLockBusy`, the holder an acquire timeout names on Linux (the pid and process name `/proc/locks` gives for the sidecar's `flock`; the sidecar itself stays empty), the one warning a hold past `_LONG_HOLD_LOG_S` (2 s) logs with its caller (the two nearest frames outside the lock and `contextlib`, where a run of derivation-seam frames counts as its outermost one, so a deriving reader is named beside the seam entry it called), the deferred release and its proof-of-hold witness, and the delete-in-flight marks |
@@ -1538,6 +1540,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   reconcile and waits for one already running): one stat per transcript, and a read and a new
   row only for the transcripts whose stamp moved. Another process's append, a new chat and a
   deleted one show on the next call (past the index's bounds, see `list_sessions_current()`).
+  A chat that was never used, with no title and no message, is left out (`_has_user_content`).
   `search_chat_history` takes its scan window from the
   same reconciled index (`_ScanListedLog`), so a repeat search builds no row for an unchanged
   transcript and opens only the ones it returns. This holds past `_METADATA_CACHE_MAX`
@@ -1629,6 +1632,9 @@ chat is archived. A delete and private replacement therefore cannot change the
 chat between its header check and companion export. Each file is opened with
 its ancestors pinned and checked for containment, regular-file type and a single
 link; the header and archived transcript bytes come from the same descriptor.
+A chat with a sandbox floor (`chat_sandbox_floor`, or a record that cannot be looked
+for) is withheld as well, with its name and the reason in the gateway log: the archive
+carries no floor, so an import would start that chat at the gateway's looser tier.
 The manifest records `session_count` and `sessions_withheld`. A bell note an
 `incognito` or `temporary` chat published, or one that names such a chat, is
 marked `restricted` when delivered, and the archive's `notifications.jsonl` leaves
@@ -1827,7 +1833,14 @@ A row's window load reads that window through the page index
 `read_messages_chained_page`, the older row count from its total, and the durable
 prefix count proved equal to it by a byte search for transient roles. A hit, a
 page read that fails, or an archive the chat's record does not vouch for takes the
-full chained read instead. The async paths that act on an existing tab await
+full chained read instead. A resume from History (`POST /api/chat/slots/{slot}/resume`)
+of a chain larger than `slot_window_tail.TAIL_WINDOW_THRESHOLD_BYTES` (16 MiB) reads
+the same way (`slot_window_tail.restored_tail`): its 500-row window comes from the page
+read, and the rows before it are counted into the frozen prefix and the position base
+(`RestoredRows.skipped`, `skipped_durable`), never parsed. A line that holds a local-turn
+marker or held notes, a smaller chain, and every case the page read refuses read in
+full, as the open-tab restore does. Pinned by `test/test_resume_reads_newest_window.py`
+and the `resume_newest_window` load of `test/test_restored_row_positions.py`. The async paths that act on an existing tab await
 `state.load_window_off_loop` first, which reads on a worker thread: every
 `/api/chat/slots/{slot}` route but the close and a bounded open (`slot_ownership.load_routed_slot_window`),
 a send, a session-control send, retry, read, fork or generate-title, a message, file card, MCP app
@@ -1954,8 +1967,9 @@ number is in `history_patience.py`, and nowhere else.
 1. A file's time runs from the first read that asked for it, whoever that was. Its answer is
    its first bytes.
 2. A pass over many files (the tab index, the listing, the order of the tabs) goes on without
-   one after 3 s (`SILENT_AFTER_S`), because every other reader waits for the pass. For the
-   same reason the time a chat waits for a pass is not counted as its file's.
+   one after 3 s (`SILENT_AFTER_S`), because every other reader waits for the pass. One that
+   has answered by then gets 15 s: its first search for a state line may be long. Since
+   every reader waits for the pass, the time a chat waits for a pass is not counted as its file's.
 3. The chats behind a chat wait 5 s for its files (`OTHERS_WAIT_S`), silent or slow, and only
    once, also for a file that several chats need. One on screen is then left to the open-tab
    pass. One in the restore goes on beside the others (`RestoreFiles.in_turn`), the filed ones
@@ -3047,7 +3061,8 @@ no longer destroy older turns.
   running drops the target, and the previous reply stays.
   A row made of nothing but backend control notices (the Claude adapter's
   `Compacting...`, streamed as assistant text and flagged
-  `AcpEvent.control_notice`) is not a reply: the target records each notice
+  `AcpEvent.control_notice`; a proven one, `AcpEvent.notice_proven`, is dropped
+  once its compaction reports an end) is not a reply: the target records each notice
   chunk (`note_regenerate_notice`), and a row whose text is blank once they are
   removed (`is_regenerate_answer`) is neither recorded as the reply nor given
   the stashed variants. So a notice-only turn that dies leaves the previous
@@ -4128,7 +4143,30 @@ writer:
   a long transcript under the session lock otherwise costs seconds per merge. A
   durable merge still rewrites, because the line it read may not be synced yet;
   a value JSON tells apart from the stored one (`1` against `true`) is a change.
-  Pinned by `test/test_history_metadata_noop_skip.py`. The full save's frozen-prefix and
+  Pinned by `test/test_history_metadata_noop_skip.py`. A plain chat's turn passes
+  `unless_bound=True` to `bind_session_execution`, so it makes no such merge when
+  line 0 already holds its binding. After every check the bind makes, the bind reads
+  line 0 under the transcript lock and skips the merge when its own compare-and-set
+  predicate passes and the line holds every field the merge would write, as
+  `record_agent_selection` does for a Bot chat's turn. None of the merge's row checks
+  runs: a bare `\r` row, which the whole-file path folds into a row end, stays as it
+  is until a write that rewrites the file, and a chat with a row that is not UTF-8,
+  whose file that path copies whole on every merge, keeps its file. A metadata read
+  finds the chat's last state line through `history_state_places`, which searches the
+  whole file once when the file does not match its note, as after a replacement
+  without `history_state_places.replaced`. A plain chat's turn reads the record
+  without the lock first, in its admission and at the start of the bind
+  (`read_session_execution`), so that search falls on the skip's read under the lock
+  only when the mismatch arises between the bind's own read and the lock.
+  `test/test_execution_noop_bind.py`
+  pins that a line holding the binding is not merged, that a line that differs or
+  lacks a field is merged, and that a skipping call still refuses on the ownership
+  check, an `expected` mismatch, a refusal raised before the persistent branch, the
+  predicate's refusal and a binding committed before the lock is granted.
+  `test/scale_budget/test_turn_admission_work.py` pins that a warm plain-chat send
+  merges no binding its line holds, that a changed binding is merged, and that the
+  warm send opens its transcript 2 fewer times than the same send with the skip off.
+  The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a
@@ -5345,8 +5383,10 @@ Contract:
   the same method ahead of its append, because a resumed turn also shows the row in a live dashboard
   window, which re-serializes its rows on every flush: both of its writers get the
   stored text, and a failed store leaves them the text as it came in. Discord's
-  `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
-  pictures its turn downloaded, after its restricted-session check. The other
+  question write (`discord.transport_dispatch_ledger._write_question`, when the
+  owner's own turn is admitted) does the same with the pictures its turn
+  downloaded, after its restricted-session check, as does its `record` adapter
+  (`_record_turn`) for a turn that wrote no question first. The other
   channels still persist the temp path.
 - **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
   copied user row names in the attachments directory of a transcript the fork

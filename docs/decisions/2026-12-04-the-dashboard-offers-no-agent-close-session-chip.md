@@ -1,5 +1,6 @@
 # The dashboard offers no agent close-session chip
 
+Summary: No agent reply offers a "Close session" chip: the dashboard rules do not teach the `<!-- option-action:close=<label> -->` tag and the follow-up bar does not render one; a close tag an older reply carries renders as nothing.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-04
 

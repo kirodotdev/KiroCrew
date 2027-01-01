@@ -64,6 +64,20 @@ describe('a send into a chat that is still loading', () => {
     expect(crew.asked).toHaveLength(1)
   })
 
+  it('one no longer wanted between two tries leaves no more, as a send that never left', async () => {
+    const crew = gateway([loading])
+    let wanted = true
+    const out: boolean[] = []
+    const sent = sendTurn({ message: 'hi', slot: 'chat-1', wanted: () => wanted, onOut: o => out.push(o) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(crew.asked).toHaveLength(1)
+    expect(out).toEqual([true, false])
+    wanted = false
+    await vi.advanceTimersByTimeAsync(SESSION_LOADING_WAIT_MS)
+    await expect(sent).resolves.toMatchObject({ status: 'response-late', unsent: true })
+    expect(crew.asked).toHaveLength(1)
+  })
+
   it('gives each try its own deadline', async () => {
     // The gateway holds the second one until just before it, then takes the third.
     const held = () => new Promise(resolve => setTimeout(() => resolve(loading()), SEND_ABORT_MS - 100))

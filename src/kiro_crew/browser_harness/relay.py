@@ -93,13 +93,57 @@ SEND_TIMEOUT_SECS = 15.0
 #: Most hosts one tab's document remote addresses are kept for; the oldest go first.
 DOC_REMOTE_HOSTS_MAX = 64
 
-#: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
-#: The one expression :meth:`CdpRelay.media_playing` evaluates: reads, writes nothing.
-_MEDIA_PLAYING_JS = (
-    "[...document.querySelectorAll('video,audio')].some("
-    "m => !m.paused && !m.ended && !m.muted && m.volume > 0)"
-)
+#: What :meth:`CdpRelay.media_playing` runs in each document: reads, writes nothing.
+_MEDIA_PLAYING_JS = """function () {
+  const plays = root => [...root.querySelectorAll("*")].some(el =>
+    el.localName === "video" || el.localName === "audio"
+      ? !el.paused && !el.ended && !el.muted && el.volume > 0
+      : !!el.shadowRoot && plays(el.shadowRoot));
+  return plays(this);
+}"""
 
+#: What :meth:`CdpRelay.holds_unsent` runs in each document: reads, writes nothing.
+_UNSENT_JS = """function () {
+  const text = ["text", "search", "url", "tel", "email", "password", "number",
+    "date", "time", "datetime-local", "month", "week"];
+  // The browser's own mark of a control somebody changed and left.
+  const changed = el => el.matches(":user-valid, :user-invalid") ||
+    el.getRootNode().activeElement === el;
+  const holds = root => [...root.querySelectorAll("*")].some(el => {
+    const tag = el.localName, type = tag === "input" ? el.type : "";
+    if (el.shadowRoot && holds(el.shadowRoot)) return true;
+    if (type === "file") return el.files.length > 0;
+    if (type === "checkbox" || type === "radio") return el.checked !== el.defaultChecked;
+    if (type === "range" || type === "color") {
+      // These two always have a value, and no mark. What they came with, as the browser reads it:
+      // the type last, since a limit that comes after it moves the value already there.
+      const came = el.ownerDocument.createElement("input");
+      for (const name of ["min", "max", "step", "value", "type"])
+        if (el.hasAttribute(name)) came.setAttribute(name, el.getAttribute(name));
+      return el.value !== came.value;
+    }
+    if (tag === "textarea" || text.includes(type))
+      // A page that writes the value back as its default (most frameworks do) leaves only the
+      // mark to tell.
+      return el.value !== el.defaultValue || el.validity.badInput ||
+        (changed(el) && el.value.trim() !== "");
+    if (tag === "select") {
+      const given = [...el.options].filter(o => o.defaultSelected);
+      const came = given.length || el.multiple || el.size > 1 ? given
+        : [...el.options].filter(o => !o.matches(":disabled")).slice(0, 1);
+      const now = [...el.selectedOptions];
+      return now.length !== came.length || now.some(o => !came.includes(o));
+    }
+    // An editor has no value it came with: anything in one counts.
+    return el.isContentEditable && !(el.parentElement || {}).isContentEditable &&
+      (el.textContent.trim() !== "" ||
+        !!el.querySelector("img[src], svg, video, audio, canvas, object, embed, iframe, " +
+          "table, hr, li"));
+  });
+  return holds(this);
+}"""
+
+#: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
 EMULATE_METHODS = frozenset(
     {
         "Emulation.setEmulatedMedia",
@@ -151,6 +195,10 @@ _DISCOVERY_EVENTS = frozenset(
 _OPENER_CAP = 1024
 
 EventCallback = Callable[[dict[str, Any]], Coroutine[Any, Any, None]]
+
+
+async def _unheard(_event: dict[str, Any]) -> None:
+    """The events of a session that only asks."""
 
 
 class CdpError(RuntimeError):
@@ -380,6 +428,15 @@ class CdpRelay:
         #: on the relay's own session.
         self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
         self._agent_targets: list[str] = []
+        #: Whether the browser is one of ours with no window on a screen. The supervisor says so.
+        self.headless = False
+        #: Agent tab -> whether a person was it, for one something went into since its page came
+        #: (:meth:`note_input`).
+        self._noted: dict[str, bool] = {}
+        #: Agent tab -> its page's address (its hash: one can be long), and how the next page
+        #: comes: loader id and type (:meth:`_observe_page`).
+        self._address: dict[str, int] = {}
+        self._coming: dict[str, tuple[str, str]] = {}
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
         #: Agent tab -> the caller it was opened for (:meth:`open_tag`).
@@ -388,6 +445,11 @@ class CdpRelay:
         self._session_contexts: dict[str, str] = {}
         #: How many per-chat contexts Chrome has been asked for and not yet named.
         self._contexts_opening = 0
+        #: Per-chat contexts of read-only apps (``apps.browser_sites``): never filled with
+        #: credentials (``HarnessSupervisor``), and every page dialog in them is dismissed
+        #: (:meth:`_dismiss_dialog`). Added before any await once the context is known,
+        #: maps to its card turn until the context is successfully disposed.
+        self.bare_contexts: dict[str, str] = {}
 
         #: Popup target -> the agent target that opened it (see the module doc).
         self._openers: dict[str, str] = {}
@@ -629,6 +691,20 @@ class CdpRelay:
         """The caller :meth:`open_agent_tab` opened *target_id* for, or ``""``."""
         return self._open_tags.get(target_id, "")
 
+    def note_input(self, targets: Collection[str], person: bool = False) -> None:
+        """Something went into the window of *targets*, by the agent or by a *person*. Each of
+        its tabs gets the note, a popup of one too: nobody has to know which one it was."""
+        window = set(targets)
+        for target in self._agent_targets:  # an opener comes before its popup
+            if target in window or self._openers.get(target) in window:
+                window.add(target)
+                self._noted[target] = person or self._noted.get(target, False)
+
+    def noted(self, target_id: str, person: bool = False) -> bool:
+        """Whether something went into an agent tab since its page came; by a *person*, if asked."""
+        note = self._noted.get(target_id)
+        return note is True if person else note is not None
+
     def forget_target(self, target_id: str) -> None:
         """Drop *target_id* from the ledger (the stream lane saw it destroyed)."""
         self._open_tags.pop(target_id, None)
@@ -637,6 +713,9 @@ class CdpRelay:
         self._adopted.pop(target_id, None)
         self._adopting.pop(target_id, None)
         self._doc_remote.pop(target_id, None)
+        self._noted.pop(target_id, None)
+        self._address.pop(target_id, None)
+        self._coming.pop(target_id, None)
         self._target_contexts.pop(target_id, None)
 
     # ── per-chat browser contexts ──
@@ -673,15 +752,31 @@ class CdpRelay:
         self._session_contexts[key] = context
         return context, True
 
-    async def dispose_session_context(self, key: str) -> None:
+    async def dispose_session_context(self, key: str, *, require_success: bool = False) -> None:
         """Dispose *key*'s context, closing every tab still in it. No context is a no-op."""
-        context = self._session_contexts.pop(key, None)
+        context = self._session_contexts.get(key)
         if not context:
             return
         try:
             await self.send("Target.disposeBrowserContext", {"browserContextId": context})
         except Exception:  # noqa: BLE001 - a context already gone with its connection
-            logger.debug("relay: disposing the context of %s failed", key, exc_info=True)
+            if require_success:
+                # A lost reply can follow a successful disposal. Only a complete
+                # list proving absence lets the next bind replace this context.
+                ids = (await self.send("Target.getBrowserContexts")).get("browserContextIds")
+                if (
+                    not isinstance(ids, list)
+                    or not all(isinstance(i, str) for i in ids)
+                    or context in ids
+                ):
+                    raise
+                self.bare_contexts.pop(context, None)
+            else:
+                logger.debug("relay: disposing a chat's context failed", exc_info=True)
+        else:
+            self.bare_contexts.pop(context, None)
+        if self.session_context(key) == context:
+            self._session_contexts.pop(key, None)
 
     async def open_agent_tab(
         self,
@@ -782,6 +877,9 @@ class CdpRelay:
             # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
             with contextlib.suppress(CdpError, asyncio.TimeoutError):
                 await self.send("Network.enable", {}, sid)
+            if self.context_of(target_id) in self.bare_contexts:
+                with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                    await self.watch_dialogs(sid)
             if self.on_tab_adopted is not None:
                 await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
@@ -790,11 +888,28 @@ class CdpRelay:
                 self._adopting.pop(target_id, None)
             logger.debug("relay: focus emulation on %s not enabled: %s", target_id, exc)
 
+    async def watch_dialogs(self, sid: str) -> None:
+        """Have the relay's own session *sid* told of the page's dialogs (``Page.enable``)."""
+        await self.send("Page.enable", {}, sid)
+
+    async def _dismiss_dialog(self, sid: str, params: Any) -> None:
+        """Answer a dialog in a read-only context: leave the page on ``beforeunload``,
+        cancel every other (``alert``, ``confirm``, ``prompt``), so nothing is confirmed."""
+        leave = isinstance(params, dict) and params.get("type") == "beforeunload"
+        with contextlib.suppress(CdpError, RelayClosed, asyncio.TimeoutError):
+            await self.send("Page.handleJavaScriptDialog", {"accept": leave}, sid)
+
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
             if msg.get("method") == "Network.responseReceived":
                 self._note_document(target_id, msg.get("params"))
                 return
+            if (
+                msg.get("method") == "Page.javascriptDialogOpening"
+                and self.context_of(target_id) in self.bare_contexts
+                and (own := self._adopted.get(target_id)) is not None
+            ):
+                self._spawn_callback(self._dismiss_dialog(own, msg.get("params")), "cdp-dialog")
             sid, hook = self._adopted.get(target_id), self.on_tab_event
             if sid is not None and hook is not None:
                 await hook(target_id, sid, msg)
@@ -842,29 +957,77 @@ class CdpRelay:
     async def media_playing(self, target_id: str) -> bool:
         """Whether an agent tab plays media a person can hear: a fixed read, no input.
 
-        Run on the relay's own session of the tab (:meth:`emulate`'s), so the tab the
-        chat's worker holds is not moved. Media muted, at volume 0, paused or ended
-        does not count. A tab outside the ledger, or one that does not answer, is not
-        playing.
+        Media muted, at volume 0, paused or ended does not count.
+        """
+        return await self._in_any_document(target_id, _MEDIA_PLAYING_JS)
+
+    async def holds_unsent(self, target_id: str) -> bool:
+        """Whether an agent tab shows something that was put in and not sent: a fixed read.
+
+        Text, a choice, a chosen file. A form that was sent loads another page, or empties the
+        field. What a page does not show (text drawn on a canvas) is not seen.
+        """
+        return await self._in_any_document(target_id, _UNSENT_JS)
+
+    async def _in_any_document(self, target_id: str, function: str) -> bool:
+        """Whether *function* answers yes for any document of an agent tab, those of other
+        sites' frames and closed shadow roots included. ``False`` for a tab outside the ledger.
+
+        On a session of its own, so the tab the chat's worker holds is not moved. Where no
+        document says yes and one gives no answer, it raises.
         """
         if target_id not in self._agent_targets:
             return False
-        adopting = self._adopt_once(target_id)
-        # Not ``shield``: a close cancels the adoption, and that is a closed relay.
-        await asyncio.wait([adopting])
-        if adopting.cancelled():
-            raise RelayClosed("relay closed")
-        adopting.result()
-        sid = self._adopted.get(target_id)
-        if sid is None:
-            return False
-        reply = await self.send(
-            "Runtime.evaluate",
-            {"expression": _MEDIA_PLAYING_JS, "returnByValue": True},
-            sid,
-            quiet=True,
-        )
-        return (reply.get("result") or {}).get("value") is True
+        return await self._documents_say(await self.attach(target_id, _unheard), function)
+
+    async def _documents_say(self, sid: str, function: str) -> bool:
+        """:meth:`_in_any_document` for the process on *sid*, a session this lets go, and for
+        each frame below it that has a process of its own."""
+        from kiro_crew.browser_harness import dom_census  # deferred: keeps list-time imports small
+
+        roots: list[Any] = []
+        frames: list[str] = []
+        tops: set[int] = set()  # a document's own element names its own frame, not one in it
+        silent = False
+        try:
+            # The browser's own tree: no script can enter a closed root or another site's frame.
+            tree = await self.send("DOM.getDocument", {"depth": -1, "pierce": True}, sid)
+            for node, _closed in dom_census.walk(tree.get("root")):
+                if node.get("nodeType") == 9 or node.get("shadowRootType") == "closed":
+                    roots.append(node.get("backendNodeId"))
+                    if node.get("nodeType") == 9:
+                        tops.update(map(id, node.get("children") or ()))
+                elif (
+                    node.get("frameId")
+                    and node.get("contentDocument") is None
+                    and id(node) not in tops
+                ):
+                    frames.append(str(node["frameId"]))
+            for root in roots:
+                at = await self.send("DOM.resolveNode", {"backendNodeId": root}, sid, quiet=True)
+                held = (at.get("object") or {}).get("objectId")
+                if held is None:
+                    silent = True
+                    continue
+                call = {"objectId": held, "functionDeclaration": function, "returnByValue": True}
+                said = await self.send("Runtime.callFunctionOn", call, sid, quiet=True)
+                value = (said.get("result") or {}).get("value")
+                if value is True:
+                    return True
+                silent = silent or value is not False
+        finally:
+            self._spawn_callback(self.detach(sid), "cdp-detach")
+
+        async def inside(frame: str) -> bool:
+            return await self._documents_say(await self.attach(frame, _unheard), function)
+
+        answers = await asyncio.gather(*(inside(f) for f in frames), return_exceptions=True)
+        if True in answers:
+            return True
+        # One that gives no answer says neither yes nor no.
+        if silent or any(isinstance(answer, BaseException) for answer in answers):
+            raise CdpError("Runtime.callFunctionOn", {"message": "a document gave no answer"})
+        return False
 
     async def emulate(self, target_id: str, method: str, params: dict[str, Any]) -> None:
         """Send one :data:`EMULATE_METHODS` command on the relay's own session of an agent tab.
@@ -1138,6 +1301,33 @@ class CdpRelay:
             return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})
+        elif str(method).startswith("Page."):
+            self._observe_page(str(method), params)
+
+    def _observe_page(self, method: str, params: dict[str, Any]) -> None:
+        """Drop an agent tab's note (:meth:`note_input`) once the tab shows another page.
+
+        Told by the sessions the workers hold. A tab's main frame has the tab's own id. A page
+        loaded again, by a script at the same address too, keeps the note, and one gone back or
+        forward to gets one: the browser puts back what was typed there. So does a page nobody
+        saw come.
+        """
+        frame = params.get("frame") or {"id": params.get("frameId"), **params}
+        tab = frame.get("id")
+        if tab not in self._agent_targets:
+            return
+        loader, url = str(frame.get("loaderId")), hash(str(frame.get("url")).partition("#")[0])
+        if method == "Page.frameStartedNavigating":
+            self._coming[tab] = loader, str(params.get("navigationType"))
+        elif method == "Page.navigatedWithinDocument":
+            self._address[tab] = url
+        elif method == "Page.frameNavigated":
+            came, kind = self._coming.pop(tab, ("", ""))
+            before, self._address[tab] = self._address.get(tab, url), url
+            if kind.startswith(("history", "restore")):
+                self._noted.setdefault(tab, False)
+            elif came == loader and kind == "differentDocument" and before != url:
+                self._noted.pop(tab, None)
 
     async def _observe_popup(self, info: dict[str, Any]) -> None:
         """Ledger a page an agent tab opened; the person's own popups stay out."""

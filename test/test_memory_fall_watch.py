@@ -4,21 +4,35 @@ rfc-host-memory-guard.md §4.1 point 4: a sustained fall that reaches the critic
 threshold within the horizon signals ``fall``; a burst shorter than the window, a
 slow fall, or a fall far from the threshold signals nothing; a crossing below the
 tight threshold signals ``sample``; ``resource_critical_gb = 0`` turns it off; one
-``fall`` signal per cool-down. Every reading is injected: nothing reads the host.
+``fall`` signal per cool-down. On a large host a parallel build that takes tens of GB
+and levels off signals nothing, while a runaway signals with the guard's time left;
+``levelled_off`` tells the guard the fall stopped during its re-measure, and
+``rearm`` lets a fall that goes on signal at the next reading.
+Every reading is injected: nothing reads the host.
 """
 
 from __future__ import annotations
 
 from collections import deque
 
+import pytest
+
 from kiro_crew.notifications import memory_fall_watch as mfw
 from kiro_crew.notifications.memory_fall_watch import (
+    FALL_HORIZON_SECS,
     FALL_WINDOW_SECS,
     SIGNAL_FALL,
     SIGNAL_SAMPLE,
     MemoryFallWatch,
     verdict,
 )
+
+#: A 123 GB host's shipped lines: 15 % and 5 % of total.
+BIG_HOST = (18.45, 6.15)
+#: What the guard needs from a signal to a freed host (the horizon's own comment).
+GUARD_NEEDS_SECS = 10.0
+#: The horizon the code comment says already stops builds.
+WIDER_HORIZON_SECS = 15.0
 
 
 def _series(points: list[tuple[float, float]]) -> deque[tuple[float, float]]:
@@ -35,7 +49,7 @@ def test_a_sustained_fall_within_the_horizon_signals_fall() -> None:
 
 
 def test_a_fall_far_from_the_threshold_signals_nothing() -> None:
-    # 1 GB/s with 150 GB free: 148 s to critical, past the 30 s horizon.
+    # 1 GB/s with 150 GB free: 148 s to critical, past the horizon.
     readings = _series([(t, 155.0 - t) for t in range(6)])
     assert verdict(readings, 151.0, pressure_gb=4.0, critical_gb=2.0) is None
 
@@ -90,6 +104,134 @@ def test_the_watch_signals_one_fall_per_cooldown_and_keeps_its_window() -> None:
     kinds = [kind for kind, _rate in got]
     # The first fall at t=4 (span 4 s), the next only after the 5 s cool-down.
     assert kinds == [SIGNAL_FALL, SIGNAL_FALL]
+
+
+def test_rearm_lets_the_next_reading_signal() -> None:
+    # A guard pass that declined because the fall levelled off re-arms the watch, so
+    # a fall that goes on signals at the next reading, not after the cool-down.
+    feed = _Feed([60.0 - 5.0 * t for t in range(7)])
+    got: list[float] = []
+    watch = MemoryFallWatch(
+        lambda kind, _rate: got.append(feed.t) if kind == SIGNAL_FALL else None,
+        read_free_gb=feed.read,
+        clock=feed.clock,
+    )
+    watch.thresholds = (4.0, 2.0)
+    for t in range(7):
+        feed.t = float(t)
+        watch.step()
+        if t == 4:
+            watch.rearm()
+    assert got == [4.0, 5.0]
+
+
+def _first_fall(values: list[float], lines: tuple[float, float]) -> int | None:
+    """The second at which *values* (one a second) first signal ``fall``."""
+    feed = _Feed(list(values))
+    got: list[float] = []
+    watch = MemoryFallWatch(
+        lambda kind, _rate: got.append(feed.t) if kind == SIGNAL_FALL else None,
+        read_free_gb=feed.read,
+        clock=feed.clock,
+    )
+    watch.thresholds = lines
+    for t in range(len(values)):
+        feed.t = float(t)
+        watch.step()
+        if got:
+            return t
+    return None
+
+
+def _moves(start: float, steps: list[tuple[int, float]]) -> list[float]:
+    """Free GB once a second: each step is (seconds, GB/s fall)."""
+    out = [start]
+    for secs, rate in steps:
+        for _ in range(secs):
+            out.append(out[-1] - rate)
+    return out
+
+
+def test_a_big_build_that_takes_tens_of_gb_and_levels_off_signals_nothing() -> None:
+    # 123 GB host, 110 GB free, a parallel build at 3.36 GB/s for 6, 10 and 15 s,
+    # and 14 s, to about the 64 GB free of a reported stop; each then flat.
+    for secs in (6, 10, 15, 14):
+        values = _moves(110.0, [(2, 0.0), (secs, 3.36), (30, 0.0)])
+        assert _first_fall(values, BIG_HOST) is None, secs
+
+
+def test_a_build_that_12_s_spares_is_one_that_15_s_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 110 GB free, 3.36 GB/s for 16 s, then flat at about 56 GB: a 12 s horizon
+    # never reaches critical from there, a 15 s one does (56.2 - 6.15 = 50 GB).
+    values = _moves(110.0, [(2, 0.0), (16, 3.36), (30, 0.0)])
+    assert _first_fall(values, BIG_HOST) is None
+    monkeypatch.setattr(
+        mfw, "FALL_HORIZON_SECS", WIDER_HORIZON_SECS
+    )  # flake-ok: a rule threshold, not a wait
+    assert _first_fall(values, BIG_HOST) is not None
+
+
+def test_a_runaway_on_a_big_host_signals_with_the_guards_time_left() -> None:
+    values = _moves(110.0, [(3, 0.0), (22, 5.0)])
+    at = _first_fall(values, BIG_HOST)
+    assert at is not None
+    secs_left = (values[at] - BIG_HOST[1]) / 5.0
+    assert GUARD_NEEDS_SECS <= secs_left <= FALL_HORIZON_SECS
+
+
+def test_a_fall_after_a_flat_spell_reads_its_own_speed() -> None:
+    # 32 GB host, flat for 3 s, then 4 GB/s: the 5 s average reads 1.6 GB/s, the
+    # last 2 s read 4, so the signal comes at the first full window.
+    values = _moves(28.0, [(3, 0.0), (7, 4.0)])
+    assert _first_fall(values, (4.8, 2.0)) == 4
+    readings = _series([(float(t), values[t]) for t in range(6)])
+    assert mfw.fall_rate_gb_per_sec(readings) == 4.0
+
+
+def test_a_build_taking_back_what_a_compiler_batch_gave_up_signals_nothing() -> None:
+    # Free memory holds at 34 GB, a batch exits (46 GB), the next batch grows back
+    # to 34 GB. The last 2 s fall 6 GB, but the window shows no loss at all.
+    values = [34.0, 34.0, 34.0, 46.0, 46.0, 46.0, 40.0, 34.0]
+    assert _first_fall(values, BIG_HOST) is None
+    readings = _series([(float(t), values[t]) for t in range(2, 8)])
+    assert mfw.fall_rate_gb_per_sec(readings) == 0.0
+    # Once the window starts at the 46 GB peak it reads a fall, but by the time the
+    # guard's pass asks, after its scans, the last 2 s are flat: nothing is stopped.
+    flat = values + [34.0, 34.0, 34.0]
+    later = _series([(float(t), flat[t]) for t in range(5, 11)])
+    assert mfw.verdict(later, None, 0.0, BIG_HOST[1]) is not None
+    assert mfw.levelled_off(later, critical_gb=BIG_HOST[1])
+
+
+def test_levelled_off_needs_a_measured_window_that_stopped_falling() -> None:
+    going = _series([(float(t), 50.0 - 3.0 * t) for t in range(6)])  # critical in ~10 s
+    assert not mfw.levelled_off(going, critical_gb=6.15)
+    # The same window, but the last 2 s are flat: the fall has levelled off.
+    levelled = _series(
+        [(0.0, 40.0), (1.0, 35.0), (2.0, 30.0), (3.0, 25.0), (4.0, 25.0), (5.0, 25.0)]
+    )
+    assert verdict(levelled, None, 0.0, 6.15) is not None
+    assert mfw.levelled_off(levelled, critical_gb=6.15)
+    # Far from critical: the rule does not call for ``fall``.
+    far = _series([(float(t), 120.0 - 1.0 * t) for t in range(6)])
+    assert mfw.levelled_off(far, critical_gb=6.15)
+    # Nothing measured, or the guard off: nothing is shown, so the guard goes on.
+    assert not mfw.levelled_off(_series([(0.0, 10.0)]), critical_gb=6.15)
+    assert not mfw.levelled_off(levelled, critical_gb=0.0)
+
+
+def test_levelled_off_follows_each_reading_and_never_outlives_one() -> None:
+    feed = _Feed([60.0 - 5.0 * t for t in range(6)] + [35.0, 35.0, 35.0, None, 35.0])
+    watch = MemoryFallWatch(lambda *_a: None, read_free_gb=feed.read, clock=feed.clock)
+    watch.thresholds = (4.0, 2.0)
+    seen: list[bool] = []
+    for t in range(11):
+        feed.t = float(t)
+        watch.step()
+        seen.append(watch.levelled_off)
+    # Set once the last 2 s are flat (t=7); an unread reading clears it, and one
+    # reading after the gap is no window, so a runaway is never let go on old data.
+    assert seen == [False] * 7 + [True, True, False, False]
 
 
 def test_an_unreadable_reading_clears_the_window() -> None:

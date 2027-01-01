@@ -1,5 +1,6 @@
 # A custom agent that grants tool search gets every enabled installed app's MCP servers by default
 
+Summary: A custom agent whose `tools` grants `tool_search` gets every enabled installed app's MCP servers without their `autoApprove`, except one a wildcard in its own `allowedTools` would cover (even beside a name); the Crew Mode conductor gets none.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

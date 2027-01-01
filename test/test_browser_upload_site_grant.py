@@ -48,6 +48,8 @@ def _files(tmp_path: Any, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     from unittest.mock import MagicMock
 
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()
@@ -838,12 +840,15 @@ def test_the_card_counts_the_files_past_the_first_five(tmp_path: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_summary_line_does_not_count_against_the_call_cap(tmp_path: Any) -> None:
+async def test_the_summary_line_does_not_count_against_the_call_cap(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     from kiro_crew.browser_harness import upload
 
     # A call just under the cap as written; the summary line then takes the card past it.
+    monkeypatch.setattr(card, "SHOWN_MAX", 500)  # two names can not reach the real one
     first = tmp_path / ("a" * 150 + ".png")
     first.write_bytes(b"x")
     probe = str(tmp_path / "b.png")

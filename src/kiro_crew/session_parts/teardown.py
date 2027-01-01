@@ -238,6 +238,7 @@ async def discard_conversation(
     teardown_reason: str = "",
     confirm_teardown: bool = False,
     unconfirmed_handle_out: list | None = None,
+    on_discarded: Callable[[], None] | None = None,
 ) -> bool:
     """Drop native conversation state while retaining channel linkage.
 
@@ -259,6 +260,7 @@ async def discard_conversation(
         teardown_reason=teardown_reason,
         confirm_teardown=confirm_teardown,
         unconfirmed_handle_out=unconfirmed_handle_out,
+        on_discarded=on_discarded,
     )
 
 

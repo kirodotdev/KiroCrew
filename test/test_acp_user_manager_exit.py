@@ -66,6 +66,7 @@ _SCOPE_FAILURE_LINES = {
 _MANAGER_WORDS = [
     ("stopping", True),
     ("", True),
+    ("initializing", True),
     ("starting", True),
     ("offline", True),
     ("running", False),
@@ -118,6 +119,7 @@ async def test_a_runtime_exit_at_admission_is_refused_exactly_when_the_manager_i
         await finished(rt_launch._admit_scope(rt), "the scope admission")
 
     assert raised.value.scope_start_refused is refused
+    assert raised.value.user_manager_starting is (word in ("initializing", "starting"))
 
 
 @pytest.mark.asyncio
@@ -163,6 +165,7 @@ async def test_a_client_exit_at_admission_is_refused_exactly_when_the_manager_is
         await finished(client_start._admit_scope(client), "the scope admission")
 
     assert raised.value.scope_start_refused is refused
+    assert raised.value.user_manager_starting is (word in ("initializing", "starting"))
 
 
 @pytest.mark.asyncio
@@ -173,7 +176,9 @@ async def test_the_manager_is_read_off_the_event_loop_once() -> None:
         reads.append("read")
         return "stopping"
 
-    assert await finished(user_manager_exit.manager_unavailable(_state), "the read") is True
+    death = AcpRuntimeDead("x")
+    await finished(user_manager_exit.mark_refusal(death, _state), "the read")
+    assert death.scope_start_refused is True
     assert reads == ["read"]
 
 
@@ -312,6 +317,23 @@ async def test_a_second_refusal_is_the_error(
     assert calls == ["spawn", "settle", "revive", "spawn"]
     assert raised.value.scope_start_refused is True
     assert "loginctl enable-linger" in str(raised.value), "a dead end names the way forward"
+
+
+@pytest.mark.asyncio
+async def test_a_second_refusal_while_the_manager_starts_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = _refused()
+    second.user_manager_starting = True
+    rt, _calls = _scripted_runtime(tmp_path, monkeypatch, _refused(), second)
+
+    with pytest.raises(AcpRuntimeDead) as raised:
+        await finished(rt.spawn(), "the spawn")
+
+    assert "user manager is still starting" in str(raised.value)
+    assert "enable-linger" not in str(raised.value), "a starting manager did not log out"
+    assert raised.value.scope_start_refused is True
+    assert raised.value.user_manager_starting is True
 
 
 @pytest.mark.asyncio

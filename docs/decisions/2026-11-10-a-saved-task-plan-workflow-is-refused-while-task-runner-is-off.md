@@ -1,5 +1,6 @@
 # A saved task-plan workflow is refused while Task Runner is off
 
+Summary: While Task Runner is off in Library, a saved `task-plan` workflow is refused with the same `409 app_disabled` as the other Task Runner starts; saved Python workflows are not affected.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

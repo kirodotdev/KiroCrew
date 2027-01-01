@@ -1,5 +1,6 @@
 # A work-ledger patrol's quiet-floor turn runs a code check first, and a model turn comes only on a finding or after two hours
 
+Summary: At a work-ledger watch's quiet floor a built-in code check runs first; the conductor's model turn is spent only when it finds something (stale, orphaned, overdue, undelivered, past or missing budget, a worker gone or not looping, a new report, any error) or after two hours with no delivered turn; probe wakes are unchanged (narrows the 2026-11-13 hourly active-check ruling).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-13
 

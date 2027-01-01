@@ -1,5 +1,5 @@
 /**
- * Screenshot harness for the decode-thread picker in Settings > Voice > Fine-tuning.
+ * Screenshot harness for the decode-thread picker in Settings > Voice > Fine-tuning > Advanced.
  *
  * Runs the REAL built SPA (website/dist) behind `serveDist` and answers every
  * /api/** call from fixtures through `stubDashboardApi`. No gateway, no recogniser.
@@ -95,6 +95,7 @@ async function openFineTuning(config = {}) {
   const toggle = page.getByRole('button', { name: /fine-tuning/i })
   await toggle.waitFor({ timeout: 15_000 })
   await toggle.click()
+  await page.getByRole('button', { name: 'Advanced' }).click()
   const picker = page.getByRole('combobox', { name: /decode threads/i })
   await picker.waitFor({ timeout: 10_000 })
   await picker.scrollIntoViewIfNeeded()
@@ -102,7 +103,7 @@ async function openFineTuning(config = {}) {
   return { context, page }
 }
 
-/** The settings page body, so the picker is seen inside its Fine-tuning group. */
+/** The settings page body, so the picker is seen inside its Advanced group. */
 const shoot = async (page, name) => {
   await page.locator('main').screenshot({ path: join(OUT, name) })
   console.log('wrote', join(OUT, name))

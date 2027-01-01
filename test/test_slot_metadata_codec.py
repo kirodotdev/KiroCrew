@@ -66,6 +66,7 @@ _POPULATED: dict = {
     "backend": "claude",
     "trigger_skills": ("skill-a", "skill-b"),
     "context_withheld": frozenset({"lessons", "memory"}),
+    "workflow_launch": "large-tasks",
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
     "reply_language": "zh",

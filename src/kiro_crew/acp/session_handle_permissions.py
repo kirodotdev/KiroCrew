@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import batch_guard, kas_folder_round
 from kiro_crew.acp._dispatch import (
     REFUSAL_REUSED_CALL_ID,
     TOOL_CALL_CACHE_MAX_ENTRIES,
@@ -264,6 +264,8 @@ async def approve_tool(
     if grant_check is not None or capability.applies:
         recheck["before_write"] = before_write
     sent = False
+    # Before the write: KAS asks a shell call's folder round only once it reads this.
+    kas_folder_round.note_approved_shell_call(self, gate_event)
     try:
         await self._runtime.send_response(
             request_id,
@@ -290,6 +292,8 @@ async def approve_tool(
         raise
     finally:
         capability.settle(sent=sent)
+        if not sent:
+            kas_folder_round.forget_approved_shell_call(self, gate_event)
     if deadline is not None:
         # Answered only now: until the write the request was still pending.
         self._end_human_wait()

@@ -368,13 +368,19 @@ async def steer_if_busy(
     has_active = getattr(provider, "has_active_turn", None)
     if has_active is not None and not has_active():
         return False
+    # Before the write too: a turn any text went into raises no change card.
+    from kiro_crew.slack.permission_cards import note_steered
+
+    note_steered(task)
     # Counted before the write: a backend can echo the steer before ``steer`` returns.
     count_landed_steer(task)
     if not is_owner(inbound.sender_id):
         # A job the turn starts from here may be this person's, not the owner's.
+        # The job's record holds the thread's canonical key, the router a bare one.
         from kiro_crew.agent_sdk.background_tasks import STORE
+        from kiro_crew.messaging.link import canonical_key
 
-        STORE.note_opener(session_key, owner=False)
+        STORE.note_opener(canonical_key(session_key), owner=False)
     # Noted before the write too: the turn can settle its steers while it runs.
     replies_key = _replies_keys.get(task) or ""
     thread = inbound.thread_ts if inbound.thread_ts and inbound.thread_ts != msg_ts else ""

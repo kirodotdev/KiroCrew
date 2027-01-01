@@ -92,6 +92,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
+    CLICK_METHOD_SKY_CLICK,
     CLICK_METHODS,
     DRAG_PATH_CURVED,
     DRAG_PATH_STRAIGHT,
@@ -359,6 +360,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "no second copy is opened: the refusal names that window and carries "
                 "its element tree to act on. A cold start can take ten seconds; the "
                 "result says how long it took, so do NOT call this twice for one app. "
+                "An app that is open already stays where it is: on macOS, when the user "
+                "asked to open or see it, bring it to the front with 'AXRaise' on its "
+                f"window ({TOOL_PERFORM_ACTION}). "
                 "The app can still come forward as it opens, so it may cover the "
                 "user's own window."
             ),
@@ -466,31 +470,35 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "description": (
                             f"How the click is delivered. '{CLICK_METHOD_AUTO}' "
                             f"(default) uses '{CLICK_METHOD_ACCESSIBILITY}' when you "
-                            f"gave an element_index and '{CLICK_METHOD_APP_POST}' "
-                            f"when you gave x/y. '{CLICK_METHOD_ACCESSIBILITY}' "
+                            "gave an element_index. With x/y its left click (single "
+                            "on macOS, single or double on Windows) presses the "
+                            "control reported at the point, matched to your last "
+                            f"{TOOL_GET_STATE} (a button, check box, radio button, "
+                            "menu item or link; on Windows also a list or tree item or "
+                            "a tab), without moving the pointer; in a browser page "
+                            "that can be a control under another element, so check the "
+                            "control the result names. Where nothing is to press at "
+                            "the point, a single left click on macOS is made with "
+                            f"'{CLICK_METHOD_SKY_CLICK}'. Any other "
+                            f"'{CLICK_METHOD_AUTO}' click at x/y "
+                            f"goes as '{CLICK_METHOD_APP_POST}', and on "
+                            "Windows is refused. "
+                            f"'{CLICK_METHOD_ACCESSIBILITY}' "
                             "presses the control and requires element_index. "
                             f"'{CLICK_METHOD_APP_POST}' sends a click at x/y to the "
-                            "target app WITHOUT moving the pointer — correct for a "
-                            "background window, and macOS-only: WINDOWS HAS NO "
-                            "PER-PROCESS MOUSE ROUTE, so it is refused there. On "
-                            f"Windows, '{CLICK_METHOD_AUTO}' with x/y presses the "
-                            "control Windows reports at the point, matched to your "
-                            f"last {TOOL_GET_STATE} (a button, check box, radio "
-                            "button, list or tree item, menu item, tab or link), "
-                            "without moving the pointer, or refuses; in a browser "
-                            "page that can be a "
-                            "control under another element, so check the control "
-                            "the result names. Name "
+                            "target app WITHOUT moving the pointer; many apps, "
+                            "browsers among them, ignore it. WINDOWS HAS NO "
+                            "PER-PROCESS MOUSE ROUTE, so it is refused there: name "
                             f"'{CLICK_METHOD_GLOBAL}' to accept the cursor move. "
                             f"'{CLICK_METHOD_GLOBAL}' MOVES THE USER'S REAL MOUSE "
                             "POINTER and clicks there, so only ask for it when a "
                             "click must be physically real. "
-                            "'sky_click' clicks a point in a window that "
+                            f"'{CLICK_METHOD_SKY_CLICK}' clicks a point in a window that "
                             "may sit behind others, without raising it or moving "
                             "the pointer, through a private macOS window-server "
-                            "path: macOS only (refused on Windows), left button "
-                            "only, click_count 1 or 2, and never chosen by "
-                            f"'{CLICK_METHOD_AUTO}', so name it explicitly."
+                            "path. Use it when a click at a point changed nothing: "
+                            "macOS only (refused on Windows), left button "
+                            "only, click_count 1 or 2."
                         ),
                     },
                 },
@@ -580,9 +588,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
                         "description": (
-                            "The literal text to type. A newline is typed as the "
-                            "character U+000A, which each app handles its own way; "
-                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                            "The literal text to type. A newline goes in as a line break "
+                            "where the field takes one. One at the start or end is left out "
+                            "where it could count as Enter, as in a terminal, and the result "
+                            "says so. In a terminal one inside the text can run the line "
+                            f"before it. To press Enter, use {TOOL_PRESS_KEY} with key 'return'."
                         ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
@@ -695,7 +705,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "for the actions the element advertises in its "
                 f"{TOOL_GET_STATE} line (e.g. 'AXIncrement' on a stepper), and on "
                 "macOS for 'AXShowMenu' (open a context menu) or "
-                "'AXScrollToVisible', which lines do not list. Prefer "
+                "'AXScrollToVisible', which lines do not list. On macOS "
+                "'AXRaise' on a window brings it and its app to the front, and the "
+                "user's keyboard focus with it: only when the user asked to open or "
+                "see that app. Use it for that, not a terminal command such as 'open -a'. Prefer "
                 f"{TOOL_CLICK} for a plain press."
             ),
             "inputSchema": {

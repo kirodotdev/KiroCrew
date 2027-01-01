@@ -962,12 +962,24 @@ class TestCompactionFailureDetail:
         )
         assert detail == "throttled"
 
-    def test_falls_back_to_the_raw_shape(self):
+    def test_a_missing_reason_reads_as_a_sentence_and_the_log_keeps_the_payload(self):
         from kiro_crew.acp.client import compaction_failure_detail
 
-        detail = compaction_failure_detail({"status": {"type": "failed"}})
-        assert "no reason reported" in detail
-        assert "failed" in detail
+        params = {"status": {"type": "failed"}}
+        assert compaction_failure_detail(params) == "no reason reported by the agent"
+        assert compaction_failure_detail(params, with_raw=True) == (
+            f"no reason reported by the agent (raw: {params})"
+        )
+
+    def test_a_reason_given_only_as_the_summary_is_shown_but_never_retried_on(self):
+        from kiro_crew.acp.client import (
+            compaction_failure_detail,
+            compaction_failure_is_transient,
+        )
+
+        params = {"status": {"type": "failed"}, "summary": "request timeout"}
+        assert compaction_failure_detail(params) == "request timeout"
+        assert compaction_failure_is_transient(params) is False
 
     def test_is_bounded_and_redacted(self):
         from kiro_crew.acp.client import (
@@ -991,8 +1003,7 @@ class TestCompactionFailureDetail:
     def test_rejects_a_placeholder_reason(self):
         """A named reason of "error" is not a reason. KAS's summarization_failed
         frame carried exactly that, which rendered as "Compaction failed: error"
-        — no cause on the row and nothing to grep server-side. Falling through
-        to the raw shape is strictly more evidence than the word."""
+        — no cause on the row. Saying that none was given is more than the word."""
         from kiro_crew.acp.client import compaction_failure_detail
 
         detail = compaction_failure_detail({"kind": "summarization_failed", "error": "error"})

@@ -1,5 +1,6 @@
 # Every browser step runs with no card under YOLO or "Trust all tools"
 
+Summary: On a person's chat that trusts all tools or that YOLO reaches, the browser `js`, `cdp`, `http_get` and `upload` run with no card; an act grant still lifts only `upload` and a current-tab `js`, and an upload still sends nothing from a strict-hidden folder without its card (supersedes, under that trust, the 2026-11-19 and 2026-11-20 entries' cards and the 2026-11-25 entry's `cdp`/`http_get` clause).
 Decided by: @bolichen97 (maintainer)
 Date: 2026-12-07
 Supersedes: 2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md (its card on every `cdp` and `http_get` call, under YOLO and "Trust all tools" only), 2026-11-20-browser-upload-takes-folders-globs-pickers-and-drops.md (its card on every `upload`, under YOLO and "Trust all tools" only), 2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md (its "`cdp` and `http_get` still ask every call" clause only)

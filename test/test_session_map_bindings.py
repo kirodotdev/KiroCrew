@@ -91,6 +91,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "aflush": ("function", True, "b60c5fea256e", "session_map_store"),
     "app_owner": ("function", False, "4b576121a346", "session_map_selection"),
     "batched_save": ("function", False, "c323b5c58041", "session_map_store"),
+    "bindings_unknown": ("function", False, "a6632a57e602", "session_map_store"),
     "channel_key_for_stem": ("function", False, "99b8e84a3315", "session_map"),
     "claim_app_owner": ("function", True, "6c66d4561e00", "session_map_selection"),
     "clear_mirror_link": ("function", False, "e17394b73cfb", "session_map_links"),

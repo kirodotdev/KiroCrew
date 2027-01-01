@@ -438,6 +438,7 @@ export type InjectKind =
   | 'heartbeat'
   | 'subagent_health'
   | 'terminal_run'
+  | 'card_result'
   | 'approval_answered'
   | 'webhook'
 
@@ -490,6 +491,9 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   subagent_health: true,
   // A command the user ran in the terminal ended: a dispatch of its own.
   terminal_run: true,
+  // A person answered a change card the chat asked for, or its restart ran or did not:
+  // a dispatch of its own.
+  card_result: true,
   // A person answered an approval card after its turn went on: a dispatch of its own, and
   // other requests can stand between it and the one that made the call.
   approval_answered: true,
@@ -578,16 +582,24 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     kind !== 'resource' &&
     kind !== 'subagent_health' &&
     kind !== 'terminal_run' &&
+    kind !== 'card_result' &&
     kind !== 'approval_answered'
   ) {
     return null
   }
 
+  // A finished command and a card's answer each have their own title: what happened,
+  // and that its result went to the agent.
   const ofRun = kind === 'terminal_run'
+  const ofCard = kind === 'card_result'
   return {
     kind: 'generic',
-    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
-    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
+    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished')
+      : ofCard ? i18nT('pages.chat.recoveryCard.card_answered')
+      : i18nT('pages.chat.recoveryCard.system_notice'),
+    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent')
+      : ofCard ? i18nT('pages.chat.recoveryCard.result_sent_to_the_agent')
+      : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',
   }

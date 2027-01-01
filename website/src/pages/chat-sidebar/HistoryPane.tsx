@@ -182,14 +182,14 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 const scopeIds = searchScope.ids
                 const historyLocalMatch = (s: { title?: string; key: string; folder_id?: string }) =>
                   (!scopeIds || (s.folder_id != null && scopeIds.has(s.folder_id)))
-                  && (!historyFilter.trim() || includesFolded((s.title || '') + s.key, historyFilter))
+                  && (!historyFilter.trim() || includesFolded((s.title || '') + s.key, historyFilter.trim()))
                 // Additive rather than a boolean OR: here the backend result IS the
                 // source list, so filtering `history` instead would drop backend-only hits.
                 // Remote crew sessions are NOT merged here: they are the peer's
                 // LIVE slots and join the live sessions list above. Merging them into
                 // history as well would render each remote row twice.
                 const filteredHistory = (() => {
-                  if (!historyFilter) return scopeIds ? history.filter(historyLocalMatch) : history
+                  if (!historyFilter.trim()) return scopeIds ? history.filter(historyLocalMatch) : history
                   if (historyFilter.trim().length >= SEARCH_MIN_CHARS && historySearchResults) {
                     const seen = new Set(historySearchResults.map(s => s.key))
                     return [...historySearchResults,
@@ -227,7 +227,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 // wording the two sibling panes already use for it.
                 const emptyState = sortedHistory.length === 0 ? (
                   <div className="px-3 py-4 text-[12px] text-muted text-center">
-                    {historyFilter || searchScope.folder
+                    {historyFilter.trim() || searchScope.folder
                       ? noSessionsMatchText(searchScope)
                       : i18nT('pages.chatSidebar.no_older_sessions')}
                   </div>

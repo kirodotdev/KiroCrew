@@ -159,7 +159,7 @@ describe('reducer families', () => {
 
 /** owner module -> the names the facade re-exports from it. */
 const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
-  ['wire', wire, ['clampToolOutput', 'TOOL_OUTPUT_MAX_CHARS', 'fetchSlotDetail', 'normalizeQueueEntries', 'normalizeSlotDetail', 'queueEntryAttachments', 'queueEntryBanner', 'queueEntryKnowledgeEnvelope', 'queueEntryPastes', 'queueEntryQuote']],
+  ['wire', wire, ['clampToolOutput', 'TOOL_OUTPUT_MAX_CHARS', 'fetchSlotDetail', 'normalizeQueueEntries', 'normalizeSlotDetail', 'queueEntryAttachments', 'queueEntryBanner', 'queueEntryDecisionCard', 'queueEntryKnowledgeEnvelope', 'queueEntryPastes', 'queueEntryQuote']],
   ['crewApiItems', crewApiItems, ['CREW_ITEMS_GRACE_MS', 'crewItemsRows', 'drawFromItems', 'getCrewItemsPreviewGeneration']],
   ['queue', queue, ['hydrateQueuedBubbles']],
   ['transcript', transcript, ['deduplicateByMid', 'endsTrailingToolRun', 'floorForGen', 'hasUnidentifiedDurableRow', 'isDurableRow', 'raiseChunkSeq', 'snapshotChunkGen', 'snapshotChunkSeq', 'transcriptTsMs']],

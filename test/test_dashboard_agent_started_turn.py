@@ -287,6 +287,52 @@ async def test_a_failing_turn_gives_up_without_announcing_a_retry(
         assert shown[-1]["content"] == given_up
 
 
+@pytest.mark.parametrize(
+    "stream",
+    [
+        _dies(AcpProcessDied("Process exited during prompt")),
+        lambda *_a, **_kw: _async_iter(
+            [
+                _text("The background build"),
+                LLMEvent(kind=EVENT_COMPLETE, stop_reason="error: process exited"),
+            ]
+        ),
+    ],
+    ids=["process-died", "stop-reason"],
+)
+@pytest.mark.asyncio
+async def test_a_job_turn_whose_engine_dies_is_followed_by_the_turn_that_goes_on(
+    tmp_path, stream, monkeypatch
+):
+    from kiro_crew.dashboard import failed_job_turns
+
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    _agent_turn_client(state, client, [])
+    client.stream_unsolicited = MagicMock(side_effect=stream)
+    went_on: list[bool] = []
+
+    def job_turn(_state, _slot, turn, _client) -> None:
+        turn._kas_wake = True
+
+    async def go_on(_state, _slot, turn) -> None:
+        went_on.append(turn.died_notice is None)
+
+    monkeypatch.setattr(chat_runner, "_note_kas_wake", job_turn)
+    monkeypatch.setattr(failed_job_turns, "_go_on", go_on)
+
+    with _patch_stats():
+        await _run_agent_turn(state, slot)
+        await asyncio.gather(*list(state._background_tasks))
+
+    assert went_on == [True]
+    # The chat says that it goes on by itself, not that the person must write.
+    (row,) = _rows(slot, "error")
+    assert row["meta"]["kind"] == TRANSIENT_RETRY_KIND
+    assert "retrying" in row["content"].lower()
+    assert slot._queue == []
+
+
 @pytest.mark.asyncio
 async def test_a_declined_recovery_nobody_announced_posts_no_give_up_row(tmp_path):
     state, client = _make_state(tmp_path)

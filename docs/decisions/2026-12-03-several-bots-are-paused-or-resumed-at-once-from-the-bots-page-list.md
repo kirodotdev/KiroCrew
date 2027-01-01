@@ -1,5 +1,6 @@
 # Several bots are paused or resumed at once from the Bots page list
 
+Summary: The Bots page count line has one owner-only menu, Pause bots… / Resume bots…, whose dialog lists the listed Bots in that state from a fresh read, nothing ticked, and runs the per-Bot pause for each ticked one, then names which were paused or resumed, which are still finishing a turn and which could not be; a per-row Pause, a Stopping state and pausing from a channel, the command line or a tool are declined.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

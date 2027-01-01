@@ -91,15 +91,6 @@ export const DECISIONS_NUDGE_WAKE_POINT = 'nudge.wake'
  */
 export const DECISIONS_BROWSER_STEP_POINT = 'browser.step'
 
-/**
- * The point that tells whether an utterance the desktop agent's hands-free session
- * heard was meant for it (`computer_use/desktop_agent/addressed.py`).
- *
- * Named here for the same cross-layer reason: the Decisions card lists it, so the
- * person can see that what is said near the agent may reach the decision model.
- */
-export const DECISIONS_VOICE_ADDRESSED_POINT = 'voice.addressed'
-
 /** The point that picks the next step of a short desktop task (Computer Use). */
 export const DECISIONS_COMPUTER_TASK_POINT = 'computer.task'
 
@@ -301,6 +292,8 @@ export interface DecisionsView {
    * so the reader consents to an ADDRESS, not just to "sending".
    */
   configuredEndpoint: string
+  /** The address the recorded consent is for; `''` when none is recorded. */
+  consentedEndpoint: string
   /** Whether that address is on this machine, from the same answer; `null` on an older gateway. */
   loopback: boolean | null
   /** The gate's own answer to whether that model can be asked now; `null` on an older gateway. */
@@ -366,15 +359,8 @@ export interface DecisionsView {
    */
   nudgeEvidence: boolean
   /**
-   * Whether the owner granted `voice.addressed` its scope: what is said near the
-   * desktop agent. An exact literal `true` again, so a keystone written before this
-   * scope existed reads false and the card draws the switch off.
-   */
-  desktopText: boolean
-  /**
    * Whether the owner granted `computer.task` its scope: the text of the app window a
-   * fast desktop run works in. An exact literal `true`, and never read off `desktopText`:
-   * a yes to what is heard is not a yes to what an app shows.
+   * fast desktop run works in. An exact literal `true`.
    */
   desktopAppText: boolean
   /**
@@ -427,6 +413,7 @@ const UNSUPPORTED: DecisionsView = {
   supported: false,
   enabled: false,
   configuredEndpoint: '',
+  consentedEndpoint: '',
   loopback: null,
   serving: null,
   endpointMoved: false,
@@ -436,7 +423,6 @@ const UNSUPPORTED: DecisionsView = {
   compaction: false,
   memoryText: false,
   nudgeEvidence: false,
-  desktopText: false,
   desktopAppText: false,
   browser: false,
   browserImages: false,
@@ -490,6 +476,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       supported: false,
       enabled: false,
       configuredEndpoint: '',
+      consentedEndpoint: '',
       loopback: null,
       serving: null,
       endpointMoved: false,
@@ -498,7 +485,6 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       compaction: false,
       memoryText: false,
       nudgeEvidence: false,
-      desktopText: false,
       desktopAppText: false,
       browser: false,
       browserImages: false,
@@ -531,9 +517,6 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
   // `compaction` on purpose: that yes covered the owner's OWN transcript at their own
   // agent's compaction, and this one covers rows from sessions the loop watches.
   const nudgeEvidence = root.nudge_evidence === true
-  // An exact `true` on the same terms: what is said near the desktop agent may be
-  // talk between people, which no other yes covers.
-  const desktopText = root.desktop_text === true
   const desktopAppText = root.desktop_app_text === true
   // Exact `true`s as well; an older gateway omits both and they read as off.
   const browser = root.browser === true
@@ -558,6 +541,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     supported: true,
     enabled,
     configuredEndpoint,
+    consentedEndpoint: typeof root.endpoint === 'string' ? root.endpoint : '',
     loopback: typeof root.loopback === 'boolean' ? root.loopback : null,
     serving: typeof root.serving === 'boolean' ? root.serving : null,
     endpointMoved,
@@ -566,7 +550,6 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     compaction,
     memoryText,
     nudgeEvidence,
-    desktopText,
     desktopAppText,
     browser,
     browserImages,
@@ -575,6 +558,25 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     lapsedScopes,
     historyBudget,
   }
+}
+
+/**
+ * *endpoint* without the parts that can hold a secret: the user name and password, the
+ * query and the fragment. A SageMaker address keeps its region and profile, which say where
+ * it is. `null` for what does not read as an address with a host, which is then not shown.
+ */
+export function addressWithoutSecrets(endpoint: string): string | null {
+  let url: URL
+  try {
+    url = new URL(endpoint.trim())
+  } catch {
+    return null
+  }
+  if (!url.host) return null
+  const kept = url.protocol === 'sagemaker:'
+    ? url.search.slice(1).split('&').filter(pair => /^(region|profile)=/.test(pair)).join('&')
+    : ''
+  return `${url.protocol}//${url.host}${url.pathname}${kept && `?${kept}`}`
 }
 
 /** Which sentence about the browser's two switches stands beside the main switch. */

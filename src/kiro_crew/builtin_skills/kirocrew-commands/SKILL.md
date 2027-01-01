@@ -2,7 +2,7 @@
 name: kirocrew-commands
 description: Complete CLI reference for Kiro Crew commands. Use for help, commands, setup, how to, what can you do, getting started, onboarding.
 always: false
-triggers: help, commands, setup, gateway, how to, what can you do, getting started, onboard, browse, auth, doctor, cron, artifact, memory, snapshot, eval, security, kirocrew pod, pod up, pod down, pod ls, pod status, pod logs, pod provision, pod install, pod token
+triggers: kirocrew commands, kirocrew help, kirocrew setup, kirocrew gateway, kirocrew auth, kirocrew doctor, kirocrew cron, kirocrew artifact, kirocrew memory, kirocrew snapshot, kirocrew eval, kirocrew security, crew commands, crew help, crew setup, crew gateway, crew auth, crew doctor, crew cron, crew artifact, crew memory, crew snapshot, crew eval, crew security, how to crew, how to kirocrew, what can you do, getting started, onboard, kirocrew pod, pod up, pod down, pod ls, pod status, pod logs, pod provision, pod install, pod token
 inject_on_trigger: false
 ---
 # Kiro Crew CLI Reference
@@ -138,7 +138,7 @@ Browsing is not a `kirocrew` subcommand.
 
 | Command | Description |
 |---------|-------------|
-| `kirocrew run TASK.md` | Run a task spec file (auto-resumes from checkpoint) |
+| `kirocrew run TASK.md` | Run a task spec file (goes on after the passed steps when the last run of the same text did not complete; `--fresh` starts over) |
 | `kirocrew run TASK.md --fresh` | Start from scratch, ignore checkpoint |
 | `kirocrew run TASK.md --no-test` | Skip build/test verification after each step |
 | `kirocrew run TASK.md --timeout 3600` | Set global timeout in seconds |
@@ -162,7 +162,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
-| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`) |
+| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`); a MESSAGE of `-` reads it from a piped stdin (not for a `--command` job) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * MON-FRI"` | Add job with cron expression |
 | `kirocrew cron add NAME MESSAGE --agent myagent` | Add job for specific agent |
 | `kirocrew cron add NAME MESSAGE --approval-mode auto` | Add job with auto tool approval |
@@ -174,7 +174,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | `kirocrew cron add ... --timeout 30 --timeout-secs 60` | Subprocess timeout and whole-wake budget |
 | `kirocrew cron add ... --[no-]persistent-session --[no-]minimal-context --hide-in-chat --model ID` | Session shape and model; for a script/command job pass `--no-persistent-session --minimal-context` |
 | `kirocrew cron add ... --project-path /abs/repo` | Run the agent session in that repo so its `.kiro/steering/` and `AGENTS.md` load (agent jobs only) |
-| `kirocrew cron update JOB_ID --message "new msg"` | Update job message |
+| `kirocrew cron update JOB_ID --message "new msg"` | Update job message (`--message -` reads it from a piped stdin) |
 | `kirocrew cron update JOB_ID --agent myagent` | Update job agent |
 | `kirocrew cron update JOB_ID --approval-mode auto` | Set auto-approval |
 | `kirocrew cron update JOB_ID --approval-mode default` | Reset approval to default |
@@ -190,7 +190,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 
 ## MCP Resource Subscriptions
 
-A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.resource_subscriptions.enabled` is on (off by default; needs a restart). These commands are the operator's view.
+A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.resource_subscriptions.enabled` is on (off by default). These commands are the operator's view.
 
 | Command | Description |
 |---------|-------------|

@@ -50,7 +50,8 @@ Starred filter off, since Home itself ignores that filter.
 Both draw the same equal-height cards as Home (`ArtifactCardGrid`), not the
 masonry, in page flow; each card fetches its content only near the viewport. New
 doc, Import and New folder (the quick-create tiles and the side list's +) file
-into the selected folder in either view, whatever the search or Starred filter. A phone keeps the folder-card browse
+into the selected folder in either view, whatever the search or Starred filter. The filter box and a provider's own one ignore
+a space before or behind the typed words. A phone keeps the folder-card browse
 layout below, with no side list and no Home.
 
 ### Library scrolling
@@ -1871,20 +1872,38 @@ sans-serif` (the body default), `--font-serif: ui-serif, serif` and
 
 **A Bot can look at its own page.** The `dashboard_snapshot` MCP tool on
 `kirocrew-panel` and `GET /api/agent-panel/dashboard/snapshot`
-(`handlers/agent_panel_snapshot.py`, no arguments) run the page IN FORCE through the same
+(`handlers/agent_panel_snapshot.py`) run the page IN FORCE through the same
 check with `capture=True` and `real_record=True`
 (`member_dashboard_fields.snapshot_package_page`), and the run also takes a PNG of the
 settled first paint (`dashboard_page_image.capture`, `Page.captureScreenshot` over the
 same DevTools pipe). This is the one run handed the record rather than the synthetic
 copy: the page is already applied and the tab already serves it that read, so the run
 gets the same `LivePage.arm` read through the same `_page_safe` redaction and
-`verification.data` says `record`; the page is drawn as the tab's own frame draws it: the dashboard's default light theme tokens (`dashboard_snapshot_look.LIGHT_TOKENS`, pinned by a test to the `[data-theme="light"]` block of `website/src/styles/design-tokens.css`, with the frame's aliases; the body's padding and font stay the frame's own host stylesheet's, as on the tab), the Tailwind runtime read from the built package (the same vendored file the tab loads, read and `</script`-escaped by `publish_sync._tailwind_runtime_js` and `_SCRIPT_CLOSE_RE` as a published widget is, inlined because the run fetches nothing; a build without it answers `no_image` saying so), then the package's own theme, with the UI language Settings stores (`dashboard.language`) as the page's locale; it is the default light look, not the person's own theme pack or dark mode, and the tool says so; and the script-grant audit row names the applied package and version rather than `(staged)`, so the picture shows what the person's tab shows and the log shows which applied page ran. The
+`verification.data` says `record`; the page is drawn as the tab's own frame draws it: the dashboard's default light theme tokens (`dashboard_snapshot_look.LIGHT_TOKENS`, pinned by a test to the `[data-theme="light"]` block of `website/src/styles/design-tokens.css`, with the frame's aliases; the body's padding and font stay the frame's own host stylesheet's, as on the tab), the Tailwind runtime read from the built package (the same vendored file the tab loads, read and `</script`-escaped by `publish_sync._tailwind_runtime_js` and `_SCRIPT_CLOSE_RE` as a published widget is, inlined because the run fetches nothing; a build without it answers `no_image` saying so), then the package's own theme, with the UI language Settings stores (`dashboard.language`) as the page's locale; it is the default light look, not the person's own theme pack, and the tool says so; and the script-grant audit row names the applied package and version rather than `(staged)`, so the picture shows what the person's tab shows and the log shows which applied page ran. The
 page is the tab's page in force: the instance's pinned snapshot (`instance.pinned_package`), or for an older record from before pins (`instance.keeps_older_package_rule`) the bound package's newest version a person cut, as `member_dashboard._serve` draws it, and must be
 bound to the caller the prefix's gate vetted; a page that is only saved is never run over
 the record. A template page, no applied page, a root session and a package bound elsewhere
 answer `snapshot.status: no_image` with a reason and run nothing. The picture is
-bounds-checked: the run's 1280x800 viewport only, at most `MAX_IMAGE_BYTES` (2 MiB) with
-one retry at half scale, and a DevTools reply cap of `MAX_REPLY_BYTES` raised for that one
+framed by three optional arguments, all defaulting to the 1280x800 light view of the top
+of the page (`dashboard_verify.View`, parsed by `agent_panel_snapshot._view_from_query`,
+any other argument refused): `scheme=dark` draws `dashboard_snapshot_look.DARK_TOKENS`
+(pinned by a test to the `[data-theme="dark"]` block), marks the body `data-mode="dark"`
+before the runtime and the page, and emulates `prefers-color-scheme: dark`; `width` sets
+the viewport from `VIEW_WIDTH_MIN` (320) to `VIEW_WIDTH_MAX` (1600) CSS pixels; and
+`full_page=true` draws the page down to the browser's own layout height
+(`Page.getLayoutMetrics`) once the page settles, cut at `FULL_PAGE_HEIGHT_MAX` (8000),
+past the viewport (`captureBeyondViewport` with a clip of that height) and without
+resizing it, so a section sized to the viewport (`100vh`) keeps its height; a
+measure that fails, times out or loses the browser keeps the first screen. The
+tab's light-canvas fallback (`resolveWidgetTheme`) never applies to a Dashboard page,
+because the composed body's host style block references `var(--`, so the dark picture is
+what the tab draws (pinned by a test). The answer names the `view` it drew and the `extent` of the page the picture shows
+(`dashboard_page_image.EXTENT_*`: `first_screen`, `whole_page`, or `cut` for the top of a
+longer page), and the tool words that extent, never the one asked for. The picture is
+bounds-checked: the run's viewport (or the whole-page clip) only,
+drawn at `dashboard_verify.reply_safe_scale` when the view holds more than the
+1280x800 pixels the reply cap was sized for, at most `MAX_IMAGE_BYTES` (2 MiB) with
+one retry at half that scale, and a DevTools reply cap of `MAX_REPLY_BYTES` raised for that one
 reply. Only a run judged `passed` or `failed` carries one; a page that loads a CDN library
 is pictured without it, since the tab loads no script from any origin either. A skipped
 run (busy, short of memory, no browser), a timed-out run and a
@@ -2715,6 +2734,36 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   with inline styles and `data:` images) precedes every page byte. `WidgetThumb` takes `goalReport` as a required prop, so every
   thumbnail, the Drive library's included, names the frame it opens in. No `dangerouslySetInnerHTML` without
   DOMPurify; no inline event handlers.
+- **Widget icons** — a `<mcwidget>` names a Lucide icon
+  with `<i data-lucide="check"></i>`. The host ships no icon library into the
+  frame (a widget may still load Lucide from the jsDelivr or cdnjs hosts the
+  frame's script policy allows), so `WidgetFrame` passes `buildSrcdoc` an `inlineIcons` callback that
+  swaps each such element for the icon's SVG while the document is built
+  (`lib/widgetIcons.ts`), including inside `<template>` content. Only the icons
+  a widget names are written into it; the SVG keeps the element's other
+  attributes, `data-lucide` included as Lucide's own `createIcons` keeps it, so a
+  widget's `[data-lucide]` rules and queries still find the icon and a second
+  pass redraws it without stacking classes (an attribute the SVG cannot carry is dropped, never thrown) and
+  draws in `currentColor`. It is `aria-hidden` unless it carries `aria-label`,
+  `aria-labelledby`, a non-blank `title`, or its own `aria-hidden`. Every non-blank
+  `title` becomes an SVG `<title>`, even with ARIA attributes; a titled icon gets
+  `role="img"` only if it has no explicit role. A name that is no Lucide icon is
+  left as it is. The icon
+  data is lucide-react's `icons` map, read from the app-sdk shared-module
+  registry, the one module allowed to import lucide-react's barrel
+  (`scripts/lib/lucideDeepImports.mjs`). `useWidgetIconInliner` loads it the
+  first time a widget names an icon, through the loader the dashboard entry
+  registers (`lib/widgetIconRegistry.ts`, set in `main.tsx` to
+  `loadAppRegistry({ demanded: false })`). `WidgetFrame` never reaches the
+  registry's `import()` itself: an app window reaches `WidgetFrame`, and the
+  first-load chunking moves everything an app window reaches into
+  `first-load-shared`. A window that registers no loader renders widget icons
+  blank. The optional load means a chunk gone after a deploy never reloads
+  the page; the widget keeps its skeleton until the load settles, a failed load builds it without icons, and
+  the next widget to mount tries again. New frames share that retry and wait for
+  it; frames that already settled keep their document and icon result unchanged.
+  Only the chat `<mcwidget>` frame sets
+  the callback: artifact pages, Bot Dashboards and app frames are unchanged.
 - **An artifact a Crew API app created names its grant, and is never a frame
   kind.** It carries `created_by_grant`, the grant id, set only at create time by
   `dashboard/crew_api_artifacts.py` from the verified credential and kept across
@@ -2742,6 +2791,46 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   whose mark or record cannot be read are refused, each with a denial row
   ([app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level)). It does not change what
   `/api/artifacts/*` admits or what the owner may delete.
+- **Widget kit.** A chat `<mcwidget>` fragment opts in with a `kc` root class
+  (`<div class="kc">…</div>`); a fragment without it renders exactly as before,
+  and only the chat widget frame (`WidgetFrame`, inline and popped out) turns the
+  kit on (`buildSrcdoc({ widgetKit })`), so artifacts, a Bot's Dashboard, a
+  report and Mochi do not. The first kit fragment loads the kit's own chunk
+  (`website/src/lib/widgetKitAssets.ts`), and the frame shows its placeholder
+  until then; a failed load builds the frame without the kit. A kit document
+  gets the stylesheet (`widgetKit.css`: type scale, spacing, components and a
+  chart palette, every rule under `.kc` in the `components` cascade layer, every
+  colour derived from the theme vars) and the `KC` runtime (`widgetKitRuntime.js`:
+  `KC.chart`, `KC.bind`, `[data-tooltip]`, `[data-tabs]`, `[data-stepper]`) as a
+  host script ahead of the fragment. Opt-in requires a case-sensitive `kc` class
+  token on a parsed element, not text in a markup example. List rows use
+  `.list-row`, without overriding Tailwind display utilities. Tooltips support
+  hover and keyboard focus inside the kit root. Tabs and steppers can occupy
+  the root itself. The runtime sends nothing to the parent,
+  stores nothing and fetches nothing; the frame's own height reporter sizes it.
+  Only a kit fragment that names `KC.chart` or `Plot.` also gets d3 and
+  Observable Plot as same-origin `<script src>` (`/vendor/d3.min.js`,
+  `/vendor/plot.umd.min.js`, emitted from the npm packages like the Tailwind
+  runtime), and its CSP `script-src` gains exactly those two files. The sandbox,
+  the origin model and `connect-src 'none'` are unchanged. A published widget
+  (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
+  yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
+  The `widgets` skill (`builtin_skills/widgets/SKILL.md` and its `references/`)
+  teaches the kit: every widget it writes opens with the `kc` root, and it says
+  the kit draws in the chat frame only. Its lint (`scripts/lint.py`) draws a kit
+  fragment with the kit, the `KC` runtime, d3 and Plot when it charts, and its
+  Lucide icons inlined, at 800 px light and dark and 390 px, with reduced
+  motion, and saves the three drawings with `--shots`. Besides the geometry and
+  contrast faults it reports `script-error` (a throw, or a script file that did
+  not load), `csp-refused`, `wider-than-frame`, `unknown-icon`,
+  `icon-from-script` (an icon a script writes, which the frame never inlines)
+  and `no-kc-root`. An installed package has no web source, so the build emits
+  the lint's copies beside the chart libraries
+  (`website/vite.config.ts`'s `vendorRuntimePlugin`): `vendor/widget-kit/kit.css`,
+  `runtime.js` and `lucide-icons.json`, each Lucide name mapped to the path list
+  `iconNodeFor` reads (`website/scripts/lib/lucideIconsFile.mjs`). No page loads
+  them, and the dev server does not serve them. Without a built bundle the lint
+  says on stderr what it drew without.
 - **A `data-action` button in an html or widget artifact fills the composer of the
   chat on the same page**, on the artifact page (Agent chat open beside it) and in
   the side panel, and never sends. Only the artifact in view may do it, not a hidden
@@ -2874,6 +2963,16 @@ provider push status (`local_only | pending_push | synced | push_failed`).
 Provider push/reconcile itself is companion-edition-only behavior behind the
 CPP publish seam — the open-source core carries the `sync_state` field and
 enforces the provider-origin guards, but ships no remote reconcile loop.
+
+**Who wrote it.** A person's comment or reply, on the dashboard's routes and on the Crew
+API's, takes its `author` from the actor the server's own sign-in verified
+(`artifact_comments._person_author`, `shared_crew.identity.actor_of`), never from the
+request body: the label a shared chat's messages show, with the person's principal id in
+`author_id`. The id is stored and not served. In a Crew only its owner uses, `author` is
+the operating system's login and there is no id. A person a shared Crew could not
+identify has no name, and the unknown person's id. The provider merge keeps the `author` of a comment with an id,
+since every comment of the Crew is pushed under one provider account. Comments stored
+before this keep the login they were written with.
 
 **Comments an app wrote.** `POST /v1/crew/artifacts/{artifact_id}/comments`
 (`dashboard/crew_api_artifact_comments.py`) stores an app credential's comment with
@@ -3256,6 +3355,8 @@ and opens no other session in place of the active one it discards: the user is o
 another page, so a landing would open, and mark read, a session they never chose.
 That route refuses with 409 `turn_in_flight` when the slot holds a reservation,
 `slot_not_empty` when it has a transcript row or a queued prompt,
+`workflow_run_held` when a Kiro Workflows run belongs to it, finished ones included,
+or the gateway's runs cannot be read ([kas-workflows](kas-workflows.md#the-dashboard)),
 `automation_active` when a goal loop or monitor is bound to it, paused included as
 the idle sweep counts it (another window can arm one the page has not seen yet, and
 the close would retire it), `automation_unknown` when the auto-nudge service is
@@ -3456,13 +3557,13 @@ the command palette and browser Back cannot discard it; `beforeunload` covers
 only a real unload. The registry needs a synchronous answer, so the guard
 refuses the exit and opens the page's async discard dialog (`useConfirm`, not
 `window.confirm`). An exit that passes a resume to the ask (the sidebar row,
-the command palette's navigate, every `useGuardedLeave` handler) is carried out
-once the discard is confirmed, after the page's other guards are asked again;
-any other exit (browser Back, a forwarded intent, a native menu entry) still
+the command palette's navigate, every `useGuardedLeave` handler, an intent
+forwarded from a popout) is carried out once the discard is confirmed, after the
+page's other guards are asked again; any other exit (browser Back) still
 needs the user to repeat it. A navigation intent forwarded from a popout ("Ask agent to
 address", timeline session links, send-to-session) runs that same check in the
 main window before `applyNavIntentInMain` stages a prefill, switches slot or
-navigates, and a refusal drops the whole intent. The append-to-open-composer
+navigates, and a refusal without that discard drops the whole intent. The append-to-open-composer
 branch leaves no page, so it does not ask. The desktop app's native
 menu entries (Settings…, About) and the Companion's "Open session" run the
 same check before they navigate; `applyNavIntentInMain` takes the check as a
@@ -3474,7 +3575,12 @@ pop-out channels (`shell/appShell.tsx`). An app pop-out's intent can also carry
 the query to replay (`search`), the store's `pendingInput`, staged error prompts
 (`errorHandoffs`) and an App SDK launch (`chatLaunch`); the main window re-stages
 each before it navigates, and publishes a forwarded `pendingInput` only on that
-navigation's own commit (`takeDeferredPendingInput`). When no main window claims
+navigation's own commit (`takeDeferredPendingInput`). A window that shows no chat
+(`handTextToMain`) keeps its text as the new session's stored draft and sends an intent
+without it over the file pop-out's channel, which has the same handler, and with
+`leaveSplit`: the main window leaves Split View for that session. A Remote Crew
+in front makes way for the page that a forwarded navigation opens, once the page on screen
+may be left. When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
 base, with the session as `?sid=` and the first prompt in a one-time localStorage

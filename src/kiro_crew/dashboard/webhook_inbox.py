@@ -381,148 +381,78 @@ class WebhookInbox:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _receive(self, slot_key: str, message: Message) -> NotNow | None:
-        """Settle one head; None once it is done with (see the module docstring)."""
-        from kiro_crew.channel_host.deliver import _holds_delivery
-        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
-        from kiro_crew.dashboard.slot_close_handoff import (
-            bell_holds,
-            close_at_work,
-            tell_closed_chat,
-        )
+        """Settle one head; None once it is done with (see the module docstring). The rules
+        are ``webhook_settle.settle``'s, shared with ``webhook_wake_inbox``."""
+        from kiro_crew.dashboard import webhook_settle
 
         event = message.event
-        data, delivery_id = event["data"], event["id"]
         state: DashboardState | None = getattr(self._orch, "dashboard_state", None)
         if state is None:
             return NotNow("the dashboard is not ready")
-        slot = state.get_slot(slot_key)
-        if slot is not None and getattr(slot, "window_pending", False) is True:
-            from kiro_crew.dashboard.state import load_window_off_loop
+        admitted_at = float(event["data"].get("due") or 0.0)
+        return await webhook_settle.settle(
+            _InboxReader(self, slot_key, event["data"]), state, event["id"], admitted_at
+        )
 
-            await load_window_off_loop(slot)
-            slot = state.get_slot(slot_key)
-        if slot is not None and queued(slot, delivery_id):
-            self._waiting.add(slot_key)
-            return NotNow("waiting in the chat's queue")
-        if slot is not None and _holds_delivery(slot.messages, delivery_id):
-            # Its turn started: acked once the row that says so is on disk.
-            if not await _flushed(state, slot):
-                return NotNow("its row is not saved yet")
-            self._handed.discard(delivery_id)
-            return None
-        admitted_at = float(data.get("due") or 0.0)
-        try:
-            dropped = self._dropped_here(slot_key, delivery_id, admitted_at) or (
-                await asyncio.to_thread(self._drops.holds, slot_key, delivery_id, admitted_at)
-            )
-        except (OSError, sqlite3.Error):
-            # Not known yet: it waits, and this is no failed delivery.
-            return NotNow("the drop records cannot be read")
-        if dropped:
-            # A person cancelled it, or a hard Stop emptied the chat after it came in.
-            self._handed.discard(delivery_id)
-            return None
-        if delivery_id in self._handed and close_at_work(slot_key):
-            # Its chat is closing: acked before the bell holds it, a stop would lose it.
-            self._waiting.add(slot_key)
-            return NotNow("its chat is closing")
-        told = await bell_holds(state, delivery_id, _text(data), str(data.get("label") or ""))
-        if told is False:
-            return NotNow("the bell cannot be written")
-        if told or delivery_id in self._handed:
-            # A closed chat put it in the bell, or this process put it in the chat and it
-            # left with no turn.
-            self._handed.discard(delivery_id)
-            return None
-        connection = str(data.get("source") or "").removeprefix("webhook:")
-        try:
-            entry = await asyncio.to_thread(_live_entry, connection, data)
-        except webhooks.WebhookStoreUnreadable:
-            return NotNow("the webhook store cannot be read")
-        if entry is None:
-            logger.info("webhook inbox: %s dropped: its connection ended", delivery_id)
-            return None
-        app = delivery.app_of(str(entry.get("created_by") or ""))
-        target = dict(data.get("target") or {})
-        if app and (refusal := await asyncio.to_thread(delivery._app_refusal, app, target)):
-            raise _Retry(refusal)
-        slot, refusal = await delivery._load_chat(state, slot_key)
-        if slot is None and refusal == delivery.NOT_NOW:
-            return NotNow(delivery.REASONS[refusal])
-        history = str(data.get("history") or "")
-        if (
-            slot is None
-            or (app and target.get("kind") == delivery.TARGET_CHAT and slot._app != app)
-            # Another chat has the key now: the message is not for it.
-            or (history and _history_key(slot) != history)
-        ):
-            held = state.get_slot(slot_key)
-            if close_at_work(slot_key) or (held is not None and held.is_closing):
-                # The close is not over: it can still fail and leave the chat open.
-                self._waiting.add(slot_key)
-                return NotNow("its chat is closing")
-            try:
-                # The chat took it before it closed.
-                if history and await _row_saved(state, history, delivery_id):
-                    return None
-            except OSError:
-                return NotNow("the chat's file cannot be read")
-            told = await tell_closed_chat(
-                state,
-                slot_key,
-                history,
-                delivery_id=delivery_id,
-                text=_text(data),
-                label=str(data.get("label") or ""),
-            )
-            if told is None:
-                raise _Retry(refusal or delivery.CHAT_UNAVAILABLE)
-            if not told:
-                return NotNow("the bell or the chat's file cannot be used")
-            logger.info("webhook inbox: %s is in the bell: its chat is closed", delivery_id)
-            return None
-        if _holds_delivery(slot.messages, delivery_id):
-            # The load put its row back from the turn-in-flight marker.
-            return None if await _flushed(state, slot) else NotNow("its row is not saved yet")
-        key = slot_history_key(slot)
-        try:
-            if await _row_saved(state, key, delivery_id):
-                return None
-        except OSError:
-            return NotNow("the chat's file cannot be read")
-        admitted = delivery.Admitted(
-            slot,
-            str(data.get("label") or ""),
-            _text(data),
-            bool(data.get("untrusted")),
-            dict(data.get("admission") or {}),
+
+class _InboxReader:
+    """What ``webhook_settle.settle`` reads of this store: the whole message is in its row."""
+
+    name = "webhook inbox"
+    unreadable = "the drop records cannot be read"
+    # Only the drop records: a row whose own text cannot be decoded raises, as it always did,
+    # so its tries count and it is parked, never left waiting for ever.
+    read_errors: tuple[type[BaseException], ...] = (OSError, sqlite3.Error)
+
+    def __init__(self, inbox: WebhookInbox, slot_key: str, data: dict[str, Any]) -> None:
+        self._inbox = inbox
+        self.key = slot_key
+        self._data = data
+
+    def waits(self) -> None:
+        self._inbox._waiting.add(self.key)
+
+    async def done(self, delivery_id: str) -> None:
+        self._inbox._handed.discard(delivery_id)
+
+    def handed(self, delivery_id: str) -> bool:
+        return delivery_id in self._inbox._handed
+
+    def card(self, delivery_id: str) -> None:
+        self._inbox._handed.add(delivery_id)
+
+    def dropped_here(self, delivery_id: str, at: float) -> bool:
+        return self._inbox._dropped_here(self.key, delivery_id, at)
+
+    async def read(self, delivery_id: str, at: float) -> tuple[bool, Any]:
+        from kiro_crew.dashboard.webhook_settle import Held
+
+        dropped = self.dropped_here(delivery_id, at) or (
+            await asyncio.to_thread(self._inbox._drops.holds, self.key, delivery_id, at)
         )
-        result = await delivery.deliver_admitted(
-            state,
-            admitted,
-            connection=connection,
-            cut_mark=entry["cut_mark"],
-            delivery_id=delivery_id,
-            # Read again at the insert itself: a Stop or cancel since the check above wins.
-            admit=lambda: not self._dropped_here(slot_key, delivery_id, admitted_at),
+        data = self._data
+        return dropped, Held(
+            label=str(data.get("label") or ""),
+            read_text=lambda: _text(data),
+            untrusted=bool(data.get("untrusted")),
+            admission=dict(data.get("admission") or {}),
+            history=str(data.get("history") or ""),
+            target=dict(data.get("target") or {}),
+            connection=str(data.get("source") or "").removeprefix("webhook:"),
+            live=data,
         )
-        if result.status == delivery.STARTED:
-            if not await _flushed(state, slot):
-                return NotNow("its row is not saved yet")
-            return None
-        if result.status:
-            self._handed.add(delivery_id)
-            self._waiting.add(slot_key)
-            # Acked on a later pass, once its row is saved or it left the queue.
-            return NotNow("waiting in the chat's queue")
-        if self._dropped_here(slot_key, delivery_id, admitted_at):
-            self._handed.discard(delivery_id)
-            return None
-        if result.refused == delivery.NOT_NOW and _swept(state, slot):
-            # The drain dropped it before its turn (access changed since it came in).
-            logger.info("webhook inbox: %s dropped by the queue drain", delivery_id)
-            return None
-        return NotNow(delivery.REASONS[result.refused])
+
+    async def missing(self, state: Any, slot: Any, delivery_id: str) -> NotNow | None:
+        raise AssertionError("a row of this store holds its text")  # pragma: no cover
+
+    async def open_slot(self, state: Any) -> Any:
+        return await delivery._load_chat(state, self.key)
+
+    def is_for(self, slot: Any, held: Any, app: str) -> bool:
+        if app and held.target.get("kind") == delivery.TARGET_CHAT and slot._app != app:
+            return False
+        # Another chat has the key now: the message is not for it.
+        return not (held.history and _history_key(slot) != held.history)
 
 
 class _Drops:

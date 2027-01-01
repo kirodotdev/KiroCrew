@@ -410,9 +410,9 @@ def ensure_app_state_dir(app_state_dir: Path) -> None:
 def _make_state_dir(app_state_dir: Path) -> bool:
     """Create *app_state_dir* owner-only, never making a ``data/`` the lifecycle holds aside.
 
-    An install over kept data or a keep-data uninstall moves ``apps/<name>/data/`` to
-    ``apps/.<name>-data-tmp/`` and back by rename, so a ``data/`` made in between would
-    block the move back and leave the kept state beside it, where the next install
+    An older version's install or uninstall, killed part-way, leaves the data at
+    ``apps/.<name>-data-tmp/`` until the next one puts it back, so a ``data/`` made before
+    that would leave the kept state beside it, where the next install
     refuses it as data in two places. So with ``data/`` present only ``state/`` is made
     in it; with ``data/`` absent the chain is made only when no moved-aside tree
     exists. ``data/`` is looked at first: a move aside after that look leaves the

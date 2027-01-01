@@ -1,5 +1,6 @@
 ---
 title: Agent self-tagging on the board — governed self-tagging via a protected grants store
+summary: "v1 is on main via [#7779](https://github.com/kirodotdev/KiroCrew/pull/7779) (`780e75e2d`): the `chat_tag` session directive (`mcp_tools/control_parts/directive.py`, applied in `dashboard/session_directive_apply.py`), the protected grants store `dashboard/chat_tag_grants.py` under the masked and fenced `tag-grants` leaf with its HMAC provenance chain and boot seed, the `[BOARD]` context line in `context.py`, the per-tag `agent` policy on the tag PATCH, and strict-boolean `status` validation. [#12983](https://github.com/kirodotdev/KiroCrew/pull/12983) merged as `42e7c8720e`: protected provenance-required identity minting is limited to verified owner-browser creates, explicit owner adoption restores legacy/custom tag identity, internal MCP creates remain rowless, and `TagManagerList` provides the per-tag policy UI with keyboard-complete radio semantics. Open and tracked by [#7774](https://github.com/kirodotdev/KiroCrew/issues/7774): ambient provenance, history and undo; governed folder/session movement including conductor-over-children; proposal confirmation; and movement budgets/anti-oscillation."
 status: partial
 author: jeeshofone
 created: 2026-09-16

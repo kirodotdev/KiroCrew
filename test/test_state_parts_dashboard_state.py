@@ -474,8 +474,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, name: 'str | None' = None, agent: 'str' = '', workspace: 'str' "
-        "= 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
+        "(self, name: 'str | None' = None, agent: 'str' = '', workspace: 'str | "
+        "None' = 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
         "None' = None, ephemeral: 'bool | None' = None, app: 'str' = '', "
         "linked_session_key: 'str' = '', channel_origin: 'bool' = False, "
         "origin: 'str | None' = None, *, count_user_session: 'bool' = False, "
@@ -698,6 +698,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
         "'bool' = False, yolo_answers: 'bool' = False, aws_first_use: 'str' = '', "
         "soft_confirm: 'str' = '', soft_confirm_why: 'str' = '', session_allow: 'str' = '', "
+        "safety_flagged: 'str' = '', "
         "deny_override: 'dict[str, str] | None' = None, "
         "requester: 'str' = '') -> 'bool'",
     ),

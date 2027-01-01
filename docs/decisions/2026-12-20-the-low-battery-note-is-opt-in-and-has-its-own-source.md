@@ -1,5 +1,6 @@
 # The low-battery note is opt-in and has its own source
 
+Summary: `power.low_battery_pct` (default 0, off) sends one note on the "Host battery" source (`system.battery`) when the host is on battery at or below that level, and again after it has been back on wall power or after Kiro Crew restarts; no system battery, no readable power state or macOS sends nothing.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

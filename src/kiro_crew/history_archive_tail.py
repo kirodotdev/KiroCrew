@@ -193,7 +193,12 @@ def _parsed(raw: bytes, path: Path) -> dict:
 
 
 def _live_newest_first(
-    log: ConversationLog, key: str, stamp: Any, paged: dict[str, Any], unpaged: set[str]
+    log: ConversationLog,
+    key: str,
+    stamp: Any,
+    paged: dict[str, Any],
+    unpaged: set[str],
+    left: dict[str, dict[str, Any]],
 ) -> Iterator[dict]:
     """*key*'s live rows, newest first, a page at a time when the cache cannot hold them.
 
@@ -201,7 +206,8 @@ def _live_newest_first(
     the file stays as it was, which the caller checks when it is done. A file with a
     record the pages cannot frame goes to the full reader, which has its own answer for
     one. Found partway, it is noted in *unpaged* and the read starts over, so no row
-    already given is given again.
+    already given is given again. What the rows carry for a row that is not in the
+    live file is in *left* once they are read.
     """
     reads = log._read_projection
     if key not in unpaged and reads._too_big_to_cache(key, chained=False):
@@ -212,12 +218,14 @@ def _live_newest_first(
         if index is not None:
             paged[key] = stamp
             try:
-                yield from late.newest_first(reads._pages_newest_first([(key, index)]))
+                yield from late.newest_first(reads._pages_newest_first([(key, index)]), left)
             except (UnreadableRecord, OSError) as exc:
                 unpaged.add(key)
                 raise _ReadAgain from exc
             return
-    yield from reversed(log._read_messages(key))
+    rows = log._read_messages(key)
+    yield from reversed(rows)
+    left.update(late.carried_on(rows))
 
 
 def _archived_newest_first(
@@ -267,11 +275,13 @@ def _archived_newest_first(
     if reads._file_stamp(live) != stamp:
         raise _ReadAgain
     if vouched:
+        # A line that carries a result for an older row is always read.
+        passed = (lambda raw: late.MARK not in raw and skip(raw)) if skip is not None else None
         for path in reversed(segments):
             if path in lost:
                 raise OSError(f"rotated segment {path.name} is missing")
             yield from segment_rows_newest_first(
-                path, skip, whole=all_recorded, recorded=recorded.get(path.name, 0)
+                path, passed, whole=all_recorded, recorded=recorded.get(path.name, 0)
             )
         if broken is not None:
             raise broken
@@ -325,10 +335,13 @@ def newest_first(
             stamp = reads._file_stamp(log._path(member))
             if stamp is None:
                 continue
-            yield from live_rows(_live_newest_first(log, member, stamp, paged, unpaged))
+            newest: dict[str, dict[str, Any]] = {}
+            yield from live_rows(_live_newest_first(log, member, stamp, paged, unpaged, newest))
             try:
-                yield from _archived_newest_first(
-                    log, member, stamp, skip, all_recorded, clear_gone
+                # What the live rows carry for a row an earlier release archived is in `newest`.
+                yield from late.newest_first(
+                    _archived_newest_first(log, member, stamp, skip, all_recorded, clear_gone),
+                    newest,
                 )
             except OSError:
                 _HISTORY_LOGGER.warning(

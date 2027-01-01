@@ -33,6 +33,7 @@ from kiro_crew.doc_parser import (
     _vet_archive_inventory,
     _xml_fromstring,
 )
+from kiro_crew.pdf_extract_child import _is_memory_failure
 from kiro_crew.security import is_sensitive_path
 
 logger = logging.getLogger(__name__)
@@ -357,7 +358,8 @@ def _parse_member(zf: zipfile.ZipFile, member: str) -> Any | None:
     and malformed all collapse to None: there is no way to render half a part,
     and doc_parser's contract is that an unreadable document degrades rather than
     raises. A broken numbering or styles part then costs only the list styling,
-    not the document's text.
+    not the document's text. A part there was no memory to read raises: nothing
+    is known about it, so the document must not be answered without it.
     """
     assert _xml_fromstring is not None
     if member not in zf.namelist():
@@ -365,7 +367,9 @@ def _parse_member(zf: zipfile.ZipFile, member: str) -> Any | None:
     try:
         data = _read_zip_entry(zf, member)
         return None if data is None else _xml_fromstring(data)
-    except Exception:
+    except Exception as exc:
+        if _is_memory_failure(exc):
+            raise
         logger.warning("unreadable OOXML part: %s", member, exc_info=True)
         return None
 

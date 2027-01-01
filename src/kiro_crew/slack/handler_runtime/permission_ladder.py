@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
@@ -498,6 +498,7 @@ async def _answer_permission_request(
         is_dm=channel.startswith("D"),
         requester=turn.user_id,
         notice=_notice,
+        stopped=turn.stopped,
     )
     task.resume()
     sel().log_tool_invocation(
@@ -629,24 +630,33 @@ async def _request_approval(
     is_dm: bool = True,
     requester: str = "",
     notice: str = "",
+    stopped: Callable[[], bool] | None = None,
 ) -> str:
     """Post approval buttons, wait for click, return 'approved' or 'rejected'.
 
     *requester* is the Slack user whose turn asked, the one person besides the owner
-    whose click may answer the prompt. *notice* is the card's high-risk line.
+    whose click may answer the prompt. *notice* is the card's high-risk line. *stopped* says a
+    Stop ended the turn, asked while the card waits out a 429.
     """
     blocks = _build_approval_blocks(event, is_dm=is_dm, notice=notice)
     # If posting the approval prompt fails, the ACP permission request would
     # otherwise be left unanswered — the subprocess blocks forever and every
     # later turn wedges behind it. Reject the tool before re-raising so the
-    # turn unblocks and the caller's error path can run.
+    # turn unblocks and the caller's error path can run. A 429 posted nothing and waits.
+    from kiro_crew.slack.retry import post_card
+
     try:
-        approval_ts = await slack.post_blocks(
-            channel, blocks, "Manual approval required", thread_ts
+        approval_ts = await post_card(
+            lambda: slack.post_blocks(channel, blocks, "Manual approval required", thread_ts),
+            unwanted=stopped,
         )
     except Exception:
         await _reject_orphaned_tool(provider, event.request_id)
         raise
+    if approval_ts is None:
+        # Stopped during that wait: no buttons go up in a turn that is ending.
+        await _reject_orphaned_tool(provider, event.request_id, audit=False)
+        return _OUTCOME_REJECTED
 
     key = f"{channel}:{approval_ts}"
     pending = _PendingApproval(provider, event.request_id, session_key, requester=requester)

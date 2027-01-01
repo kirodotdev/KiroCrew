@@ -199,16 +199,21 @@ def _fallback(state: str, user_action: str) -> dict[str, Any]:
 def _problem(value: object, state: str, user_action: str) -> "dict[str, Any] | None":
     """``{code, message, recoverable}`` for a failure, else ``None``.
 
+    ``no_window`` is added, as true, when the desktop check found no window to read.
+
     The document's failure reason lives here and nowhere else (``limitations``
     holds standing platform limits only). A failure state that arrives without a
     problem still gets one, so the panel always has an error to show.
     """
     if isinstance(value, dict):
-        return {
+        out: dict[str, Any] = {
             "code": _token(value.get("code"), _PROBLEM_CODES, "driver_check_failed"),
             "message": _text(value.get("message")) or user_action,
             "recoverable": value.get("recoverable") is not False,
         }
+        if value.get("no_window") is True:
+            out["no_window"] = True
+        return out
     if state in _FAILURE_STATES:
         return {"code": "driver_check_failed", "message": user_action, "recoverable": True}
     return None

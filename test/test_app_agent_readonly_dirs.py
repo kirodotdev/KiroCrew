@@ -29,7 +29,7 @@ from sandbox_absent_ceiling_seal_helpers import (  # noqa: F401 -- fixtures are 
     crew_home_fixture,
 )
 
-from kiro_crew import executors, sandbox, sandbox_plan, security
+from kiro_crew import atomic_write, executors, sandbox, sandbox_plan, security
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.security import paths_targets
@@ -918,31 +918,22 @@ class TestTheDeclarationOutlivesTheManifestBesideTheData:
 
     @_POSIX_ONLY
     def test_a_spawn_after_an_interrupted_keep_data_uninstall_keeps_the_held_data(
-        self, app_home, tmp_path, monkeypatch
+        self, app_home, tmp_path
     ):
         """A spawn between the crash and the reinstall must not make the only copy look stale."""
-        from kiro_crew.apps import manager_uninstall
-        from kiro_crew.apps.manager import install_app, uninstall_app
+        from kiro_crew.apps.manager import install_app
 
         self._install_app(tmp_path, ["notes"])
         kept = app_home / "apps" / "demo" / "data" / "kept.md"
         kept.write_text("user", encoding="utf-8")
 
-        class _Killed(BaseException):
-            pass
-
-        def _killed_mid_removal(dest):
-            for entry in dest.iterdir():
-                if entry.is_dir():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
-            raise _Killed
-
-        with monkeypatch.context() as patch:
-            patch.setattr(manager_uninstall, "_rmtree_app_dir", _killed_mid_removal)
-            with pytest.raises(_Killed):
-                uninstall_app("demo")
+        # What an older version's uninstall, killed during the removal, left.
+        atomic_write.rename_with_retry(kept.parent, app_home / "apps" / ".demo-data-tmp")
+        for entry in (app_home / "apps" / "demo").iterdir():
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
         assert (app_home / "apps" / ".demo-data-tmp" / "kept.md").is_file()
 
         assert sandbox._establish_app_readonly_dirs([]) == []

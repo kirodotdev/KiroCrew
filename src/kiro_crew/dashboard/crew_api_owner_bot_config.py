@@ -326,10 +326,14 @@ async def _audit_soon(
 
     if sel_is_warm():
         _audit(request, operation, outcome, resources, error=error)
-    else:
+        return
+    try:
         await asyncio.to_thread(
             functools.partial(_audit, request, operation, outcome, resources, error=error)
         )
+    except (OSError, RuntimeError) as exc:
+        # The row tells what has happened already, so its loss must not change the answer.
+        logger.warning("%s was not recorded: %s", operation, type(exc).__name__)
 
 
 def _encoded(resources: Mapping[str, Any]) -> str:
@@ -452,11 +456,11 @@ def _memory_line(route: tuple[str, str], name: str, body: Any, before: Any) -> N
 Step = Callable[[web.Request, Handler, str, Any], Awaitable[web.StreamResponse]]
 
 
-def _bot_twin(twin: Handler, operation: str, step: Step) -> Handler:
+def _bot_twin(twin: Handler, operation: str, step: Step, *, audit_required: bool = True) -> Handler:
     """The Owner twin of *twin*, for the Bot the path names, run through *step*.
 
     The machine owner alone; the Bot's config name goes in ``match_info["name"]``,
-    where *twin* reads it.
+    where *twin* reads it. *audit_required*: see :func:`audit_gated`.
     """
 
     async def _served(request: web.Request) -> web.StreamResponse:
@@ -472,11 +476,16 @@ def _bot_twin(twin: Handler, operation: str, step: Step) -> Handler:
         request.match_info["name"] = name
         return await step(request, twin, name, cfg)
 
-    return audit_gated(owner_route(_served, operation), twin)
+    return audit_gated(owner_route(_served, operation), twin, required=audit_required)
 
 
-def audit_gated(gated: Handler, twin: Handler) -> Handler:
-    """*gated*, answered ``503 audit_unavailable`` while the audit log cannot start."""
+def audit_gated(gated: Handler, twin: Handler, *, required: bool = True) -> Handler:
+    """*gated*, answered ``503 audit_unavailable`` while the audit log cannot start.
+
+    With *required* false it is served all the same, unrecorded: only for a route that
+    takes something away, which the owner must always be able to do, or for the read that
+    removal needs first. Who may call it is still *gated*'s to judge.
+    """
 
     async def _logged(request: web.Request) -> web.StreamResponse:
         from kiro_crew.sel import sel, sel_is_warm
@@ -489,7 +498,7 @@ def audit_gated(gated: Handler, twin: Handler) -> Handler:
                 await asyncio.to_thread(sel)
             except (OSError, RuntimeError):
                 pass
-        if not sel_is_warm():
+        if required and not sel_is_warm():
             # Still cold: the gate and the twin would retry the start on the loop, and
             # neither a refusal nor an Owner change may go unrecorded. So every caller,
             # one the gate would refuse included, gets 503.

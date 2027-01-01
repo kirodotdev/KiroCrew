@@ -10,6 +10,7 @@ place this module can be wrong in a way plaintext extraction never could:
 
 from __future__ import annotations
 
+import io
 import sys
 
 import pytest
@@ -17,7 +18,7 @@ from ooxml_fixtures import docx_para, docx_styles_xml, docx_table, write_docx
 
 from kiro_crew import doc_blocks
 from kiro_crew.doc_blocks import extract_blocks
-from kiro_crew.doc_parser import extract_text
+from kiro_crew.doc_parser import DocumentRefused, extract_text, parse_admitted_ooxml
 from kiro_crew.security import redact_credentials
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -248,6 +249,25 @@ def test_an_unreadable_side_part_costs_the_list_styling_not_the_text(tmp_path):
     blocks, _ = extract_blocks(str(f))
     assert _kinds(blocks) == ["paragraph"]
     assert extract_text(str(f), filename="crc.docx") == "hello"
+
+
+def test_a_side_part_out_of_memory_fails_the_document_as_each_reader_fails(tmp_path, monkeypatch):
+    """In this process too, and through each reader's own answer for an unreadable file."""
+    f = tmp_path / "full.docx"
+    write_docx(str(f), docx_para("hello"), styles_xml=docx_styles_xml({"Bullet": "1"}))
+    parse = doc_blocks._xml_fromstring
+
+    def no_memory_for_styles(data):
+        if b"w:styles" in data:
+            raise MemoryError
+        return parse(data)
+
+    monkeypatch.setattr(doc_blocks, "_xml_fromstring", no_memory_for_styles)
+    assert extract_blocks(str(f)) == ([], False)
+    assert extract_text(str(f)) == ""
+    with pytest.raises(DocumentRefused) as refused:
+        parse_admitted_ooxml("docx", io.BytesIO(f.read_bytes()), max_chars=99)
+    assert refused.value.reason == "unreadable"
 
 
 def test_a_text_box_is_read_once_so_a_credential_inside_it_is_redacted(tmp_path):

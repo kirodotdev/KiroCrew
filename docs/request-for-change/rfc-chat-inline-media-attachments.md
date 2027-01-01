@@ -1,5 +1,6 @@
 ---
 title: A video or audio file attached to a chat message plays in the message
+summary: "Lands with its code in the same PR: `SentAttachment` in `ChatPageMessageContent.tsx` draws the `LocalMedia` player of `ImgWithFallback.tsx` for a sent video or audio attachment and falls back to `FileAttachmentCard`. Measured at `c6341aa708`. Answers [#54971](https://github.com/kirodotdev/KiroCrew/issues/54971)."
 status: draft
 author: buluoray
 created: 2026-12-17

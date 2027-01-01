@@ -11,12 +11,14 @@ must be the same, character for character, after this alone:
   beside another number, "and", "no" or an ordinal its words could be heard as others.
 
 A sentence with more in it than words, whole numbers and sentence punctuation goes to
-text-to-speech without asking (:func:`readable`). Pure, with no regex and no state.
+text-to-speech without asking (:func:`readable`). :func:`in_words` says how text-to-speech
+reads a sentence. Pure, with no regex and no state.
 """
 
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterator
 from itertools import groupby
 
 _ONES = (
@@ -66,6 +68,17 @@ def readable(sentence: str) -> bool:
         return False
 
 
+def in_words(text: str) -> str:
+    """*text* as an English voice reads it: each whole number that stands alone in its words, so
+    "1, Pull weeds." is "one, Pull weeds.". Chinese and Japanese, which say them otherwise, stay
+    as they are."""
+    if any(map(_spaceless, text)):
+        return text
+    return "".join(
+        min(forms, key=lambda form: (len(form), form), default=part) for part, forms in _parts(text)
+    )
+
+
 def _bare(text: str) -> str:
     return " ".join(text.translate(_STRAIGHT).split())
 
@@ -82,15 +95,21 @@ def _pair(sentence: str, spoken: str) -> tuple[str, str]:
 
 
 def _same(sentence: str, spoken: str) -> bool:
-    parts = ["".join(run) for _, run in groupby(sentence, _DIGITS.__contains__)]
-    at, start = {0}, 0
-    for part in parts:
-        forms, end = {part}, start + len(part)
-        if part[0] in _DIGITS and _alone(sentence[max(0, start - 40) : start], sentence[end:][:40]):
-            forms |= _in_words(part)
-        start = end
-        at = {n + len(form) for n in at for form in forms if spoken.startswith(form, n)}
+    at = {0}
+    for part, forms in _parts(sentence):
+        at = {n + len(f) for n in at for f in (part, *forms) if spoken.startswith(f, n)}
     return len(spoken) in at
+
+
+def _parts(text: str) -> Iterator[tuple[str, set[str]]]:
+    """The numbers of *text* and what is between them, each with the words it can be said in."""
+    start = 0
+    for _, run in groupby(text, _DIGITS.__contains__):
+        part = "".join(run)
+        end = start + len(part)
+        number = part[0] in _DIGITS and _alone(text[max(0, start - 40) : start], text[end:][:40])
+        yield part, _in_words(part) if number else set()
+        start = end
 
 
 def _alone(left: str, right: str) -> bool:
@@ -122,15 +141,28 @@ def _plain(text: str) -> bool:
         ends = bool(before.strip()) and (not rest or rest[0] == " ")
         if ch in _END_MARKS and ends:
             continue
+        # The end of a quote with Chinese or Japanese right after it: “OK!”就.
+        quoted = any(mark in _QUOTES for mark in text[i + 1 : len(text) - len(rest)])
+        if ch in _END_MARKS and _letter(before) and quoted and _spaceless(rest[:1]):
+            continue
         # Around words alone, so never an inch mark.
         left = text[:i].rstrip(" " + _QUOTES)[-1:]
         right = rest.lstrip(" ")[:1]
-        opens = ch in _QUOTES and before in ("", " ", *_QUOTES) and _letter(after)
-        closes = ch in _QUOTES and ends and (_letter(before) or before in _END_MARKS)
+        # Chinese and Japanese put no space around them either.
+        opens = before in ("", " ", *_QUOTES) or _spaceless(before)
+        opens = ch in _QUOTES and opens and _letter(after)
+        closes = _letter(before) or (bool(before) and before in _END_MARKS + _CJK_MARKS)
+        closes = ch in _QUOTES and closes and (ends or _spaceless(rest[:1]))
         if (opens and left not in tuple(_DIGITS)) or (closes and right not in tuple(_DIGITS)):
             continue
         return False
     return True
+
+
+def _spaceless(ch: str) -> bool:
+    """A letter or a mark of a script that puts no space between words."""
+    name = unicodedata.name(ch, "") if ch else ""
+    return ch in tuple(_CJK_MARKS) or name.startswith(("CJK UNIFIED", "HIRAGANA", "KATAKANA"))
 
 
 def _letter(ch: str) -> bool:

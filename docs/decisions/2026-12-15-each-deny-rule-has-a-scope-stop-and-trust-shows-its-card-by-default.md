@@ -1,5 +1,6 @@
 # Each deny rule has a scope stop from Normal to YOLO, and by default Trust shows its card
 
+Summary: Each denied-command rule with an override card has a scope stop (Off, Normal, Approve for me, Trust, YOLO): it applies, and its card shows, from Normal up to the stop, and a mode above the stop answers it; Reads counts as Normal; a rule turned on with no stop stops at Trust, so only YOLO skips it; "Set all rules" moves every rule that is on and has a stop after a count confirm; rules with no card, cron, app, channel and teammate turns are unchanged (supersedes, in part, the 2026-12-08, 2026-12-09 and 2026-12-12 entries).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 Supersedes: 2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md (its clause that "Trust all tools" answers a deny-rule override card); 2026-12-12-yolo-also-answers-the-held-override-rules.md (YOLO answers a rule only below its stop); 2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md (a rule's on/off switch becomes its scope slider; built-in rules still ship off)

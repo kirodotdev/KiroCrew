@@ -119,6 +119,7 @@ from kiro_crew.beacon import distribution
 from kiro_crew.channel_history import ChannelHistory
 from kiro_crew.channels import builtin_channel_descriptors
 from kiro_crew.config import KiroCrewConfig, live
+from kiro_crew.config.component_restart import PartRestarts
 from kiro_crew.config.live import ConfigChange, ConfigDeferred, Subscription
 from kiro_crew.config.loader import (
     CRED_DISCORD_BOT_TOKEN,
@@ -169,7 +170,6 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     approval_wait_marker,
     auto_job_approver,
     cancelled_wait_raises,
-    current_job,
     effective_job_approval_mode,
     job_session_approval_policy,
     reads_job_holds,
@@ -848,10 +848,12 @@ class GatewayOrchestrator:
     slack_command: str
     _channel_restart_lock: asyncio.Lock
     _channel_transports_started: bool
+    _channel_servers_started: bool
     _channel_restart_tasks: set[asyncio.Task[None]]
     _channel_restart_gen: dict[str, int]
     _session_environments_ready: bool
     _config_subs: list[Subscription]
+    _part_restarts: PartRestarts
     slack: RealSlackClient | None
     sessions: SessionManager | None
     ctx_builder: ContextBuilder | None
@@ -905,6 +907,8 @@ class GatewayOrchestrator:
     _force_exit_claimed: threading.Event
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
+    # Set only by the stop before the desktop's overnight relaunch (exit_path); getattr.
+    _overnight_yeses: dict[str, Any]
     # The shutdown step running now (exit_path), named by its deadline warning.
     _shutdown_step: str
     _dashboard_runner: web.AppRunner | None
@@ -942,6 +946,12 @@ class GatewayOrchestrator:
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
     _mcp_event_subscription_task: asyncio.Task[None] | None
+    # The running resource service's wake sinks and the window and daily limit they
+    # run on, retimed live; the stubbed set the running broker started with, which a
+    # live start of the MCP event source serves (dashboard/mcp_subscription_switches.py).
+    _mcp_resource_wake_sinks: Any = ()
+    _mcp_resource_wake_timing: tuple[float, int] = (0.0, 0)
+    _mcp_broker_stubs: frozenset[str] = frozenset()
     # The service runs for remote (url) subscriptions alone: no broker is up.
     _mcp_subscriptions_remote_only: bool = False
     # Servers the gateway owns and offers its daemon (mcp_gateway/owned_targets.py).
@@ -1246,6 +1256,7 @@ class GatewayOrchestrator:
     _apply_mcp_declarations_now = _mcp_broker._apply_mcp_declarations_now
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
+    _on_mcp_subscription_config_change = _mcp_broker._on_mcp_subscription_config_change
     _start_remote_only_subscriptions = _mcp_broker._start_remote_only_subscriptions
     _start_resource_subscriptions = _mcp_broker._start_resource_subscriptions
     _mcp_gateway_start_retry_delay = _mcp_broker._mcp_gateway_start_retry_delay
@@ -1363,8 +1374,11 @@ class GatewayOrchestrator:
     _hoist_imessage = _channel_boot._hoist_imessage
     _hoist_teams = _channel_boot._hoist_teams
     _SLACK_APPLIER_PREFIXES = _channel_boot._SLACK_APPLIER_PREFIXES
+    _CHANNEL_SERVERS_SUBSCRIPTION = _channel_boot._CHANNEL_SERVERS_SUBSCRIPTION
+    _MCP_SUBSCRIPTIONS_SUBSCRIPTION = _channel_boot._MCP_SUBSCRIPTIONS_SUBSCRIPTION
     _on_session_environment_config_change = _channel_boot._on_session_environment_config_change
     _register_config_appliers = _channel_boot._register_config_appliers
+    _on_channel_servers_config_change = _channel_boot._on_channel_servers_config_change
     _start_channel_transports = _channel_boot._start_channel_transports
 
     # ── live config: per-channel restart + Slack hot fields ─────────────

@@ -1,5 +1,6 @@
 # The owner's own Trust clears a chat's job-wake mark
 
+Summary: The owner's own Trust or YOLO pick on a chat, a "Trust this worker" press on the Crew card of the worker's clean verified creator, and a kept chat restored from a record with no `wake_clean` key clear the chat's job-wake mark; a third-chat write after the pick began marks it again, and Bot wakes and deny-rule cards are unchanged. Supersedes the 2026-12-20 wake entry in part.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-22
 Supersedes: 2026-12-20-a-workers-job-wake-keeps-trust-when-only-its-creator-wrote.md (in part: a kept chat restored from a record with no `wake_clean` key, and a mark nothing could clear)

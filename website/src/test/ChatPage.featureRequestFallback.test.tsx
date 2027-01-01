@@ -27,6 +27,9 @@ import { i18nT } from '../i18n/t'
 import { FEATURE_REQUEST_FORM_URL, FEATURE_REQUEST_ROW_META_KEY } from '../prompts/featureRequest'
 import type { RootState } from '../store'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 interface VirtuosoMockProps {
   data?: unknown[]
   itemContent: (index: number, item: unknown) => ReactNode

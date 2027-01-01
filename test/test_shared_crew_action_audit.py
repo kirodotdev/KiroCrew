@@ -175,11 +175,12 @@ async def test_a_late_different_response_is_audited_as_conflict(events):
     [
         (OperationKind.TASK, False, 403),
         (OperationKind.CRON, False, 403),
+        (OperationKind.CHAT_TURN, False, 403),
         (OperationKind.TASK, True, 200),
-        (OperationKind.CHAT_TURN, False, 200),
+        (OperationKind.CHAT_TURN, True, 200),
     ],
 )
-async def test_only_the_owner_cancels_a_planned_task_or_schedule_run(
+async def test_a_dashboard_session_the_owner_gate_refuses_cancels_no_work(
     events, monkeypatch, operation, owner, status
 ):
     from kiro_crew.dashboard.handlers import source_providers

@@ -73,7 +73,7 @@ async def test_throttle_halves_what_is_in_flight_and_opens_one_cool_down():
     first_end = gate.cool_until
     assert clock.t + rlg.COOL_BASE_SECS / 2 <= first_end <= clock.t + rlg.COOL_BASE_SECS
     # Throttles from prompts already in flight land inside the same window.
-    clock.t += 3
+    clock.t += rlg.COOL_BASE_SECS / 4
     gate.note_throttle()
     gate.note_throttle()
     assert gate.limit == 5 and gate.cool_until == first_end and gate.streak == 1
@@ -235,6 +235,29 @@ async def test_the_cap_grows_only_while_it_holds_work_back():
 
 
 @pytest.mark.asyncio
+async def test_a_cap_learned_from_few_prompts_lets_a_backlog_go_in_about_a_minute():
+    """A throttle can find almost nothing in flight, and the cap it leaves then says
+    little about what Kiro takes. With no throttle after it, the cap has to reach a
+    backlog of 30 soon: each clean interval adds half of the cap."""
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 3)
+    gate.note_throttle()
+    assert gate.limit == rlg.FLOOR
+    clock.t = gate.cool_until
+    caps = []
+    for _ in range(8):
+        clock.t += rlg.GROW_SECS
+        # Every start the cap allows is in flight.
+        gate.in_flight = gate.limit
+        caps.append(gate.snapshot()["limit"])
+    assert caps == [3, 4, 6, 9, 13, 19, 28, 42]
+    assert len(caps) * rlg.GROW_SECS <= 90
+    for t in held:
+        t.release()
+
+
+@pytest.mark.asyncio
 async def test_the_cap_is_dropped_after_a_quiet_spell():
     clock = _Clock()
     gate = _gate(clock)
@@ -253,7 +276,7 @@ async def test_a_throttle_right_after_the_cool_down_doubles_the_next_one():
     gate = _gate(clock)
     held = await _hold(gate, 8)
     gate.note_throttle()
-    clock.t = gate.cool_until + 5
+    clock.t = gate.cool_until + rlg.GROW_SECS / 2
     gate.note_throttle()
     assert gate.streak == 2
     assert gate.limit == 2, "the cut reads the cap, not the prompts left in flight"
@@ -268,7 +291,7 @@ def test_a_streak_past_a_thousand_windows_still_opens_the_longest_cool_down():
     gate = _gate(clock)
     gate.streak = 2000
     gate.last_throttle_at = gate.cool_until = clock.t
-    clock.t += 5
+    clock.t += rlg.GROW_SECS / 2
     gate.note_throttle()
     assert gate.streak == 2001
     span = rlg.COOL_MAX_SECS
@@ -324,6 +347,7 @@ async def test_the_hold_listener_is_told_once():
     clock = _Clock()
     gate = _gate(clock)
     gate.note_throttle()
+    gate.cool_until = clock.t + 60.0
     told: list[float] = []
 
     async def bound_admit():
@@ -763,3 +787,24 @@ async def test_switched_off_the_gate_records_a_throttle_without_announcing_a_coo
     assert gate.snapshot()["state"] == "open"
     for t in held:
         t.release()
+
+
+@pytest.mark.asyncio
+async def test_what_a_caller_binds_before_a_send_is_awaited_in_its_own_task_only():
+    seen: list[str] = []
+
+    async def take_off() -> None:
+        seen.append("taken off")
+
+    await rlg.before_send()
+    rlg.going_out()
+    token = rlg.bind(rlg.PRIORITY_NORMAL, send=(take_off, lambda: seen.append("going out")))
+    try:
+        await await_until(asyncio.create_task(rlg.before_send()), what="another task's prompt")
+        assert seen == []
+        await rlg.before_send()
+        assert seen == ["taken off"]
+        rlg.going_out()
+        assert seen == ["taken off", "going out"]
+    finally:
+        rlg.unbind(token)

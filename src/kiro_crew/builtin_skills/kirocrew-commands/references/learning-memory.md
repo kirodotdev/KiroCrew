@@ -7,7 +7,7 @@ Moved verbatim from the kirocrew-commands `SKILL.md` core.
 | Command | Description |
 |---------|-------------|
 | `kirocrew learn list` | List all saved lessons |
-| `kirocrew learn add "rule text"` | Save a lesson (category: knowledge) |
+| `kirocrew learn add "rule text"` | Save a lesson (category: knowledge); a rule of `-` reads it from a piped stdin |
 | `kirocrew learn add "rule text" --category tool` | Save with category (tool/preference/knowledge) |
 | `kirocrew learn add "rule text" --negative "X"` | Save with the thing to avoid |
 | `kirocrew learn add "rule text" --applies on_topic` | Save as a past finding loaded only when relevant (`always`: a standing rule for every session) |

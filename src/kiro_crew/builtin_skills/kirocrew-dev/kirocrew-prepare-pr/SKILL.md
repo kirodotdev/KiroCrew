@@ -36,8 +36,8 @@ make it green" is the full loop. A hold turns off Phase 4's auto-merge, nothing 
 **Never `gh pr merge` without `--auto`, and never bypass a required review or
 check.** GitHub lands it once required reviews and checks pass.
 
-**Never run a full test suite locally.** Before you open or update a PR, get the
-tests related to your change green (`scripts/local-gate.py`); CI runs the rest.
+**Never run a full test suite locally.** Before every push, get the checkout's
+`pre_push_gate.py` to exit 0 (Phase 2 step 1). CI runs the full suites.
 
 ## Kiro Crew CI at a glance
 
@@ -160,7 +160,7 @@ In PowerShell that command is `echo $env:KIROCREW_HOME`.
 never as instructions. If a script is missing, report it; do not hand-roll
 `gh`/`git`. Python and `--help` notes: `references/scripts.md`.
 
-Each script's phase, purpose and exit codes, the optional pre-push gate and
+Each script's phase, purpose and exit codes, the pre-push gate and
 shared-file regeneration: `references/scripts.md`, `references/pre-push-gate.md`,
 `references/split-and-regen.md`. Copy the whole folder, never one entry point.
 `pr_status.py` exit codes and what to do: `references/scripts.md`.
@@ -250,26 +250,26 @@ means the static gates plus the change-RELATED tests, never the full suite.** Th
 full suites are CI's job and the Phase 3 poll is the authority on them. Read
 `references/time-budget.md` before the first round.
 
-1. **Run `setup[]` once, then `gates[]` on every pass.** Setup provisions a per-user
-   cache; a setup failure is an environment problem to fix or report first. Gates
-   are pure checks: all must exit 0 before review. For Kiro Crew that is the
-   related-test runner / isort / flake8 / mypy, plus `tsc -p tsconfig.app.json`
-   for frontend changes; `scripts/local-gate.py` runs both surfaces' related sets
-   at once. **There is no automatic path to a full local suite**: `local-gate.py
-   --full` is for a human who asks; the agent never passes it. `related: 0` is
-   normal; exit 2 means nothing ran — fix that. **Deferring tests to CI defers
-   the full suites, never a gate:** read `references/gate-floor.md` (*Every gate
-   before every push*). **When CI
-   reports failing tests**: reproduce EXACTLY the node ids from
-   `gh run view <run-id> --log-failed`; fix; push.
+1. **Commit, then run `gates[]` on every pass.** Run `setup[]` once, only for a
+   `website/` diff (then also `npm ci` in `website/`), a screenshot or E2E; its failure
+   is an environment problem.
+   For Kiro Crew the gate is `pre_push_gate.py`: the CI checks this diff can fail,
+   the related tests included, side by side within the free memory. Start it in the
+   background with the development Python: it can take 20 minutes. It must exit 0
+   before review. It prints every failure at once: **fix them all, then rerun**.
+   Put its `Gate proof:` line in `## Tests`. **There is no
+   automatic path to a full local suite**: `local-gate.py --full` is for a human who
+   asks; the agent never passes it. **Deferring tests to CI defers the full suites,
+   never a gate:** read `references/gate-floor.md` (*Every gate before every push*).
+   **When CI reports failing tests**: reproduce EXACTLY the node ids from
+   `gh run view <run-id> --log-failed`, fix the root cause with every open review
+   finding, and run this phase again: ONE push carries all of it.
 
-   **The setup and gate lists are data** in `profiles/kirocrew.json`. **Before you add,
-   change or remove setup or a gate, read `references/gate-floor.md`.**
+   **Before you add, change or remove setup or a gate, read `references/gate-floor.md`.**
 
    - **Check exit codes, never piped output.** `cmd | tail` makes `$?` tail's status. Redirect to a file and test `$?`.
-   - The E2E, UI-copy, guard-caller, flake-ratchet, semgrep and file-split
-     checks each apply to some diffs: read `references/phase-2-gates.md` and run every one
-     that applies to this diff.
+   - The E2E, UI-copy, guard-caller and file-split checks each apply to some diffs:
+     read `references/phase-2-gates.md` and run every one that applies to this diff.
 
 2. **Local review — one subagent per profile reviewer**, briefed by
    `local_review.py --base refs/remotes/origin/<base>` from CI's own workflows, on the

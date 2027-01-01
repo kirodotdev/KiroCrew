@@ -85,28 +85,30 @@ function denyScopeName(family: string | undefined): string {
  *  for how it wraps: the compact one breaks between words (`COMMAND_WRAP`). */
 const COMMAND_BOX = 'overflow-y-auto whitespace-pre-wrap rounded-md bg-bg-hover px-2 py-1 font-mono text-[12px]'
 
-/** The refused command in its bounded box: 30 % of the view in the chat's
- *  card, as main draws it, and 96 pt on the compact card (`CompactCommandBox`). */
+/** The refused command in its box: 30 % of the view in the chat's
+ *  card, as main draws it, and whole on the compact card, whose way to allow
+ *  it comes after all of it (`CompactCommandBox`). */
 function CommandBox({ compact, command }: { compact: boolean; command: string }) {
-  if (compact) return <CompactCommandBox command={command} />
+  if (compact) return <CompactCommandBox command={command} whole />
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
     <code tabIndex={0} role="region" aria-label={i18nT('components.denyOverride.command_label')} className={`mt-0.5 block max-h-[30vh] break-all ${COMMAND_BOX}`}>{showInvisible(command)}</code>
   )
 }
 
-/** The compact card's 96 pt command box. Its scrollbar is hidden at rest, so
+/** The compact card's command box, 96 pt at most. Its scrollbar is hidden at rest, so
  *  the edge that hides more of the command fades (`edgeMask`): a cut at a
  *  newline never reads as its end. *label* names its region on a card whose
- *  command no rule refused. */
-export function CompactCommandBox({ command, label }: { command: string; label?: string }) {
+ *  command no rule refused. *whole*: it is as tall as what it holds, so the card
+ *  scrolls instead, with its way to allow at the end. */
+export function CompactCommandBox({ command, label, whole = false }: { command: string; label?: string; whole?: boolean }) {
   const [attach, edges, remeasure] = useScrollEdgesY<HTMLElement>()
   // A box at its cap keeps its size when the next card's command takes its
   // place, so no observer reports it: measure again.
   useLayoutEffect(() => { remeasure() }, [command, remeasure])
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
-    <code ref={attach} tabIndex={0} role="region" aria-label={label ?? i18nT('components.denyOverride.command_label')} {...edgeAttrs(edges)} className={`block max-h-24 ${COMMAND_WRAP} ${COMMAND_BOX} ${edgeMask(edges)}`}>{showInvisible(command)}</code>
+    <code ref={attach} tabIndex={0} role="region" aria-label={label ?? i18nT('components.denyOverride.command_label')} {...edgeAttrs(edges)} className={`block ${whole ? '' : 'max-h-24'} ${COMMAND_WRAP} ${COMMAND_BOX} ${edgeMask(edges)}`}>{showInvisible(command)}</code>
   )
 }
 
@@ -123,11 +125,12 @@ export function CompactCommandBox({ command, label }: { command: string; label?:
  *
  *  `compact` is the desktop agent panel's card, whose title already says what
  *  the rule protects: the lines start at `It has not run.`, the command's box
- *  has no visible label (its region keeps the name) and is capped at 96 pt.
- *  `className` places the lines in the card that holds them. */
-export function DenyOverrideWarning({ rule, family, detail, command, irreversible, compact = false, className = 'px-3.5 pb-2.5 -mt-1' }: { rule: string; family?: string; detail?: string; command?: string; irreversible: string; compact?: boolean; className?: string }) {
+ *  has no visible label (its region keeps the name) and stands whole.
+ *  `className` places the lines in the card that holds them. `quiet` keeps a
+ *  screen reader from reading them by itself while a voice speaks. */
+export function DenyOverrideWarning({ rule, family, detail, command, irreversible, compact = false, quiet = false, className = 'px-3.5 pb-2.5 -mt-1' }: { rule: string; family?: string; detail?: string; command?: string; irreversible: string; compact?: boolean; quiet?: boolean; className?: string }) {
   return (
-    <OverrideScrollBox role="alert" data-testid="deny-override-warning" className={`${className} text-[12px] text-text select-text`}>
+    <OverrideScrollBox role={quiet ? undefined : 'alert'} data-testid="deny-override-warning" className={`${className} text-[12px] text-text select-text`}>
       {irreversible && <HighRiskLine why={irreversible} session />}
       {!compact && (
         <div className="flex items-start gap-1.5 font-medium text-warn">
@@ -139,7 +142,7 @@ export function DenyOverrideWarning({ rule, family, detail, command, irreversibl
       {command && (
         <div className="mt-1" data-testid="deny-override-command">
           {!compact && <span className="text-muted">{i18nT('components.denyOverride.command_label')}</span>}
-          {/* Bounded and scrollable: a long command must not push the card's
+          {/* Bounded and scrollable in the chat: a long command must not push the card's
               buttons out of the pane. The whole command stays readable, and
               the tab stop lets a keyboard user scroll it. */}
           <CommandBox compact={compact} command={command} />

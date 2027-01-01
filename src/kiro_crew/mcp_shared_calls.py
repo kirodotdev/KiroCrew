@@ -371,9 +371,11 @@ class _DeferredEntry:
     arrived mid-step: its step's result is dropped when the step returns, since
     a cancelled request gets no response. ``tool_call_id`` is the harness call
     the request was approved under, installed for each step as it was for the
-    worker; ``progress_token`` is the request's own ``_meta.progressToken``
-    (None when it sent none), and ``progress_sent`` / ``next_progress`` pace the
-    progress heartbeat (:data:`PROGRESS_HEARTBEAT_SECS`).
+    worker; ``received_at`` is the dispatcher's monotonic receive time, also
+    installed for each step so one call keeps one deadline; ``progress_token``
+    is the request's own ``_meta.progressToken`` (None when it sent none), and
+    ``progress_sent`` / ``next_progress`` pace the progress heartbeat
+    (:data:`PROGRESS_HEARTBEAT_SECS`).
     """
 
     __slots__ = (
@@ -387,6 +389,7 @@ class _DeferredEntry:
         "step_started",
         "cancelled",
         "tool_call_id",
+        "received_at",
         "progress_token",
         "progress_sent",
         "next_progress",
@@ -401,6 +404,7 @@ class _DeferredEntry:
         deferred: DeferredTool,
         *,
         tool_call_id: str = "",
+        received_at: float | None = None,
         progress_token: Any = None,
     ) -> None:
         self.req_id = req_id
@@ -413,6 +417,7 @@ class _DeferredEntry:
         self.step_started = 0.0
         self.cancelled = False
         self.tool_call_id = tool_call_id
+        self.received_at = received_at
         self.progress_token = progress_token
         self.progress_sent = 0
         self.next_progress = time.monotonic() + PROGRESS_HEARTBEAT_SECS

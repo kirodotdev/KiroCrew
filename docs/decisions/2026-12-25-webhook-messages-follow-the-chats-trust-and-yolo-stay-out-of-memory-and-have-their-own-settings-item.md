@@ -1,5 +1,6 @@
 # Webhook messages follow the chat's Trust and YOLO, stay out of memory, and webhooks have their own Settings item
 
+Summary: A program's webhook message to a chat or a Bot starts a turn that follows the chat's Trust and YOLO with no card of its own, nothing from that turn is written to memory, and webhooks are their own Settings item, no longer a feature preview.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-25
 

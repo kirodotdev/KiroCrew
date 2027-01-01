@@ -19,8 +19,8 @@ from aiohttp.test_utils import make_mocked_request
 from chat_test_helpers import _make_state
 from crew_pause_store import forget_and_reload, isolate_pause_store
 
-from kiro_crew import crew_mode, crew_pause
-from kiro_crew.dashboard import chat_handlers, chat_runner
+from kiro_crew import crew_mode, crew_pause, worker_ended
+from kiro_crew.dashboard import chat_handlers, chat_runner, pause_cut_note
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     CRON_NOTIFICATION_KIND,
@@ -398,6 +398,140 @@ async def test_the_persons_queued_words_still_run_first(desk, at):
     assert body["paused"] is False
 
 
+def _told(desk: Any) -> bool:
+    return pause_cut_note.LINE in desk.slot._pending_subagent_failures
+
+
+def _type(desk: Any) -> None:
+    desk.slot.queue_append("typed", directive_user_origin=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["paused", "resuming"])
+async def test_the_persons_queued_words_say_that_the_pause_cut_the_turn(desk, at):
+    _pause(desk, ending=True)
+    if at == "paused":
+        _type(desk)
+    resume = await _resuming(desk)
+    if at == "resuming":
+        _type(desk)
+    desk.ending.set()
+    await resume
+    await _settle(desk)
+    assert _told(desk)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queue", _QUEUED)
+async def test_a_continued_turn_is_told_nothing(desk, queue):
+    _pause(desk)
+    queue(desk)
+    await _resume(desk)
+    await _settle(desk)
+    assert not _told(desk)
+
+
+@pytest.mark.asyncio
+async def test_a_session_the_pause_did_not_stop_is_told_nothing(desk):
+    crew_pause.pause(ROOT, [KEY], [])
+    _type(desk)
+    await _resume(desk)
+    assert await _settle(desk) == ["typed"]
+    assert not _told(desk)
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_message_leaves_no_line(desk):
+    _pause(desk)
+    _type(desk)
+    pause_cut_note.mark(desk.slot)
+    desk.slot._queue.clear()
+    await _resume(desk)
+    await _settle(desk)
+    assert not _told(desk)
+
+
+def _turn(desk: Any, *, recovery: bool = False, person: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        slot=desk.slot,
+        _synthetic_recovery_turn=recovery,
+        _directive_user_origin=person,
+        _turn_actor="",
+    )
+
+
+def test_one_pause_is_told_once(desk):
+    pause_cut_note.mark(desk.slot)
+    pause_cut_note.tell(desk.slot, [{"_directive_user_origin": True}])
+    assert _told(desk)
+    # That turn read the line; the person's next message follows a turn that was not cut.
+    desk.slot._pending_subagent_failures.clear()
+    pause_cut_note.tell(desk.slot, [{"_directive_user_origin": True}])
+    pause_cut_note.at_turn(_turn(desk))
+    assert not _told(desk)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_by_person", [False, True])
+async def test_a_members_own_continue_says_it_only_for_work_the_pause_cut(
+    tmp_path, monkeypatch, stopped_by_person
+):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    if stopped_by_person:
+        await _stop(desk)
+        desk.slot._stop_state = "idle"
+    _type(desk)
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["typed"]
+    assert _told(desk) is not stopped_by_person
+
+
+def test_a_turn_a_person_stopped_is_not_marked(desk):
+    crew_pause.note_stop(desk.slot)
+    pause_cut_note.mark(desk.slot)
+    pause_cut_note.at_turn(_turn(desk))
+    assert not _told(desk)
+
+
+def test_a_send_that_never_queued_is_told(desk):
+    pause_cut_note.mark(desk.slot)
+    pause_cut_note.at_turn(_turn(desk, person=False))
+    assert not _told(desk)
+    pause_cut_note.at_turn(_turn(desk))
+    assert _told(desk)
+
+
+def test_a_continue_carries_the_work_on_without_the_line(desk):
+    pause_cut_note.mark(desk.slot)
+    pause_cut_note.at_turn(_turn(desk, recovery=True))
+    pause_cut_note.at_turn(_turn(desk))
+    assert not _told(desk)
+
+
+@pytest.mark.asyncio
+async def test_a_persons_stop_takes_the_line_back(desk):
+    desk.slot._pending_subagent_failures.append(pause_cut_note.LINE)
+    pause_cut_note.mark(desk.slot)
+    await crew_pause.stop_for_person(desk.slot, AsyncMock(return_value={"ok": True})())
+    pause_cut_note.at_turn(_turn(desk))
+    assert not _told(desk)
+    # The stopped turn's own settle must not put it back.
+    assert pause_cut_note.still_due(desk.slot, [pause_cut_note.LINE, "other"]) == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_a_declined_stop_keeps_the_line(desk):
+    desk.slot._pending_subagent_failures.append(pause_cut_note.LINE)
+    await crew_pause.stop_for_person(desk.slot, AsyncMock(return_value={"ok": False})())
+    assert _told(desk)
+
+
+def test_the_line_leaves_who_may_answer_the_cards():
+    assert pause_cut_note.brings_no_words(pause_cut_note.LINE)
+    assert not pause_cut_note.brings_no_words("a teammate's note")
+
+
 # ── it never waits for ever ────────────────────────────────────────────────────
 
 
@@ -732,6 +866,15 @@ async def test_the_persons_own_continue_after_a_stop_still_runs(desk):
     desk.slot._stop_state = "idle"
     await chat_handlers.continue_slot_turn(desk.state, desk.slot, directive_user_origin=True)
     assert await _settle(desk) == ["continued"]
+
+
+@pytest.mark.asyncio
+async def test_a_continue_that_waits_keeps_who_stopped_the_worker(desk):
+    _pause(desk)
+    worker_ended.note(desk.slot.key, worker_ended.STOPPED)
+    await chat_handlers.continue_slot_turn(desk.state, desk.slot, directive_user_origin=False)
+    assert await _settle(desk) == []  # queued behind the pause: the worker has not run
+    assert worker_ended.current(desk.slot.key) is not None
 
 
 @pytest.mark.asyncio

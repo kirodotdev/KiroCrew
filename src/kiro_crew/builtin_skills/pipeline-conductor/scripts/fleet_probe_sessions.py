@@ -257,6 +257,25 @@ def _with_last_words(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return entries
 
 
+def _last_rows(raw: bytes, max_bytes: int) -> list[bytes]:
+    """The last whole lines of *raw* that fit in *max_bytes*, oldest first.
+
+    Metadata lines are left out and do not count: a chat's changed state is a line of its
+    own, and many of them after an error must not push the error out.
+    """
+    lines: list[bytes] = []
+    end = len(raw)
+    while end > 0:
+        begin = raw.rfind(b"\n", 0, end - 1) + 1
+        if not raw.startswith(b'{"_type": "metadata"', begin):
+            max_bytes -= end - begin
+            if max_bytes < 0:
+                break
+            lines.append(raw[begin:end])
+        end = begin
+    return lines[::-1]
+
+
 def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int | None]:
     """Parse the tail window, and report how many rows the SESSION has produced.
 
@@ -279,14 +298,14 @@ def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int
         raw = path.read_bytes()
     except OSError:
         return [], None
-    window = raw[-max_bytes:] if len(raw) > max_bytes else raw
     entries: list[dict[str, Any]] = []
-    for line in window.splitlines():
+    for line in _last_rows(raw, max_bytes):
         try:
             parsed = json.loads(line)
         except Exception:
-            continue  # a truncated first line is expected when tailing
-        if isinstance(parsed, dict):
+            continue
+        # A metadata line is not a row, on line 0 or later with the chat's changed state.
+        if isinstance(parsed, dict) and parsed.get("_type") != "metadata":
             entries.append(parsed)
     produced = _count_own_rows(raw)
     return _with_last_words(entries), (produced - 1 if produced else None)

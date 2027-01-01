@@ -55,6 +55,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, overload
@@ -67,6 +68,7 @@ from kiro_crew.platform.wheel_engine_contract import (
     WheelUpdateCancelled,
     WheelUpdateError,
     _BuildContext,
+    _raise_if_cancelled,
 )
 from kiro_crew.platform_compat import trusted_system_path
 
@@ -221,6 +223,25 @@ def _prepare_first_start(python: Path, ctx: _BuildContext) -> None:
         )
 
 
+def _sync_new_tree(tree: Path, cancel: ApplyCancel | None) -> None:
+    """Put *tree* on disk before the stable link names it.
+
+    A file system can keep the link and the names of the files long before their bytes, so
+    a power cut soon after the switch would leave a version of empty files with no way
+    back. A disk that refuses the sync fails the update, and the running version stays. A
+    cancel stops it between two batches of files.
+    """
+    # Deferred: the git route syncs no tree.
+    from kiro_crew.apps.tree_sync import sync_tree
+
+    started = time.monotonic()
+    try:
+        sync_tree(tree, lambda: _raise_if_cancelled(cancel))
+    except OSError as exc:
+        raise WheelUpdateError(f"the new version could not be put on disk: {exc}") from exc
+    logger.info("Put the new version on disk in %.1f s", time.monotonic() - started)
+
+
 def _apply_git(release: GitRelease) -> int:
     # dep_sync reads a plain Event; the release's cancel sets it, so one cancel
     # reaches both the pip step and the engine child.
@@ -271,6 +292,8 @@ def _apply_wheel(release: WheelRelease) -> Path:
         _install_engine(python, dataclasses.replace(ctx, progress=still))
         release.progress(FIRST_START_MESSAGE)
         _prepare_first_start(python, ctx)
+        # Last: the preparation writes into the tree too.
+        _sync_new_tree(tree, ctx.cancel)
 
     tree = wheel_engine.apply_wheel_update(
         channel=release.channel,

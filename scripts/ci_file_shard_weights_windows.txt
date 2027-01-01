@@ -2793,7 +2793,6 @@
 0.981 test/test_computer_use_cli_coverage.py
 11.954 test/test_computer_use_credential_fields.py
 0.888 test/test_computer_use_cursor_motion.py
-1.436 test/test_computer_use_desktop_agent_addressed.py
 7.429 test/test_computer_use_desktop_agent_approvals.py
 6.109 test/test_computer_use_desktop_agent_dispatch.py
 2.875 test/test_computer_use_desktop_agent_hold.py
@@ -4325,7 +4324,6 @@
 0.331 test/test_decisions_consent_leaf.py
 93.642 test/test_decisions_cut_reports.py
 0.500 test/test_decisions_desktop_app_text_scope.py
-2.310 test/test_decisions_desktop_text_scope.py
 1.125 test/test_decisions_disclosure_field.py
 8.190 test/test_decisions_edition_entries.py
 9.075 test/test_decisions_edition_entries_policy.py

@@ -113,11 +113,12 @@ def test_the_sentence_never_costs_a_listed_skill_its_row(tmp_path, discovery_onl
     assert named
 
 
-def test_the_sentence_never_costs_the_discovery_index_a_line(tmp_path):
+def test_the_sentence_never_costs_the_discovery_index_a_line(tmp_path, monkeypatch):
+    # No skill counts as new: a file's change time ranks it too, and nothing can set that one.
+    monkeypatch.setattr(skills_mod, "_NEW_SKILL_BOOST_WINDOW_SECS", 0)
     for root in ("skills-0", "skills-1"):
         for key in [f"open-{i:02d}" for i in range(8)] + [f"zoo/{i}" for i in range(4)]:
             _create_skill(tmp_path / root, key, HELD.format(key, ""))
-            os.utime(tmp_path / root / key / "SKILL.md", (1_700_000_000, 1_700_000_000))
     _create_skill(tmp_path / "skills-1", "held", HELD.format("held", FLAG))
     before = _settled(SkillsLoader(tmp_path / "skills-0", install_builtins=False))
     after = _settled(SkillsLoader(tmp_path / "skills-1", install_builtins=False))

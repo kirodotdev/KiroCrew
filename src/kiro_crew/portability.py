@@ -338,10 +338,74 @@ def _skip_setting(summary: dict, label: str, why: str) -> None:
     summary.setdefault("refused_merges", []).append(label)
 
 
-def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
+#: How many bad hooks an import's answer names; the check stops there.
+_MAX_NAMED_HOOKS = 5
+
+
+def _hooks_left_out(data: object, *, unrunnable: bool = False) -> list[str]:
+    """Which entries of a parsed ``hooks.json`` the hook store leaves out or loads over another.
+
+    The rule of ``persisted_hook_store``, which blocks every tool call of ``kirocrew run``
+    over one such entry. Raises ``ValueError`` when *data* holds no list of hooks. With
+    *unrunnable* also an enabled PreToolUse hook whose matcher or command is not text, or
+    whose run_count is not a number: it loads, and then blocks every tool call it is asked
+    about, as ``ScriptHookStore.fire`` cannot match it or ``run_script_hook`` cannot run or
+    count it. Stops at ``_MAX_NAMED_HOOKS`` and then says how many later entries it did not
+    check.
+    """
+    from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHookStore
+
+    entries = data.get("hooks", []) if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("it holds no list of hooks")
+    store = ScriptHookStore(load=False)
+    left_out: list[str] = []
+    for number, entry in enumerate(entries, 1):
+        loaded, unparsed = len(store._hooks), len(store._unparsed_hook_entries)
+        store._load_data({"hooks": [entry]})
+        why = "repeats an earlier id"
+        if len(store._unparsed_hook_entries) > unparsed:
+            why = "cannot be loaded"
+        elif len(store._hooks) > loaded:
+            hook = next(reversed(store._hooks.values()))
+            gates = unrunnable and hook.enabled and hook.event == HOOK_EVENT_PRE_TOOL_USE
+            if gates and hook.matcher and not isinstance(hook.matcher, str):
+                why = "has a matcher that is not text"
+            elif gates and not isinstance(hook.command, str):
+                why = "has a command that is not text"
+            elif gates and not isinstance(hook.run_count, (int, float)):
+                why = "has a run_count that is not a number"
+            else:
+                continue
+        named = f"hook {number}"
+        if isinstance(entry, dict):
+            shown = (f"{key} {str(entry[key])[:64]!r}" for key in ("id", "event") if key in entry)
+            named = " ".join((named, *shown))
+        left_out.append(f"{named} {why}")
+        if len(left_out) == _MAX_NAMED_HOOKS:
+            if number < len(entries):
+                left_out.append(f"{len(entries) - number} later entries not checked")
+            break
+    return left_out
+
+
+def _hooks_load_whole(home: Path) -> bool:
+    """Whether *home* has a ``hooks.json`` of which the hook store leaves nothing out."""
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
+    try:
+        return not _hooks_left_out(json.loads(read_bytes_with_retry(home / "hooks.json")))
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _vet_archive_settings(
+    snap: Path, summary: dict, *, replaces_working_hooks: bool = False
+) -> dict[str, object]:
     """Validate every settings document the archive carries, BEFORE either branch applies one.
 
-    Returns the parsed form of each document that passed, keyed by file name. A document
+    Returns the parsed form of each document that passed, keyed by file name, except
+    ``hooks.json``, which no caller reads. A document
     that failed is reported as skipped and REMOVED from the extracted archive, so neither
     branch can install it: merge never reads it, and replace (`_do_replace`) leaves the
     live copy in place for a file the bundle does not carry.
@@ -350,7 +414,8 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
     extracted archive to their filtered form, so a replace installs what a merge into an
     install without the file would: ``ui-prefs.json`` without its credential-shaped keys
     and unstorable values, ``notification_settings.json`` without a mute on a protected
-    channel.
+    channel. ``hooks.json`` is rewritten as UTF-8, with all it holds. With
+    *replaces_working_hooks* one entry that `_hooks_left_out` names refuses it.
     """
     vetted: dict[str, object] = {}
     for name, label in (
@@ -358,6 +423,7 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
         ("config.local.json", "config.local"),
         ("ui-prefs.json", "ui-prefs"),
         ("notification_settings.json", "notification-settings"),
+        ("hooks.json", "hooks"),
     ):
         src = snap / name
         if not src.is_file():
@@ -387,6 +453,26 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
                 # staged name since the read. No mode, matching the live writer.
                 atomic_write(src, json.dumps({"channel_settings": channels}, indent=2))
                 vetted[name] = (channels, dropped)
+            elif name == "hooks.json":
+                # What `ScriptHookStore` cannot load, from the bytes as it reads them. No
+                # size limit: `_disable_imported_script_hooks` has read the file whole
+                # already, and a big one works. Not kept in `vetted`: nobody reads it there.
+                # Imported here: the facade binds only what `test_portability_facade` lists.
+                from kiro_crew import webhooks
+
+                try:
+                    hooks = json.loads(src.read_bytes())
+                    if not isinstance(hooks, dict) or not isinstance(hooks.get("hooks", []), list):
+                        raise ValueError("it holds no list of hooks")
+                    # The entries count only here, so no other import walks them.
+                    if replaces_working_hooks:
+                        left_out = _hooks_left_out(hooks, unrunnable=True)
+                        if left_out:
+                            raise ValueError("; ".join(left_out))
+                    # By the file's own writer, in UTF-8: its webhook readers take no other.
+                    webhooks.write_json_atomic(src, hooks)
+                except (OSError, ValueError, RecursionError) as exc:
+                    raise _SettingsRefused(f"the archive's {name} is unusable ({exc})") from None
             else:
                 document = _read_archive_object(src)
                 if name in ("config.json", "config.local.json"):
@@ -1089,7 +1175,11 @@ def apply_import_zip(
 
         # Before either branch too: a settings document neither branch may install is
         # removed from the extraction here, and reported.
-        vetted_settings = _vet_archive_settings(snap, summary)
+        vetted_settings = _vet_archive_settings(
+            snap,
+            summary,
+            replaces_working_hooks=mode == "replace" and include_settings and _hooks_load_whole(mc),
+        )
 
         # Before either branch as well: the archive's agent config under ``workspace/``
         # (``.claude/``, ``.mcp.json``, ``.kiro/`` ...) must not govern the next agent

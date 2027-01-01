@@ -117,7 +117,9 @@ chat with its whole conversation.
 A connection an agent makes always sends to that agent's own chat. It ends after
 7 days unless the agent asks for another time (1 hour to 30 days), and one chat
 holds at most 5. The agent can list, rotate and remove only its own, and you see
-them all in Settings > Webhooks. A sub-agent, an Incognito or Temporary chat, and
+them all in Settings > Webhooks. The chat's `list` tool also shows every connection
+that sends to the chat (or, in a Bot's own thread, to the Bot), yours included, with
+no token. A sub-agent, an Incognito or Temporary chat, and
 a turn that does not follow the chat's own approval mode (one a messaging channel
 or an app started) cannot make one.
 
@@ -358,6 +360,28 @@ removed, paused or expired before its turn, or when you turn webhooks off. If th
 webhook settings cannot be read at that moment, it waits, the chat says so, and it runs
 once they can be read.
 
+A second switch, `channel_servers.webhook_wake_inbox` (off by default, read at start), is a
+choice under `channel_servers.webhook_inbox` and is in force only while that one is on too:
+the first decides whether a waiting message survives a restart, this one where it waits.
+With both on, a message to a chat or a Bot goes through the chat's own inbox, the one its
+schedules wake it through, instead of `webhooks/inbox.db`. Only the owner can turn it on,
+and an LTS build cannot. Settings draws it nested under the first, and it takes an "on"
+only while the first is on and a chat inbox runs on this computer. With both on, every
+message to a chat or Bot is written to disk before the answer, whether the chat is idle or
+busy, with the same cancel, Stop, closed-chat and connection rules as above. Its text is
+kept in the hidden webhooks folder; the inbox itself holds only the message's id. A
+message to a Bot is answered `queued`, and the Bot's own thread takes it when it can; a
+deleted or unknown Bot is still refused at once (`410`). While the inbox starts, or when
+it could not open, a message to a chat or Bot is answered `503` `try_again`, never held in
+memory. A message to a new chat, to a chat with nothing saved in it yet, an idle chat's
+message too large to keep, and every message when schedules are off or
+`channel_servers.wakes` names an inbox on another computer, go the way
+`channel_servers.webhook_inbox` takes them. A message that waits and cannot be handed over
+now holds only the webhook messages behind it, never the chat's schedules or nudge loops.
+With either switch turned off again, a message already waiting this way still runs.
+Going back to an older Kiro Crew loses a waiting message: the chat shows a line that the
+message text cannot be shown and should be sent again.
+
 ### Errors and what to do
 
 An error answer is JSON, `{"error": "<text>", "code": "<code>"}`, except the two
@@ -378,7 +402,7 @@ plain-text `403`s.
 | `403` | none: `Host header not allowed.` | Call `127.0.0.1` or `localhost`, not another name. |
 | `410` | `target_unavailable` | The chat is closed, read-only or deleted, the Bot or agent is gone, or an app made the connection and the chat or Bot is no longer that app's. Open the chat again, or make a new connection. |
 | `413` | `body_too_large` | The body is over 256 KiB. |
-| `413` | `too_large_to_keep` | Only with `channel_servers.webhook_inbox` on: the chat is busy and the message is too large to keep on disk until it is free. Send a shorter one. |
+| `413` | `too_large_to_keep` | Only with `channel_servers.webhook_inbox` or `channel_servers.webhook_wake_inbox` on: the chat is busy (or it is a Bot) and the message is too large to keep on disk until it is free. Send a shorter one. |
 | `429` | `queue_full` | 50 messages already wait in that chat. Try again later. |
 | `429` | `rate_limited` | Over the connection's limit below. Wait, and join small messages into one. |
 | `429` | `chat_limit_reached` | The connection starts a new chat for each message, and Kiro Crew has 500 chats open. Close some. |
@@ -692,8 +716,10 @@ cannot call you. Two things follow:
   sees a local call:
 
   ```bash
-  ssh -NL 5476:127.0.0.1:5476 <gateway-host>
+  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <gateway-host>
   ```
+
+  These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 - **If you publish the dashboard yourself**, with a tunnel service, a reverse
   proxy or a wider listening address, whoever reaches that address can reach this
@@ -940,8 +966,10 @@ attempt a call**. By default the gateway binds loopback only, so an external
 system reaches it through an SSH tunnel:
 
 ```bash
-ssh -NL 5476:127.0.0.1:5476 <gateway-host>
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <gateway-host>
 ```
+
+These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 The gateway itself binds loopback only. For remote access, prefer the tunnel, or place TLS and access controls at a reverse proxy.
 
@@ -1211,7 +1239,7 @@ token as equivalent to shell access on the gateway host.
 That is why the transport gate exists, and why you should not dismantle it:
 
 - **Keep the gateway on loopback.** It binds to `127.0.0.1` by default. Reach it
-  from elsewhere with an SSH tunnel (`ssh -NL 5476:127.0.0.1:5476 <host>`) rather
+  from elsewhere with an SSH tunnel (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`) rather
   than exposing it directly.
 - **One token per caller, revoked when the integration is retired.** The
   last-used timestamp is there so you can spot the ones nobody is calling.

@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -429,13 +430,15 @@ def _refuse_bound_name(mate_id: str) -> None:
     """
     from kiro_crew.memory_stores import MemberAlreadyExists
 
-    if _is_bound(mate_id):
+    if _bound_keys(mate_id):
         raise MemberAlreadyExists(f"Bot {mate_id!r} was created concurrently; reload the roster")
 
 
-def _is_bound(mate_id: str) -> bool:
-    """Whether ``config.json`` or ``config.local.json`` on disk binds *mate_id*.
+def _bound_keys(mate_id: str) -> list[str]:
+    """The keys ``config.json`` and ``config.local.json`` on disk bind that equal *mate_id* in any case.
 
+    A key that differs only in case counts: a case-insensitive file system gives
+    both one crewmate file.
     Fails closed: a roster that cannot be read may hold this Bot, so it raises
     the refusal the memory provisioning gives that roster
     (:class:`~kiro_crew.memory_stores.UnknownMemoryStore`).
@@ -446,8 +449,10 @@ def _is_bound(mate_id: str) -> bool:
         config_path,
         read_config_for_update,
     )
+    from kiro_crew.members import _keys_folding_to
     from kiro_crew.memory_stores import UnknownMemoryStore
 
+    keys: list[str] = []
     for path in (config_path(), config_local_path()):
         try:
             agents = read_config_for_update(path).get("agents", {})
@@ -455,8 +460,27 @@ def _is_bound(mate_id: str) -> bool:
             raise UnknownMemoryStore("agent or memory store configuration is unreadable") from exc
         if not isinstance(agents, dict):
             raise UnknownMemoryStore("agent or memory store configuration is unreadable")
-        if mate_id in agents:
-            return True
+        keys.extend(_keys_folding_to(mate_id, agents))
+    return keys
+
+
+def _a_twin_shares_this_file(mate_id: str, bound: list[str]) -> bool:
+    """Whether a key in *bound* other than *mate_id* names *mate_id*'s own crewmate file.
+
+    It does only when the file system gives both names one file; on a
+    case-sensitive one the two files are separate, and the other Bot's binding
+    says nothing about this file. A missing file shares nothing; any other
+    error raises, since it leaves the question open.
+    """
+    path = mate_config_path(mate_id)
+    for key in bound:
+        if key == mate_id:
+            continue
+        try:
+            if os.path.samefile(mate_config_path(key), path):
+                return True
+        except FileNotFoundError:
+            continue
     return False
 
 
@@ -489,8 +513,11 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
     For a create whose binding did not land, whichever step failed: each part is
     compared with *prior* and rewritten only when it differs, so a step that
     never ran changes nothing. Under the owner lock; nothing changes when
-    ``config.json`` binds the name by now (another create won it) or cannot be
-    read, or another instance owns the file. Best effort: a failure is logged,
+    a binding on disk holds *mate_id* by now (another create won it) or the
+    roster cannot be read, or another instance owns the file. When a twin in
+    another case won and its file is this one (:func:`_a_twin_shares_this_file`),
+    the file is the twin's and stays as it is, while *mate_id*'s own owner and
+    snapshot entries are still put back. Best effort: a failure is logged,
     and the create's own refusal stands.
     """
     from kiro_crew.config import loader_snapshots
@@ -501,12 +528,16 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
     try:
         with _owners_lock():
             owners = _read_owners()
-            if owners.get(mate_id) not in (None, _this_home()) or _is_bound(mate_id):
+            if owners.get(mate_id) not in (None, _this_home()):
                 return
-            if old is None:
-                path.unlink(missing_ok=True)
-            elif not path.is_file() or path.read_bytes() != old:
-                atomic_write(path, old, fsync=True, mode=0o600)
+            bound = _bound_keys(mate_id)
+            if mate_id in bound:
+                return
+            if not _a_twin_shares_this_file(mate_id, bound):
+                if old is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != old:
+                    atomic_write(path, old, fsync=True, mode=0o600)
             if owners.get(mate_id) != prior["owner"]:
                 if prior["owner"] is None:
                     owners.pop(mate_id, None)

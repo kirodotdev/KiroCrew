@@ -8,9 +8,9 @@
 # It writes packages/crew-sdk/spec/, packages/crew-sdk/typescript/src/generated/,
 # packages/crew-sdk/rust/src/generated/ and packages/kirocrew-client-py/kirocrew_client/_generated/.
 #
-# The check is the CI drift check (.github/workflows/crew-sdk.yml): it fails when
-# someone changed the spec and did not regenerate, and when someone edited
-# generated code by hand.
+# The check is the CI drift check (the crew-sdk-drift job in
+# .github/workflows/ci.yml): it fails when someone changed the spec and did not
+# regenerate, and when someone edited generated code by hand.
 #
 # Needs Node 20+, a Python 3.10+ (CREW_SDK_PYTHON, default python3) and cargo.
 # The Python generators are installed at the versions in requirements-gen.txt
@@ -54,13 +54,11 @@ mkdir -p "$OUT/spec" "$OUT/$TS_REL" "$OUT/$RS_REL" "$PY_OUT/$PY_REL"
 
 # 1. One bundled document of the operations the gateway serves.
 "$VENV/python" "$HERE/build_spec.py" --out "$OUT/$SPEC_REL"
-SPEC_SHA="$("$VENV/python" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$OUT/$SPEC_REL")"
 
 # 2. TypeScript: types, one function per operation, a fetch client.
 (cd "$HERE" && CREW_SDK_SPEC="$OUT/$SPEC_REL" CREW_SDK_TS_OUT="$OUT/$TS_REL" \
   npx --no-install openapi-ts -f openapi-ts.config.mjs --silent --no-log-file >/dev/null 2>&1) \
   || { echo "openapi-ts failed; run it without --silent to see why"; exit 2; }
-echo "$SPEC_SHA" >"$OUT/$TS_REL/spec.sha256"
 
 # 3. Python: models, then the operations that use them. The models come from a
 #    variant of the spec in which response enums are plain strings (python_spec.py).
@@ -78,7 +76,6 @@ PATH="$VENV:$PATH" "$VENV/datamodel-codegen" \
 "$VENV/python" "$HERE/gen_python_ops.py" --spec "$OUT/$SPEC_REL" --models "$PY_OUT/$PY_REL/models.py" \
   --out "$PY_OUT/$PY_REL/operations.py" --async-out "$PY_OUT/$PY_REL/async_operations.py"
 printf '"""Generated from the Crew API spec. Do not edit."""\n' >"$PY_OUT/$PY_REL/__init__.py"
-echo "$SPEC_SHA" >"$PY_OUT/$PY_REL/spec.sha256"
 "$VENV/ruff" format --quiet --line-length 100 --target-version py310 "$PY_OUT/$PY_REL"
 
 # 4. Rust: types from the component schemas (typify reads JSON Schema; rust_spec.py
@@ -91,7 +88,6 @@ rm "$OUT/$RS_REL/types.rs.tmp"
 "$VENV/python" "$HERE/gen_rust_ops.py" --spec "$OUT/$SPEC_REL" --types "$OUT/$RS_REL/types.rs" \
   --out "$OUT/$RS_REL/operations.rs"
 printf '//! Generated from the Crew API spec. Do not edit.\n\npub mod operations;\npub mod types;\n' >"$OUT/$RS_REL/mod.rs"
-echo "$SPEC_SHA" >"$OUT/$RS_REL/spec.sha256"
 
 if [ "$MODE" = "check" ]; then
   rc=0

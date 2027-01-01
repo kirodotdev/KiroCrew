@@ -104,6 +104,22 @@ Speed for this provider comes from the shared `rate` percentage:
 selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
+**A Chinese, Japanese or Korean text names its voice** (`voice_reply_language.py`). A voice of
+another language does not fail on it: the English default of macOS reads Chinese as noise. Kana
+make a text Japanese, and hangul Korean, whichever of the two is more frequent, when there is at least
+one for four Chinese characters. Else Chinese characters make it Chinese, so a foreign word quoted in a
+long Chinese reply changes nothing. Half-width letters count too. When the configured voice is not known to speak that language, a voice of the host that does
+is named: first one of the system's own language and region (Cantonese in Hong Kong, and for any `yue` system: a spoken language in the tag goes before its region), then mainland Chinese
+before the others, and the largest of each. That holds for the empty choice too, since
+nothing tells which language the engine's default speaks. The system's language (`system_language()`: the first of
+`AppleLanguages`, the Windows display language, or `LC_ALL`, `LC_MESSAGES` and `LANG`) only ranks; one that can not
+be read ranks nothing. It is read with each listing. A chosen Japanese voice stays for a text of Chinese
+characters with few kana or none, which can be Japanese; on a Japanese system one is picked for it, elsewhere never. With no such voice the choice stands. One of these letters weighs as much as
+eight of any other alphabet, so an app's name in a Chinese sentence changes nothing, and neither does one Chinese
+name in a longer English reply. A short one with such a name is read by the Chinese voice, which reads both. Every other text keeps the voice it has. Measured on 2026-12-30 on a Mac
+in English, transcribed by the local recognizer with its default model: wrong characters in 10
+Chinese sentences 100% with the default voice, 3.9% with the Chinese one.
+
 `list_system_voices()` enumerates the engine's voices and
 `_parse_system_voices()` normalizes the three listing formats. The SAPI listing
 script sets PowerShell's output encoding to UTF-8 before it writes anything:
@@ -112,7 +128,7 @@ page, and a voice name outside ASCII would then not select its voice again. The
 pin switches the code page of the console the child runs in, so the listing gets a
 hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
-`GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
+`GET /api/voice/system-voices` as `{available, voices}`, and
 reports `available: false` for a host with no engine without spawning a probe.
 
 The endpoint has three outcomes, and the panel renders each differently, so the
@@ -123,7 +139,11 @@ voices. A probe that FAILS — spawn error, timeout, or nonzero exit — raises
 `code: "system_voices_probe_failed"`; returning an empty list instead would be
 served as `available: true` and rendered as a picker holding only the OS
 default, which reads as "this host has one voice" rather than as a retryable
-failure. A failed probe is not cached.
+failure. `system_voices()` keeps one listing for an hour, for this endpoint and for each
+synthesis, since it takes about 0.6 s. A failed probe is not kept, and for 5 minutes
+after one a synthesis uses the voice it has without asking again, since a stalled one takes 15 s to
+fail; Settings asks at once. When a voice picked
+for a text fails, the voices are listed again, and another pick reads the same text.
 
 ## Resolving the configured provider
 
@@ -207,7 +227,8 @@ such a sentence queues after the client speech before it (`speakOnClient`'s
 same fallback. A registration made with `bySentence` (`speaksRepliesBySentence`) never
 merges, and `enqueueVoiceSynthesis` cuts what it is handed where each sentence and
 code fence ends (`voiceSentences`: never at a line break, a clause or a `?` inside a
-word, so a table or a link stays whole), so several sentences from one stream flush or one tail still go
+word, so a table or a link stays whole; a numbered item begins one, and the stop after its number,
+of up to three digits at the line's start, ends none, here or in any other view), so several sentences from one stream flush or one tail still go
 one per request: each sentence is its own request, so what plays (`noteAudible`) is the sentence
 that plays, for a view that compares it with what its microphone hears. The desktop agent panel registers its chat
 while its Speak replies is on (computer-use.md, desktop agent "Config").
@@ -262,7 +283,11 @@ taken out: Polly's split sentence, an edition provider's own, and on the default
 `system` engine's single-WAV path the request's `strip_markdown` form (`speakable`),
 never the source text. The client records `sentence` as what plays (falling back to
 the request's text when it is empty), so an echo check compares the microphone's
-words with what was said aloud, a fenced snippet's "code block" included.
+words with what was said aloud, a fenced snippet's "code block" included. Its `words`
+are the same text with each whole number that stands alone in English words
+(`spoken_match.in_words`: "1, Pull weeds." is "one, Pull weeds."; text with Chinese or
+Japanese in it stays as it is). The client keeps them beside the sentence (`noteWords`) for
+the part of that check that goes by letters (computer-use.md, "areMisheard").
 
 For Polly, `api_voice_synthesize()` iterates
 `voice_reply.streaming_voice_reply()`, broadcasts each `voice_chunk`, then
@@ -455,12 +480,24 @@ decodes and synthesis requests, and sets `voiceMutedRef`.
 The playback owner also notes the text of each line it reads aloud
 (`lib/spokenLines.ts` `noteSpoken`: every request `enqueueVoiceSynthesis` sends, and
 on `voice_start` a request made elsewhere) as a line of the current reply, in the
-renderer's memory only. The desktop agent's addressee check reads what the agent said
-last as the last of the reply's lines that played (`lastHeard`; the last handed to
-speech while none has played yet). Its self-echo guard reads only what
-played (`noteAudible`, which every playback path notes, read through `playedSince`):
+renderer's memory only. A reply's first sentence is asked for only once the person is not in the
+middle of a phrase of an open hands-free session, and its first audio plays only then too (`personPauses`, 8 s at most; computer-use.md,
+"The hands-free voice session"). The desktop agent's self-echo guard reads only what
+played (`noteAudible`, which every playback path notes, read through `linesSince`):
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.
+
+A line is kept with the time the loudspeaker plays it, since the microphone hears it
+then, and a wireless one can play it more than half a second after the player.
+Until then it is like a line still queued: words said over the reply are not compared
+with it.
+`VoicePcmPlayer.latency` is that delay, the `outputLatency` and `baseLatency` of its
+audio context. It counts for the media element and the webview's own speech too, which
+sound in the same device. Those two can have waited for the loudspeaker when they say
+that a line ended, as Chromium's element does, so it ends then, and a reply with it: the
+answer to a question can begin at once. It is surely over (`ReadLine.over`) only after the
+delay. A browser that does not know the delay says 0 or has no such property (Safari
+before 18.4): the times are then the player's, and `over` is null.
 
 Beside the lines, `spokenLines.ts` keeps the reply ledger: whether the current
 reply was heard to its end, per reply rather than per stretch of audio, because a
@@ -477,7 +514,8 @@ the end of playback, and so does a sentence that failed to synthesize when the c
 fallback does not read it instead. A sentence the fallback reads is cut only when the
 webview stops short of its end or loses a queued sentence before it (`speakOnClient`'s
 `onCut`, heard just before its `onPlaying(false)`); one it reads to its end leaves the
-reply to play to its end.
+reply to play to its end. All of these but a failed sentence also stop the line that plays
+(`inLine`), so it was not heard whole.
 `noteVoiceIdle` runs whenever nothing is queued, playing on the media element or the
 PCM player, being spoken by client speech, or awaiting synthesis or audio
 (`replyEndedIfDone`); a reply that is complete and not cut has then played to its
@@ -602,8 +640,8 @@ unsaved while the rest of the patch applies, and the 200 then also carries
 | `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
 | `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
-| `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. |
-| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it and speak the language of the selected voice. A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
+| `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. A Chinese, Japanese or Korean text names one that speaks it (above). |
+| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it: Polly speaks the language of the selected voice, the built-in engine too, but for a Chinese, Japanese or Korean text (above). A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
 | `aws_profile`, `region` | Passed to the AWS CLI by the Polly provider. |
 
 `dashboard.routes.sessions.register()` registers:
@@ -644,14 +682,18 @@ same account and region even when a config PUT lands mid-request.
 provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
-removes option markers, emoji, formatting markers, and diff hunk headers. The
+removes option markers, emoji, formatting markers, and diff hunk headers. The stop after a
+list item's number becomes a comma: a voice reads `1.` as a sentence of its own, and the pause after
+it ends a phrase for a microphone in the room, which then has the number alone. The
 thresholds and pattern details remain in `voice_reply.strip_markdown()`. It redacts before
 identifier underscores and runs of spaces become one space, and the finished text once more.
 `text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
-sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+sentence end or a line, so a list whose items have no stop keeps every item that fits (with
+neither in the second half of those characters, cut at the limit itself), and never returns
+more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
 most Polly accepts in one request, tags included. A reply of short lines can pass
 that once each line break becomes a break tag; it is then cut at the latest
-earlier sentence end whose SSML fits.
+earlier such end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its
@@ -690,7 +732,8 @@ contract on every failure. `voiceFailureMessage()` maps the code to its own
 localized notice. The client's own speech engine does not depend on the AWS
 region, so `voice_polly_rejected` is a client-fallback code alongside
 `voice_unavailable` (`_CLIENT_FALLBACK_CODES` in `chat_voice.py`): its error
-payloads carry `speakable`, and a manual Read aloud that allowed the fallback
+payloads, the frame and the HTTP body, carry `speakable` and its `words`, as a `voice_chunk` does, and a manual Read
+aloud that allowed the fallback
 speaks the reply on the client instead of showing the notice.
 
 A stream that ends with no audio is probed the way the built-in engine's

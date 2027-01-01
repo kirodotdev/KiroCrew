@@ -155,7 +155,7 @@ describe('PortabilityTab memory-only import', () => {
     expect(box.disabled).toBe(true)
     expect(screen.getByText('Import memory', { selector: 'h3' })).toBeTruthy()
     expect(screen.getByText(/Adds the file's memory/)).toBeTruthy()
-    expect(screen.queryByText(/existing chats are never replaced/)).toBeNull()
+    expect(screen.queryByText(/Existing chats are never replaced/)).toBeNull()
     // The option is read before the button that commits the import.
     expect(box.compareDocumentPosition(importButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(importButton)

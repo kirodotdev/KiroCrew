@@ -756,6 +756,8 @@ def _write_item_action(
                     # The new worker has not reported; a wake_at here was left by a
                     # released worker (apply_local_release keeps it).
                     item.wake_at = None
+                    item.status = None
+                    item.reason = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)
@@ -938,6 +940,7 @@ def apply_worker_report(
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.last_report_status = checked_status
         item.deliverables = merge_deliverables(
             item.deliverables, checked_deliverables, item.last_report_at
         )
@@ -980,6 +983,7 @@ def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str
         item.wake_at = None
         item.summary = checked_summary
         item.last_report_at = _now_iso()
+        item.last_report_status = "question"
         item.received_at = None
         event = _commit_item_locked(slot_key, item, "report", checked_summary, status="question")
         return {"item": item, "event": event}

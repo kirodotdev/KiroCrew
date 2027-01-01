@@ -21,6 +21,7 @@ from test_quiet_loops import CHAT, HOUR, Chat, Host, _job, _next_occurrence, _st
 from kiro_crew import autonudge
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop, join_loop_jobs
 from kiro_crew.autonudge_service.model import AutoNudgeStaleBaseline
+from kiro_crew.channel_host import chat_gone
 from kiro_crew.channel_host.inbox_worker import NOT_OPEN
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.portable_events.worker import NotNow
@@ -267,7 +268,7 @@ async def _no_retire(_loop_id: str) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_the_settle_tries_again_to_remove_an_older_loop_of_the_services_own(
+async def test_a_loop_of_the_services_own_a_newer_job_replaced_goes_at_its_next_fire(
     key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wakes = await _started()
@@ -286,10 +287,15 @@ async def test_the_settle_tries_again_to_remove_an_older_loop_of_the_services_ow
             return await real(*a, **k)
 
         monkeypatch.setattr(svc, "remove", once_busy)
-        monkeypatch.setattr("kiro_crew.autonudge_service.schedule_bridge.SETTLE_RETRY_SECS", (0.0,))
         join_loop_jobs(svc, lambda: wakes, started=True)
         await async_wait_until(lambda: not svc._inflight_adds)
-        assert len(tries) == 2 and svc.get_by_id(own.id) is None
+        # Its removal failed at the settle: no reader shows it, nothing carries it, and its
+        # next fire sends no wake and tries the removal again.
+        assert len(tries) == 1 and own.id in svc._loops and own.active
+        assert svc.get_by_id(own.id) is None and [v.id for v in svc.list_all()] == [loop_id]
+        await svc._run_timer_callback(own)
+        await async_wait_until(lambda: own.id not in svc._loops and not svc._inflight_adds)
+        assert len(tries) == 2 and own.cycle_count == 0
         view = svc.get_by_slot(CHAT.tab)
         assert view is not None and view.id == loop_id and _job(wakes, job_id).enabled
     finally:
@@ -560,7 +566,7 @@ async def test_a_wake_retried_after_an_edit_runs_the_new_text_and_spends_no_cycl
     async def tell(_state: Any, _at: Any, wake_id: str, **_kw: Any) -> None:
         told.append(wake_id)
 
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda _state, _chat, _late: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda _state, _chat, _late: False)
     monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
     monkeypatch.setattr(loops, "CAP_GRACE_SECS", 0.0)
     wakes = await _started()
@@ -596,6 +602,66 @@ async def test_a_wake_retried_after_an_edit_runs_the_new_text_and_spends_no_cycl
         assert wakes.loops.row(job_id).stopped_reason == autonudge.CYCLE_CAP_REASON
     finally:
         svc.stop()
+        await wakes.stop()
+
+
+@pytest.mark.parametrize("taken_by", ["the reader", "a fire that sends it again"])
+@pytest.mark.asyncio
+async def test_a_wake_pending_across_a_restart_after_an_edit_runs_the_new_text(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch, taken_by: str
+) -> None:
+    """A wake a closed chat did not take, its text edited, then a restart: after it, the
+    old text never runs, whether the reader offers the wake again or a fire sends it again."""
+
+    async def tell(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(chat_gone, "is_gone", lambda _state, _chat, _late: False)
+    monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
+    wakes = await _started()
+    try:
+        monkeypatch.setattr(wakes.reader._notes, "tell", tell)
+        job_id, _loop = await _loop_id(wakes)
+        chat.answer = NotNow(NOT_OPEN)
+        _job(wakes, job_id).timeout_secs = 1
+        await wakes._fire(_next_occurrence(wakes, job_id))
+        assert wakes.pending is not None and wakes.pending.row(job_id).pending
+        await wakes.loops.edit(job_id, message="a new goal")
+    finally:
+        await wakes.stop()
+    chat.answer = None
+    again = await _started()
+    try:
+        monkeypatch.setattr(again.reader._notes, "tell", tell)
+        if taken_by == "the reader":
+            again.reader.watch(CHAT, again.reader._boxes[CHAT])
+        else:
+            _job(again, job_id).timeout_secs = 1
+            await again._fire(_next_occurrence(again, job_id))
+        await async_wait_until(lambda: len(chat.taken) == 1 and not again._ends)
+        text = chat.taken[0]["own_text"]
+        assert "a new goal" in text and "check the build" not in text
+    finally:
+        await again.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_loop_for_a_chat_deleted_while_it_was_armed_gets_no_job(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a schedule's: the Receiver still finds the chat gone, so no job is stored that
+    would stay due with every send refused."""
+    wakes = await _started()
+    try:
+
+        async def gone(_chat: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(wakes.reader, "may_send", gone)
+        with pytest.raises(ValueError, match="deleted"):
+            await wakes.loops.add(CHAT, "check the build", HOUR, follows=True)
+        assert wakes.loops.jobs_of(None) == []
+    finally:
         await wakes.stop()
 
 

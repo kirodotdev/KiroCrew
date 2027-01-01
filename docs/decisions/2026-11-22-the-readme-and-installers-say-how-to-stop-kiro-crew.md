@@ -1,5 +1,6 @@
 # The README and the installers' closing steps say how to stop Kiro Crew
 
+Summary: The README and the closing steps of `cli.sh` and `install.sh` name `kirocrew stop`, and the README and `cli.sh` say a service starts again at the next boot or login until `kirocrew service uninstall` removes it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

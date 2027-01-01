@@ -429,11 +429,11 @@ class KiroCrewConfig:
         metadata=_meta(
             "Hooks",
             "Script hook definitions keyed by hook ID.",
-            # Declared so the schema can carry the restart mark: the gate follows
-            # a change at once, but the static grants it withholds are written
-            # when the agent spec is rebuilt, so a saved change reports that a
-            # restart is needed instead of claiming it applied. The field stays a
-            # plain dict, so every other hooks key still round-trips untouched.
+            # Declared so the schema can describe the confirm list: the gate
+            # follows a change at once, and the dashboard's applier rebuilds the
+            # agent spec whose static grants it withholds
+            # (``server_runtime/config_watch.py``). The field stays a plain dict,
+            # so every other hooks key still round-trips untouched.
             properties={
                 "confirm_tools": {
                     "type": "array",
@@ -445,11 +445,10 @@ class KiroCrewConfig:
                             "ask before running. A matching MCP server stays mounted but "
                             "loses its blanket auto-approve grant, and a match outranks an "
                             "auto_approve_tools or auto_approve_tool_identities grant at the "
-                            "gate. The gate follows a change "
-                            "at once; a grant already in the agent spec is withdrawn at the "
-                            "next restart, when the spec is rebuilt."
+                            "gate. The gate follows a change at once, and the agent config "
+                            "is rewritten with it; an open chat that applies MCP changes "
+                            "live drops a withdrawn grant at its next message."
                         ),
-                        "restart": True,
                     },
                 },
                 "batch_write_guard": {
@@ -650,6 +649,8 @@ class KiroCrewConfig:
     #: Sections discarded by this load alone, without process-wide sticky observations.
     #: None denotes a manually constructed snapshot without read provenance.
     _read_degraded_sections: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    #: Which of those this load discarded whole (``resolution.whole_discards``).
+    _read_whole_discards: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     #: True when the load that built this instance found ``config.json`` present
     #: but unparseable, so every base setting here is a DEFAULT, not the user's.
@@ -673,6 +674,11 @@ class KiroCrewConfig:
     #: read, like ``_base_unreadable``; never serialized. ``degraded_sections`` cannot
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
+
+    #: True when the host was too short of descriptors or memory to read one of the files
+    #: this load, so the next read can succeed with the file unchanged. Describes this
+    #: read; never serialized.
+    _host_shortage: bool = field(default=False, repr=False, compare=False)
 
     #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
     #: absent this load (a link whose target is gone). Describes this read; never
@@ -1650,6 +1656,7 @@ class KiroCrewConfig:
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
         from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+        from kiro_crew.chat_sandbox_floor import session_tier
         from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
         from kiro_crew.session_work_dir import is_disposable_session_key
 
@@ -1900,7 +1907,10 @@ class KiroCrewConfig:
                         session_key or "?",
                         m,
                     )
-            _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
+            # Raised to the chat's own floor, when an app opened it with one.
+            _tier = session_tier(
+                harness_sandbox_mode(_backend, sandbox, harness_sandbox), session_key
+            )
             if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
                 # Fenced tighter than a shared backend: its stubs run every server per chat.
                 extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}

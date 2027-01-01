@@ -33,6 +33,7 @@ call (the browser entry in ``docs/decisions/``):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -178,8 +179,8 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     return _ops.refusal(
         "url_blocked",
         f"js: that tab or frame is on {clean_url(url)[:120]}, which is not a public "
-        "http(s) URL other than this dashboard or a loopback origin the user listed (or, "
-        "for an app's own session, not one of the pages the app may browse)",
+        "http(s) URL other than this dashboard or a local address that is open to this chat "
+        "(or, for an app's own session, not one of the pages the app may browse)",
     )
 
 
@@ -527,7 +528,8 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(url, str) or not url or len(url) > _ops._URL_MAX:
         return _ops.refusal("bad_url", "http_get needs a `url` string")
     url = url.strip()
-    if not url.lower().startswith(("http://", "https://")) or not ctx.url_allowed(url):
+    allowed = await asyncio.to_thread(ctx.url_allowed, url)  # it reads the settings file
+    if not url.lower().startswith(("http://", "https://")) or not allowed:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     # A host name is resolved here and the worker connects only to what was approved,
     # so the name cannot be pointed somewhere else between this check and the socket.

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         _OFFICE_PREVIEWABLE_EXT,
         _UNC_PATH_REFUSED_ERROR,
         FILE_READ_SCHEMA,
+        OfficeParseStopped,
         ValidationError,
         _open_checked_file,
         _OpenDenied,
@@ -402,7 +403,8 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
             # window. max_chars bounds AGGREGATE extraction (cap + 1 keeps
             # the truncation flag detectable): a deck with thousands of
             # slides stops parsing at the budget instead of accumulating
-            # unbounded text. Neither raises — an empty result on any failure.
+            # unbounded text. A document neither can parse is an empty result;
+            # only a stopped parser raises (OfficeParseStopped).
             slides: list[tuple[int, str]] = []
             if ext == ".pptx":
                 # One walk of the deck feeds both fields: `text` is the flat
@@ -445,7 +447,7 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
         return payload
 
     try:
-        result = await _run_path_probe(_open_and_extract, transfer=True, stall_path=raw_path)
+        result = await _run_path_probe(_open_and_extract, office=True, stall_path=raw_path)
     except asyncio.CancelledError:
         # Gateway shutdown / client disconnect while the worker thread is
         # parsing: the access attempt already happened, so record it before
@@ -471,7 +473,19 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
             },
             status=415,
         )
-    except Exception:  # noqa: BLE001  # last-resort guard; doc_parser already logs
+    except Exception as exc:  # noqa: BLE001  # last-resort guard; doc_parser already logs
+        if isinstance(exc, OfficeParseStopped) and exc.out_of_time:
+            _log("failure", res_path, "parse_timeout")
+            return web.json_response(
+                {"error": "document took too long to read", "code": "parse_timeout"},
+                status=422,
+            )
+        if isinstance(exc, OfficeParseStopped) and not exc.parser_broke:
+            _log("failure", res_path, "document_expands_too_large")
+            return web.json_response(
+                {"error": "document expands too large", "code": "document_expands_too_large"},
+                status=413,
+            )
         logger.exception("file_office_preview extract_text failed for %s", res_path)
         _log("failure", res_path)
         return web.json_response(

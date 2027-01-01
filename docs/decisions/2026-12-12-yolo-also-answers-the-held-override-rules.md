@@ -1,5 +1,6 @@
 # A live YOLO also answers the override cards of the rules held for a person; "Trust all tools" still leaves them to a person
 
+Summary: On a person's dashboard chat, on a turn they sent, a live YOLO also answers the override card of a held rule (a disk or home wipe, `mkfs`, `dd` onto a device, a protected-branch push, a reverse shell) with no card, allowing it once with the same second judgement, hooks, transport floor and audit; "Trust all tools" still leaves those rules to a person, and a refusal with no override card stays refused in every mode (supersedes, in part, the 2026-12-08 entry's held-rule exception for YOLO).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-12
 Supersedes: 2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md (in part: its exception that a wipe of the whole disk or home folder, a push the protected-branch rules refuse and a reverse shell keep their card under YOLO; under "Trust all tools" they still keep it)

@@ -20,11 +20,11 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew import extras, sdk_extras
+from kiro_crew.approval_mode_live import transport_approval_mode as _resolve_approval_mode
 from kiro_crew.config import live
 from kiro_crew.feishu.client import LarkClient
 from kiro_crew.feishu.transport import FeishuTransport
 from kiro_crew.feishu.transport_dispatch import FeishuDispatcher
-from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -33,20 +33,6 @@ logger = logging.getLogger(__name__)
 
 #: Every lark-oapi module LarkClient imports, preloaded off the event loop.
 _LARK_MODULES = ("lark_oapi", "lark_oapi.api.im.v1", "lark_oapi.ws")
-
-
-def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
-    """Resolve the transport approval mode (mirrors the WeCom / Telegram path).
-
-    YOLO -> auto-approve; otherwise the CLI ``--approval`` override or the
-    configured ``agent.approval_mode`` decides.  Feishu has no interactive
-    buttons, so anything other than ``auto`` collapses to interactive
-    (deny-by-default unless a hook approves).
-    """
-    if getattr(orch, "_approval_mode", None) == "yolo":
-        return APPROVAL_AUTO
-    mode = getattr(orch, "_approval_mode", None) or orch._cfg.agent.approval_mode
-    return APPROVAL_AUTO if mode == APPROVAL_AUTO else APPROVAL_INTERACTIVE
 
 
 async def maybe_start_feishu(orch: "GatewayOrchestrator") -> "LarkClient | None":
@@ -87,7 +73,7 @@ async def maybe_start_feishu(orch: "GatewayOrchestrator") -> "LarkClient | None"
             cfg=orch._cfg,
             agent=None,
             conv_log=getattr(orch, "conv_log", None),
-            approval_mode=_resolve_approval_mode(orch),
+            approval_mode=lambda: _resolve_approval_mode(orch),
         )
         # Its pools start threads as they are built, which the loop must not wait for.
         client = await asyncio.to_thread(

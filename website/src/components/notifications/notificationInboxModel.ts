@@ -17,11 +17,11 @@
  *    setting was off, is never listed (`noteShown`).
  */
 import type { ChatSlot, Notification } from '../../types'
-import { decidedInItsChat, offeredReplyOptions, sameAsk, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
+import { addOnce, decidedInItsChat, offeredReplyOptions, sameAsk, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
 import { rowPhase } from '../../store/notificationsSlice'
 import { isLiveApprovalRow, isWaitingNote } from './notificationInboxCount'
 import { parseTs } from './notifMeta'
-import { dismissIdsFor } from './inboxBriefModel'
+import { crewWaiters, waitNames } from './inboxBriefModel'
 import { memberSlugOfSlot } from '../../hooks/unreadOnAttention'
 import { mateRootOf } from '../../lib/crewMode'
 import { noteMember, type NoteMember } from './CrewmateNoteFace'
@@ -47,7 +47,7 @@ export interface InboxSources {
   notes: readonly Notification[]
   marks: Marks
   slots: readonly ChatSlot[]
-  /** The waits taken off the list without an answer (`dismissIdsFor`). */
+  /** The waits taken off the list without an answer (`waitNames`). */
   dismissed?: readonly string[]
 }
 
@@ -74,8 +74,13 @@ function epochMs(value: unknown): number | null {
 /** When an attention item started waiting, as far as its source says. A
  *  question and a coordinator approval carry their own time; an item built from
  *  the slot list carries the slot's (its `[OPTIONS:]` reply, else its last
- *  activity, which is when the turn stopped to wait). */
-function attentionAt(item: AttentionItem, slot: ChatSlot | undefined): number | null {
+ *  activity, which is when the turn stopped to wait). A worker group carries its
+ *  oldest counted worker's activity, else its settled turn stamp (`last_turn_ts`). */
+function attentionAt(item: AttentionItem, slot: ChatSlot | undefined, slots: readonly ChatSlot[]): number | null {
+  if (item.crewCount !== undefined) {
+    const times = crewWaiters(item.slot, slots).map(w => epochMs(w.last_activity_ts || w.last_turn_ts)).filter((at): at is number => at !== null)
+    return times.length ? Math.min(...times) : null
+  }
   const own = (item.approval as { ts?: unknown } | undefined)?.ts ?? (item.question as { ts?: unknown } | undefined)?.ts
   if (own !== undefined) return epochMs(own)
   if (item.question?.followUp && slot?.options_ts) return epochMs(slot.options_ts)
@@ -136,31 +141,34 @@ export function waitingItemCount(items: readonly InboxItem[]): number {
 
 /** The attention items as the bell lists them: an approval only its chat decides
  *  (`decidedInItsChat`) becomes that chat's one Open chat item, the item the Command
- *  Center gives a deny-rule override. The Command Center itself keeps its buttons. */
-function bellAttention(attention: readonly AttentionItem[]): AttentionItem[] {
-  const seen = new Set<string>()
-  return attention
-    .map(item => item.kind === 'approval' && item.approval && decidedInItsChat(item.approval, item.slot)
-      // A Crew Mode worker's keeps its conductor (`crewCard`), whose chat holds the card.
-      ? { id: `session-approval:${item.slot}`, slot: item.slot, kind: item.kind, approvalMode: item.approvalMode, ...(item.crewCard ? { crewCard: item.crewCard } : {}) }
-      : item)
-    .filter(item => !seen.has(item.id) && !!seen.add(item.id))
+ *  Center gives a deny-rule override. The Command Center itself keeps its buttons. A
+ *  conductor's item counts its `crewWaiters`, and goes when it has none. */
+function bellAttention(attention: readonly AttentionItem[], slots: readonly ChatSlot[]): AttentionItem[] {
+  const out: AttentionItem[] = []
+  for (const item of attention) if (item.crewCount !== undefined) {
+    const crewCount = crewWaiters(item.slot, slots).length
+    if (crewCount) out.push({ ...item, crewCount })
+  } else addOnce(out, item.kind === 'approval' && item.approval && decidedInItsChat(item.approval, item.slot)
+    // A Crew Mode worker's keeps its conductor (`crewCard`), whose chat holds the card.
+    ? { id: `session-approval:${item.slot}`, slot: item.slot, kind: item.kind, approvalMode: item.approvalMode, safety_flagged: item.approval.safety_flagged, ...(item.crewCard ? { crewCard: item.crewCard } : {}) }
+    : item)
+  return out
 }
 
 export function buildInboxItems({ attention, notes, marks, slots, dismissed = [] }: InboxSources): InboxItem[] {
   const gone = new Set(dismissed)
   const slotByKey = new Map(slots.map(s => [s.key, s]))
   const out: InboxItem[] = []
-  const attentionItems = bellAttention(attention).map(item => ({
+  const attentionItems = bellAttention(attention, slots).map(item => ({
     id: item.id, kind: 'attention' as const, slot: item.slot, attention: item, bot: botOfSlot(item.slot, slotByKey),
-    at: attentionAt(item, slotByKey.get(item.slot)), noteTs: [] as string[],
+    at: attentionAt(item, slotByKey.get(item.slot), slots), noteTs: [] as string[],
   }))
   out.push(...attentionItems)
   // A wait only the chat can answer (a change card, a guide offer, a browser ask,
   // an MCP elicitation: `needs_full_chat`) has no attention row of its own, so it is
   // listed here with Open chat, as the gateway's route lists it (`chat:<slot>`).
   // A question of the work ledger is another wait: answering it leaves the chat's own.
-  const covered = new Set(attentionItems.filter(a => !a.attention.question?.ledger_ask).map(a => a.slot))
+  const covered = new Set(attentionItems.filter(a => a.attention.crewCount === undefined && !a.attention.question?.ledger_ask).map(a => a.slot))
   for (const s of slots) {
     if (!s.needs_full_chat || covered.has(s.key)) continue
     const attention: AttentionItem = { id: `full-chat:${s.key}`, slot: s.key, kind: 'open_session' }
@@ -199,7 +207,7 @@ export function buildInboxItems({ attention, notes, marks, slots, dismissed = []
   }
   // Left out last, so a note folded into a dismissed wait goes with it.
   return out
-    .filter(item => !gone.size || !gone.has(dismissIdsFor(item, slotByKey)[0] ?? ''))
+    .filter(item => !gone.size || !waitNames(item, slotByKey).every(name => gone.has(name)))
     .map((item, index) => ({ item, index }))
     .sort((a, b) => a.item.at === null || b.item.at === null
       ? (a.item.at === null ? 1 : 0) - (b.item.at === null ? 1 : 0) || a.index - b.index

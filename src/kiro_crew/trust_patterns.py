@@ -41,10 +41,10 @@ HOST_TRUST_KEY_PREFIX = "browser-trust:v1:"
 #: Every MCP tool key and every one-file key starts with one of these two
 #: (:func:`canonical_non_shell_trust_key`, :func:`path_trust_key`).
 _MCP_TRUST_KEY_PREFIX = "mcp-trust:v1:"
-_PATH_TRUST_KEY_PREFIX = "path-trust:v1:"
+PATH_TRUST_KEY_PREFIX = "path-trust:v1:"
 #: The prefix of every key built for a call that is not a shell command. A shell
 #: command that spells one gets no key (:func:`approval_command`).
-_RESERVED_KEY_PREFIXES = (HOST_TRUST_KEY_PREFIX, _MCP_TRUST_KEY_PREFIX, _PATH_TRUST_KEY_PREFIX)
+_RESERVED_KEY_PREFIXES = (HOST_TRUST_KEY_PREFIX, _MCP_TRUST_KEY_PREFIX, PATH_TRUST_KEY_PREFIX)
 
 _REDIRECT_PLACEHOLDER = "\x00REDIR\x00"
 _REDIRECT_RE = re.compile(r"[0-9]*>&[0-9]*|&>>?")
@@ -168,7 +168,7 @@ def path_trust_key(tool_name: str, path: str) -> str:
     """
     tool = _trust_identity_component(tool_name)
     target = path.encode("utf-8", "surrogatepass").hex()
-    return f"{_PATH_TRUST_KEY_PREFIX}{tool}:{target}"
+    return f"{PATH_TRUST_KEY_PREFIX}{tool}:{target}"
 
 
 def path_trust_unresolved(path: str) -> bool:

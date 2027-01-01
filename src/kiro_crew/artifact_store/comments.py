@@ -182,8 +182,11 @@ def merge_remote(
             result.append(c)  # not in this fetch — keep (don't wipe)
             continue
         seen.add(c.origin)
-        if c.status != rc.status or c.body != rc.body or c.author != rc.author:
-            c.status, c.body, c.author = rc.status, rc.body, rc.author
+        # Every comment of this Crew is pushed under one provider account, so the person
+        # the server signed in stays its author.
+        author = c.author if c.author_id else rc.author
+        if c.status != rc.status or c.body != rc.body or c.author != author:
+            c.status, c.body, c.author = rc.status, rc.body, author
             c.updated_at = rc.updated_at or c.updated_at
             changed = True
         result.append(c)

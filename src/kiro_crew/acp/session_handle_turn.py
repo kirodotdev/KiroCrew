@@ -8,6 +8,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
+``_approved_shell_calls``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
 ``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
@@ -370,6 +371,7 @@ async def prompt(
             # (see ``kas_profile``). Positive KAS gate: no other harness is sent a
             # ``_meta`` it never defined.
             params["_meta"] = copy.deepcopy(kas_profile.PROMPT_META)
+            kas_approve_for_me.hide_agents_words(self, params["_meta"]["kiro"])
         return METHOD_PROMPT, params
 
     # Explicit aclose in a finally: abandoning THIS wrapper (gen.aclose()
@@ -411,7 +413,13 @@ async def prompt(
             # approve-for-me off before this prompt runs under it. After the wait
             # above, so that a change made during it counts too.
             await kas_approve_for_me.settle(self)
-        turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
+        turn = self._run_turn(
+            _build,
+            timeout,
+            sign_in_ask=sign_in_ask,
+            prompt_gate=prompt_gate,
+            own_words=getattr(message, "own_words", ""),
+        )
         try:
             async for event in turn:
                 if event.kind in PROMPT_ANSWER_EVENTS:
@@ -567,6 +575,7 @@ async def _run_turn(
     extract_command_result: bool = False,
     sign_in_ask: str = "",
     prompt_gate: Callable[[], None] | None = None,
+    own_words: str = "",
     agent_started: bool = False,
     observe_idle: float | None = None,
 ) -> AsyncGenerator[AcpEvent, None]:
@@ -577,6 +586,9 @@ async def _run_turn(
     bookkeeping. ``build_request`` returns the JSON-RPC ``(method, params)``
     to send; it runs BEFORE the turn is marked active (see the comment at
     the send site below).
+
+    ``own_words``: the prompt's words the person surely typed, for the engine's check
+    of approve-for-me (``kas_approve_for_me.show_own_words``).
 
     ``agent_started`` (``session_handle_agent_turns.stream_unsolicited``): the
     turn the agent began on its own, read from its first frame on; nothing is
@@ -698,6 +710,7 @@ async def _run_turn(
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()
     self._tool_call_raw_params.clear()
+    self._approved_shell_calls.clear()
     self._skill_reads.clear()
     self._tool_call_diff_path.clear()
     self._tool_call_kind.clear()
@@ -1169,14 +1182,23 @@ async def _run_turn(
             _wanted_before |= self._mcp_sign_in_asked - _asked_before
             _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
             _tell_sign_in_started(_method, _params, _sign_in_started)
+            # After the last change to the prompt: its final size decides.
+            kas_approve_for_me.show_own_words(self, _params, own_words)
+            if observe_idle is None:
+                await request_limit_gate.before_send()
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:
                 _mark(self._session_id, True)
             if observe_idle is None:
                 # Its gate is asked under the write lock, right before the frame goes out.
                 start = PromptStart(self, prompt_gate)
+
+                def _before_write() -> None:
+                    start.under_lock()
+                    request_limit_gate.going_out()
+
                 req_id = await self._runtime.send_request(
-                    _method, _params, on_reserved=start.reserved, before_write=start.under_lock
+                    _method, _params, on_reserved=start.reserved, before_write=_before_write
                 )
                 self._prompt_written = True
                 self._first_event_due_since = platform_compat.awake_now()
@@ -1475,6 +1497,9 @@ async def _run_turn(
             )
         raise
     finally:
+        # An ended turn's late call may reach the gateway while the next turn runs:
+        # it vouches for nothing (``agent_sdk.open_calls``) until the next clear.
+        self._tool_tracker.spend_all()
         # A consumer that stopped reading leaves the dispatch chain paused; close it
         # now, as a clean end would have, so what it holds is settled before the
         # turn's end is noted (``hold_read_receipts``).

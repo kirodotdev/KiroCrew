@@ -27,6 +27,8 @@ the import this module replaces.
 
 from __future__ import annotations
 
+from typing import Any
+
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
@@ -61,6 +63,9 @@ from kiro_crew.acp.raw_sdk_tasks import (
     expect_dashboard_turn,
 )
 from kiro_crew.acp.raw_sdk_tasks import live_card_ids as live_background_card_ids
+from kiro_crew.acp.raw_sdk_tasks import (
+    live_workflow_ids,
+)
 from kiro_crew.acp.raw_sdk_tasks import on_agent_end as on_background_agent_end
 from kiro_crew.acp.raw_sdk_tasks import on_cards_lost as on_background_cards_lost
 from kiro_crew.acp.raw_sdk_tasks import (
@@ -118,9 +123,11 @@ from kiro_crew.acp.types import (
     StructuredStatus,
     classify_stop_reason,
 )
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_ELICITATION_REQUEST,
+    EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
@@ -133,6 +140,7 @@ from kiro_crew.providers.base import (
 __all__ = [
     "ACP_TOOL_STATUSES",
     "ToolCallFacts",
+    "ends_text",
     "is_runtime_death",
     "is_sandbox_init_failure",
     "is_user_worded_failure",
@@ -141,6 +149,7 @@ __all__ = [
     "EVENT_COMPLETE",
     "EVENT_ELICITATION_REQUEST",
     "EVENT_MODEL_FALLBACK",
+    "EVENT_PERMISSION_REQUEST",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
@@ -231,6 +240,7 @@ __all__ = [
     "end_running_background_agents",
     "expect_dashboard_turn",
     "live_background_card_ids",
+    "live_workflow_ids",
     "on_background_agent_end",
     "on_background_cards_lost",
     "running_agent_ids",
@@ -243,6 +253,23 @@ __all__ = [
     # whether a launch error was that, for a cron run that charges the failure.
     "is_own_install_removed",
 ]
+
+
+def ends_text(event: Any) -> bool:
+    """Whether the reply text before *event* is finished, so nothing after it completes it.
+
+    A model fallback is one such event: what a refused or lost model left half said
+    must not take in the answer of the model that replaces it. So is the text a backend
+    ends a turn with after interrupting its tool use.
+    """
+    if event.kind == EVENT_TEXT_CHUNK:
+        return is_tool_interrupted_marker(event.text)
+    return event.kind in (
+        EVENT_TOOL_CALL,
+        EVENT_PERMISSION_REQUEST,
+        EVENT_MODEL_FALLBACK,
+        EVENT_COMPLETE,
+    )
 
 
 def is_runtime_death(exc: BaseException) -> bool:

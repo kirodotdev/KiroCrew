@@ -68,6 +68,8 @@ class CardAnswer:
     mode: str = ""
     #: A person answered this very card: no mode, and no grant given on another one.
     by_person: bool = False
+    #: What the person typed with their Reject, for the agent to read, or "".
+    reason: str = ""
 
     def __bool__(self) -> bool:
         return self.decision in ("approved", "trust")
@@ -155,6 +157,7 @@ class TurnCards:
         agent._pending_approval_id = uuid.uuid4().hex
         window: float = _APPROVAL_TIMEOUT_SECS
         expired = False
+        reason = ""  # kept by the approve endpoint before it settles the future
         try:
             # Posting and waiting are one ownership scope. If the post
             # itself fails, neither the Future nor its command authority
@@ -182,6 +185,7 @@ class TurnCards:
                 agent._pending_approval_command = ""
                 agent._pending_approval_person_only = False
                 agent._pending_approval_id = ""
+                reason, agent._rejection_reason = getattr(agent, "_rejection_reason", ""), ""
         mode = agent._approval_answered_by
         if mode:
             note_answered_by_mode()
@@ -191,7 +195,11 @@ class TurnCards:
             decision = "approved"  # a denied ``trust`` press approves this tool only
         if decision == "trust":
             self._channel.trusted = True
-        return CardAnswer(decision, expired, window, mode, by_person=not (expired or mode))
+        by_person = not (expired or mode)
+        # Only a card whose request takes a reason passes one on, on time or late.
+        takes = card.meta.get("rejection_reason_accepted") == "1"
+        reason = reason if by_person and decision == "rejected" and takes else ""
+        return CardAnswer(decision, expired, window, mode, by_person, reason)
 
     def _audit_late(self, event: Any, answer: CardAnswer) -> None:
         from kiro_crew.sel import sel

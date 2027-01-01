@@ -33,6 +33,7 @@ const {
   shouldOfferRelocation,
   describeLocation,
 } = require("./bundle-location");
+const { readTranslocationSource, isInApplications, openAfterThis } = require("./translocated-start");
 const { DEFAULT_REMOTE_BIN } = require("./remote-token");
 const { themeSplashUrl } = require("./theme-splash");
 const {
@@ -73,7 +74,7 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
+const { isRelaunching, restartKind, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
 const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
@@ -794,6 +795,8 @@ windows = createWindowLifecycle({
   downloadExpectations,
   desktopSharing,
   trayExtraItems: () => desktopAgent?.trayItems() || [],
+  // A run whose panel is hidden may have had its only Stop there.
+  onTrayRemoved: () => { void desktopAgent?.refresh(); },
   // The panel starts listening on a global shortcut, not a click on its page,
   // so it never raises the mic prompt; its setup step asks instead.
   mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
@@ -907,15 +910,22 @@ async function offerRelocationIfUnupdatable() {
     return location;
   }
 
+  // The bundle a translocated copy shows. One that is in Applications already must not
+  // be moved there: see translocated-start.js.
+  const source = location === "translocated" ? readTranslocationSource(process.resourcesPath) : "";
+  const installed = source !== "" && isInApplications(source);
+  if (location === "translocated") glog("bundle location: the hidden copy shows " + (source || "(unknown)"));
+
   let response = 1;
   try {
     ({ response } = await dialog.showMessageBox({
       type: "warning",
-      title: "Move Kiro Crew to Applications?",
+      title: installed ? "Restart Kiro Crew from Applications?" : "Move Kiro Crew to Applications?",
       message: describeLocation(location, { bundleWritable }),
-      detail: "Move it to your Applications folder to receive updates. "
+      detail: (installed ? "Restart it from your Applications folder to receive updates. "
+        : "Move it to your Applications folder to receive updates. ")
         + "You can keep using it from here for now, but it will not update itself.",
-      buttons: ["Move to Applications", "Continue Anyway"],
+      buttons: [installed ? "Restart from Applications" : "Move to Applications", "Continue Anyway"],
       defaultId: 0,
       cancelId: 1,
     }));
@@ -929,28 +939,48 @@ async function offerRelocationIfUnupdatable() {
     return location;
   }
 
+  if (installed) {
+    try {
+      openAfterThis(source);
+      glog("bundle location: opening " + source + " in place of the hidden copy");
+      app.exit(0);
+      return "leaving";
+    } catch (error) {
+      glog("bundle location: could not open the app from Applications: " + (error && error.message));
+    }
+    await showRelocationFailure({
+      message: "Could not restart Kiro Crew from Applications.",
+      detail: "In Finder, drag Kiro Crew out of your Applications folder and back into it, then open it from there.",
+    });
+    return location;
+  }
+
+  // A hidden copy whose source is unknown may be the app in Applications, which a move
+  // would put into the Trash, so that one is left to the person.
   // moveToApplicationsFolder returns false (rather than throwing) when the
   // authorization prompt is cancelled. False and throw are both non-success.
   let moved = false;
   try {
-    moved = app.moveToApplicationsFolder() !== false;
+    moved = (location !== "translocated" || source !== "") && app.moveToApplicationsFolder() !== false;
   } catch (error) {
     glog("bundle location: move to /Applications threw: " + (error && error.message));
   }
   if (moved) return location;
 
   glog("bundle location: move to /Applications did not complete");
+  await showRelocationFailure({
+    message: "Could not move Kiro Crew automatically.",
+    detail: "Drag Kiro Crew into your Applications folder, then reopen it from there.",
+  });
+  return location;
+}
+
+async function showRelocationFailure({ message, detail }) {
   try {
-    await dialog.showMessageBox({
-      type: "error",
-      message: "Could not move Kiro Crew automatically.",
-      detail: "Drag Kiro Crew into your Applications folder, then reopen it from there.",
-      buttons: ["OK"],
-    });
+    await dialog.showMessageBox({ type: "error", message, detail, buttons: ["OK"] });
   } catch {
     // Boot continues even when the failure dialog itself is unavailable.
   }
-  return location;
 }
 
 async function resolveGatewayAuth(backendUrl = BACKEND_URL) {
@@ -1097,7 +1127,7 @@ app.whenReady().then(async () => {
   });
   if (startupApply.outcome === "relaunching") return;
 
-  await offerRelocationIfUnupdatable();
+  if (await offerRelocationIfUnupdatable() === "leaving") return;
 
   // Security and every non-update bridge are installed before the first
   // dashboard or untrusted browser WebContents can be created.
@@ -1454,7 +1484,7 @@ app.on("before-quit", () => {
   if (sessionEndStop.claimQuitStop()) {
     quitHold.until(gateway.stopOnQuit({
       userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
-      restart: isRelaunching(),
+      restart: restartKind(),
     }));
   }
 });

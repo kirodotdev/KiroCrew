@@ -7,6 +7,7 @@ import { showInvisible } from '../../utils/invisibleText'
 import { ToolInputText } from '../../components/ToolInputText'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import { SafetyFlagReason } from '../../components/SafetyFlagLine'
 import { ApiError } from '../../api/client'
 import { isTerminalApprovalRefusal } from '../../api/apiError'
 import { useRowDisclosure } from './rowDisclosure'
@@ -212,9 +213,10 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // When more than one approval is pending in this group AND the host supplied a
   // batch resolver, one click applies the decision to every pending call (Req 4.1-4.4);
   // otherwise the id-scoped single-approval path is used unchanged.
-  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input.
+  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input,
+  // nor is a call the safety check flagged: a yes to it counts for that one.
   const isBatch = !!onApproveBatch && !!pendingPermCount && pendingPermCount > 1
-    && !permissionMetas?.some(m => m.aws_first_use === '1')
+    && !permissionMetas?.some(m => m.aws_first_use === '1' || m.safety_flagged === '1')
   // A security-rule override card takes only its own allow choices or a
   // rejection, and this row offers no allow choice: it keeps Reject alone.
   const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
@@ -324,6 +326,11 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
             </>
           )}
         </div>
+      )}
+      {/* The only card in a crew's window and in an app's embedded chat, so it says why. */}
+      {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
+        // Per request, so the next one's reason opens at two lines.
+        <SafetyFlagReason key={String(permissionMeta?.approval_id)} reason={permissionMeta?.safety_flag_reason} flagged={permissionMeta?.safety_flagged} className="mt-1 ml-4 pl-3" />
       )}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">

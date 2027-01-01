@@ -282,7 +282,7 @@ async def test_a_resumed_discord_turn_marks_the_session_it_drives(monkeypatch) -
             seen.append(channel_driver(asker.session_key))
             return SimpleNamespace(stop_reason=None, monitor=None, landed=False)
 
-    monkeypatch.setattr(d, "_channel_turns", lambda images=(): _Turns())
+    monkeypatch.setattr(d, "_channel_turns", lambda images=(), question=None: _Turns())
     monkeypatch.setattr(td_mod, "_drains_after", lambda *a, **k: False)
     msg = InboundMessage(
         channel_type="discord", user_id="u1", conversation_id="c1", text="hello", person_origin=True

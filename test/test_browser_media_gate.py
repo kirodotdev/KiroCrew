@@ -78,6 +78,7 @@ def _clean_windows() -> Iterator[None]:
 @pytest.fixture
 def tab(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tab]:
     t = _Tab()
+    monkeypatch.setattr(ops_route.browser_sites, "app_browser_read_only", lambda app: False)
     monkeypatch.setattr(ops_route, "app_browser_sites", lambda app: SITES)
     monkeypatch.setattr(browser_media, "_running_supervisor", lambda: SimpleNamespace())
     monkeypatch.setattr(browser_media, "_run", t.run)

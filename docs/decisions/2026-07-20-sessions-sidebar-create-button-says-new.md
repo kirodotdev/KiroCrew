@@ -1,5 +1,6 @@
 # The Sessions sidebar's primary create button shows the visible label "New"
 
+Summary: The Sessions sidebar's primary create button shows the visible label "New".
 Decided by: Kyle Seaman (PR #94), reaffirmed by Zezhen Xu (maintainer) on 2026-09-24
 Date: 2026-07-20
 

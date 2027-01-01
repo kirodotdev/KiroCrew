@@ -45,6 +45,7 @@ from aiohttp import web
 from kiro_crew import crew_mode, history_archive_tail
 from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.conditional_get import conditional_json_response
+from kiro_crew.dashboard.crew_pause_jobs import pause_stops
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.crew_worker_status import (  # noqa: F401
@@ -908,6 +909,9 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "created_by": str(row.get("created_by") or ""),
                 "dispatched_by": _dispatcher_of(row),
                 "approval": _approval_of(row),
+                # What Pause all's confirm dialog counts: a worker that only waits for
+                # its sub-agents reads as working too, and the pause does not stop it.
+                "pause_stops": pause_stops(state, row, live_slot),
             }
         )
     # Kept whatever their age: the leads of live workers, and closed workers whose

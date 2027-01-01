@@ -23,7 +23,6 @@ import aiohttp
 import pytest
 import pytest_asyncio
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -31,6 +30,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 )
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import member_records
 from kiro_crew.dashboard import crew_api_auth
@@ -48,8 +48,8 @@ OWNER = "U_HOST_OWNER"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 28
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PATHS = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PATHS = load_yaml_file(_SPEC / "crew-public.yaml")["paths"]
 
 
 class _Clock:

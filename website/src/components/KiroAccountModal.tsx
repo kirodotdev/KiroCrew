@@ -6,7 +6,8 @@ import { api } from '../api/client'
 import type { KiroAddOnPack, KiroAmounts } from '../api/kiroUsageTypes'
 import type { KasLoginStatus, KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { emailInitials } from '../lib/emailInitials'
-import { isAccountOnly, parseKiroUsagePayload, type KiroAccountOnly } from '../api/kiroUsage'
+import { isAccountOnly, parseKiroUsagePayload } from '../api/kiroUsage'
+import { accountIdentityName, isUsageReading, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, type KiroAccountUsage } from './kiroAccountUsage'
 import { unlistedPacks } from '../api/kiroUsageLimit'
 import { accountProviderLabel, providerLabelFromWire } from './kasProviderLabel'
 import { forecastCreditRunOut } from '../api/creditForecast'
@@ -33,42 +34,10 @@ import { Btn } from './ui'
 // The usage view model is owned by `api/client.ts` next to the wire payload it
 // is normalized from, so this panel and the credits pill cannot drift apart.
 export type { KiroBonusCreditGrant, KiroCreditUsage }
-
-/**
- * What the modal can be handed: a reading, `null` while the gateway's usage
- * cache warms (or a `signin-required` reading's config read is in flight),
- * `'none'` when the gateway holds no reading (no plan from the API and none
- * from the scrape; the pill shows this state only on a Kiro harness or
- * beside a Bot on KAS, where the Refresh below can fill it), `'failed'` when
- * the fetch itself failed with nothing cached, `'signin-required'`
- * when no live Kiro credential could be read, `'signin-rejected'` when the
- * usage API refused the one that was, `'api-key'` when the sessions run on a
- * `KIRO_API_KEY` and so spend credits no login here owns, `'no-limit'`
- * when the usage service reports no credit limit for the account (so there is no
- * balance to show), or `'config-unreadable'` when the gateway holds no reading
- * or asks for a sign-in AND the config read that decides whether this is a Kiro
- * harness at all failed -- so nothing can be shown as a fact, not even which
- * sign-in to restore, and the read is retried from here. `null` is the ONLY
- * value that means "still loading" —
- * the others have nothing more to wait for, so spinning on them would repeat
- * the defect this distinction exists to remove.
- */
-export type KiroAccountUsage =
-  | KiroCreditUsage
-  | KiroAccountOnly
-  | null
-  | 'none'
-  | 'failed'
-  | 'signin-required'
-  | 'signin-rejected'
-  | 'api-key'
-  | 'api-key-no-credits'
-  | 'no-limit'
-  | 'config-unreadable'
-
-/** True only for an actual reading, so the sentinels cannot reach a field access. */
-const isUsageReading = (usage: KiroAccountUsage): usage is KiroCreditUsage =>
-  typeof usage === 'object' && usage !== null && !isAccountOnly(usage)
+// Owned by `kiroAccountUsage.ts` so the rail avatar and the sign-in card can
+// read them without loading this modal; re-exported for its other readers.
+export type { KiroAccountUsage }
+export { accountIdentityName, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY }
 
 /**
  * The no-reading states a refresh can fill. `'signin-required'` and
@@ -142,9 +111,6 @@ interface KiroAccountModalProps {
 export function ManageKiroAccountLink() {
   return <KiroAccountPageLink>{i18nT('app.manage_account')}</KiroAccountPageLink>
 }
-
-/** The e-mail hide toggle, read through `usePersistedBool(key, true)` here and on the Kiro sign-in card, which live-syncs both. */
-export const KIRO_ACCOUNT_EMAIL_HIDDEN_KEY = 'kirocrew:account-email-hidden'
 
 function formatResetDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
@@ -368,12 +334,6 @@ export function CrewAccountNote({ handoff = false, onClose }: { handoff?: boolea
       ) : null}
     </>
   )
-}
-
-/** The name a reading carries (its email, else its account), or `''` with no reading. */
-export function accountIdentityName(usage: KiroAccountUsage): string {
-  const reading = isUsageReading(usage) ? usage : undefined
-  return reading?.email || reading?.account || ''
 }
 
 export function AccountIdentity({ usage, handoff, onClose }: { usage: KiroAccountUsage; handoff?: boolean; onClose?: () => void }) {

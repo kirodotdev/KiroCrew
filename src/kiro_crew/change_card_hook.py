@@ -17,8 +17,9 @@ as shown: a text the create route would change on save (Unicode normalization,
 trimmed ends, stripped hidden characters) is refused when the card is raised, as is
 any control or invisible format character.
 
-The card offers no Undo (``offers_no_undo``): the Hooks tab edits, switches off and
-deletes the hook it made.
+Undo deletes the hook the create returned (``change_card_undo_plans``), but only while
+it still reads as the create made it: one edited on the Hooks tab since is kept, and
+that tab edits, switches off and deletes it.
 
 This module is pure: it validates parameters and builds the preview from the
 snapshot the dashboard reader takes (``change_cards_readers``).

@@ -54,11 +54,14 @@ The electron-builder configuration lives in
   over the bottom divider line.
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
-  200-second ceiling. An update unpacks into a folder of its own inside the install
-  and then swaps the two versions by renaming (`build/installer-switch.nsh`); the
+  200-second ceiling. An update unpacks into a folder of its own inside the install,
+  has Windows write every file to the disk (about 6 s, as in a first install), so that a
+  power cut after the swap leaves a whole version, and then swaps the two versions by
+  renaming (`build/installer-switch.nsh`); the
   previous version's uninstaller is not run. One that the app had unpacked while it
   ran (`runtime/update/win-prepare.js`, `--prepare`) shows no window. Any other skips
-  the wizard's decision pages, shows the native extraction progress and closes by
+  the wizard's decision pages, shows the native extraction progress, then a bar without
+  an end while the files are written, and closes by
   itself, also when an older app starts it with `/S --updated`. Kiro Crew is started
   again with `--force-run`, which every quit of the app asks for, and when the switch of an
   update that lay unpacked ended an app a person had just opened: it comes back as the new
@@ -2079,16 +2082,19 @@ time when that limit is unbounded, as it is in many containers.
   gateway child this app spawned without reading its command line first: the
   child is still alive and the app holds its handle, so its pid cannot have
   been reused, and a read that times out on a busy machine must not shrink the
-  tree kill to the parent alone. Every other Windows kill (a port holder, an
-  adopted gateway, the graceful stop's bounded tree kill) still goes through
+  tree kill to the parent alone. The graceful stop (quit, update) ends the same
+  child the same way, within 5 seconds. Neither runs for a child that has an
+  exit code or a signal code. Every other Windows kill (a port holder, an
+  adopted gateway) still goes through
   `windowsTaskkill`, which refuses unless the command line is trusted. When the
   graceful stop's tree kill rejects, the launch log gets `gateway tree kill
   failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
   kill, which can leave the gateway's children running. `<code>` is taskkill's
   exit code, its spawn error code, the signal its own 5 second bound sent, or
-  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  `refused` when the kill was refused before running taskkill; never the
   error's message, which carries taskkill's path and output. Pinned by
-  `website/electron/test/gateway-stop.test.js`.
+  `website/electron/test/gateway-stop.test.js` and
+  `website/electron/test/wedge-tree-kill.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS

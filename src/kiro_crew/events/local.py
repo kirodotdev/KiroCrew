@@ -34,6 +34,7 @@ from kiro_crew.events.api import (
     Refused,
     Sender,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,23 @@ def match_event(
         "coalesce": f"sub:{row['id']}",
     }
     return {"id": f"evt_{row['id']}_{occurrence}", "type": TYPE_MATCH, "data": data}
+
+
+def addresses_in(path: Path) -> set[str]:
+    """Every address a row of the store at *path* sends to: its own, and the one a send
+    written ahead names. Read with no source running; empty when there is no store yet.
+    Raises ``sqlite3.Error`` or ``OSError`` when it cannot be read."""
+    if not path.exists():
+        return set()
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=10.0)
+    try:
+        made = db.execute("PRAGMA table_info(subscription)").fetchall()
+        raws = db.execute("SELECT to_address, pending FROM subscription").fetchall() if made else []
+    finally:
+        db.close()
+    found = {raw[0] for raw in raws}
+    found.update(json.loads(raw[1])["to"] for raw in raws if raw[1])
+    return found
 
 
 class LocalEvents:
@@ -326,6 +344,21 @@ class LocalEvents:
             ).fetchall()
         rows = [_row(raw) for raw in raws[:PAGE_ROWS]]
         return {"rows": rows, "next": rows[-1]["id"] if len(raws) > PAGE_ROWS else None}
+
+    def page_to(
+        self, *, to: str, keep: Callable[[dict[str, Any]], bool], after: str | None = None
+    ) -> dict[str, Any]:
+        """:meth:`page` of the rows sending to *to* that *keep* takes, whoever made them."""
+        # shortcut: reads every row of one address, which the per-maker limits keep to a
+        # few dozen; an index on the owner is the upgrade once one address holds hundreds.
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE to_address=? AND (? IS NULL OR id>?) ORDER BY id",
+                (to, after, after),
+            ).fetchall()
+        rows = [row for row in map(_row, raws) if keep(row)]
+        kept = rows[:PAGE_ROWS]
+        return {"rows": kept, "next": kept[-1]["id"] if len(rows) > PAGE_ROWS else None}
 
     def rows(self, source: str) -> list[dict[str, Any]]:
         """Every row of *source* (``kind:server``), oldest first."""

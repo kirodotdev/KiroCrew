@@ -339,11 +339,27 @@ describe('the card while a grant reads missing', () => {
         steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
       }),
     )
-    renderWithProviders(<ComputerUseSetupStatus part="all" onOpenSetup={vi.fn()} permissions={grants({ accessibility: 'missing' })} />)
+    renderWithProviders(<ComputerUseSetupStatus part="all" onOpenSetup={vi.fn()} permissions={grants()} />)
     const notice = await screen.findByTestId('cu-status-problem')
     expect(notice).toHaveTextContent('Open a window in another app for the check to read, then run the check.')
     expect(notice).not.toHaveTextContent(/holds no controls/)
     expect(screen.getByTestId('cu-status-diag-problem')).toHaveTextContent("verify_failed: the accessibility tree of 'Finder' holds no controls")
+  })
+
+  it.each(['accessibility', 'screen_recording'] as const)('asks for no window after a failed Mac check while %s reads missing', async grant => {
+    getSetup.mockResolvedValue(
+      setupDoc('error', {
+        ...MAC,
+        problem: { code: 'verify_failed', message: "the accessibility tree of 'Finder' holds no controls", recoverable: true },
+        steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUseSetupStatus part="all" onOpenSetup={vi.fn()} permissions={grants({ [grant]: 'missing' })} />)
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-problem')).not.toBeInTheDocument()
+    // The reason stays in Diagnostics, and the check stays one click away.
+    expect(screen.getByTestId('cu-status-diag-problem')).toHaveTextContent('holds no controls')
+    expect(screen.getByRole('button', { name: /run check/i })).toBeEnabled()
   })
 
   it('says to answer macOS for a check that had not ended, and offers Run check', async () => {

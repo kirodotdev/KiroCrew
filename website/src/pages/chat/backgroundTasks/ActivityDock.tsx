@@ -26,7 +26,7 @@ import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTitle, taskTone, useStopTask, useTaskCommands, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
 import { useDockHidden } from './dockHidden'
 
@@ -86,6 +86,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   const stopped = tasks.filter(t => t.status === 'cancelled' || t.status === 'stopped').length
   const reduceMotion = useReducedMotion()
   const now = useTick(running > 0)
+  const commands = useTaskCommands(slot, tasks)
   const { stop, pendingId, failed, reset } = useStopTask(slot)
   const stoppable = allTasks.filter(t => t.can_cancel)
   // The active chat's turn state lives outside `slotRun`; this selector reads both.
@@ -228,7 +229,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
               <span aria-hidden="true" className="shrink-0 font-mono text-border select-none text-[12px]">{i === tasks.length - 1 ? '└─' : '├─'}</span>
               <span className="min-w-0 flex-1 basis-48 flex flex-wrap items-center gap-x-1.5 text-[12px]">
                 <TaskKindIcon kind={t.kind} size={12} />
-                <span className="min-w-24 flex-1 truncate text-text" title={taskLabel(t)} data-testid="background-task-row-name">{taskLabel(t)}</span>
+                <span className="min-w-24 flex-1 truncate text-text" title={taskTitle(t, commands.get(t.id))} data-testid="background-task-row-name">{taskLabel(t)}</span>
                 <TaskRunFigure task={t} now={now} />
                 <TaskStatusBadge task={t} />
               </span>
@@ -315,7 +316,8 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks, p
     // The sub-agent chip's own placement: `z-[46]` keeps the pane above every
     // theme overlay (see SubagentProgressBar). Hidden, not unmounted, while it
     // holds nothing, so the chip inside keeps its place in the tree.
-    <div className={`px-4 mx-auto w-full relative z-[46]${shown ? '' : ' hidden'}`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid={ours ? 'activity-dock' : undefined}>
+    // `dock-inert`: the side padding lets the wheel through, the bar catches it.
+    <div className={`dock-inert px-4 mx-auto w-full relative z-[46]${shown ? '' : ' hidden'}`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid={ours ? 'activity-dock' : undefined}>
       <Glass variant="chip" thickness="thick" radius={8} className="mb-1 glass-accent animate-slide-up">
         <div className="overflow-hidden rounded-[inherit]">
           {showSubagents && <SubagentProgressBar slot={slot} embedded onShown={setChipShown} />}

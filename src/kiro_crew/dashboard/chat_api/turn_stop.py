@@ -649,9 +649,14 @@ async def stop_slot_turn(
         from sys import modules as _loaded
 
         _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+        # Also the ones in the chat's wake inbox, also before its reader started
+        # (``channel_servers.webhook_wake_inbox``).
+        from kiro_crew.dashboard import webhook_wake_inbox_boot as _wake_webhooks
+
         _webhook_cutoff = pressed_at or _clock.now().timestamp()
         if _webhook_inbox is not None:
             _webhook_inbox.note_hard_stop(slot.key, _webhook_cutoff)
+        _wake_webhooks.note_hard_stop(slot.key, _webhook_cutoff)
         # A drop reported while the settle below suspends must find no take-back,
         # or Queue instead would queue text this kill already discarded.
         from kiro_crew.dashboard import steer_retract
@@ -814,6 +819,8 @@ async def stop_slot_turn(
         webhooks_cleared = _webhook_inbox is None or await _webhook_inbox.on_hard_stop(
             slot.key, _webhook_cutoff
         )
+        if not await _wake_webhooks.on_hard_stop(slot.key, _webhook_cutoff):
+            webhooks_cleared = False
         unsaved = await unsaved_removal_warning(state, slot, _removal)
         if not webhooks_cleared:
             warning = (
@@ -918,10 +925,11 @@ async def stop_slot_turn(
             # The turn may have ended while the press was on its way: its open cards still
             # belong to the work the person stops.
             _reject_pending_approvals(slot, open_cards_only=True)
-            from kiro_crew.dashboard import failed_job_turns
+            from kiro_crew.dashboard import browser_continue, failed_job_turns
             from kiro_crew.dashboard.crew_api_structured_output import claim_stop
 
             failed_job_turns.drop(state, name)
+            browser_continue.forget(name)
             # The Crew API's own stops mark the request itself (``STOP_ASKED``).
             if source != "crew_api" and claim_stop(slot):
                 # Between the two attempts of a request that wants its answer as data: the
@@ -1230,6 +1238,15 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     force = request.query.get("force", "").lower() == "true"
+    if not request_app and request.get("internal_auth") is not True:
+        from kiro_crew.computer_use import desktop_agent
+        from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+        desktop_agent.end_drawings("the person pressed Stop", f"dashboard:{slot.key}")
+        if (agent := bound_agent(state)) is not None:
+            agent.person_stopped(slot)  # no routine that waits starts right behind it
+    from kiro_crew.dashboard.stop_retry import ONCE_KEY
+
     # The audit has to name who asked: ``stop_slot_turn`` defaults its
     # ``source`` to ``dashboard`` and logs it as the SEL line's ``via``, so the
     # default would audit an app's stop — soft, force or the escalated second
@@ -1243,6 +1260,7 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
         by_agent=request.get("internal_auth") is True,
         cron_cancel_of=lambda: _may_cancel_cron_run(request, state, cancel_key),
         force=force,
+        escalate=request.get(ONCE_KEY) is not True,
         cancel_key=cancel_key,
         source=f"app:{request_app}" if request_app else "dashboard",
     )
@@ -1268,7 +1286,12 @@ async def stop_slot_turn_for_person(
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+    from kiro_crew.dashboard import (
+        kept_pause,
+        mate_thread_wakes,
+        stop_report_hold,
+        terminal_run_wake,
+    )
     from kiro_crew.undelivered_call_watch import person_stops
 
     if person:
@@ -1281,6 +1304,8 @@ async def stop_slot_turn_for_person(
     held = stop_report_hold.hold(state, slot) if person else None
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
+    # What the stopped turn, or one before it, put off with `wait` is called off too.
+    pauses = kept_pause.hold(state, slot) if person else None
     before_stop = (slot._stop_generation, slot._stop_state)
     stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
@@ -1295,15 +1320,21 @@ async def stop_slot_turn_for_person(
             if held is not None:
                 stop_report_hold.undo(slot, held)
             terminal_run_wake.undo(runs_held)
+            kept_pause.undo(state, pauses)
+        else:
+            kept_pause.drop(state, slot, pauses)
         raise
     if answer.get("compacting"):
         # The compaction declined the stop, with no await, and the turn goes on.
         if held is not None:
             stop_report_hold.undo(slot, held)
         terminal_run_wake.undo(runs_held)
+        kept_pause.undo(state, pauses)
+        pauses = None
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()
+    await kept_pause.dropped(state, slot, pauses)
     return answer
 
 
@@ -1596,13 +1627,30 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     queue_id = body.get("queue_id")
     from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+    from kiro_crew.dashboard.queue_edit_hold import PASSES_KEY, WAITS_KEY, next_card
 
+    if not queue_id and any(item.get(WAITS_KEY) is True for item in slot._queue):
+        # The card at the head is meant, and it is picked by its id: the turn's end would pass over
+        # one that was restored, and take the desktop panel's request that waits behind it.
+        queue_id = slot._queue[0].get("id")
     entry = next((item for item in slot._queue if item.get("id") == queue_id), None)
     refusal = app_row_replay_refusal(slot, entry)
+    if refusal is None and entry is not None and entry.get(WAITS_KEY) is True:
+        # It starts by itself after the desktop agent's requests before it, so it stops no turn.
+        refusal = web.json_response(
+            {"error": "this request waits for its turn", "code": "queue_item_unavailable"},
+            status=409,
+        )
     if refusal is not None:
         if slot._stop_state == "soft_pending" and slot._stop_generation == claim_generation:
             slot._stop_state = "idle"
         return refusal
+    # With no card named, the one that the turn's end starts next.
+    chosen = entry if queue_id else next_card(slot)
+    if chosen is not None and slot._stop_generation == claim_generation:
+        # So it goes before a request of the desktop panel that waits in this chat, or that joins
+        # while the turn is being stopped.
+        chosen[PASSES_KEY] = True
     chosen_restored = False
     promoted = False
     if queue_id and slot._stop_generation == claim_generation:

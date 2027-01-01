@@ -329,6 +329,13 @@ describe('usePreviewFlagRevision', () => {
     expect(seen[seen.length - 1]).not.toBe(afterEvent)
   })
 
+  it('changes when another tab clears the storage', () => {
+    const { result } = renderHook(() => usePreviewFlagRevision())
+    const before = result.current
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: null })) })
+    expect(result.current).not.toBe(before)
+  })
+
   it('ignores unrelated storage keys', () => {
     const seen: number[] = []
     renderHook(() => { seen.push(usePreviewFlagRevision()) })
@@ -361,6 +368,8 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
     })
+    // The Kiro Workflows switch reads the engine probe; a backend without Kiro Agent.
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'crew', backend: 'builtin', kas_backend: false, kas_workflows: false })
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -424,14 +433,12 @@ describe('Settings > Developer > Feature Previews', () => {
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
   const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew'])
 
-  it('gives every drawn row the InfoTip its declaration asks for', async () => {
-    // A `hint` the row was given but does not show leaves an unfinished feature
-    // with no explanation; an InfoTip with no declared hint is a stray button.
+  it('draws every declared row, and no row carries an info icon', async () => {
+    // A row is a name, a switch and at most one line. The rest is in the guide.
     renderTab()
     await expectAllRows()
     const declared = declaredToggles()
     const rows = renderedRows()
-    expect([...declared.values()].filter(Boolean).length, 'no declared row carries a hint').toBeGreaterThan(0)
     expect(rows.size).toBeGreaterThan(0)
     // Every declared row is drawn in this stubbed state except the ones whose
     // gate is closed here; a row that stops rendering fails.
@@ -439,24 +446,24 @@ describe('Settings > Developer > Feature Previews', () => {
     for (const [label, hasTip] of rows) {
       expect(declared.has(label), `drawn row "${label}" is not a SettingsToggle the section's sources declare`)
         .toBe(true)
-      expect(hasTip, `row "${label}" InfoTip`).toBe(declared.get(label))
+      expect(hasTip, `row "${label}" draws an info icon`).toBe(false)
     }
+    expect([...declared].filter(([, hint]) => hint).map(([label]) => label)).toEqual([])
   })
 
-  /**
-   * Ratchet: preview rows that ship without a `hint`. Every other row explains its
-   * unfinished feature, so a row that loses its hint, or a new row added without
-   * one, fails. May only shrink.
-   */
-  const ROWS_WITHOUT_HINT = new Set<string>()
-
-  it('explains every preview row except the recorded ones', () => {
+  it('the guide explains every preview row', () => {
+    // The row names an unfinished feature in one line, so what it does has to be in the
+    // guide that "Learn more" opens. Decisions has a guide of its own.
+    const guides = resolve(process.cwd(), '../src/kiro_crew/docs')
+    const guide = readFileSync(resolve(guides, 'dashboard.md'), 'utf-8')
+    const start = guide.indexOf('\n##### Developer\n')
+    expect(start).toBeGreaterThan(0)
+    const developer = guide.slice(start, guide.indexOf('\n##### ', start + 1))
     const declared = declaredToggles()
     expect(declared.size, 'the section declares no SettingsToggle').toBeGreaterThan(0)
-    const missing = [...declared].filter(([label, hint]) => !hint && !ROWS_WITHOUT_HINT.has(label))
-    expect(missing.map(([label]) => label), 'preview rows with no hint').toEqual([])
-    const stale = [...ROWS_WITHOUT_HINT].filter(label => declared.get(label) !== false)
-    expect(stale, 'ROWS_WITHOUT_HINT names a row that now has a hint or is gone').toEqual([])
+    const missing = [...declared.keys()].filter(label => label !== 'Decisions' && !developer.includes(`\n- **${label}**:`))
+    expect(missing, 'preview rows with no line in the guide').toEqual([])
+    expect(existsSync(resolve(guides, 'decisions.md'))).toBe(true)
   })
 
   /** `aria-checked` via the ATTRIBUTE: the Toggle is a `div role="switch"`, and
@@ -542,11 +549,12 @@ describe('Settings > Developer > Feature Previews', () => {
      * disappeared from the census too, and it bounded no count.
      *
      * What it draws once settled: the hand-off on its read-failure notice (this tab
-     * stubs no API, so the card's reads fail here) and the two info tips. None
-     * navigates. The hosted provider's key field is not among them: it is drawn inside
-     * that provider's picker entry, which this unstubbed tab never loads. A third belongs in the expected set with a reason, never behind
-     * a blanket allowance -- and because the set is exact, a duplicate of one of these
-     * fails too, which a name filter could not catch.
+     * stubs no API, so the card's reads fail here) and the info icon of the earlier-turns
+     * limit, whose text is part of the consent. Neither navigates. The hosted provider's key
+     * field is not in the set: it is drawn inside that provider's picker entry, which this
+     * unstubbed tab never loads. A third button belongs in the expected set with a reason,
+     * never behind a blanket allowance -- and because the set is exact, a duplicate fails
+     * too, which a name filter could not catch.
      */
     const nameOf = (b: Element) =>
       (b.textContent?.trim() || b.getAttribute('aria-label') || '?').trim()
@@ -568,39 +576,24 @@ describe('Settings > Developer > Feature Previews', () => {
         .filter(el => !decisionsFrame()?.contains(el))
         .map(nameOf)
         .sort()
-    // Every button outside the Decisions card is observed and partitioned:
-    // the rows' InfoTip help toggles (named 'More information'; they open a
-    // tooltip, never a page) are counted exactly, and whatever is left is the
-    // ingress census proper. The partition keeps the ratchet exhaustive --
-    // an unexpected button lands in `ingress`, an extra or missing tip
-    // changes `tips` -- while saying what each half protects.
-    const INFO_TIP = 'More information'
-    // One per drawn row carrying a tip, outside the Decisions card (its own row's
-    // tip is in the Decisions set below), so a tip outside any row lands here.
-    const INFO_TIP_COUNT = [...renderedRows()]
-      .filter(([label, hint]) => hint && label !== 'Decisions').length
-    const partition = () => {
-      const all = ingressButtons()
-      return { tips: all.filter(n => n === INFO_TIP).length, ingress: all.filter(n => n !== INFO_TIP) }
-    }
-    expect(partition()).toEqual({ tips: INFO_TIP_COUNT, ingress: [] })
-    // The Decisions subtree, exactly. A new button here -- or a duplicate of one of
-    // these -- fails, which a name allowance could not do.
+    // Every button outside the Decisions card is observed: no row carries an info icon,
+    // so any button left is an ingress button.
+    expect(ingressButtons()).toEqual([])
     // The Decisions subtree, exactly, once its reads have settled. Awaited rather than
     // sampled: the card draws only the credential reveal until its reads land and adds
     // the hand-off on the read-failure notice after, so a bare expect reads whichever
     // moment it hit. A button this set does not name never converges, so it fails here.
     await waitFor(() => {
-      expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
+      expect(decisionsButtons()).toEqual(['Ask the agent', 'More information'])
     })
     // The Artifact Deploy card HAS its link, so the empty census above is not the
     // ingress mechanism having been broken.
     await act(async () => {
       screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
-    expect(partition()).toEqual({ tips: INFO_TIP_COUNT, ingress: ['Open Artifact Deploy'] })
+    expect(ingressButtons()).toEqual(['Open Artifact Deploy'])
     // And the card beside it still draws only its own two.
-    expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
+    expect(decisionsButtons()).toEqual(['Ask the agent', 'More information'])
   })
 
   it('opens on the first group, with no intro sentence above it', () => {

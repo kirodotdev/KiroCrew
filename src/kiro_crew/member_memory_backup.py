@@ -402,7 +402,7 @@ def _check_database(path: Path, name: str, owner: str) -> None:
     from kiro_crew.vector_memory import read_member_database_identity
 
     try:
-        if read_member_database_identity(path) != (owner, name):
+        if read_member_database_identity(path, full=True) != (owner, name):
             raise ValueError("Member snapshot database belongs to a different member or store")
         with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -814,7 +814,7 @@ def cancel_pending_restore(db_path: Path) -> bool:
                 from kiro_crew.vector_memory import read_member_database_identity
 
                 try:
-                    owner, store = read_member_database_identity(db_path)
+                    owner, store = read_member_database_identity(db_path, full=True)
                 except sqlite3.Error as exc:
                     # A refusal the caller can report, not a raw driver error:
                     # the journal stays, so nothing is lost by refusing.

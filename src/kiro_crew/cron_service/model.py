@@ -12,6 +12,7 @@ the in-memory ``enabled`` it is folded into -- are fields of it.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -24,6 +25,12 @@ from kiro_crew.cron_service.schedule import _ahead_of_clock, _cron_occurrence_ts
 logger = logging.getLogger("kiro_crew.cron")
 
 _JOB_TIMEOUT_SECS = 1800  # 30 min per job
+#: The one app backend hook a scheduled hook job calls (``CronJob.hook``), and the
+#: ``timeout_secs`` such a job gets: 60 by default, at most 600. Other app events
+#: keep the 30 seconds every app event gets (``apps.lifecycle._HOOK_TIMEOUT_SEC``).
+APP_SCHEDULE_HOOK = "on_schedule"
+HOOK_JOB_DEFAULT_TIMEOUT_SECS = 60
+HOOK_JOB_MAX_TIMEOUT_SECS = 600
 _AUTO_PAUSE_THRESHOLD = 5  # default consecutive failures before a cron auto-pauses
 # Upper bound on a per-job ``auto_pause_after_failures``. 0 (never pause) is the
 # way to ask for "unlimited"; the cap only keeps a typo from reading as intent.
@@ -227,7 +234,7 @@ class CronSchedule:
     cron_expr: str | None = None  # "min hour dom month dow"
 
 
-#: Shown on the Schedule page for a routine (``CronJob.works_in_apps``) that a change paused.
+#: What builds before ``CronJob.routine_ended`` wrote into ``last_error`` for it.
 ROUTINE_CHANGED_NOTE = (
     "Paused: this job was changed, so it no longer works in apps as the routine you asked for. "
     "Ask for it again in the Ask Kiro Crew panel, or resume it as an ordinary job."
@@ -386,6 +393,9 @@ class CronJob:
     # leave the store's pause state and failure count as they find them. None
     # for a record no run stamped: the run's pause state is applied as is.
     auto_paused_at_start: bool | None = None
+    # Runtime-only: the run started as a routine (``works_in_apps``), stamped beside it. A job that
+    # is none any more was changed while the run went on (``execution.changed_since_fire``).
+    routine_at_start: bool = False
     # Runtime-only, set only on a scheduled cancel or reap's frozen settlement
     # record (``cron_service/settlement.py``). ``settlement_failure_counted`` is
     # True when the record counted this run's failure, so the job it lands on
@@ -475,9 +485,17 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The agents that made this job. A ``task`` profile of one that turns
+    # ``capabilities.cron`` off refuses every fire. Empty: no agent made it, or an
+    # earlier build did.
+    creator_agents: list[str] = field(default_factory=list)
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
-    # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
+    # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
+    # make on the Schedule page clears it and pauses the job.
     works_in_apps: bool = False
+    # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
+    # for it. Kept apart from ``last_error``, which says how its last run went.
+    routine_ended: bool = False
     last_posted_hash: str = ""  # hash of last result posted to Slack (dedup)
     consecutive_dupes: int = 0  # count of suppressed duplicate results
     last_posted_at: float = 0.0  # epoch when last Slack post was delivered (dedup reminder)
@@ -591,6 +609,10 @@ class CronJob:
     wait_for_host_sign_in: bool = True
     script: str = ""  # Script file "<config_dir>/crons/x.py:func"; bypasses LLM dispatch
     command: str = ""  # Shell command for direct execution; bypasses LLM dispatch
+    # ``APP_SCHEDULE_HOOK`` for a job that calls its app's own backend hook in the
+    # gateway, with no agent, command or script; "" for every other job. Only an app
+    # makes one, for itself (``fields.check_hook_job``).
+    hook: str = ""
     timeout: int = (
         0  # script/command timeout in seconds (0 = use default: 30s script, 300s command)
     )
@@ -641,10 +663,11 @@ class CronJob:
         self.approval_mode = ""
         self.user_paused = self.user_pause_requested = True
         self.user_pause_generation += 1
-        self.last_error = ROUTINE_CHANGED_NOTE
+        self.routine_ended = True
+        self.consecutive_failures = 0  # those were the routine's
 
-    def set_run_result(self, value: str) -> None:
-        """Record a result produced by the CURRENT run.
+    def set_run_result(self, value: str, at: float | None = None) -> None:
+        """Record a result produced by the CURRENT run, now or *at* the time it was over.
 
         Sole write path for executor callbacks: pairs the ``last_result``
         assignment with the runtime-only ``result_produced`` marker so the
@@ -658,7 +681,7 @@ class CronJob:
         # Stamped and RENDERED here rather than at injection time so all of a
         # run's injection sites emit one identical header -- see
         # ``last_result_stamp`` for why re-rendering duplicates rows.
-        self.last_result_ts = time.time()
+        self.last_result_ts = time.time() if at is None else at
         self.last_result_stamp = self._render_run_stamp(self.last_result_ts)
 
     def _render_run_stamp(self, when_ts: float) -> str:
@@ -731,7 +754,9 @@ class CronJob:
         one-shot its own run parked is not a user pause
         (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
         over a recorded error: re-triggering a paused job does not un-pause it. A job
-        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`).
+        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`),
+        nor does one whose last run the user cancelled: a one-shot then reads as parked,
+        like one that ended well.
         """
         parked = parked_by_its_run(
             self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
@@ -743,7 +768,11 @@ class CronJob:
         if self.last_status == "error" and not held_for_usage_limit(
             self.last_status, self.last_error_kind
         ):
-            return "error"
+            # Stopped by the user, all of it: no failure, as on the Schedule page
+            # (``isCancelledByUser``). A stop that failed says more than this. The stored
+            # status stays "error": the run did not finish.
+            cancelled = re.fullmatch(r"Cancelled by user after \d+s", self.last_error or "")
+            return None if cancelled else "error"
         return None
 
     def auto_pause_limit(self) -> int | None:

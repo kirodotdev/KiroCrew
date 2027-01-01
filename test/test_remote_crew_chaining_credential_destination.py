@@ -479,6 +479,8 @@ class TestAChainedCredentialGoesOnlyToTheCrewItWasBuiltFor:
         while mgr._retirements:
             # flake-ok: pre-existing unbounded await on the retirement tasks the manager scheduled; each ends in-process, moved verbatim
             await asyncio.gather(*list(mgr._retirements), return_exceptions=True)
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
 
     @staticmethod
     def _no_token_probe(monkeypatch):

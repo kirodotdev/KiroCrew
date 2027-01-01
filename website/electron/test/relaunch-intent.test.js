@@ -61,8 +61,22 @@ test("the Quit handler sends userStop only when the quit is not a relaunch, and 
   assert.match(main, /relaunchAsChild\(app\);[^;]*watchRelaunch\(app\);/);
   assert.match(
     main,
-    /gateway\.stopOnQuit\(\{\s*userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching\(\),\s*restart: isRelaunching\(\),\s*\}\)\);/,
+    /gateway\.stopOnQuit\(\{\s*userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching\(\),\s*restart: restartKind\(\),\s*\}\)\);/,
   );
+});
+
+test("only the overnight update's relaunch tells the gateway's stop it is the overnight one", () => {
+  // The gateway keeps the session yeses across that relaunch alone; a Quit, a plain
+  // relaunch and a manual Restart now tell it as before.
+  intent.resetForTests();
+  assert.strictEqual(intent.restartKind(), false);
+  intent.noteRelaunch();
+  assert.strictEqual(intent.restartKind(), true);
+  intent.resetForTests();
+  intent.noteOvernightRelaunch();
+  assert.strictEqual(intent.isRelaunching(), true);
+  assert.strictEqual(intent.restartKind(), "overnight");
+  intent.resetForTests();
 });
 
 test("a Linux package starts its next copy as a plain child process, never through Electron", () => {

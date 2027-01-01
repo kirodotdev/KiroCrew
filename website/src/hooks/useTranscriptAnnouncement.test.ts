@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 
 import { i18next } from '../i18n/all'
-import { ANNOUNCEMENT_HOLD_MS, announcementTail, pendingApprovalsOf, sentSpokenSource, useTranscriptAnnouncement } from './useTranscriptAnnouncement'
+import { ANNOUNCEMENT_HOLD_MS, announcementTail, assistantSpokenSource, pendingApprovalsOf, sentSpokenSource, useTranscriptAnnouncement } from './useTranscriptAnnouncement'
 
 const streaming = { role: 'streaming', content: 'partial' }
 const settled = (content: string) => ({ role: 'assistant', content })
@@ -841,6 +841,10 @@ describe('useTranscriptAnnouncement sent messages', () => {
       rerender({ tail: { role: 'user', content: 'hi', meta: { mid: 'u9' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply')], loaded: true })
       expect(result.current.announcement).toBe('You: hi')
     })
+  })
+
+  it('covers a credential that a steering note stood inside', () => {
+    expect(assistantSpokenSource('Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.')).toBe('Use [REDACTED].')
   })
 
   it('names an attachment by its file name, never its marker or path', () => {

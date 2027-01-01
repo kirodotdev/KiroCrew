@@ -553,8 +553,8 @@ async def settle_channel_seat(state: Any, session_key: str, *, fresh: bool = Fal
     answered. A channel message always runs as an untrusted turn, so ``normal``
     takes nothing from it. *fresh* (just created): the seed already ran, so the
     session is put on ``normal``. Otherwise (a session restored after a restart,
-    which keeps no trust) the seed is only marked done; a Trust the owner pressed
-    on the session since stands and holds messages, as on any channel session.
+    which keeps no trust but one the owner picked there) the seed is only marked done;
+    a Trust the owner pressed on the session stands and holds messages, as on any channel session.
     A stricter mode written into the settings file later still lowers it.
     """
     from kiro_crew.channel_host.deliver import _resolve_slot

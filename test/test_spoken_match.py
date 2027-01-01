@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.spoken_match import readable, says
+from kiro_crew.spoken_match import in_words, readable, says
 
 REPLIES = json.loads(
     (Path(__file__).parent / "fixtures" / "duplex_spoken_replies.json").read_text("utf-8")
@@ -65,6 +65,10 @@ def test_three_quarters_of_the_replies_are_plain() -> None:
         ("The tests passed", "The tests passed."),
         ("I can’t, it’s locked.", "I can't, it's locked."),
         ("She said “go on” twice.", 'She said "go on" twice.'),
+        ("你说的“时间”是指哪一个？", "你说的“时间”是指哪一个？"),
+        ("他说：“好，走吧。”", '他说："好，走吧。"'),
+        ("按“OK”键。", "按“OK”键。"),
+        ("他说“OK!”就走了。", "他说“OK!”就走了。"),
         ("There are 0 left.", "There are zero left."),
         ("12 of 38 failed.", "Twelve of thirty-eight failed."),
         ("I ran 1606 tests.", "I ran one thousand six hundred six tests."),
@@ -156,6 +160,13 @@ def test_a_sentence_with_a_sign_in_it_is_not_read(sign: str, place: str) -> None
         "A 5\u02ba pipe.",
         "一共2，5个。",
         'A 5" pipe.',
+        "长5”的管子。",
+        "按“12”键。",
+        "5“时间”到了。",
+        "他说“5.”就走了。",
+        "他说OK!就走了。",
+        "时间”5”到了。",
+        'Say "no"ok now.',
         "Pay $٥٠٠دولار now.",
     ],
 )
@@ -177,3 +188,20 @@ def test_it_never_raises() -> None:
         left, right = ("".join(pick(pool) for _ in range(6)) for _ in range(2))
         assert says(left, right) in (True, False)
         assert says(left, left) is readable(left)
+
+
+@pytest.mark.parametrize(
+    ("text", "spoken"),
+    [
+        ("1, Pull weeds.", "one, Pull weeds."),
+        ("21. Water 3 plants.", "twenty one. Water three plants."),
+        ("Room 105 is free.", "Room one hundred five is free."),
+        # Not a number by itself, or not one that English words stand for.
+        ("10s, 3.5, 9:30 and 007.", "10s, 3.5, 9:30 and 007."),
+        ("No numbers here.", "No numbers here."),
+        ("1\uff0c\u62d4\u8349\u3002", "1\uff0c\u62d4\u8349\u3002"),
+        ("", ""),
+    ],
+)
+def test_a_line_as_text_to_speech_reads_it(text: str, spoken: str) -> None:
+    assert in_words(text) == spoken

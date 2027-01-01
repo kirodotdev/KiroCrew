@@ -15,7 +15,7 @@ vi.mock('../../api/client', () => ({
 }))
 vi.mock('../../components/settingRef/useConfigSchema', () => {
   const schema = new Map([
-    ['dashboard.shared_crew.typing_idle_seconds', { path: 'dashboard.shared_crew.typing_idle_seconds', type: 'integer', requiresRestart: true }],
+    ['dashboard.shared_crew.typing_idle_seconds', { path: 'dashboard.shared_crew.typing_idle_seconds', type: 'integer', requiresRestart: false }],
     ['dashboard.shared_crew.tailnet_direct', { path: 'dashboard.shared_crew.tailnet_direct', type: 'boolean', requiresRestart: true }],
   ])
   return {
@@ -801,11 +801,11 @@ describe('PeoplePanel connect card, owner rows and Advanced', () => {
     expect(controls).toHaveClass('flex-wrap')
   })
 
-  it('marks the typing window as applying after a restart, and the live limits not', async () => {
+  it('marks the direct tailnet link as applying after a restart, and the typing window and live limits not', async () => {
     await mountOwner()
     const controls = (control: HTMLElement) => control.parentElement as HTMLElement
-    await waitFor(() => expect(screen.getAllByTestId('restart-required-badge')).toHaveLength(2))
-    expect(controls(screen.getByTestId('people-advanced-typing_idle_seconds')).querySelector('[data-testid="restart-required-badge"]')).not.toBeNull()
+    await waitFor(() => expect(screen.getAllByTestId('restart-required-badge')).toHaveLength(1))
+    expect(controls(screen.getByTestId('people-advanced-typing_idle_seconds')).querySelector('[data-testid="restart-required-badge"]')).toBeNull()
     expect(controls(screen.getByRole('switch', { name: 'Direct tailnet link' })).querySelector('[data-testid="restart-required-badge"]')).not.toBeNull()
     expect(controls(screen.getByTestId('people-advanced-principal_concurrency')).querySelector('[data-testid="restart-required-badge"]')).toBeNull()
     expect(controls(screen.getByTestId('people-advanced-crew_concurrency')).querySelector('[data-testid="restart-required-badge"]')).toBeNull()

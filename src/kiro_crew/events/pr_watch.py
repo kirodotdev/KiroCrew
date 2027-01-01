@@ -23,8 +23,9 @@ and answers a :class:`Step`.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.monitoring import transitions
@@ -32,9 +33,11 @@ from kiro_crew.monitoring.decision import monitor_budget_note, monitor_budget_re
 from kiro_crew.monitoring.github_provider_errors import REASON_SHARED_COOLDOWN
 from kiro_crew.monitoring.models import (
     MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS,
+    MONITOR_STOP_SESSION_UNAVAILABLE,
     MonitorActionCompletion,
     MonitorActionDisposition,
     MonitorDecision,
+    MonitorDispatchResult,
     MonitorObservation,
     MonitorObservationStatus,
     MonitorOutcome,
@@ -54,6 +57,16 @@ STATE = "watch"
 OBSERVED = "observed"
 #: The row state's key for the wake in flight: its occurrence and the chat that took it.
 FLIGHT = "flight"
+#: This gateway process, as a turn's flight records it: a flight started under another
+#: value ran in a process that is gone, so a start told under this one takes it over
+#: (:func:`turn_reowned`).
+PROCESS = uuid.uuid4().hex
+#: The row state's key for its arming in this process, ``[PROCESS, created_ts, spent,
+#: awake time]``: the budget's anchor is taken there, as ``runtime_elapsed`` takes it at
+#: a first read, so a host suspend before the first poll spends none of it. A
+#: stamp from another process is ignored: the first read takes the anchor from the wall
+#: clock then, as a loop's is taken after a load.
+ARMED = "armed"
 
 
 @dataclass
@@ -65,11 +78,32 @@ class Step:
     wake: dict[str, Any] | None = None
     stopped: MonitorState | None = None
     decision: MonitorDecision | None = None
+    #: Lines for the chat's transcript, written once the step is stored.
+    notices: list[str] = field(default_factory=list)
+    #: The loop's tick outcomes this step decided (``metrics.monitor_loops``), counted
+    #: once the step is stored.
+    ticks: list[str] = field(default_factory=list)
 
 
 def new_state(monitor: MonitorState) -> dict[str, Any]:
-    """The state a new watch row starts with."""
-    return {STATE: _dumped(monitor)}
+    """The state a new watch row starts with, its budget anchored now (:data:`ARMED`)."""
+    from kiro_crew.autonudge_service.model import keep_monitor_budget_awake
+
+    keep_monitor_budget_awake(monitor)  # Takes the anchor, as a first read does.
+    return {STATE: _dumped(monitor), ARMED: armed_stamp(monitor.__dict__.get(_ANCHOR_KEY))}
+
+
+def armed_stamp(anchor: Any) -> list[Any] | None:
+    """The :data:`ARMED` value for a budget *anchor* ``runtime_elapsed`` just took."""
+    return [PROCESS, *anchor] if isinstance(anchor, tuple) and len(anchor) == 3 else None
+
+
+def armed_anchor(state: Mapping[str, Any], created_ts: float) -> tuple[float, float, float] | None:
+    """The budget anchor *state*'s arming took in this process for *created_ts*, else None."""
+    stamp = state.get(ARMED)
+    if not isinstance(stamp, list) or len(stamp) != 4 or stamp[:2] != [PROCESS, created_ts]:
+        return None
+    return (created_ts, float(stamp[2]), float(stamp[3]))
 
 
 #: What an arming chooses; the same arming again with other values is refused.
@@ -81,7 +115,17 @@ def same_settings(state: Mapping[str, Any], initial: Mapping[str, Any]) -> bool:
     live, asked = state.get(STATE), initial.get(STATE)
     if not isinstance(live, dict) or not isinstance(asked, dict):
         return False
-    return all(live.get(name) == asked.get(name) for name in _SETTINGS)
+    if state.get("policy") != initial.get("policy"):
+        return False
+    if not all(live.get(name) == asked.get(name) for name in _SETTINGS):
+        return False
+    # A gated watch is also armed with the owner's message, judge brief and bounds.
+    live_loop, asked_loop = state.get("loop") or {}, initial.get("loop") or {}
+    return all(live_loop.get(name) == asked_loop.get(name) for name in _LOOP_SETTINGS)
+
+
+#: What a gated arming chooses beside the watch's own settings.
+_LOOP_SETTINGS = ("message", "judge", "max_cycles", "max_runtime_secs")
 
 
 def watch_of(state: Mapping[str, Any]) -> MonitorState | None:
@@ -102,7 +146,7 @@ _ANCHORS: dict[float, Any] = {}
 _ANCHOR_KEY = "_runtime_anchor"
 
 
-def _awake(monitor: MonitorState) -> None:
+def _awake(monitor: MonitorState, state: Mapping[str, Any]) -> None:
     """Move *monitor*'s ``created_ts`` so its runtime budget reads awake time, as the
     monitor loop does before a tick and a completion (``keep_monitor_budget_awake``)."""
     from kiro_crew.autonudge_service.model import keep_monitor_budget_awake
@@ -111,7 +155,7 @@ def _awake(monitor: MonitorState) -> None:
         _ANCHORS.pop(monitor.created_ts, None)
         return
     before = monitor.created_ts
-    anchor = _ANCHORS.pop(before, None)
+    anchor = _ANCHORS.pop(before, None) or armed_anchor(state, before)
     if anchor is not None:
         monitor.__dict__[_ANCHOR_KEY] = anchor
     keep_monitor_budget_awake(monitor)
@@ -189,6 +233,8 @@ def on_provider_error(state: Mapping[str, Any], kind: str, reason: str = "", *, 
     monitor = watch_of(kept)
     if monitor is None or monitor.outcome is not None:
         return Step(kept)
+    if expired := _expire_wake(kept, monitor, now=now):
+        return expired
     try:
         error = ProviderErrorKind(kind)
     except ValueError:
@@ -242,7 +288,65 @@ def turn_started(
     ):
         return Step(kept)
     transitions.mark_dispatched(monitor, now=now)
-    kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed)}
+    kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed), "process": PROCESS}
+    kept[STATE] = _dumped(monitor)
+    return Step(kept)
+
+
+def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> Step | None:
+    """The inbox refused the wake *occurrence* for good before any turn took it: the
+    watch stops, as a structured monitor whose wake could not be dispatched stops
+    (``record_monitor_dispatch_failure``: ``session_unavailable``), now and not at the
+    completion deadline. None when that is not the row's wake in flight."""
+    kept = dict(state)
+    monitor = watch_of(kept)
+    flight = kept.get(FLIGHT)
+    if (
+        monitor is None
+        or monitor.outcome is not None
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat")
+    ):
+        return None
+    kept.pop(FLIGHT, None)
+    monitor.wake_in_flight = False
+    monitor.completion_evidence_deadline = 0.0
+    monitor.wake_delivery = MonitorDispatchResult.UNAVAILABLE
+    monitor.outcome = MonitorOutcome.TARGET_UNAVAILABLE
+    monitor.stopped_reason = MONITOR_STOP_SESSION_UNAVAILABLE
+    monitor.stopped_at = now
+    kept[STATE] = _dumped(monitor)
+    return Step(kept, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
+
+
+def turn_reowned(
+    state: Mapping[str, Any],
+    occurrence: str,
+    chat: str,
+    *,
+    now: float,
+    billed: tuple[int | None, int | None] = (None, None),
+) -> Step:
+    """*chat* started the wake *occurrence* again in this process, after a process that is
+    gone started it (the inbox delivered it again, its receipt not saved): the dispatch
+    stays counted once (``transitions.mark_dispatched`` counts an already dispatched wake
+    once), its completion is owed by a deadline from this start, and this turn's end is
+    charged from *billed*, this process's totals, as the first turn's end will never be
+    told."""
+    kept = dict(state)
+    monitor = watch_of(kept)
+    flight = kept.get(FLIGHT)
+    if (
+        monitor is None
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat") != chat
+        or flight.get("process") == PROCESS
+    ):
+        return Step(kept)
+    transitions.mark_dispatched(monitor, now=now)
+    kept[FLIGHT] = {**flight, "billed": list(billed), "process": PROCESS}
     kept[STATE] = _dumped(monitor)
     return Step(kept)
 
@@ -272,7 +376,7 @@ def turn_ended(
     ):
         return Step(kept)
     kept.pop(FLIGHT, None)
-    _awake(monitor)
+    _awake(monitor, kept)
     found = flight.get("billed")
     before: list[Any] = found if isinstance(found, list) and len(found) == 2 else [None, None]
     used_in, used_out = _used(before[0], input_tokens), _used(before[1], output_tokens)
@@ -314,24 +418,27 @@ def flight_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     return flight if isinstance(flight, dict) else None
 
 
+def _expire_wake(state: dict[str, Any], monitor: MonitorState, *, now: float) -> Step | None:
+    if monitor.wake_in_flight and 0 < monitor.completion_evidence_deadline <= now:
+        state.pop(FLIGHT, None)
+        transitions.completion_unavailable(monitor, now=now)
+        state[STATE] = _dumped(monitor)
+        return Step(state, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
+    return None
+
+
 def _tick(state: dict[str, Any], *, now: float) -> Step:
     monitor = watch_of(state)
     if monitor is None or monitor.outcome is not None:
         return Step(state)
+    if expired := _expire_wake(state, monitor, now=now):
+        return expired
     if monitor.wake_in_flight:
-        deadline = monitor.completion_evidence_deadline
-        if deadline > 0 and now >= deadline:
-            # The turn the wake started never reported: fail closed, as a monitor
-            # loop's wake with no completion evidence does.
-            state.pop(FLIGHT, None)
-            transitions.completion_unavailable(monitor, now=now)
-            state[STATE] = _dumped(monitor)
-            return Step(state, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
         return Step(state)
     observed = state.get(OBSERVED)
     if not isinstance(observed, dict):
         # Nothing read yet (the first poll keeps failing): the runtime budget still runs.
-        _awake(monitor)
+        _awake(monitor, state)
         reason = monitor_budget_reason(monitor, now=now)
         if reason:
             transitions.stop_on_budget(monitor, reason, stopped_at=now)
@@ -372,7 +479,7 @@ def _decided(
     reading recorded is empty; the wake text reads the event's facts instead."""
     windows = dict(monitor.coalesce_windows)
     alerted = dict(monitor.coalesce_alerted)
-    _awake(monitor)
+    _awake(monitor, state)
     result = MonitorProbeResult(canonical={}, observation=observation)
     decision = transitions.record_probe(monitor, result, now=now).decision
     if not complete:

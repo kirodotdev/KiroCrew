@@ -5,19 +5,17 @@
  * button that follows the state -- see `primaryState`), "Which browser", and
  * "Show the live view in chat". Everything else is under More, collapsed by
  * default: Quality, Max frame rate, the Preview tab's local addresses, Engine,
- * Run with no window. A grey line at the foot states the privacy fence.
- *
- * Explanations are info tips beside each label (hover, focus or tap), never a
- * line of prose under a control.
+ * Run with no window. A row has a line only where its choice has a consequence;
+ * the rest is in the guide the foot links to.
  *
  * There is no first-run step list: the gateway installs the engine on its own and
  * the main card shows it installing.
  */
-import { Lock, ShieldOff } from 'lucide-react'
+import { ShieldOff } from 'lucide-react'
 
 import { saveFailureText } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
-import { SettingsCard, SettingsSection } from '../../components/settings'
+import { SettingsCard, SettingsLearnMore, SettingsSection } from '../../components/settings'
 import { FormSkeleton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { BrowserMainControls, BrowserMoreSection } from './BrowserLiveSection'
@@ -157,10 +155,7 @@ export function BrowserPanel() {
         onRedownload={() => install.mutate({ components: ['chromium'], refresh: true })}
       />
 
-      <p className="flex items-center gap-1.5 mt-4 mb-0 text-[12px] text-muted" data-testid="browser-privacy-footer">
-        <Lock size={12} className="shrink-0" aria-hidden />
-        {i18nT('pages.settings.browserPanel.privacy_footer')}
-      </p>
+      <SettingsLearnMore doc="browser-control.md" />
     </>
   )
 }

@@ -602,6 +602,7 @@ starts with. If none is set, it uses the proxy in the Windows or macOS settings.
   If your computer can look the host up itself, the proxy is asked for the host's address,
   not its name. A proxy that allows by name only can refuse that.
 - Only an `https://` address goes through the proxy. An `http://` address is reached directly.
+- A value without a scheme, such as `proxy.example.com:8080`, is used as `http://proxy.example.com:8080`.
 - A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
 
 Restart the gateway after a change to a variable, then start a new chat.
@@ -635,7 +636,7 @@ checklist: Atlassian's `access_denied` answer means either.
 ```bash
 kirocrew status                          # is the gateway running?
 kirocrew logs -n 200                     # what did it log before it stopped?
-curl http://localhost:5476/api/status    # is it answering on the expected port?
+curl http://localhost:5476/api/health    # is it answering? (default address: use your gateway's own address and port)
 ```
 
 If the port is taken by something else, either stop that process or run Kiro Crew
@@ -652,6 +653,11 @@ on another port with `KIROCREW_PORT`.
 - Run `kirocrew gateway -vv` for debug output
 
 ### Context window filling up
+
+To compact a chat yourself, open the context meter under the message box and
+press **Compact now**, or send `/compact`. Your messages stay on screen; the
+agent continues from a summary of them. The button is not shown on a backend
+that has no manual compaction, and it waits while a response is running.
 
 Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
@@ -696,7 +702,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
 Building and testing apply to a Kiro Crew source checkout, not to an installed
 package. The backend's test tools live in the `dev` extra, so a plain
 `pip install -e .` has no `pytest`. Install with `pip install -e ".[dev]"` and run
-the change-scoped gate with `python3 scripts/local-gate.py`; the
+the tests your change can break with `python3 scripts/local-gate.py`; the
 [install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md#b-from-source-development)
 and
 [CONTRIBUTING.md](https://github.com/kirodotdev/KiroCrew/blob/main/CONTRIBUTING.md#tests)
@@ -1102,6 +1108,24 @@ the workspace root that an older build left without a marker. The gateway only
 reclaims marked directories, so these stay; above 1000 the row becomes a warning
 and prints the manual move to do with the gateway stopped. Doctor itself deletes
 nothing.
+
+### Doctor warns that Windows long paths are off
+
+On Windows, `kirocrew doctor` prints a `long paths:` row. It shows `off` unless
+the registry value `LongPathsEnabled` is a DWORD of `1`, and Windows leaves it
+at `0` by default. While it is off, a file whose full path passes 259
+characters can fail to open or show as missing, for example a deep file in a
+Bot's git worktree. To turn it on, open PowerShell as administrator, run the
+command the row prints, then restart Kiro Crew:
+
+```powershell
+New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force
+```
+
+This fixes it only in part: Windows lifts the limit just for programs built to
+use long paths, such as Python 3.6 and later from python.org. Other programs
+may still stop at 259 characters, and git needs its own `core.longpaths`
+setting. The row is a warning only: it does not make doctor fail.
 
 ### Kiro Crew files belong to another account
 

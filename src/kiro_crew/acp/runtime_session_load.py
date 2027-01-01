@@ -44,8 +44,8 @@ from kiro_crew.acp import (
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
-from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
@@ -57,6 +57,7 @@ from kiro_crew.acp.mcp_session_report import (
     required_managed_servers,
     roster_names,
 )
+from kiro_crew.acp.mcp_start_reason import record_sent_entries
 from kiro_crew.acp.mcp_start_wait import (
     APP_SERVER_WAIT_SECS,
     first_prompt_brief_wait,
@@ -542,6 +543,8 @@ async def load_session(
     sent_kas_memory_mode = ""
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
+    # Whether this load turned Kiro Agent's workflows on.
+    kas_workflows_on = False
     if self._acp_backend == ACP_BACKEND_KAS:
         if self._harness.client_meta_settings:
             # Read once, before the agent batch and the session head are rendered:
@@ -877,7 +880,7 @@ async def load_session(
         withheld,
         wait_for_host=mirrored is None or registry_record_waits(self.acp_backend, session_key),
     )
-    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
+    record_sent_entries(report, kas_agents, active_agent, wire_servers)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.
@@ -1171,6 +1174,16 @@ async def load_session(
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 
+    if kas_workflows_on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        # The chat's "Use workflows" pick may be newer than the value the load restored.
+        try:
+            await launch_setting.apply_pick(handle, session_key, restored=True)
+        except BaseException:  # a cancel: the session is freed as above
+            await asyncio.shield(self.evict_session(resume_sid))
+            raise
+
     # The MCP start summary a new session writes, timed from the restore request.
     _log_mcp_settle_times(self, resume_sid, rpc_t0)
     logger.info("Resumed session %s on runtime PID %d", resume_sid, self._pid or 0)
@@ -1224,6 +1237,7 @@ async def _park_in_start_agent(
             # The engine's own answer: it did not load the session.
             held = False
             raise
+        session_answered(self)
         ids, current, _adv = parse_session_modes(resp)
         parked = current == START_AGENT_ID
         # Only a session stored in its own agent, the batch's first entry, is
@@ -1535,7 +1549,11 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options={**(kwargs.get("harness_options") or {}), "restored": True},
+        options={
+            **(kwargs.get("harness_options") or {}),
+            "agent_version": self._agent_version,
+            "restored": True,
+        },
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

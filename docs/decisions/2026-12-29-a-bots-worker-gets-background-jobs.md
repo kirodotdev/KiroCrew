@@ -1,5 +1,6 @@
 # A Bot's worker gets background jobs
 
+Summary: A Bot's worker does the ready work while a slow result is pending, as the other kinds of session do, so it gets background jobs too: only while its Bot and its own chat are both in Trust and the Shared Crew preview is off, with no approval card added (supersedes, in part, the 2026-12-17 entry on a Bot's job turn)
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-29
 Supersedes: 2026-12-17-a-bots-job-turn-asks-nobody.md (in part: a Bot's worker gets no jobs)

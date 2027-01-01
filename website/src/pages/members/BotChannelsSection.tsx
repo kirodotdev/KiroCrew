@@ -28,9 +28,9 @@ import { slackChannelCreateAppUrl } from './slackChannelManifest'
 type TFn = ReturnType<typeof useTranslation>['t']
 
 /** A chat user id's shape, as the fields' placeholder: an id, not copy. */
-const ID_EXAMPLE = 'U0123ABC'
+export const ID_EXAMPLE = 'U0123ABC'
 /** A channel id's shape, as its field's placeholder. */
-const CHANNEL_ID_EXAMPLE = 'C0123ABC'
+export const CHANNEL_ID_EXAMPLE = 'C0123ABC'
 
 /** The chat apps the page can set up, with the tokens each takes, in row order.
  *  The server's catalog (`kiro_crew/bot_channels.py`) is the authority; a type it
@@ -49,9 +49,11 @@ type ChannelForm = {
   /** A user id's shape, as the placeholder. */
   idExample?: string
   sendersHint?: (t: TFn) => string
-  /** Slack: its listed senders follow the Bot chat's Trust, other bots post there
-   *  (the bot turn limit), and the Bot lists its channels. Another chat app has none
-   *  of these, so the dialog shows none of their fields or hints. */
+  /** What the listed senders may do while the Bot is on Trust. */
+  trustHint: (t: TFn) => string
+  /** Slack: other bots post there (the bot turn limit), and the Bot lists its channels
+   *  and its owner. Another chat app has none of these, so the dialog shows none of
+   *  their fields or hints. */
   slackRules?: boolean
   /** What a refused id reads as, for senders, owner and conversations alike. */
   idError?: (t: TFn) => string
@@ -66,6 +68,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
   slack: {
     label: (t) => t('pages.membersPage.bot_channels_slack'),
     createAppUrl: slackChannelCreateAppUrl,
+    trustHint: (t) => t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') }),
     slackRules: true,
     // Where each token is found: the Slack setup wizard's own steps.
     tokens: [
@@ -83,6 +86,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
     // A shape, not a value: a name that looks real reads as one already saved.
     idExample: 'user_id',
     sendersHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_hint'),
+    trustHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') }),
     idError: (t) => t('pages.membersPage.bot_channels_wecom_err_ids'),
     sendersOptional: true,
     unreachable: (t) => t('pages.membersPage.bot_channels_status_unreachable'),
@@ -93,7 +97,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
 const RESTART_POLL_MS = 15_000
 
 /** Whether the entry references a stored token for field *id* (`has_<id>`). */
-const hasToken = (c: BotChannelConnection, id: string) =>
+export const hasToken = (c: BotChannelConnection, id: string) =>
   (c as unknown as Record<string, unknown>)[`has_${id}`] === true
 
 /**
@@ -101,14 +105,14 @@ const hasToken = (c: BotChannelConnection, id: string) =>
  * start an entry missing a token, so no restart connects it. Only an entry this
  * page wrote: a hand-written one may load its tokens from a file instead.
  */
-const needsTokens = (c: BotChannelConnection, slackRelay: boolean) =>
+export const needsTokens = (c: BotChannelConnection, slackRelay: boolean) =>
   c.needs_tokens === true && !(slackRelay && c.channel_type === 'slack')
 
-const waitsForRestart = (c: BotChannelConnection, slackRelay: boolean) =>
+export const waitsForRestart = (c: BotChannelConnection, slackRelay: boolean) =>
   c.valid && c.restart_needed && !needsTokens(c, slackRelay)
 
 /** Over the relay a Slack Bot needs a channel id: the relay carries no direct message (D…). */
-const relayListens = (ids: Iterable<string>) => [...ids].some((id) => !id.startsWith('D'))
+export const relayListens = (ids: Iterable<string>) => [...ids].some((id) => !id.startsWith('D'))
 
 export const botChannelsQueryKey = (slug: string, member: string) => ['bot-channels', slug, member] as const
 
@@ -172,7 +176,7 @@ function sharedClaim(e: unknown): { bot: string; channel: string } {
 
 /** *live*: a channel host runs, so a saved entry it does not run yet is one
  *  connection restart away, not a restart of the whole product. */
-function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: boolean, previewOn: (kind: string) => boolean = () => false): string {
+export function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: boolean, previewOn: (kind: string) => boolean = () => false): string {
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
   // WeCom keeps one connection per AI bot: the built-in's, or another that took it.
   if (c.held === 'builtin_same_bot') return t('pages.membersPage.bot_channels_status_builtin_same_bot')
@@ -385,6 +389,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
           member={member}
           name={name}
           live={live}
+          provesLive={read.data?.proves_live === true}
           kind={editing.kind}
           connection={editing.connection}
           savedOwnerId={read.data?.saved_owner_id ?? ''}
@@ -399,7 +404,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
 /** The Restart button under the group while a connection waits for one: the same
  *  `POST /api/restart` and two-step button the About tab uses, with what a
  *  restart does to open work beside it. */
-function BotChannelsRestart() {
+export function BotChannelsRestart() {
   const { t } = useTranslation()
   const [restarting, setRestarting] = useState(false)
   const [error, setError] = useState('')
@@ -443,7 +448,7 @@ function BotChannelsRestart() {
 
 /** Restart one connection's server from its saved entry (`POST .../channels/restart`).
  *  No other connection restarts, and open chats stay open. */
-function BotChannelRestartConnection({ slug, member, connection, channel }: {
+export function BotChannelRestartConnection({ slug, member, connection, channel }: {
   slug: string
   member: string
   connection: BotChannelConnection
@@ -475,13 +480,13 @@ function BotChannelRestartConnection({ slug, member, connection, channel }: {
 }
 
 /** Split a typed list of member ids on commas and white space. */
-function senderList(text: string): string[] {
+export function senderList(text: string): string[] {
   return text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
 }
 
 /** The typed senders as ids: a Slack profile link (Copy link to profile) becomes
  *  the member id in it. Anything else is sent as typed, for the server to check. */
-function senderIds(text: string): string[] {
+export function senderIds(text: string): string[] {
   return senderList(text).map((v) => {
     const parsed = parseAddInput(v)
     return parsed && 'user_id' in parsed ? parsed.user_id : v
@@ -490,7 +495,7 @@ function senderIds(text: string): string[] {
 
 /** One saved sender: the owner-given name over the id, the role a Bot turn reads,
  *  and why that role does or does not reach it. */
-function senderReason(s: BotChannelSender, t: TFn): string {
+export function senderReason(s: BotChannelSender, t: TFn): string {
   if (s.status === 'owner') return t('pages.membersPage.bot_channels_sender_owner')
   if (s.status === 'applied') return roleWord(s.role, t)
   if (s.status === 'builtin_off') return t('pages.membersPage.bot_channels_sender_builtin_off')
@@ -498,7 +503,7 @@ function senderReason(s: BotChannelSender, t: TFn): string {
   return t('pages.membersPage.bot_channels_sender_not_shared')
 }
 
-function roleWord(role: string, t: TFn): string {
+export function roleWord(role: string, t: TFn): string {
   return role === 'member'
     ? t('pages.settings.slackSharedAccess.role_member')
     : t('pages.settings.slackSharedAccess.role_guest')
@@ -546,12 +551,18 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
   )
 }
 
-function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwnerId, relay, onClose }: {
+/** No one must change the entry or a policy before a message can start a turn. A row
+ *  that waits for a restart or a reconnect counts as one that can. */
+export const canStartTurns = (c: BotChannelConnection) =>
+  c.valid && !c.denied && !c.held && !c.refused && !c.bot_id_changed && !c.credentials_rejected
+
+function BotChannelDialog({ slug, member, name, live, provesLive, kind, connection, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
   name: string
   /** A channel host runs: a save or a remove applies at once. */
   live: boolean
+  provesLive: boolean
   kind: string
   connection: BotChannelConnection | null
   /** The built-in Slack's saved owner id, offered for the owner field. It is a
@@ -566,6 +577,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
   const queryClient = useQueryClient()
   const form = CHANNEL_FORMS[kind]
   const creating = connection === null
+  const showTrustHint = kind !== 'wecom' || (provesLive && (creating || canStartTurns(connection)))
   const [tokens, setTokens] = useState<Record<string, string>>({})
   // Empty on a new connection: the saved owner id is the built-in Slack's, which may
   // not be this app's workspace.
@@ -719,18 +731,15 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
                 value={senders}
                 spellCheck={false}
                 placeholder={form.idExample ?? ID_EXAMPLE}
-                aria-describedby={form.slackRules ? 'bot-channel-senders-hint bot-channel-senders-trust-hint bot-channel-senders-bot-limit-hint' : 'bot-channel-senders-hint'}
+                aria-describedby={`bot-channel-senders-hint${showTrustHint ? ' bot-channel-senders-trust-hint' : ''}${form.slackRules ? ' bot-channel-senders-bot-limit-hint' : ''}`}
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{form.sendersHint ? form.sendersHint(t) : t('pages.membersPage.bot_channels_senders_hint')}</span>
-              {/* Slack's rules only: another chat app's listed senders get no Trust (their
-                  tool calls always ask on the dashboard), and no other bot posts there. */}
+              {showTrustHint && <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{form.trustHint(t)}</span>}
+              {/* Slack only: no other bot posts in another chat app's conversations. */}
               {form.slackRules && (
-                <>
-                  <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}</span>
-                  <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>
-                </>
+                <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>
               )}
             </label>
             {connection?.senders && <SavedSenders senders={connection.senders} />}
@@ -750,8 +759,8 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
               </span>
             </label>
             )}
-            {/* Slack's owner id only: another chat app's turn never follows the chat's
-                grants, and the owner's label rides only on one that does. */}
+            {/* Slack's owner id only: another chat app's entry holds none. It names the
+                owner to the model and never decides what a message may do. */}
             {/* A div, not a label: the Use button must not be the label's first
                 labelable element, or a click on the label text would press it. */}
             {form.slackRules && (

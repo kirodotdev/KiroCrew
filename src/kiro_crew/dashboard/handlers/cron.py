@@ -289,6 +289,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         external_turn_active,
         external_turn_refusal,
     )
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         RouteGuard,
         _audit_member_scope_decision,

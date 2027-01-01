@@ -1,5 +1,6 @@
 # Pull request monitors run a user-owned gh, glab or az by default
 
+Summary: The pull request and workflow-run monitors run a `gh`, `glab` or `az` the gateway user owns by default; `monitoring.require_system_cli` or `KIROCREW_PROVIDER_BIN_STRICT=1` keeps them strict (root-owned, no symbolic links); remote git login lending stays strict.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03 (`gh` and `glab`); 2026-12-05 (`az` follows them)
 

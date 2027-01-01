@@ -132,7 +132,7 @@ if [ -z "$blocked" ]; then
   exit 0
 fi
 
-way_out="Fix the finding and push. If the lane turns green for this head instead (its re-run passes, or a repository writer records \`/ai-review override\`), re-run this job with 'Re-run failed jobs' and the heavy jobs start."
+way_out="Fix the finding, and in the same push what the job 'Related tests of a held head' of this run reports. If the lane turns green for this head instead (its re-run passes, or a repository writer records \`/ai-review override\`), wait for this run to end or cancel it, then choose 'Re-run failed jobs' and the heavy jobs start."
 
 if [ "$MODE" = "shadow" ]; then
   echo "::notice title=AI Review Hold (shadow)::$blocked published BLOCK for $SHA before the heavy jobs started. Shadow mode: the heavy jobs are released; with CI_AI_BLOCK_HOLD=enforce they would be held."
@@ -148,7 +148,7 @@ echo "hold=true" >> "${GITHUB_OUTPUT:-/dev/null}"
 echo "::error title=Heavy jobs held::$blocked published BLOCK for $SHA, so the test shards, e2e and builds did not start. $way_out"
 summary "### AI Review Hold: heavy jobs held"
 summary ""
-summary "$blocked published BLOCK for this head, so the test shards, e2e and builds did not start. This head has no test verdict."
+summary "$blocked published BLOCK for this head, so the test shards, e2e and builds did not start. This head has no test verdict: the job 'Related tests of a held head' runs a sample only."
 summary ""
 summary "$way_out"
 summary ""

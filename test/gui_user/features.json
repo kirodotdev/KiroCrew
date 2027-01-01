@@ -4607,9 +4607,9 @@
       "id": "settings-computer-use-enable-toggle",
       "feature": "computer-use",
       "title": "Enable computer use and tune screenshot/tree options",
-      "user_story": "As a desktop user, I want to turn on Enable computer use and adjust Attach screenshots, Show cursor motion, Max tree nodes and Screenshot width, so that the agent can drive desktop apps my way.",
+      "user_story": "As a desktop user, I want to turn on Enable computer use and adjust Automatic screenshots in chats, Show cursor motion, Controls read per window and Screenshot width, so that the agent can drive desktop apps my way.",
       "start_url": "/settings/computer-use",
-      "entry_path": "Settings > Computer Use > Enable computer use toggle > Attach screenshots > Show cursor motion > Max tree nodes > Screenshot width",
+      "entry_path": "Settings > Computer Use > Enable computer use toggle > Automatic screenshots in chats > Show cursor motion > Controls read per window > Screenshot width",
       "preconditions": {
         "seed": "minimal",
         "members": [
@@ -6221,7 +6221,7 @@
       "title": "Configure push-to-talk shortcut key and mode",
       "user_story": "As a dashboard user, I want to set the dictation Shortcut key and how it works (hold/tap/both), so that I can start recording from the keyboard.",
       "start_url": "/settings/voice",
-      "entry_path": "Settings > Voice > Speech to text > Shortcut key select, How the key works button group, Tap vs hold cutoff",
+      "entry_path": "Settings > Voice > Fine-tuning > Dictation key > Shortcut key select, How the key works button group, Tap vs. hold cutoff",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6247,7 +6247,7 @@
       "title": "Set local speech-to-text decode threads",
       "user_story": "As a dashboard user on a machine with many cores, I want to pick how many CPU threads the local speech model uses, so that dictation finishes sooner.",
       "start_url": "/settings/voice",
-      "entry_path": "Settings > Voice > Fine-tuning > Decode threads select",
+      "entry_path": "Settings > Voice > Fine-tuning > Advanced > Decode threads select",
       "preconditions": {
         "seed": "minimal",
         "members": [],

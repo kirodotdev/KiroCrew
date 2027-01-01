@@ -198,6 +198,16 @@ describe('ChatEmbed attachments with the upload grant', () => {
     expect(chat[1].message).toContain('review this')
   })
 
+  // The decision tray does not come up over a box with a draft in it (`decisionCards/tray/composerUse`).
+  it('marks its box as holding a draft with only a file in it', async () => {
+    uploadReturns(['/up/spec.pdf'])
+    await act(async () => { mount(GRANTED) })
+    const marked = () => screen.getByLabelText('Chat message').closest('[data-composer-draft]') !== null
+    expect(marked()).toBe(false)
+    fireEvent.change(screen.getByTestId('chat-embed-file-input'), { target: { files: [pdf()] } })
+    await waitFor(() => expect(marked()).toBe(true))
+  })
+
   it('keeps the staged files when the send fails', async () => {
     uploadReturns(['/up/spec.pdf'])
     await act(async () => { mount(GRANTED) })

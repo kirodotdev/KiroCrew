@@ -112,6 +112,7 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
 from kiro_crew.dashboard.handlers.kiro_usage_grants import (
     MAX_CREDITS,
+    NO_LIMIT_PLACEHOLDER,
     add_on_credits,
     bonus_grants,
     bonus_rows,
@@ -120,6 +121,7 @@ from kiro_crew.dashboard.handlers.kiro_usage_grants import bounded as _bounded
 from kiro_crew.dashboard.handlers.kiro_usage_grants import (
     paying,
 )
+from kiro_crew.dashboard.handlers.kiro_usage_grants import pool_limit as _pool_limit
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
     AUTH_PROFILE_STATE_KEY,
@@ -281,7 +283,7 @@ _SQLITE_TOKEN_KEYS = AUTH_TOKEN_KEYS
 _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 
 _MAX_CREDITS = MAX_CREDITS  #: The range guard, for the text reader's bonus bound.
-_NO_LIMIT_PLACEHOLDER = 999_999.0  #: The service's "no personal limit" stand-in; matched exactly.
+_NO_LIMIT_PLACEHOLDER = NO_LIMIT_PLACEHOLDER  #: The service's "no personal limit" stand-in.
 
 # Cap the usage response body so an oversized or indefinitely-streamed response
 # cannot exhaust memory or tie up a shared subprocess worker. The usage JSON is
@@ -1000,21 +1002,6 @@ def _pool_used(pool: dict) -> float | None:
     """A pool's used amount: the precision field when it is a valid number, else the legacy one."""
     used = _bounded(pool.get("currentUsageWithPrecision"))
     return used if used is not None else _bounded(pool.get("currentUsage"))
-
-
-def _pool_limit(pool: dict) -> float | None:
-    """A pool's limit: the precision field when it is a real limit, else the legacy one.
-
-    A precision value that is missing, unreadable, zero or below, or the no-limit
-    placeholder falls back to ``usageLimit``, so a zero precision field never hides
-    a legacy limit the service still sends.
-    """
-    limit = _bounded(pool.get("usageLimitWithPrecision"))
-    if limit is None or limit <= 0 or limit == _NO_LIMIT_PLACEHOLDER:
-        legacy = _bounded(pool.get("usageLimit"))
-        if legacy is not None:
-            return legacy
-    return limit
 
 
 def _limit_absent(node: object, depth: int = 0) -> bool:

@@ -48,7 +48,7 @@ _RESTORED = (
 
 #: (module relative to src/kiro_crew, innermost function) -> checked verdict.
 SLOT_CREATORS: dict[tuple[str, str], str] = {
-    ("apps/chat_slot_sdk.py", "open"): (
+    ("apps/chat_slot_sdk.py", "publish"): (
         "excluded: app=self._app at birth, non-empty because ChatSlotSDK refuses an empty "
         "app name"
     ),
@@ -83,6 +83,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
     ("dashboard/handlers/computer_use_desktop_agent.py", "_new_desktop_slot"): (
         "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth; the owner is also stamped as "
         "created_by"
+    ),
+    ("dashboard/desktop_chat_defaults.py", "_save_mode"): (
+        "no kept model: stands for the panel's chat to come in the record of kept modes, "
+        "and is never registered or saved"
     ),
     ("dashboard/desktop_routine.py", "_new_chat"): (
         "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth, as the desktop agent's own chats"
@@ -147,7 +151,6 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
 
 #: Sites holding more than one creator call; every other site holds exactly one.
 _CALLS_PER_SITE: dict[tuple[str, str], int] = {
-    ("apps/chat_slot_sdk.py", "open"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
     ("dashboard/crew_api_responses.py", "_run"): 2,
     ("dashboard/crew_api_schedule_runs.py", "_turn"): 2,

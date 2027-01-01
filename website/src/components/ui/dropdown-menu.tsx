@@ -333,14 +333,15 @@ DropdownMenuContent.displayName = DropdownMenuPrimitive.Content.displayName
  */
 const DropdownMenuItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & { inset?: boolean; offline?: boolean }
->(({ className, inset, offline, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & { inset?: boolean; offline?: boolean; /** An item that removes or ends something. */ danger?: boolean }
+>(({ className, inset, offline, danger, ...props }, ref) => (
   <DropdownMenuPrimitive.Item
     ref={autoSiteRef((props as Record<string, unknown>)['data-ui-auto'], ref)}
     className={cn(
       'relative flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-1.5 text-[13px] outline-hidden transition-colors',
       'focus:bg-bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
       inset && 'pl-8',
+      danger && 'text-danger',
       className,
       offline && 'text-muted opacity-40'
     )}

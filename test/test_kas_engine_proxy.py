@@ -123,6 +123,46 @@ def test_a_proxy_from_any_part_of_the_launch_environment_counts(where):
     assert _PASSWORD not in " ".join(argv)
 
 
+@pytest.mark.parametrize("name", ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"])
+@pytest.mark.parametrize("where", ["environ", "agent_env", "extra_env"])
+def test_a_proxy_written_without_a_scheme_reaches_the_engine_as_http(name, where):
+    """The engine's service client reads a bare value as an ``https`` proxy and hangs."""
+    ctx = _ctx(**{"environ": {}, where: {name: "p.example:3128", "NO_PROXY": "a.example:1"}})
+    argv, env = kas_engine_proxy.apply(["node", "server.js"], ctx)
+    settings = json.loads(env.pop(kas_engine_proxy.CONFIG_ENV))
+    assert env == {name: "http://p.example:3128"}, "NO_PROXY stays as it is"
+    assert (settings["host"], settings["port"], settings["tls"]) == ("p.example", 3128, False)
+
+
+def test_a_bare_proxy_with_a_password_is_never_logged(caplog):
+    caplog.set_level("DEBUG")
+    ctx = _ctx({"HTTP_PROXY": f"user:{_PASSWORD}@p.example:3128", "http_proxy": ""})
+    argv, env = kas_engine_proxy.apply(["node"], ctx)
+    assert env["HTTP_PROXY"] == f"http://user:{_PASSWORD}@p.example:3128"
+    assert "http_proxy" not in env, "an empty value still turns the proxy off"
+    assert _PASSWORD not in " ".join(argv) + caplog.text
+
+
+@pytest.mark.parametrize("value", ["http://p:1", "https://p:1", "socks5://p:1", "p:port", ""])
+def test_a_proxy_with_a_scheme_or_no_readable_host_is_handed_on_unchanged(value):
+    ctx = _ctx({"HTTPS_PROXY": value})
+    assert "HTTPS_PROXY" not in kas_engine_proxy.apply(["node"], ctx)[1]
+
+
+def test_the_scheme_is_added_where_node_reads_the_proxy_itself():
+    ctx = _ctx({"HTTPS_PROXY": "p.example:1", "NODE_USE_ENV_PROXY": "1"})
+    assert kas_engine_proxy.apply(["node"], ctx) == (
+        ["node"],
+        {"HTTPS_PROXY": "http://p.example:1"},
+    )
+
+
+def test_a_bare_proxy_that_machine_mode_drops_does_not_come_back():
+    machine = MachineAuth("", "", "", "", env_drop=("HTTPS_PROXY",))
+    ctx = _ctx({"HTTPS_PROXY": "p.example:3128"})
+    assert kas_engine_proxy.apply(["node"], ctx, machine) == (["node"], {})
+
+
 def test_a_proxy_that_machine_mode_drops_does_not_reach_the_engine():
     ctx = _ctx({"HTTPS_PROXY": f"http://user:{_PASSWORD}@p.example:3128"})
     machine = MachineAuth("", "", "", "", env_drop=("HTTPS_PROXY",))

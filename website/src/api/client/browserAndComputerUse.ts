@@ -6,36 +6,17 @@
 
 import type { ClientTransport } from './transport'
 import { TAB_ID } from '../tabId'
-import { withDeadline } from '../../lib/withDeadline'
-
-/** How many characters of the utterance and of the agent's last line the
- *  addressee check sends. The server keeps less (`computer_use.text_limit`) and
- *  sizes the route's body for this many (`ADDRESSED_TEXT_MAX_CHARS` in
- *  `dashboard/handlers/computer_use_desktop_agent.py`). */
-export const ADDRESSED_TEXT_MAX_CHARS = 2000
-
-/** How long the addressee check may take, its answer read included, before it
- *  reads as `none`. The decision model's own wait is `REALTIME_LATENCY_MS`
- *  (500 ms, `computer_use/desktop_agent/addressed.py`); the rest is room for the
- *  route's settings reads and the decision log's write around it. A check
- *  nothing answers in time is held for a press, as a none is. */
-export const ADDRESSED_DEADLINE_MS = 1500
-
-/** *text*'s first `ADDRESSED_TEXT_MAX_CHARS` characters, never half a pair. */
-function clipForAddressee(text: string): string {
-  if (text.length <= ADDRESSED_TEXT_MAX_CHARS) return text
-  const next = text.charCodeAt(ADDRESSED_TEXT_MAX_CHARS)
-  const halvesAPair = next >= 0xdc00 && next <= 0xdfff
-  return text.slice(0, halvesAPair ? ADDRESSED_TEXT_MAX_CHARS - 1 : ADDRESSED_TEXT_MAX_CHARS)
-}
 
 /** The app macOS holds responsible for the grants: a kind and a display name.
  * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
  * `other_app`; `self` names no holder (macOS answers it for a background service
- * and after the starting app quit alike), and its `name` is the app to reopen. */
+ * and after the starting app quit alike), and its `name` is the app to reopen.
+ * `app_started_gateway` is sent, as true, only on an `other_app` answer where the
+ * desktop app started this gateway: quitting that app ends the gateway too. */
 export interface ComputerUseResponsibleApp {
   kind: string
   name: string
+  app_started_gateway?: boolean
 }
 
 /** ADVISORY macOS permission rows. Never a gate — macOS attributes a TCC grant
@@ -152,12 +133,23 @@ export interface DesktopAgentState {
   preview: boolean
   /** The duplex voice provider the owner picked, by name. Absent with none. */
   duplex_voice?: string
+  /** The owner lets that provider's model talk by itself and start work. */
+  voice_converses?: boolean
+  /** Another number once the gateway forgot what was said to it: the panel then does too. */
+  voice_forgotten?: number
+  /** Another number once its AWS account was confirmed anew or withdrawn. A start sends the one seen
+   *  at the press, and the gateway starts nothing under another. 0 with a voice that needs none. */
+  voice_consent?: number
   /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
   voice_input?: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
   run: DesktopAgentRun
+  /** How many requests wait for the run that goes on. Absent with none. */
+  waiting?: number
+  /** How many of them the last Stop ended, until the next request or run. Absent with none. */
+  cleared?: number
 }
 
 /** What "this" can mean in the app a summon named: whether text is selected there, and
@@ -177,19 +169,21 @@ export interface DesktopAgentContext {
 /** The duplex voice providers this edition has (none in core), and the one the owner picked. */
 export interface DuplexVoiceChoice {
   chosen: string
+  /** The owner also lets the chosen one's model talk by itself. */
+  converse?: boolean
   /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
   missing?: string
   providers: unknown
+  /** How many choices were pressed so far, in every window. */
+  presses?: number
 }
 
-/** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
-export type DesktopAgentAddressee = 'act' | 'reply' | 'none' | 'unjudged'
-
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
- *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
+ *  sends to (`waits`: the words start there once the requests before them are over), or
+ *  the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
  *  `desktop_agent_stopped`). */
 export type DesktopAgentAskResult =
-  | { ok: true; slot: string; session_key: string; stops: number }
+  | { ok: true; slot: string; session_key: string; stops: number; waits?: true }
   | { ok: false; error: string }
 
 /** The answer to a live view visibility post. `session_key` is the gateway's own
@@ -281,13 +275,14 @@ export interface ComputerUseSetupDoc {
   /** One plain sentence saying what the user should do next, or empty. */
   user_action: string
   /** What is wrong now (failure states only); null otherwise. Failure reasons
-   *  never travel in `limitations`, which holds standing platform limits. */
-  problem?: { code: string; message: string; recoverable: boolean } | null
+   *  never travel in `limitations`, which holds standing platform limits.
+   *  `no_window` is sent, as true, when the desktop check found no window to read. */
+  problem?: { code: string; message: string; recoverable: boolean; no_window?: boolean } | null
   /** Present only on a Linux gateway where the private desktop applies. */
   private_desktop?: ComputerUsePrivateDesktop
 }
 
-export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
+export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: ClientTransport) {
   const hostAutomation = {
     // Computer use (desktop automation). The PUT returns the refreshed snapshot so
     // the panel re-renders from server truth rather than its optimistic guess.
@@ -319,6 +314,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
+    /** How often a key or a mouse button went down on this computer until now, or a key such
+     *  as Shift either way: two answers differ by what was pressed in between, wherever that
+     *  was. Null when nobody can tell. */
+    desktopAgentPresses: () => get('/api/computer-use/desktop-agent?presses=1').then(j).then((s: { presses?: unknown }) => (typeof s?.presses === 'number' ? s.presses : null)) as Promise<number | null>,
     summonDesktopAgent: (fresh = false) =>
       post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
     /** Drop what a summon found selected or open: the panel closed with no words. */
@@ -327,15 +326,15 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
      *  the person did not say them, such as a card's answer, so no fast run takes them.
      *  *context*: what the panel showed of the front app and the person left in. */
     askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean, context?: DesktopAgentContext): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, waits: true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
         return { ok: false, error: typeof error === 'string' ? error : '' }
       }
-      const data = await j(r) as { slot?: unknown; session_key?: unknown; stops?: unknown }
+      const data = await j(r) as { slot?: unknown; session_key?: unknown; stops?: unknown; waits?: unknown }
       const slot = typeof data?.slot === 'string' ? data.slot : ''
-      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '', stops: typeof data.stops === 'number' ? data.stops : 0 } : { ok: false, error: '' }
+      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '', stops: typeof data.stops === 'number' ? data.stops : 0, ...(data.waits === true ? { waits: true } : {}) } : { ok: false, error: '' }
     },
     stopDesktopAgent: () => post('/api/computer-use/desktop-agent/stop', {}).then(j) as Promise<DesktopAgentState>,
     pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
@@ -347,36 +346,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     desktopAgentOpened: (id: string, opened: boolean) =>
       post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
-    setDuplexVoiceChoice: (provider: string) =>
-      put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
-    /** Whether an utterance the voice session heard was meant for the agent, or
-     *  `unjudged` when the gateway says that no decision model answered. Every
-     *  failure of the request reads as `none`, a check past `ADDRESSED_DEADLINE_MS`
-     *  included. */
-    desktopAgentAddressed: async (text: string, lastLine: string, spokeRecently: boolean): Promise<DesktopAgentAddressee> => {
-      try {
-        return await withDeadline(ADDRESSED_DEADLINE_MS, undefined, async (signal): Promise<DesktopAgentAddressee> => {
-          const r = await fetch('/api/computer-use/desktop-agent/addressed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ..._sk },
-            body: JSON.stringify({
-              text: clipForAddressee(text),
-              last_line: clipForAddressee(lastLine),
-              spoke_recently: spokeRecently,
-            }),
-            signal,
-          })
-          if (!r.ok) return 'none'
-          const body: unknown = await r.json().catch(() => null)
-          const answer = body && typeof body === 'object' ? (body as { answer?: unknown }).answer : undefined
-          // The gateway read only the clip: the rest may hold what it would refuse.
-          if (answer === 'unjudged') return clipForAddressee(text) === text ? answer : 'none'
-          return answer === 'act' || answer === 'reply' ? answer : 'none'
-        })
-      } catch {
-        return 'none'
-      }
-    },
+    /** *over*: the `presses` this choice was made over. The gateway writes nothing once there are more,
+     *  and then answers with no `presses`. */
+    setDuplexVoiceChoice: (provider: string, converse = false, over?: number) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
   }
 
   return { hostAutomation }

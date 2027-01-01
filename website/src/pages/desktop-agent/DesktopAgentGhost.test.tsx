@@ -1,18 +1,14 @@
 /**
  * The ghost and its ring (`DesktopAgentGhost.tsx`): the pose for each mood
  * (pose-1 while a reply is read aloud, pose-8 while a card waits), a new pose
- * dissolving in over the one it replaces so the orb always shows a ghost, a ring
- * hidden from a screen reader with a still form under reduced motion, and
- * the one control for kept words, with Not sent in words before it as its
- * status, and a line that runs out, not drawn under reduced motion.
+ * dissolving in over the one it replaces so the orb always shows a ghost, and a ring
+ * hidden from a screen reader with a still form under reduced motion.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useMemo } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { GHOST_POSE_URLS } from '../../components/GhostPoses'
-import { i18nT } from '../../i18n/t'
-import { OrbRing, SurfaceGhost, TakeHeard, hearingWidth } from './DesktopAgentGhost'
-import { FOLLOW_UP_MS } from './handsFree'
+import { OrbRing, SurfaceGhost, hearingWidth } from './DesktopAgentGhost'
 
 const motion = vi.hoisted(() => ({ reduced: false }))
 const pulses = vi.hoisted(() => vi.fn())
@@ -34,6 +30,9 @@ vi.mock('framer-motion', async original => {
 })
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
+// A case that fails before its own restore leaves no fake clock to the next.
+afterEach(() => { vi.useRealTimers() })
+
 describe('SurfaceGhost', () => {
   it.each([
     ['speaking', 0, 'pose-1'],
@@ -48,7 +47,7 @@ describe('SurfaceGhost', () => {
     expect(art).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('sits in the orb\'s 36 pt spot at the top left, and lets every press through', () => {
+  it('sits in the orb\'s own spot at the top left, and lets every press through', () => {
     render(<SurfaceGhost mood="idle" still={false} />)
     const spot = screen.getByTestId('desktop-agent-ghost-spot')
     expect(spot).toHaveClass('top-0', 'left-0', 'size-9', 'pointer-events-none')
@@ -265,79 +264,5 @@ describe('OrbRing', () => {
     expect(hearingWidth(4)).toBe(4)
     render(<OrbRing ring="hearing" level={0.5} still={false} />)
     expect(screen.getByTestId('desktop-agent-ring').style.getPropertyValue('--da-ring-w')).toBe('3px')
-  })
-})
-
-describe('TakeHeard', () => {
-  beforeEach(() => {
-    motion.reduced = false
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
-  })
-  afterEach(() => { vi.useRealTimers() })
-
-  /** When words kept now go. */
-  const kept = () => Date.now() + FOLLOW_UP_MS
-
-  it('says Not sent in words before Send, as its status, and its line starts again with each hold', () => {
-    const first8 = kept()
-    const view = render(<TakeHeard words="did you see the game" until={first8} onTake={() => {}} />)
-    const held = screen.getByTestId('desktop-agent-take-heard-held')
-    expect(held).toHaveTextContent(i18nT('desktopAgent.panel.not_sent'))
-    expect(held).not.toHaveClass('sr-only')
-    expect(held).toHaveAttribute('role', 'status')
-    // What becomes of them is in its name and its tooltip.
-    expect(held).toHaveAccessibleName(i18nT('desktopAgent.panel.not_sent_dropped'))
-    expect(held).toHaveAttribute('title', i18nT('desktopAgent.panel.not_sent_dropped'))
-    expect(screen.getByTestId('desktop-agent-take-heard-left')).toHaveTextContent('Discarded in 8s')
-    expect(screen.getByTestId('desktop-agent-take-heard')).toHaveAccessibleName('Send “did you see the game”')
-    const first = screen.getByTestId('desktop-agent-take-heard-expiry')
-    view.rerender(<TakeHeard words="did you see the game" until={first8} onTake={() => {}} />)
-    expect(screen.getByTestId('desktop-agent-take-heard-expiry')).toBe(first)
-    view.rerender(<TakeHeard words="did you see the game" until={first8 + 1} onTake={() => {}} />)
-    expect(screen.getByTestId('desktop-agent-take-heard-expiry')).not.toBe(first)
-  })
-
-  it('under reduced motion draws no line and shows Not sent as words before Send, as its status still', () => {
-    motion.reduced = true
-    render(<TakeHeard words="did you see the game" until={kept()} onTake={() => {}} />)
-    expect(screen.queryByTestId('desktop-agent-take-heard-expiry')).toBeNull()
-    const held = screen.getByTestId('desktop-agent-take-heard-held')
-    expect(held).toHaveTextContent(i18nT('desktopAgent.panel.not_sent'))
-    expect(held).not.toHaveClass('sr-only')
-    expect(held).toHaveAttribute('role', 'status')
-    // Shown before the button, and never part of its name: the name stays the action.
-    const take = screen.getByTestId('desktop-agent-take-heard')
-    expect(held.compareDocumentPosition(take) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(take).toHaveAccessibleName('Send “did you see the game”')
-  })
-
-  it.each([false, true])('says that they go away and when, from the whole time with each hold, and none of it aloud (reduced motion: %s)', reduced => {
-    motion.reduced = reduced
-    const view = render(<TakeHeard words="did you see the game" until={kept()} onTake={() => {}} />)
-    const left = () => screen.getByTestId('desktop-agent-take-heard-left')
-    expect(left()).toHaveTextContent('Discarded in 8s')
-    expect(left()).toHaveAttribute('aria-hidden', 'true')
-    for (let second = 0; second < 3; second += 1) act(() => { vi.advanceTimersByTime(1000) })
-    expect(left()).toHaveTextContent('Discarded in 5s')
-    view.rerender(<TakeHeard words="the other one" until={kept()} onTake={() => {}} />)
-    expect(left()).toHaveTextContent('Discarded in 8s')
-    for (let second = 0; second < 12; second += 1) act(() => { vi.advanceTimersByTime(1000) })
-    expect(left()).toHaveTextContent('Discarded in 1s')
-  })
-
-  it.each([[8_000, '8s'], [7_001, '8s'], [7_000, '7s'], [4_600, '5s'], [900, '1s'], [0, '1s']])('drawn anew with %s ms left, as on another face, goes on from there: %s', (ms, shown) => {
-    const until = kept()
-    act(() => { vi.advanceTimersByTime(FOLLOW_UP_MS - ms) })
-    render(<TakeHeard words="did you see the game" until={until} onTake={() => {}} />)
-    expect(screen.getByTestId('desktop-agent-take-heard-left')).toHaveTextContent(`Discarded in ${shown}`)
-    // Words that are not new do not come in again.
-    expect(screen.getByTestId('desktop-agent-take-heard-words').style.opacity === '0').toBe(ms === FOLLOW_UP_MS)
-    // The count is never more than the time left, a part of a second as a whole one.
-    for (let left = ms; left > 1_000; left -= 250) {
-      const says = Number.parseInt(screen.getByTestId('desktop-agent-take-heard-left').textContent!.replace(/\D+/g, ''), 10)
-      expect(says).toBe(Math.ceil(left / 1_000))
-      act(() => { vi.advanceTimersByTime(250) })
-    }
   })
 })

@@ -1,6 +1,6 @@
 /**
- * What the desktop agent's island shows, apart from how it is drawn: the
- * ghost's mood and the run's state word. Pure, so the page and its tests read
+ * What the desktop agent's panel shows, apart from how it is drawn: the
+ * ghost's mood and the word for how a run ended. Pure, so the page and its tests read
  * the same rulings.
  */
 import type { IslandEnding } from './useIslandView'
@@ -35,6 +35,7 @@ export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
     case 'desktopAgent.panel.status_stopping':
     case 'desktopAgent.panel.status_stopped': return 'stopped'
     case 'pages.chat.elicitationCard.sending':
+    case 'components.artifactChatPanel.starting_session':
     case 'desktopAgent.panel.status_working':
     case 'desktopAgent.panel.status_working_in': return 'working'
     case 'desktopAgent.panel.status_done': return 'done'
@@ -51,14 +52,8 @@ export function markMood(mood: GhostMood, ending: IslandEnding | null): GhostMoo
   return mood
 }
 
-/** The catalog key of the mark chip's state word: what a live run is doing
- *  ("Working", "Paused", "Stopping"), or how it ended. */
-export function markWordKey(mood: GhostMood, live: boolean, ending: IslandEnding | null): string {
-  if (live) {
-    if (mood === 'paused') return 'desktopAgent.panel.status_paused'
-    if (mood === 'stopped') return 'desktopAgent.panel.status_stopping'
-    return 'desktopAgent.panel.status_working'
-  }
+/** The catalog key of the word for how a run ended. */
+export function endingWordKey(ending: IslandEnding): string {
   if (ending === 'needs-you') return 'pages.chatSidebar.needsMeCard.needs_you'
   if (ending === 'not-done') return 'desktopAgent.panel.step_not_done'
   if (ending === 'stopped') return 'desktopAgent.panel.status_stopped'

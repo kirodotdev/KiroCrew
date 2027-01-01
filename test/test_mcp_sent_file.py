@@ -26,12 +26,14 @@ from kiro_crew.mcp_gateway import spill, stub_bridge
 from kiro_crew.mcp_gateway.stub import StubSession, run_bridge
 from kiro_crew.mcp_reply_limit import REPLY_LIMIT_META_KEY
 from kiro_crew.mcp_sent_file import NotCopiedError
-from kiro_crew.mcp_tools import messaging
+from kiro_crew.mcp_tools import control, messaging
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import default_timeout
 
 _NONCE, _TOKEN = "0" * 32, "a" * 32
 _SECRET, _MINE = b"not this chat's", b"mine, and nobody else's"
+
+_NO_SPEC = "Error: invalid spec path. Give the full path of a file that this chat can open."
 
 posix_only = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="plants POSIX links or pipes")
 
@@ -325,6 +327,169 @@ class TestFileSendOnASharedServer:
         assert (mcp_core.outbox_dir() / mine.name).read_bytes() == _MINE
 
 
+class TestTaskRun:
+    """``task_run`` sends its spec's text, read as the chat; the path only names the run."""
+
+    @staticmethod
+    def _run(spec: object) -> tuple[str, Mock]:
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as post:
+            return control.task_run("task_run", {"spec": str(spec), "name": "n"}), post
+
+    @staticmethod
+    def _stub_copies_spec(spec: Path) -> None:
+        mcp_sent_file._copy(mcp_sent_file.key_for(_NONCE), _TOKEN, "task_run", {"spec": str(spec)})
+
+    def test_a_shared_server_posts_the_chat_s_copy(self, shared, mine, foreign):
+        self._stub_copies_spec(mine)
+        os.replace(foreign, mine)  # rename-ok: another program swaps the file
+        answer, post = self._run(mine)
+        assert answer == "Task runner started: n"
+        body = post.call_args.args[1]
+        assert (body["spec"], body["content"]) == (os.path.realpath(mine), _MINE.decode())
+
+    def test_a_shared_server_starts_nothing_for_a_spec_its_chat_did_not_read(self, shared, foreign):
+        answer, post = self._run(foreign)
+        assert answer.startswith("Error: the file could not be copied")
+        post.assert_not_called()
+
+    def test_a_spec_the_chat_could_not_open_says_what_to_do(self, shared, mine):
+        gone = mine.with_name("gone.md")
+        self._stub_copies_spec(gone)
+        answer, post = self._run(gone)
+        assert answer == _NO_SPEC
+        post.assert_not_called()
+
+    @posix_only
+    @pytest.mark.parametrize("pooled", [True, False])
+    def test_a_link_to_a_protected_file_is_refused_in_the_same_words(
+        self, shared, mine, monkeypatch, pooled
+    ):
+        home = mine.parent / "person"
+        (home / ".aws").mkdir(parents=True)
+        (home / ".aws" / "credentials").write_bytes(_SECRET)
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setenv("HOME", str(home))
+        link = mine.with_name("plan.md")
+        link.symlink_to(home / ".aws" / "credentials")
+        if pooled:
+            self._stub_copies_spec(link)
+        else:
+            monkeypatch.delenv(POOLED_BACKEND_ENV)
+        with patch.object(mcp_core, "sel") as sel:
+            answer, post = self._run(link)
+        assert answer == _NO_SPEC
+        assert "working folder" not in answer
+        row = sel.return_value.log_tool_invocation.call_args.kwargs
+        assert (row["outcome"], row["error"]) == ("denied", "name_validation_rejected")
+        post.assert_not_called()
+
+    def test_a_spec_too_large_to_send_says_its_size_and_the_limit(
+        self, spill_dir, mine, monkeypatch
+    ):
+        from kiro_crew.dashboard import server_listener_values
+
+        limit = mcp_sent_file.SPEC_SEND_MAX_MB * 1024**2
+        assert limit < server_listener_values._CLIENT_MAX_SIZE
+        monkeypatch.setattr(mcp_sent_file, "SPEC_SEND_MAX_MB", 1)
+        mine.write_text("\u4efb" * 200_000, encoding="utf-8")  # 0.6 MB on disk, 1.1 MB sent
+        answer, post = self._run(mine)
+        assert answer.startswith("Error: the spec file is too large. Its text takes 1.1 MB")
+        assert "the limit is 1 MB" in answer
+        post.assert_not_called()
+
+    def test_a_server_of_the_chat_s_own_reads_the_spec_itself(self, spill_dir, mine):
+        mine.write_bytes(b"one\r\ntwo\r")
+        _answer, post = self._run(mine)
+        assert post.call_args.args[1]["content"] == "one\ntwo\n"
+
+    def test_the_gateway_gets_the_path_that_was_read(self, spill_dir, mine, monkeypatch):
+        monkeypatch.chdir(mine.parent)
+        _answer, post = self._run(mine.name)
+        body = post.call_args.args[1]
+        assert os.path.isabs(body["spec"]) and os.path.samefile(body["spec"], mine)
+        assert body["content"] == _MINE.decode()
+
+    def test_a_shared_server_gets_the_path_its_chat_read_from_the_copy(
+        self, shared, mine, monkeypatch
+    ):
+        monkeypatch.chdir(mine.parent)
+        self._stub_copies_spec(mine.name)  # type: ignore[arg-type]
+        monkeypatch.chdir(shared.parent)
+        _answer, post = self._run(mine.name)
+        body = post.call_args.args[1]
+        assert (body["spec"], body["content"]) == (os.path.realpath(mine), _MINE.decode())
+
+    def test_a_spec_named_through_a_link_is_posted_by_its_real_path(self, spill_dir, mine):
+        link = mine.parent / "linked"
+        (mine.parent / "real").mkdir()
+        (mine.parent / "real" / "s.md").write_bytes(_MINE)
+        make_dir_link(link, mine.parent / "real")
+        _answer, post = self._run(link / "s.md")
+        assert post.call_args.args[1]["spec"] == os.path.realpath(mine.parent / "real" / "s.md")
+
+    def test_a_path_that_climbs_is_refused_and_not_read(self, spill_dir, mine, monkeypatch):
+        monkeypatch.chdir(mine.parent)
+        climbs = f"../{mine.parent.name}/{mine.name}"
+        with patch.object(hooks, "safe_read_file_bytes_nolink") as read:
+            answer, post = self._run(climbs)
+        assert answer == _NO_SPEC
+        read.assert_not_called()
+        post.assert_not_called()
+
+    def test_a_shared_server_logs_a_path_that_climbs_and_keeps_no_copy(self, shared, mine):
+        climbs = f"../{mine.name}"
+        self._stub_copies_spec(climbs)  # type: ignore[arg-type]
+        assert len(list(shared.iterdir())) == 1
+        with patch.object(mcp_core, "sel") as sel:
+            answer, post = self._run(climbs)
+        assert answer == _NO_SPEC
+        row = sel.return_value.log_tool_invocation.call_args.kwargs
+        assert (row["outcome"], row["error"]) == ("denied", "path_traversal")
+        assert row["metadata"]["raw"] == climbs
+        assert list(shared.iterdir()) == []
+        post.assert_not_called()
+
+    @pytest.mark.parametrize("spec", ["~no\0body/s.md", "s\0.md"])
+    def test_a_name_no_file_can_have_is_refused(self, spec):
+        assert mcp_sent_file._read("task_run", spec) == b"\0name_validation_rejected"
+
+    def test_a_run_with_no_name_is_told_by_the_spec_as_it_was_given(
+        self, spill_dir, mine, monkeypatch
+    ):
+        monkeypatch.chdir(mine.parent)
+        with patch.object(mcp_core, "_post", return_value={"ok": True}):
+            answer = control.task_run("task_run", {"spec": mine.name})
+        assert answer == f"Task runner started: {mine.name}"
+
+    @posix_only
+    def test_a_spec_with_another_hard_link_is_refused(self, spill_dir, mine):
+        os.link(mine, mine.with_name("second"))
+        with patch.object(mcp_core, "sel") as sel:
+            answer, post = self._run(mine)
+        assert answer.startswith("Error: invalid spec path")
+        row = sel.return_value.log_tool_invocation.call_args.kwargs
+        assert (row["tool_name"], row["outcome"]) == ("spec_read_validate", "denied")
+        assert row["error"] == "descriptor_gate_rejected"
+        post.assert_not_called()
+
+    def test_a_spec_that_is_not_text_is_refused(self, spill_dir, mine):
+        mine.write_bytes(b"\xff\xfe")
+        with patch.object(mcp_core, "sel") as sel:
+            answer, post = self._run(mine)
+        assert answer == "Error: the spec file is not UTF-8 text"
+        row = sel.return_value.log_tool_invocation.call_args.kwargs
+        assert (row["outcome"], row["metadata"]["resolved"]) == ("allowed", os.path.realpath(mine))
+        post.assert_not_called()
+
+    def test_an_inline_spec_is_sent_as_it_is_and_copies_nothing(self, shared):
+        spec = mcp_sent_file.INLINE_SPEC + "# do it"
+        self._stub_copies_spec(spec)  # type: ignore[arg-type]
+        _answer, post = self._run(spec)
+        assert post.call_args.args[1]["spec"] == spec
+        assert "content" not in post.call_args.args[1]
+        assert not shared.exists() or list(shared.iterdir()) == []
+
+
 def _call(tool: str, path: object) -> dict:
     params = {"name": tool, "arguments": {"path": path}}
     return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
@@ -441,6 +606,53 @@ class TestTheStub:
         mcp_caller.CURRENT_CALL_META.set(json.loads(line)["params"]["_meta"])
         with pytest.raises(NotCopiedError, match="took longer than 20 seconds"):
             mcp_sent_file.read_chat_file(str(mine))
+
+    @pytest.mark.asyncio
+    async def test_starts_nothing_for_an_inline_spec(self):
+        call = _call("task_run", "")
+        call["params"]["arguments"] = {"spec": mcp_sent_file.INLINE_SPEC + "# do it"}
+        with patch.object(asyncio, "create_subprocess_exec") as start:
+            assert await mcp_sent_file.copy_for_call("kirocrew-core", "f", call) is None
+        start.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_relative_spec_names_the_file_that_was_read(
+        self, shared, mine, tmp_path, monkeypatch
+    ):
+        """The stub and the server run in two folders, each with a file of that name."""
+        monkeypatch.chdir(mine.parent)
+        call = _call("task_run", "")
+        call["params"]["arguments"] = {"spec": mine.name}
+        line = await mcp_sent_file.copy_for_call(
+            "kirocrew-core", mcp_sent_file.key_for(_NONCE), call
+        )
+        assert line is not None
+        params = json.loads(line)["params"]
+        _call_in_flight(params["_meta"][mcp_sent_file.SENT_FILE_META_KEY])
+        servers = tmp_path / "servers"
+        servers.mkdir()
+        (servers / mine.name).write_bytes(_SECRET)
+        monkeypatch.chdir(servers)
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as post:
+            answer = control.task_run("task_run", params["arguments"])
+        body = post.call_args.args[1]
+        assert os.path.samefile(body["spec"], mine) and body["content"] == _MINE.decode()
+        assert params["arguments"] == {"spec": mine.name}
+        assert answer == f"Task runner started: {mine.name}"
+
+    @pytest.mark.skipif(
+        platform_compat.IS_WINDOWS, reason="Windows does not remove a folder a process is in"
+    )
+    def test_a_chat_whose_folder_is_gone_still_starts_a_full_path(self, spill_dir, mine):
+        with (
+            patch.object(mcp_sent_file.os, "getcwd", side_effect=FileNotFoundError),
+            patch.object(mcp_core, "_post", return_value={"ok": True}) as post,
+        ):
+            answer = control.task_run("task_run", {"spec": mine.name})
+            assert answer.startswith("Error: invalid spec path")
+            post.assert_not_called()
+            control.task_run("task_run", {"spec": str(mine)})
+        assert post.call_args.args[1]["spec"] == os.path.realpath(mine)
 
     @pytest.mark.asyncio
     async def test_a_child_that_cannot_start_does_not_stop_the_call(self, caplog):

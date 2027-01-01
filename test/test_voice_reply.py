@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-import re
 import subprocess
 import threading
 from unittest.mock import AsyncMock, patch
@@ -24,7 +23,6 @@ from voice_reply_helpers import _mock_subprocess
 
 from kiro_crew import platform_compat
 from kiro_crew.voice_reply import (
-    _SAY_VOICE_RE,
     DEFAULT_PITCH,
     DEFAULT_PROVIDER,
     DEFAULT_RATE,
@@ -71,6 +69,23 @@ class TestStripMarkdown:
 
     def test_removes_markdown_links(self) -> None:
         assert strip_markdown("[click](https://example.com)") == "click"
+
+    @pytest.mark.parametrize(
+        ("line", "spoken"),
+        [
+            ("1. Boil the water.", "1, Boil the water."),
+            ("Steps:\n1. Boil it.\n12. Serve 3. Done.", "Steps:\n1, Boil it.\n12, Serve 3. Done."),
+            ("- **2. Notes** is open.", "- 2, Notes is open."),
+            ("3. 点击邮件。", "3, 点击邮件。"),
+            ("4.\tStir it.", "4,\tStir it."),
+            ("I found 3. All are open.", "I found 3. All are open."),
+            ("2024. It rained.", "2024. It rained."),
+            ("3.5 litres. Then stir.", "3.5 litres. Then stir."),
+            ("7.", "7."),
+        ],
+    )
+    def test_a_list_items_number_is_no_sentence_of_its_own(self, line: str, spoken: str) -> None:
+        assert strip_markdown(line) == spoken
 
     def test_a_balanced_pair_in_a_link_url_leaves_only_the_label(self) -> None:
         url = "https://en.wikipedia.org/wiki/Python_(programming_language)"
@@ -351,6 +366,28 @@ class TestTextToSsml:
         expected = f"<speak>{head[: head.rfind('.') + 1]}</speak>"
         assert text_to_ssml("word. " * 1000, engine="neural") == expected
 
+    def test_a_long_list_without_stops_is_cut_after_its_last_whole_item(self) -> None:
+        items = [f"{i}. Open window number {i} and read its title" for i in range(1, 100)]
+        reply = ["Here is the checklist.", "", *items]
+        _, *spoken = text_to_ssml("\n".join(reply), engine="neural").split(
+            '<break time="300ms"/>\n'
+        )
+        assert spoken[0] == "1, Open window number 1 and read its title"
+        assert spoken[-1] == items[len(spoken) - 1].replace(".", ",") + "</speak>"
+        assert len("\n".join(reply[: len(spoken) + 3])) >= MAX_CHARS
+
+    @pytest.mark.parametrize("lead", ["Attendees:", "Here they are.", "1. Dana\n2. Kim"])
+    def test_a_long_line_under_a_short_one_is_spoken_as_far_as_it_fits(self, lead: str) -> None:
+        body = text_to_ssml(f"{lead}\n" + "Dana Lee, " * 400, engine="neural")
+        assert body.count("Dana Lee") > (MAX_CHARS - 40) // len("Dana Lee, ")
+
+    def test_a_line_that_ends_at_the_limit_is_kept(self) -> None:
+        lines = ["word " * 400 + "ends", "word " * 178 + "final"]
+        assert len("\n".join(lines)) == MAX_CHARS
+        assert text_to_ssml("\n".join([*lines, "And more"]), engine="neural").endswith(
+            "word final</speak>"
+        )
+
     def test_adds_paragraph_breaks(self) -> None:
         result = text_to_ssml("para one\n\npara two")
         assert 'break time="600ms"' in result
@@ -406,6 +443,12 @@ class TestSplitSentences:
         assert split_sentences("**Bold sentence.** Another one.") == [
             "Bold sentence.",
             "Another one.",
+        ]
+
+    def test_a_list_items_number_stays_with_its_item(self) -> None:
+        assert split_sentences("1. Boil the water.\n2. Add salt.") == [
+            "1, Boil the water.",
+            "2, Add salt.",
         ]
 
     def test_splits_at_devanagari_danda_and_double_danda(self) -> None:
@@ -740,13 +783,39 @@ class TestParseSystemVoices:
             {"id": "Tingting", "name": "Tingting", "language": "zh-CN"},
         ]
 
-    def test_say_name_containing_spaces_is_not_split(self) -> None:
-        # Two-space padding is the only field separator, so a name with an
-        # internal space would otherwise be truncated to its first word.
-        rows = _parse_system_voices(
-            SYSTEM_ENGINE_SAY, "Eddy (English (UK))  en_GB    # Hello.\n"
-        )
-        assert rows[0]["name"] == "Eddy (English (UK))"
+    @pytest.mark.parametrize(
+        ("line", "name", "language"),
+        [
+            # one space is left after a long name, and after a long locale
+            (
+                "Eddy (Chinese (China mainland)) zh_CN    # 你好！",
+                "Eddy (Chinese (China mainland))",
+                "zh-CN",
+            ),
+            ("Eddy (English (UK))  en_GB    # Hello.", "Eddy (English (UK))", "en-GB"),
+            (
+                "Fiona (Enhanced)    en_GB-u-sd-gbsct # Hello!",
+                "Fiona (Enhanced)",
+                "en-GB-u-sd-gbsct",
+            ),
+            ("Fiona               en-scotland # Hello!", "Fiona", "en-scotland"),
+            ("Majed               ar_001   # hello", "Majed", "ar-001"),
+            ("Old                 en       # hello", "Old", "en"),
+            # the sign in a name, in a sample, and in both
+            ("My Voice #1         en_US    # Hello!", "My Voice #1", "en-US"),
+            ("Alex                en_US    # I am # 1, C #.", "Alex", "en-US"),
+            ("My Voice #1         en_US    # I am # 1.", "My Voice #1", "en-US"),
+            ("Alex                en_US    # My to-do #1 is ready.", "Alex", "en-US"),
+        ],
+    )
+    def test_say_row(self, line: str, name: str, language: str) -> None:
+        assert _parse_system_voices(SYSTEM_ENGINE_SAY, line) == [
+            {"id": name, "name": name, "language": language}
+        ]
+
+    @pytest.mark.parametrize("line", ["Alex en_US", "Some words # here", "en_US    # Hello!"])
+    def test_a_line_with_no_locale_before_its_sample_is_no_voice(self, line: str) -> None:
+        assert _parse_system_voices(SYSTEM_ENGINE_SAY, line) == []
 
     def test_espeak_listing_skips_header(self) -> None:
         out = (
@@ -780,42 +849,6 @@ class TestParseSystemVoices:
 
     def test_blank_and_unparseable_lines_are_skipped(self) -> None:
         assert _parse_system_voices(SYSTEM_ENGINE_SAY, "\n   \ngarbage\n") == []
-
-    def test_the_locale_group_cannot_backtrack_exponentially(self) -> None:
-        """The locale tail must exclude the separators that delimit it.
-
-        With ``\\w`` the tail could also match ``-``/``_``, so a run like
-        ``_0_0_0`` has many valid partitions and a non-matching line makes the
-        engine try them all — measured at 34ms for 20 repetitions and growing
-        ~3.7x per further two, i.e. hours by 40. A voice listing is engine
-        output, but a third-party installed voice supplies its own name.
-
-        Asserted as SHAPE first, because that is deterministic: no separator may
-        appear in the repeated group's character class. The ramped thread-CPU
-        guard is the backstop for a future rewrite that reintroduces the
-        ambiguity some other way.
-        """
-        # The repeated group is `(?:<sep class><tail class>+)`. Ambiguity exists
-        # exactly when the tail class can also match a separator, so compile it
-        # and ask, instead of pattern-matching the source text.
-        pattern = _SAY_VOICE_RE.pattern
-        group = pattern[pattern.index("(?:") : pattern.index(")*")]
-        classes = re.findall(r"\[[^\]]*\]", group)
-        assert len(classes) == 2, f"unexpected locale group shape: {group}"
-        tail = re.compile(classes[1])
-        for sep in ("-", "_"):
-            assert not tail.match(sep), f"locale tail also matches {sep!r}: {classes[1]}"
-
-        from conftest import assert_rejected_without_backtracking
-
-        def rejected(text: str) -> None:
-            assert _parse_system_voices(SYSTEM_ENGINE_SAY, text) == []
-
-        # One pump unit is two repetitions: the ambiguous form grows ~1.9x per
-        # repetition, so the one-unit ramp overruns its budget by about 13 units
-        # instead of staying under it to 24 and hanging on the long pumps. The
-        # long pumps keep the original 2.0 s budget, the helper default.
-        assert_rejected_without_backtracking(rejected, lambda n: "Voice  en" + "_0_0" * n + "!\n")
 
 
 # ── list_system_voices() ─────────────────────────────────────────────────

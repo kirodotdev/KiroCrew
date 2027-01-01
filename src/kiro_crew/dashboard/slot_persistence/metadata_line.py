@@ -627,6 +627,7 @@ def merge_empty_window(
                 slot, autocompact_override, routed_binding, history_key
             ),
         )
+        adopt_stored_channel_title(slot, meta)
         merged_fields.update(cp._metadata_codec.encode(slot, merge=True, folds=folds))
         if queue_deferred_under_lock is not None and queue_deferred_under_lock(meta):
             # A merge never deletes a key, so dropping it keeps the on-disk
@@ -847,6 +848,26 @@ def consolidated_rows_kept(path: Path, meta: dict, payload: str) -> int | None:
     return None
 
 
+def adopt_stored_channel_title(slot: _ChatSlot, meta: dict) -> None:
+    """An untitled channel tab takes the title its channel stored, before a save writes.
+
+    A channel tab surfaced before its conversation had a title shows the channel's
+    name (``channel_slots.channel_label``). The channel stores the real title later,
+    and on disk only: Discord when the first turn ends, Slack after its naming turn.
+    The title is a slot-owned field, so without this the tab's next save would write
+    the placeholder over that title, or clear it. Only a tab still showing its
+    placeholder adopts; a title the tab holds of its own is never replaced here.
+    """
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.dashboard.channel_slots import channel_label  # circular, as above
+
+    stored = meta.get("title")
+    if slot._titled or not slot.channel_origin or not isinstance(stored, str) or not stored:
+        return
+    if slot.title in (slot.key, channel_label(slot.key)):
+        cp._rehydrate_slot_title(slot, stored, titled=True, metadata=meta)
+
+
 def build_full_line(
     slot: _ChatSlot,
     existing_meta: dict,
@@ -1041,6 +1062,7 @@ def build_full_line(
     # (SLOT_OWNED_META_KEYS), where an absent field means "cleared"; every
     # other key is another layer's durable state, carried below after the
     # slot fields so an inherited value can never shadow the slot's own state.
+    adopt_stored_channel_title(slot, existing_meta)
     meta_line = cp._metadata_codec.encode(
         slot,
         folds=cp._metadata_codec.SaveFolds(

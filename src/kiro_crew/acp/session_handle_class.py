@@ -544,6 +544,7 @@ class AcpSessionHandle:
         self._oracle = LivenessOracle(
             sample_min_secs=self._watchdog.wellness_sample_secs,
             cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
+            cleanup_session_id=lambda: self._session_id,
             sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
             engine_is_child=lambda: self._runtime.engine_is_child,
             server_launches=self._remote_flat_launches,
@@ -762,6 +763,10 @@ class AcpSessionHandle:
         # not read EVENT_ELICITATION_REQUEST can never leave the tool call
         # waiting on an answer nobody will give.
         self.accepts_elicitation: bool = False
+        # (sub-session id, toolCallId) of every shell call this turn approved: KAS's
+        # folder round of one of them is yielded as the listing it is
+        # (``kas_folder_round``).
+        self._approved_shell_calls: set[tuple[str, str]] = set()
         # Request id -> the parsed ask, for every elicitation yielded and not
         # yet answered. answer_elicitation validates against it; the per-turn
         # reset and teardown cancel whatever is left.

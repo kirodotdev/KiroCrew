@@ -4,18 +4,22 @@
  * params; it never supplies a component, a form or a request address.
  */
 import { createElement, type ComponentType, type ReactNode } from 'react'
-import { AlarmClock, Anchor, Brain,
-  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
+import { AlarmClock, Anchor, AppWindow, BookPlus, BookX, Brain,
+  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, RotateCw, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen, Puzzle,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
-import type { Card, CardChange, CardKind } from '../api/cards'
+import { RESTART_CARD_KIND, type Card, type CardChange, type CardKind } from '../api/cards'
 import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, OwnerActionNoticeBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
+import { APP_BODY_FIELDS, AppToolsBody } from './AppToolsBody'
+import { SKILL_BODY_FIELDS, SkillFilesBody } from './SkillFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
+import { RestartCardBody, restartApplies } from './RestartCardBody'
+import { askingChats, declinesOwnLines, RestartCardRows, type KindRowsProps } from './RestartCardRows'
 
 export interface CardKindSpec {
   icon: LucideIcon
@@ -23,21 +27,73 @@ export interface CardKindSpec {
   label: () => string
   /** The primary button: the concrete action, never a bare "OK". */
   primary: (card?: Card) => string
-  /** The decline button, when a bare "Decline" does not say what declining means here. */
-  decline?: () => string
+  /** The decline button, when a bare "Decline" does not say what declining means here;
+   *  *slot* is the chat the card is drawn in. */
+  decline?: (card?: Card, slot?: string) => string
   /** One line beside the primary button: what the press does and how to take it back. */
   pressNote?: (card?: Card) => string
   /** The kind's own `code_exec` warning, when the generic one misstates when or where code runs. */
   riskNote?: (card?: Card) => ReactNode
+  /** The consent box's own words, when they can say what the press lets run; the box
+   *  then stands alone in the warning, which would only repeat it, unless the kind has
+   *  a `widenNote`. `null`: the shared warning and box. */
+  widenAck?: (card: Card) => string | null
+  /** The kind's own widen warning, read above the box: what the box does not say. */
+  widenNote?: (card: Card) => string
   /** A page the finished card links to, where the change it made is managed. */
-  resultLink?: { to: string; label: () => string }
+  resultLink?: { to: string | ((card: Card) => string); label: () => string }
   Body: ComponentType<KindBodyProps>
-  /** An option of the primary press, drawn after the reason, just above the buttons. */
+  /** The kind's own drawing of its change rows, in place of the shared list. */
+  Rows?: ComponentType<KindRowsProps>
+  /** An option of the primary press, or a line to read before it, drawn after the
+   *  reason, just above the buttons. */
   Option?: ComponentType<KindBodyProps>
   /** The reason row's label, when the proposer's name is not the right one. */
   reasonLabel?: () => string
   /** The change rows read first, above the warning, in this order: what the change does. */
   leadFields?: readonly string[]
+  /** Whether the card has a press at all; a restart card a gateway cannot run has none. */
+  applies?: (card: Card) => boolean
+}
+
+/** The value a card's row of *field* names, or "". */
+function rowAfter(card: Pick<Card, 'changes'>, field: string): string {
+  const v = card.changes.find(c => c.field === field)?.after
+  return typeof v === 'string' ? v : ''
+}
+
+/** An app or plugin card that trusts the app asks, in its consent box, to let that app
+ *  run code here. */
+function trustAck(card: Card): string | null {
+  const name = card.changes.some(c => c.field === 'app_trust') ? selfChangeName(card) : ''
+  return name ? i18nT('components.changeCards.risk_widen_ack_run_code', { name }) : null
+}
+
+/** The consent box of a card that trusts an app already there: what its code reaches,
+ *  in the trust prompt's words. */
+function trustReachAck(card: Card): string {
+  return i18nT('components.changeCards.risk_trust_app_ack', { name: selfChangeName(card) })
+}
+
+/** An installed app's own App Store page, or the App Store when the name is unknown. */
+function appPage(name: string): string {
+  return name ? `/apps/detail/${encodeURIComponent(name)}` : '/apps'
+}
+
+// Where each kind's change is managed afterwards, which a card that cannot be
+// undone any more points to.
+const SCHEDULE_LINK = { to: '/schedule', label: () => i18nT('pages.schedulePage.schedule') }
+const WORKFLOWS_LINK = { to: '/capabilities?tab=workflows', label: () => i18nT('pages.capabilitiesPage.workflows_label') }
+const SKILLS_LINK = { to: '/capabilities?tab=skills', label: () => i18nT('pages.capabilitiesPage.skills_label') }
+const TRUSTED_APPS_LINK = { to: '/settings/security/apps', label: () => i18nT('pages.settings.securityPanel.third_party_apps_section') }
+const APPS_LINK = { to: '/apps', label: () => i18nT('components.appHost.apps') }
+const APP_LINK = { to: (card: Card) => appPage(String(card.params.name ?? '')), label: () => i18nT('components.appHost.apps') }
+
+/** Where a finished card links to, or null when its kind has no page. */
+export function resultLinkTo(spec: CardKindSpec | null, card: Card): string | null {
+  const link = spec?.resultLink
+  if (!link) return null
+  return typeof link.to === 'function' ? link.to(card) : link.to
 }
 
 /** The switches a check-ins card can turn on or off; its other fields are timing. */
@@ -81,13 +137,33 @@ function memoryPressNote(card?: Card): string {
   ].filter(Boolean).join(' ')
 }
 
+/** A restart card's Apply: one press applies what every asking chat asked for, and says so. */
+function restartPrimary(card?: Card): string {
+  const chats = card ? askingChats(card).length : 0
+  if (chats > 2) return i18nT('components.changeCards.primary_restart_all')
+  if (chats === 2) return i18nT('components.changeCards.primary_restart_both')
+  return i18nT('components.changeCards.primary_restart_gateway')
+}
+
 export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'setting.change': {
     icon: Cog, label: () => i18nT('components.changeCards.kind_setting_change'),
     primary: () => i18nT('components.changeCards.primary_setting_change'), Body: NoBody,
   },
+  'restart.gateway': {
+    icon: RotateCw, label: () => i18nT('components.changeCards.kind_restart_gateway'),
+    primary: restartPrimary, Body: NoBody,
+    // What the press would cut is read just above the buttons.
+    Option: RestartCardBody,
+    Rows: RestartCardRows,
+    decline: (card, slot) => card && declinesOwnLines(card, slot)
+      ? i18nT('components.changeCards.decline_restart_own')
+      : i18nT('components.changeCards.cancel'),
+    applies: restartApplies,
+  },
   'schedule.create': {
     icon: CalendarClock, label: () => i18nT('components.changeCards.kind_schedule_create'),
+    resultLink: SCHEDULE_LINK,
     // A one-shot is what a person calls a reminder, and it is the word Mate
     // uses when it points at this button: the label has to match what it says.
     primary: card => i18nT(card && isOneShot(card)
@@ -96,6 +172,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'schedule.update': {
     icon: CalendarClock, label: () => i18nT('components.changeCards.kind_schedule_update'),
+    resultLink: SCHEDULE_LINK,
     primary: () => i18nT('components.changeCards.primary_schedule_update'), Body: ScheduleBody,
   },
   'crewmate.create': {
@@ -222,10 +299,14 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'trust.app': {
     icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_trust_app'),
+    resultLink: TRUSTED_APPS_LINK,
     primary: () => i18nT('components.changeCards.primary_trust_app'), Body: NoBody,
+    widenAck: trustReachAck,
+    widenNote: card => i18nT('components.changeCards.risk_trust_app', { name: selfChangeName(card) }),
   },
   denied_command: {
     icon: ShieldOff, label: () => i18nT('components.changeCards.kind_denied_command'),
+    resultLink: { to: '/settings/security/rules', label: () => i18nT('pages.settings.securityPanel.denied_commands') },
     primary: () => i18nT('components.changeCards.primary_denied_command'), Body: NoBody,
   },
   'folder.steering': {
@@ -235,6 +316,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'workflow.save': {
     icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_save'),
+    resultLink: WORKFLOWS_LINK,
     primary: () => i18nT('components.changeCards.primary_workflow_save'),
     riskNote: () => i18nT('components.changeCards.risk_workflow'),
     decline: () => i18nT('components.changeCards.decline_workflow_save'),
@@ -242,6 +324,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'workflow.update': {
     icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_update'),
+    resultLink: WORKFLOWS_LINK,
     primary: () => i18nT('components.changeCards.primary_workflow_update'),
     riskNote: () => i18nT('components.changeCards.risk_workflow'),
     pressNote: () => i18nT('components.changeCards.press_workflow_update'), Body: NoBody,
@@ -257,6 +340,53 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     leadFields: ['hook_does', 'hook_effect', 'hook_block_message'],
     Body: NoBody, Option: HookScopeOptions,
   },
+  'app.install': {
+    icon: AppWindow, label: () => i18nT('components.changeCards.kind_app'),
+    primary: () => i18nT('components.changeCards.primary_app_install'),
+    widenAck: trustAck,
+    resultLink: APP_LINK,
+    Body: AppToolsBody,
+  },
+  'app.update': {
+    icon: AppWindow, label: () => i18nT('components.changeCards.kind_app'),
+    primary: () => i18nT('components.changeCards.primary_app_update'),
+    // Widens only when it moves a local folder's trust to the repository.
+    widenAck: trustReachAck,
+    widenNote: card => i18nT('components.changeCards.risk_trust_app_update', { name: selfChangeName(card) }),
+    resultLink: APP_LINK, Body: AppToolsBody,
+  },
+  'app.uninstall': {
+    icon: AppWindow, label: () => i18nT('components.changeCards.kind_app'),
+    primary: () => i18nT('components.changeCards.primary_app_uninstall'),
+    resultLink: APPS_LINK, Body: NoBody,
+  },
+  'app.enable': {
+    icon: AppWindow, label: () => i18nT('components.changeCards.kind_app'),
+    primary: () => i18nT('components.changeCards.primary_app_enable'),
+    resultLink: APP_LINK, Body: AppToolsBody,
+  },
+  'app.disable': {
+    icon: AppWindow, label: () => i18nT('components.changeCards.kind_app'),
+    primary: () => i18nT('components.changeCards.primary_app_disable'),
+    resultLink: APP_LINK, Body: NoBody,
+  },
+  'skill.install': {
+    icon: BookPlus, label: () => i18nT('components.changeCards.kind_skill'),
+    primary: () => i18nT('components.changeCards.primary_skill_install'),
+    resultLink: SKILLS_LINK, Body: SkillFilesBody,
+  },
+  'skill.remove': {
+    icon: BookX, label: () => i18nT('components.changeCards.kind_skill'),
+    primary: () => i18nT('components.changeCards.primary_skill_remove'),
+    resultLink: SKILLS_LINK, Body: NoBody,
+  },
+  'plugin.import': {
+    icon: Puzzle, label: () => i18nT('components.changeCards.kind_plugin'),
+    primary: () => i18nT('components.changeCards.primary_plugin_import'),
+    widenAck: trustAck,
+    resultLink: { to: card => appPage(rowAfter(card, 'app_name')), label: () => i18nT('components.appHost.apps') },
+    Body: NoBody,
+  },
 }
 
 /** A kind the dashboard does not know renders nothing actionable. */
@@ -266,7 +396,15 @@ export function specFor(kind: string): CardKindSpec | null {
 
 /** The undo button, named for what it actually does (the gateway's `undo_label`). */
 export function undoLabelFor(card: Pick<Card, 'undo_label'>): string {
-  if (card.undo_label === 'delete_secret') return i18nT('components.changeCards.undo_delete_secret')
+  // An Undo that does what another card's press does is named as that press is.
+  switch (card.undo_label) {
+    case 'delete_secret': return i18nT('components.changeCards.undo_delete_secret')
+    case 'uninstall_app': return i18nT('components.changeCards.primary_app_uninstall')
+    case 'reinstall_app': return i18nT('components.changeCards.undo_reinstall_app')
+    case 'turn_off_app': return i18nT('components.changeCards.primary_app_disable')
+    case 'turn_on_app': return i18nT('components.changeCards.primary_app_enable')
+    case 'remove_skill': return i18nT('components.changeCards.primary_skill_remove')
+  }
   return i18nT('components.changeCards.undo')
 }
 
@@ -320,8 +458,32 @@ function mcpServerTitle(params: Card['params']): string | null {
   return null
 }
 
+/** The `field` of a restart card's last row, the restart itself (`change_card_restart`). */
+export const RESTART_ROW_FIELD = 'restart'
+
+/** A restart card's title in the reader's language: its one setting, or how many it applies. */
+function restartTitle(card: Pick<Card, 'params' | 'title' | 'changes'>): string {
+  const joined: unknown[] = Array.isArray(card.params?.changes) ? card.params.changes : []
+  const n = joined.length
+  const label = card.changes.find(c => c.field !== RESTART_ROW_FIELD)?.label
+  // One list edit (`op`) is titled by the gateway's own add or remove wording.
+  const listEdit = n === 1 && !!joined[0] && typeof joined[0] === 'object' && 'op' in joined[0]
+  if (n === 1 && label && !listEdit) return i18nT('components.changeCards.title_restart_setting', { label })
+  if (n > 1) return i18nT('components.changeCards.title_restart_settings', { count: n, formatted: fmtNumber(n) })
+  return card.title
+}
+
+/** A restart card's Restart row in the reader's language; why it cannot run stays the gateway's. */
+function restartRow(row: CardChange): CardChange {
+  const after = typeof row.refusal === 'string'
+    ? i18nT('components.changeCards.restart_row_cannot', { reason: row.refusal })
+    : i18nT('components.changeCards.restart_row_after')
+  return { ...row, label: i18nT('components.changeCards.restart_row_label'), after }
+}
+
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
   // The gateway's title is English; the import's is rebuilt in the reader's language.
+  if (card.kind === RESTART_CARD_KIND) return restartTitle(card)
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
   if (typeof name === 'string' && name) return i18nT('components.changeCards.title_crewmate_import', { name })
   if (card.kind === 'crewmate.memory') {
@@ -341,6 +503,8 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   }
   const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
   if (server) return server
+  const own = selfChangeTitle(card)
+  if (own) return own
   const list = listOp(card)
   if (!list) return card.title
   if (list.wording) return list.wording[list.op](list.item)
@@ -348,6 +512,30 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   if (!label) return card.title
   const key = list.op === 'add' ? 'components.changeCards.list_title_add' : 'components.changeCards.list_title_remove'
   return i18nT(key, { item: list.item, label })
+}
+
+/** The thing an app, skill or plugin card acts on, by kind: the name the title gives it. */
+export function selfChangeName(card: Pick<Card, 'kind' | 'params' | 'changes'>): string {
+  if (card.kind === 'skill.install') return rowAfter(card, 'skill_name')
+  if (card.kind === 'plugin.import') return rowAfter(card, 'app_name')
+  const name = card.params?.name
+  return typeof name === 'string' ? name : ''
+}
+
+function selfChangeTitle(card: Pick<Card, 'kind' | 'params' | 'changes'>): string | null {
+  const name = selfChangeName(card)
+  if (!name) return null
+  switch (card.kind) {
+    case 'app.install': return i18nT('components.changeCards.title_app_install', { name })
+    case 'app.update': return i18nT('components.changeCards.title_app_update', { name })
+    case 'app.uninstall': return i18nT('components.changeCards.title_app_uninstall', { name })
+    case 'app.enable': return i18nT('components.changeCards.title_app_enable', { name })
+    case 'app.disable': return i18nT('components.changeCards.title_app_disable', { name })
+    case 'skill.install': return i18nT('components.changeCards.title_skill_install', { name })
+    case 'skill.remove': return i18nT('components.changeCards.title_skill_remove', { name })
+    case 'plugin.import': return i18nT('components.changeCards.title_plugin_import', { name })
+    default: return null
+  }
 }
 
 /** True when the Affects row would only repeat the title: the gateway marks the
@@ -395,6 +583,12 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
   if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  // A restart card's own last row is worded here; its setting rows are the gateway's.
+  if (card.kind === RESTART_CARD_KIND) return card.changes.map(c => c.field === RESTART_ROW_FIELD ? restartRow(c) : c)
+  // An app card's tool and grant rows are drawn as its lists (AppToolsBody).
+  if (card.kind.startsWith('app.')) return card.changes.filter(c => !c.field || !APP_BODY_FIELDS.has(c.field))
+  // A skill card's files are drawn as their own list (SkillFilesBody), and its name row titles it.
+  if (card.kind === 'skill.install') return card.changes.filter(c => !c.field || (!SKILL_BODY_FIELDS.has(c.field) && c.field !== 'skill_name'))
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

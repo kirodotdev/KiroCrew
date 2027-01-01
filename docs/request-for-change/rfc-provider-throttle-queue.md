@@ -1,5 +1,6 @@
 ---
 title: Provider throttle queue - queue and retry turns while the model provider throttles, instead of failing them
+summary: "The product owner's decision of 2026-11-03 (Pearcekieser), narrowed at review on 2026-11-05 to dashboard chat turns behind a key that is off by default, not yet the code. Verified at `16ff876b5a`: a throttled chat turn re-sends `_TRANSIENT_RETRIES = 3` times on `throttle_retry_delay` (`llm_helpers_parts/backend_errors.py`) and then ends on the throttle card, `stream_and_collect` (cron turns and other callers) re-sends a throttle 3 times on `throttle_retry_delay`, every throttle is scheduled under `provider:acp`, and no `ProviderThrottleGate` or `agent.throttle_queue_*` key exists in `src/`. Extends `rfc-overload-resilience` §14.4 to dashboard chat turns in its own document. Extended on 2026-11-30 by the product owner with §4.6, a per-user `RequestLimitGate` for Kiro's `USER_REQUEST_RATE_EXCEEDED` limit that holds every Kiro prompt, sub-agents and crons included, and ships on by default since [bolichen97's decision of 2026-12-30](https://github.com/kirodotdev/KiroCrew/pull/62753#issuecomment-8213767755). A maintainer accepts §4.6 by approving this RFC's PR, and the review up to 2026-12-15 is on [#29430](https://github.com/kirodotdev/KiroCrew/pull/29430). Verified at `a9b3d785de`: `AcpError.user_rate_limit` changes the card text and skips the model fallback, a per-user frame pauses the automatic chat title, title refresh, tips and welcome suggestions for one minute (`agent_sdk/user_rate_limit_pause.py`), and no `RequestLimitGate` or `agent.request_limit_*` key exists in `src/`."
 status: accepted
 author: pearcekieser
 created: 2026-11-03
@@ -474,11 +475,13 @@ cool-off and spends the same allowance. So this limit has one account-wide
 scope and a gate of its own, `RequestLimitGate` (`acp/request_limit_gate.py`).
 Its key is `agent.request_limit_gate`, and it ships on by default. The
 fake-backend run of §9 shows the gate removes the throttle failures, but the
-whole run took 147 s instead of 66 s, and the cool-down and cap numbers below
-are fixed guesses, because Kiro publishes no limit. The default first had to wait
-for a live run on Kiro in which typed turns wait no longer than with the gate
-off and fewer turns end on the throttle row. bolichen97 turned it on before that
-run ([decision](https://github.com/kirodotdev/KiroCrew/pull/62753#issuecomment-8213767755)).
+whole run took 147 s instead of 66 s. Kiro publishes no limit, so the cool-down
+and cap numbers below come from the runs on Kiro in §9. The default first had to
+wait for a run in which typed turns wait no longer than with the gate off and fewer
+turns end on the throttle row. bolichen97 turned it on before that
+([decision](https://github.com/kirodotdev/KiroCrew/pull/62753#issuecomment-8213767755)).
+In the runs of §9, typed turns waited no longer, and 0 of 88 turns ended on the
+throttle row, against 1 of 88 with the gate off.
 Until Kiro sends the limit, the gate holds nothing, and the key turns it off
 without a restart.
 
@@ -491,15 +494,19 @@ without a restart.
 2. Report. The transport reports each per-user throttle frame to the gate
    (`note_user_rate_limit`).
 3. Cool-down. A throttle opens one cool-down for every session in the gateway.
-   It is 30 s at first and doubles for each throttled window in a row, to
-   120 s, with equal jitter. A stated retry-after that ends later wins. No
+   It is 5 s at first and doubles for each throttled window in a row, to
+   30 s, with equal jitter. A stated retry-after that ends later wins. No
    prompt starts until the cool-down ends. A throttle inside an open cool-down
    came from a prompt that was already in flight, so it does not cut the cap
    again.
 4. Cap. The throttle also caps the prompts in flight at half of what was in
-   flight, never below 2. While the cap applies, starts are at least 2 s apart.
-   The cap grows by 1 for each minute with no throttle while it holds work back.
-   After 15 minutes with no throttle and no waiter, the gate drops the cap.
+   flight, never below 2. While the cap applies, starts are at least 0.5 s
+   apart. For each 10 s with no throttle while it holds work back, the cap grows
+   by half of itself, and by 1 at least. After 2 minutes with no throttle and no
+   waiter, the gate drops the cap. The cap must grow fast, because the gate often
+   learns it late: Kiro's engine sends a refused request again on its own first,
+   so a prompt fails some seconds after the limit was reached, when few prompts
+   are still in flight.
 5. Soft cap. A prompt that only the cap held for 180 s starts anyway. A turn in
    flight can wait on a sub-agent that waits at the gate, so a hard cap can
    deadlock.
@@ -514,8 +521,16 @@ without a restart.
    up to `agent.request_limit_wait_secs`. Then it ends on the throttle row with
    Resume. Resume can send again only a message that a person typed in the
    dashboard, so any other message that already waits at the gate then stays
-   there until it is sent. A throttle after the first token keeps today's single
-   continue.
+   there until it is sent. A turn that Kiro throttled after its first token
+   continues through the gate, and each later throttle continues it again. One
+   continue is not enough: a turn makes many model calls, and Kiro can refuse
+   any of them. Every continue moves the turn forward, because the output since
+   the last one came from calls that Kiro accepted. Any other transient error
+   after the first token gets the single continue, and none when the turn already
+   continued. A cron run follows the same
+   rule, and ends when more than `TRANSIENT_RETRIES` refusals in a row brought no
+   output. A workflow step does so too, for this limit alone: it has no continue for
+   another error. A Slack job-end turn continues up to `TRANSIENT_RETRIES` times.
 8. Sub-agents. A per-user throttle takes one dependency scope,
    `provider:kiro-user`, whatever model it names (`scope_for` in
    `taskq/adapters/acp_provider.py`). Its `retry_at` is never earlier than the
@@ -543,7 +558,7 @@ turn on a model that is not throttled. The per-user limit holds every Kiro model
 at once. A Kiro turn that took a released admission or permit would only wait
 at the same gate. A turn on another backend can still wait behind them. A typed
 turn can also wait for an admission that a turn held by the cap keeps. Each
-cool-down is at most 120 s, or the wait that Kiro states when that is longer, and
+cool-down is at most 30 s, or the wait that Kiro states when that is longer, and
 a prompt that only the cap holds starts after 180 s. A chat turn's re-sends
 through the gate end after `agent.request_limit_wait_secs`, 900 s by default,
 except for a last one that Resume could not send again (item 7). An unattended
@@ -561,7 +576,8 @@ two cool-offs.
    gate decides every chat turn's wait, and the coordinator's `retry_at` is a
    floor (§4.2).
 2. A throttle after the turn streamed output keeps today's single continue
-   (`_on_acp_posttoken_transient`). The send reports that throttle to the gate
+   (`_on_acp_posttoken_transient`), except for Kiro's per-user limit (§4.6
+   item 7). The send reports that throttle to the gate
    like any other, so it can halve a ramping window or open a cool-off. The
    continue is a chat turn of its own, so it waits for admission, and a throttle
    before its own output takes §4.3. It is not a throttle replay, so it gets a
@@ -745,6 +761,32 @@ started together, and each turn made 10 model calls 1 s apart.
 All turns ended in 66 s with the gate off and in 147 s with it on. With the gate
 on, each prompt that failed went again through the gate, so no chat turn and no
 cron ended on the throttle.
+
+An isolated gateway then ran against Kiro and its real limit. 4 owner sends and 40
+agent-origin deliveries started together, and each turn read a chain of files one
+model call at a time. Each run began 6 minutes after the one before it, because a
+run that Kiro throttled slows the next one. "First numbers" are a cool-down of 30 s
+to 120 s, a cap that grows by 1 a minute, starts 2 s apart, and one continue after
+output. "§4.6" are the rules above.
+
+| Run | Prompts failed | Chat turns that ended on the throttle card | Half of the turns done | All done | Typed turns done |
+|---|---|---|---|---|---|
+| Gate on, first numbers | 7 | 2 of 44, 1 of them typed | 47 s | 167 s | 52 s to 167 s |
+| `agent.request_limit_gate = false` | 0 | 0 of 44 | 46 s | 94 s | 46 s to 94 s |
+| Gate on, §4.6 | 8 | 0 of 44 | 48 s | 143 s | 47 s to 94 s |
+
+How many prompts fail differs from run to run. Three runs of the same load with a
+shorter rest gave the same picture. With the first numbers the gate learned a cap
+of 2 from 5 prompts in flight and held up to 42 turns, while Kiro throttled nothing
+for 4 minutes. With the gate off, 1 of 44 turns ended on the throttle card, after
+its second throttle. With §4.6, none of 44 did. The gate does not make a burst shorter.
+It keeps the turns that Kiro cuts off.
+
+Workflow steps ran the same way: 11 runs of 4 parallel steps, and each step read the
+chain. With no continue for a step, Kiro throttled 8 prompts. 4 of 44 steps failed, and
+the workflow lane ran 3 more again from the start in new sessions. With the continue of
+§4.6 item 7, Kiro throttled 2 prompts after output, both steps went on in their own
+sessions, and 44 of 44 steps answered.
 
 ## 10. Alternatives considered
 

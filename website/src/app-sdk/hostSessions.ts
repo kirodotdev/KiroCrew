@@ -82,8 +82,9 @@ export interface HostSessionApproval {
    *  different for a later request under the same id. */
   readonly key: string
   /** A first-use AWS card, whose account and role only the chat's own card
-   *  shows. This form names the tool alone, so it offers reject only: `decide`
-   *  sends no approve for it. Send the person to the session to approve it. */
+   *  shows, or a call that Kiro's safety check flagged. This form names the tool
+   *  alone, so it offers reject only: `decide` sends no approve for it. Send the
+   *  person to the session to approve it. */
   readonly rejectOnly: boolean
 }
 
@@ -157,6 +158,8 @@ const selectNoSlots = (): readonly ChatSlot[] => NO_SLOTS
 /** The decide target behind each approval object handed out. Keyed by the object,
  *  so an app holds no reference that names a request by itself. */
 const approvalTargets = new WeakMap<HostSessionApproval, ApprovalTarget>()
+/** Those of a call that Kiro's safety check flagged, for the sentence of a refused approve. */
+const flaggedApprovals = new WeakSet<HostSessionApproval>()
 
 function slotApprovalTarget(sl: ChatSlot): ApprovalTarget | null {
   const info = sl.pending_approval_info
@@ -228,9 +231,10 @@ export function useHostSessions(): HostSessions {
             sessionKey: sl.key,
             tool: sl.pending_approval_info.tool,
             key: approvalGoneKey(sl.pending_approval_info.request_id, target),
-            rejectOnly: sl.pending_approval_info.aws_first_use === '1',
+            rejectOnly: sl.pending_approval_info.aws_first_use === '1' || sl.pending_approval_info.safety_flagged === '1',
           })
           if (target) approvalTargets.set(pendingApproval, target)
+          if (sl.pending_approval_info.safety_flagged === '1') flaggedApprovals.add(pendingApproval)
         }
         return Object.freeze({
           key: sl.key,
@@ -268,7 +272,8 @@ export function useHostSessions(): HostSessions {
     if (!target) return decisionFor(new ApiError(404, i18nT('components.approvalCard.approval_no_longer_pending') as string))
     // The object is one this hook froze, so its mark is the slot's own.
     if (action === 'approve' && approval.rejectOnly) {
-      return { outcome: 'reject-only', message: i18nT('appSdk.hostSessions.approve_in_chat') as string } as const
+      const message = i18nT(flaggedApprovals.has(approval) ? 'components.notifications.notificationInbox.chat_only' : 'appSdk.hostSessions.approve_in_chat') as string
+      return { outcome: 'reject-only', message } as const
     }
     const path = decideApprovalPath(target, action)
     if (!builtin && !apiPathAllowed(declared, path)) throw refuse(path)

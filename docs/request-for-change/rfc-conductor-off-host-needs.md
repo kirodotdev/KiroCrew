@@ -1,5 +1,6 @@
 ---
 title: Conductor off-host needs — the gateway checks what a dispatch wave needs beyond this host, and the conductor holds lines whose need is short
+summary: "Nothing on main. Answers [#54955](https://github.com/kirodotdev/KiroCrew/issues/54955): `resource_status` takes an optional `needs` list (a work tree's disk, a pod's health, GitHub quota, CI queue, AWS credentials, a network host), each checked by the gateway under the calling session's sandbox tier and egress policy, one read-only check and one line each, and the conductor's `host_health` rule holds the lines whose need reads short, unreadable or refused. The tool-server implementation [#54968](https://github.com/kirodotdev/KiroCrew/pull/54968) is a draft."
 status: draft
 author: zejiangg (drafted with an agent session)
 created: 2026-12-17

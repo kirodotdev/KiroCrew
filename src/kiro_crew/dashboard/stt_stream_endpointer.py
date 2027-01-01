@@ -3,9 +3,8 @@
 Two judges send the ``endpoint`` frame. The semantic one (``stt.endpointing``,
 default off) asks a background model whether a stable transcript reads as a
 finished request. The model-free one serves a stream opened with
-``?endpoint=vad``: the desktop agent's hands-free session, whose speech must
-not reach any model before its addressee check, ends each utterance on the
-capture's own silence instead. Served through
+``?endpoint=vad``: the desktop agent's hands-free session, which sends each
+phrase as it ends, ends it on the capture's own silence instead. Served through
 :mod:`kiro_crew.dashboard.stt_stream`, which stays the import path.
 """
 
@@ -112,13 +111,15 @@ class _Endpointer:
     def note_audio(self, raw: bytes) -> None:
         """The stream's incoming audio: unused, since this judge reads the words."""
 
-    def note_audio_final(self, text: str, *, cut: bool = False) -> None:
+    def note_audio_final(
+        self, text: str, *, cut: bool = False, began_at_ms: int | None = None
+    ) -> None:
         """Acknowledge resolved local speech, including a retracted hypothesis.
 
         An empty result can resume a judgment invalidated by VAD, but only after
         all newer speech is resolved. It never revives the old model verdict.
-        *cut* changes nothing here: this judge reads the words, and speech after
-        a forced cut invalidates its verdict as any speech does.
+        *cut* and *began_at_ms* change nothing here: this judge reads the words, and
+        speech after a forced cut invalidates its verdict as any speech does.
         """
         if self._can_submit():
             if self._speech_pending and not text and self._finals:
@@ -223,8 +224,7 @@ class _VadEndpointer:
     """Model-free end of utterance for a stream opened with ``?endpoint=vad``.
 
     Same interface as :class:`_Endpointer`, and no model anywhere: the frame
-    comes from silence alone, so a hands-free capture's words stay on this
-    machine until the addressee check has judged them. One stream carries many
+    comes from silence alone. One stream carries many
     utterances, so each frame resets what was heard.
 
     - The local recogniser finalises an utterance only after ``stt.silence_ms``
@@ -277,6 +277,9 @@ class _VadEndpointer:
         # gone yet: a partial's words count, so a final that retracts them
         # still owes the frame.
         self._owed = False
+        # Where in the stream the sound of each local final's words begins, since
+        # the last frame; None where that is not known, as for every other recogniser.
+        self._began_at_ms: list[int | None] = []
         # Whether the newest transcript is a nonempty partial still waiting for
         # its final.
         self._partial = False
@@ -298,14 +301,17 @@ class _VadEndpointer:
     def note_speech(self) -> None:
         self._gen += 1
 
-    def note_audio_final(self, text: str, *, cut: bool = False) -> None:
+    def note_audio_final(
+        self, text: str, *, cut: bool = False, began_at_ms: int | None = None
+    ) -> None:
         """A local final: the recogniser already waited out the silence, so the
         frame goes right after it (``after_audio_final``), whatever was heard
         since. A *cut* final ended at the recogniser's length ceiling, not at
         silence, so its frame waits until the audio is quiet and the decoder has
-        caught up."""
+        caught up. *began_at_ms*: where in the stream its sound begins."""
         if text:
             self._owed = True
+            self._began_at_ms.append(began_at_ms)
         self._partial = False
         self._gen += 1
         if cut:
@@ -386,13 +392,18 @@ class _VadEndpointer:
 
     async def _pay(self, *, next_began: bool = False) -> None:
         """Send the frame the utterance owes, once, marked ``next_began`` when
-        the next utterance had already begun."""
+        the next utterance had already begun, with where in the stream the sound of
+        its words begins (``began_at_ms``) where the recogniser told that."""
+        began_at_ms = self._began_at_ms[0] if self._began_at_ms else None
+        self._began_at_ms.clear()
         if not self._owed or self._ws.closed:
             return
         self._owed = False
         frame: dict[str, object] = {"type": "endpoint", "complete": True}
         if next_began:
             frame["next_began"] = True
+        if began_at_ms is not None:
+            frame["began_at_ms"] = began_at_ms
         try:
             await self._ws.send_json(frame)
         except Exception:

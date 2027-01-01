@@ -1,7 +1,7 @@
 """Which model Crew's own background callers start ``kirocrew-lite`` on.
 
 Default Model is pinned and Background Model is Auto or pinned, with and without a
-``templates.kirocrew-lite.model``. Settings says of Background Model:
+``templates.kirocrew-lite.model``. The guide says of Background Model:
 "Auto lets the provider pick, and does not follow your Default Model." Each caller here
 is the real one, over the real ``SessionManager``, the real config file, the real
 ``kirocrew-lite`` spec (written by its installer) and the real provider factory. Only

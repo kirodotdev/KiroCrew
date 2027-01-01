@@ -418,7 +418,8 @@ class WorkItem:
     Conductor-owned: ``title``, ``acceptance``, ``state``, ``verdict``, ``decision``,
     ``worker_session_key``, ``round``, ``fails``, ``pending_wake_at``, ``ask``.
     Worker-owned: ``status``, ``reason``, ``wake_at``, ``summary``, ``artifacts``,
-    ``pr``, ``discussion``, ``deliverables``, ``last_report_at``, ``received_at``.
+    ``pr``, ``discussion``, ``deliverables``, ``last_report_at``, ``last_report_status``,
+    ``received_at``.
     Server-owned: ``item_id``, ``created_at``, ``closed_at``, ``decided_at``,
     ``pending_since``.
 
@@ -460,6 +461,7 @@ class WorkItem:
     artifacts: dict[str, str] = field(default_factory=dict)
     pr: int | None = None
     last_report_at: str | None = None
+    last_report_status: str | None = None
     #: The HUB's clock when it filed the last report, set only on a report ingested
     #: from a remote peer, else ``None``. ``last_report_at`` is then the peer's own
     #: stamp, which keys ingest dedup, so the quiet-window rules measure from this
@@ -548,6 +550,7 @@ class WorkItem:
             "artifacts": self.artifacts,
             "pr": self.pr,
             "last_report_at": self.last_report_at,
+            "last_report_status": self.last_report_status,
             "created_at": self.created_at,
             "closed_at": self.closed_at,
             "decided_at": self.decided_at,
@@ -565,6 +568,9 @@ class WorkItem:
         state = _as_str(raw.get("state"))
         status = _as_opt_str(raw.get("status"))
         reason = _as_opt_str(raw.get("reason"))
+        last_report_status = _as_opt_str(raw.get("last_report_status"))
+        if last_report_status not in WORKER_STATUSES:
+            last_report_status = status if raw.get("last_report_at") else None
         verdict = _as_opt_str(raw.get("verdict"))
         artifacts_raw = raw.get("artifacts")
         artifacts: dict[str, str] = {}
@@ -589,6 +595,9 @@ class WorkItem:
             artifacts=artifacts,
             pr=_finite_int(raw.get("pr")),
             last_report_at=_as_opt_str(raw.get("last_report_at")),
+            last_report_status=(
+                last_report_status if last_report_status in WORKER_STATUSES else None
+            ),
             received_at=_as_opt_str(raw.get("received_at")) or None,
             created_at=_as_str(raw.get("created_at")),
             closed_at=_as_opt_str(raw.get("closed_at")),

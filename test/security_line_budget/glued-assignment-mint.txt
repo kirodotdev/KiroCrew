@@ -1,0 +1,2 @@
++61
+The credential-mint floor reads a command once more with a space on both sides of each control operator (;, &&, ||, &) that is outside quotes and outside ${ }, glued to the word before it and to a NAME= or NAME+= assignment after it (argv_floor_self._spaced_glued_assignments and the _reads_glued_assignments wrapper on _is_credential_mint), so true;T=token; <cli> $T is refused as its spaced twin is (#44082). The extra reading runs only after the existing readings allowed the line, so it can only add a refusal.

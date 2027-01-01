@@ -7,7 +7,8 @@ elicitation card is cancelled. The tool result then returns, and the steer
 reaches the model at the boundary that follows.
 
 Only the owner's own steer settles a card. Steers from a peer, an app, an
-automation or a Shared Crew teammate leave the card open.
+automation or a Shared Crew teammate leave the card open. So does a phrase of a
+hands-free session for an approval: it goes by itself, so it was not said to the card.
 """
 
 from __future__ import annotations
@@ -37,8 +38,10 @@ SUPERSEDED_REJECTION_REASON = (
 SUPERSEDED_SEL_OUTCOME = "rejected_by_steer"
 
 
-def reject_approvals_superseded_by_steer(state: "DashboardState", slot: "_ChatSlot") -> None:
-    """Settle every card still open on *slot*.
+def reject_approvals_superseded_by_steer(
+    state: "DashboardState", slot: "_ChatSlot", *, spoken: bool = False
+) -> None:
+    """Settle every card still open on *slot*; after a *spoken* steer, only the questions.
 
     A permission card is rejected. An MCP elicitation card is CANCELLED, MCP's
     "dismissed without a choice": the person moved past the question rather than
@@ -69,6 +72,8 @@ def reject_approvals_superseded_by_steer(state: "DashboardState", slot: "_ChatSl
             fut.set_result(ELICITATION_CANCEL)
             elicitation_ended(state, fut, SUPERSEDED)
             settled = True
+            continue
+        if spoken:
             continue
         # Kept before the future settles, so the runner the settlement wakes finds it.
         slot.set_rejection_reason(request_id, fut, SUPERSEDED_REJECTION_REASON)

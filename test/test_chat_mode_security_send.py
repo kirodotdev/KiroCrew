@@ -286,6 +286,9 @@ _TURN_ONLY_BODY_KEYS = frozenset(
         "launch_origin",
         # Names the wait this send answers; it can only have the send refused.
         "answers",
+        # The owner's own words of this message again. The slot keeps the local addresses in
+        # them (``named_addresses``), read on the owner's dashboard send alone.
+        "typed",
     }
 )
 _SETTINGS_BODY_KEYS: dict[str, object] = {

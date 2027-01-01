@@ -938,7 +938,9 @@ class TestLivenessSweep:
         path = sc.allocate_scratch("unowned-in-use")
         (path / sc.OWNER_FILENAME).unlink()
         monkeypatch.setattr(
-            sc.agent_scratch_users, "scratch_users", lambda root, keys: {path.name: os.getpid()}
+            sc.agent_scratch_users,
+            "scratch_users",
+            lambda root, keys, hidden: {path.name: os.getpid()},
         )
 
         assert sc.sweep_dead_scratch(now=time.time() + 2 * sc._UNOWNED_IDLE_SECONDS) == 0

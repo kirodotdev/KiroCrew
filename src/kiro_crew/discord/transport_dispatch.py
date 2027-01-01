@@ -55,6 +55,7 @@ from kiro_crew.agent_switch_command import (
     LiveDefaultAgent,
     handle_channel_agent_command,
 )
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import _clamp_pct
@@ -317,6 +318,8 @@ class DiscordDispatcher:
     _uploads_restricted = _ledger._uploads_restricted
     _persist_turn = _ledger._persist_turn
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -327,7 +330,7 @@ class DiscordDispatcher:
         allowed_thread_ids: set[str] | None = None,
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder
@@ -391,7 +394,9 @@ class DiscordDispatcher:
         # ``messaging/queue_drain.py``.
         register_drain(_CHANNEL, self._drain_queue)
 
-    def _channel_turns(self, images: Sequence[str] = ()) -> ChannelTurns:
+    def _channel_turns(
+        self, images: Sequence[str] = (), question: _ledger.Question | None = None
+    ) -> ChannelTurns:
         """The shared turn pipeline, with Discord's ledger, notice and surfacing as adapters.
 
         Built per message from the dispatcher's LIVE attributes (``sessions``,
@@ -402,6 +407,7 @@ class DiscordDispatcher:
         declared, not forked: each ``DISCORD_DRIFT`` member is retired by a ruling.
         *images* are the pictures downloaded for the message, which the ledger keeps
         with the row; read when the row is written, after the turn fetched them.
+        *question* is the message's own row when the turn writes it on admission.
         """
         return ChannelTurns(
             _CHANNEL,
@@ -409,7 +415,7 @@ class DiscordDispatcher:
             ctx_builder=self.ctx_builder,
             dispatcher=self,
             agent=self._resolve_agent,
-            record=lambda record: self._record_turn(record, images),
+            record=lambda record: self._record_turn(record, images, question),
             notice=lambda where, key, provider: self._maybe_notice(
                 where[0], where[1], key, provider, gen=where[2]
             ),
@@ -964,6 +970,7 @@ class DiscordDispatcher:
         attachment_temp_paths: list[str] = []
         attachment_images: list[str] = []
         attachments_fetched: list[Any] = []
+        question: _ledger.Question | None = None
 
         async def _renderer(muted: bool) -> DiscordRenderer:
             # The render toggles are read PER TURN rather than off the boot-time
@@ -1022,18 +1029,22 @@ class DiscordDispatcher:
             renderer.bind_context_source(provider)
             turn_channel[:] = [(channel_id, provider)]
             self._turn_channels[session_key] = turn_channel[0]
-            if not msg.attachments:
-                return prompt
-            # Acquired before this attachment I/O: a large download yields
-            # repeatedly, and leaving the session idle in that window lets a later
-            # message run first and persist the conversation in reverse order.
-            # Fetched once per message, so a second attempt reuses the files.
-            if not attachments_fetched:
-                result = await process_discord_attachments(client, msg.attachments)
-                attachment_temp_paths.extend(result.temp_paths)
-                attachment_images.extend(result.image_paths)
-                attachments_fetched.append(result)
-            return append_attachment_context(prompt, attachments_fetched[0])
+            if msg.attachments:
+                # Acquired before this attachment I/O: a large download yields
+                # repeatedly, and leaving the session idle in that window lets a later
+                # message run first and persist the conversation in reverse order.
+                # Fetched once per message, so a second attempt reuses the files.
+                if not attachments_fetched:
+                    result = await process_discord_attachments(client, msg.attachments)
+                    attachment_temp_paths.extend(result.temp_paths)
+                    attachment_images.extend(result.image_paths)
+                    attachments_fetched.append(result)
+                prompt = append_attachment_context(prompt, attachments_fetched[0])
+            if question is not None:
+                # Written once the turn is admitted (``Asker.admitted``), not here: the
+                # turn still reads the stopped turn and its context from the transcript.
+                question.prompt = prompt
+            return prompt
 
         def _wake_still_current() -> bool:
             # The gateway authorized one exact conversation generation; a ``!new``
@@ -1049,8 +1060,23 @@ class DiscordDispatcher:
 
             # A resumed session runs under its own key; this conversation drives it.
             native = self._session_key(user_id, thread_id) if resumed_key is not None else ""
+            from kiro_crew.discord import change_card_turns
+
+            # Only the owner's own typed message opens a turn that may raise a change card,
+            # and such a turn writes its message when it is admitted, above any card.
+            if change_card_turns.note_turn(
+                self,
+                session_key,
+                msg,
+                channel_id,
+                own_text=interpret_commands and not origin_tag and skill_trigger_text is None,
+                own_session=monitor_completion is None and resumed_key is None,
+            ):
+                question = _ledger._question(
+                    self, session_key, msg, self._resolve_agent(scope_id), attachment_images
+                )
             with driving(session_key, native):
-                outcome = await self._channel_turns(attachment_images).answer(
+                outcome = await self._channel_turns(attachment_images, question).answer(
                     Asker(
                         session_key,
                         chan_id,
@@ -1086,6 +1112,7 @@ class DiscordDispatcher:
                         model=_pick_before or None,
                         # A resumed session runs its own persisted agent.
                         agent=None if resumed_key is not None else self._resolve_agent(scope_id),
+                        admitted=_ledger._admission(question),
                     ),
                     text,
                     _renderer,

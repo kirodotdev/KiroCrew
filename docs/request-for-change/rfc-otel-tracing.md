@@ -1,5 +1,6 @@
 ---
 title: Native OpenTelemetry traces for every turn, step and session, with credits and correlation IDs
+summary: "Accepted whole on 2026-11-11 by its owner Kyle Seaman on #1643. Phases 1a and 1b ([#31460](https://github.com/kirodotdev/KiroCrew/pull/31460), [#35077](https://github.com/kirodotdev/KiroCrew/pull/35077)), 2, OTLP export ([#35792](https://github.com/kirodotdev/KiroCrew/pull/35792), `tracing/otlp.py`), 3, surface and workflow roots ([#36153](https://github.com/kirodotdev/KiroCrew/pull/36153), [#36717](https://github.com/kirodotdev/KiroCrew/pull/36717), `tracing/surfaces.py`, `tracing/workflows.py`), 4, steps and links ([#37005](https://github.com/kirodotdev/KiroCrew/pull/37005), [#37158](https://github.com/kirodotdev/KiroCrew/pull/37158), `tracing/steps.py`), and phase 5's round traces ([#36833](https://github.com/kirodotdev/KiroCrew/pull/36833), `tracing/work.py`) are on main. Phase 2b (native SigV4) and phases 6 to 9 are not built. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: kyleseaman, with devmate
 created: 2026-11-05

@@ -7,7 +7,7 @@ actually does. Stdlib only; portable across OSes.
 
 With ``--check-body`` it also reads the PR body the skill writes --
 ``<git-dir>/prepare-pr-body.md``, with ``<git-dir>`` from
-``git rev-parse --absolute-git-dir`` -- and runs four checks on it:
+``git rev-parse --absolute-git-dir`` -- and checks it:
 
 * **Accounting (hard).** Every changed *area* -- the unit the ``PR Scope`` step of ``pr-policy.yml`` counts,
   a module directory for ``src/kiro_crew/`` and ``website/src/``, the top-level
@@ -79,6 +79,27 @@ With ``--check-body`` it also reads the PR body the skill writes --
   without the script skips it. On Windows, a Git batch launcher also warns and skips the
   local check; CI still runs it.
 
+* **Take-away readers (hard).** ``.github/scripts/take_away_check.py``, read from
+  ``origin/<base>``, gets the merge-base diff PR Hygiene gives it. A diff that hides,
+  deletes, tightens or migrates something needs ``Reader:`` lines under
+  ``## Backwards compatibility``; none is exit 29.
+
+* **Evidence names this head (advisory until CI enforces it).**
+  ``.github/scripts/pr_evidence_check.py``, read from ``origin/<base>``, compares the
+  ``Before``/``After`` shas, the first frame's ``head`` caption and the status of an RFC
+  with the history of HEAD, so run it after the commit the body describes. While CI's
+  step is in warn mode the findings print and the exit stays 0; after that they are
+  exit 30.
+
+* **Screenshot evidence (hard).** The ``Screenshot Evidence`` step of ``pr-policy.yml``
+  is inline in the workflow, so its path list and its three patterns are copied here and
+  a test fails when the workflow's change. A visual frontend change whose body has no
+  frame and no justified ``<!-- no-visual-delta -->`` marker is exit 31. The
+  ``no-screenshots`` label cannot be seen from here.
+
+The first two skip a base without the script, and warn and skip when the script cannot
+run on this machine; CI still runs it.
+
 A branch title git cannot read is exit 2 from the three checks that need it (sibling
 sweep, proof line, Pattern harvest), never a skip or an exemption.
 
@@ -99,6 +120,9 @@ Exit:   0 printed / body passes | 20 unaccounted area(s) | 21 What changed too l
         26 Pattern harvest heading or line missing on a fix/revert |
         27 Real-machine verification section missing, empty or not filled in |
         28 PR Hygiene's adopted-app wheel-copy check fails |
+        29 a take-away diff without its Reader: lines |
+        30 evidence that is a placeholder or names another head (when enforced) |
+        31 a visual frontend change with no frame and no justified waiver |
         2 environment error
 """
 
@@ -184,6 +208,30 @@ PROVE_RECORD = "prepare-pr-prove.json"
 ADOPTED_CHECK = ".github/scripts/adopted_wheel_copy_check.py"
 ADOPTION_PINS = "src/kiro_crew/apps/adoption-pins.json"
 _WORKFLOW_ERROR = "::error::"
+
+# CI's take-away and evidence checks, read from origin/<base> by --check-body. The first
+# loads its git-name parser by path, from the same revision.
+TAKE_AWAY_CHECK = ".github/scripts/take_away_check.py"
+TAKE_AWAY_NEEDS = ("scripts/git_names.py",)
+EVIDENCE_CHECK = ".github/scripts/pr_evidence_check.py"
+
+# CI's Screenshot Evidence step, copied from .github/workflows/pr-policy.yml: the
+# pathspecs of its diff, and its patterns (grep -qiE there, re.IGNORECASE per line here,
+# with [[:space:]] spelled \s). A test pins each to the workflow.
+VISUAL_PATHSPECS = (
+    "website/src/components/**",
+    "website/src/pages/**",
+    "website/src/apps/**",
+    ":(glob)website/src/**/*.css",
+    "website/index.html",
+    ":(exclude)website/src/**/*.test.ts",
+    ":(exclude)website/src/**/*.test.tsx",
+    ":(exclude)website/src/test/**",
+    ":(exclude)website/src/**/*.d.ts",
+)
+FRAME_RE = r"!\[[^]]*\]\([^)]+\)|<img[\s]|<video[\s]|temp-screenshots/|user-attachments/"
+NO_VISUAL_DELTA = "<!-- no-visual-delta -->"
+WHY_NO_FRAME_RE = r"why no screenshots?:(\*\*)?[\s]*\**[^*\s]"
 
 # CI's Pattern harvest rule, copied from PR Hygiene in .github/workflows/pr-hygiene.yml
 # (grep -qiE there, re.IGNORECASE | re.MULTILINE here). A test pins each to the workflow.
@@ -1129,6 +1177,159 @@ def adopted_wheel_copy_check(body, base):
     return 2
 
 
+def _base_script(names, base, args=(), **values):
+    """Run the base ref's ``names[0]`` outside the checkout; ``(rc, stdout, stderr)``, or None.
+
+    ``names`` are written under a temporary folder at their repository paths, so a script
+    that loads a sibling by path finds that same revision of it. ``args`` maps a file
+    name to the bytes the script is given in that file. None is a skip: the base has no
+    such script (silent), or this machine cannot run it (a WARN line).
+    """
+    texts = {}
+    for name in names:
+        rc, text, _ = run(["git", "show", "{}:{}".format(remote_ref(base), name)])
+        if rc != 0:
+            return None
+        texts[name] = text
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+    gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
+    try:
+        if not (top and gitdir):
+            raise OSError("no work tree root or git directory")
+        env = _checkout_script_env(top, gitdir, **values)
+        env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
+        env.pop("PR_CREATED_AT", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            blobs = {name: text.encode("utf-8") for name, text in texts.items()}
+            for name, blob in (*blobs.items(), *args):
+                path = os.path.join(tmp, *name.split(GIT_SEP))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as fh:
+                    fh.write(blob)
+            # As in sibling_check: a script's own git finds the repository from its cwd,
+            # and Windows searches the cwd for a program before PATH.
+            cwd = top
+            if IS_WINDOWS:
+                with open(os.path.join(tmp, ".git"), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("gitdir: {}\n".format(os.path.abspath(gitdir)))
+                cwd = tmp
+            p = subprocess.run(
+                [sys.executable, os.path.join(tmp, *names[0].split(GIT_SEP))]
+                + [os.path.join(tmp, name) for name, _ in args],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+    except OSError as exc:
+        print("WARN: cannot run {} ({}) - skipped; CI still runs it".format(names[0], exc))
+        return None
+    return p.returncode, p.stdout, p.stderr
+
+
+def _merge_base_and_head(base):
+    """Two shas, or None after a WARN line."""
+    merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
+    head = run(["git", "rev-parse", "HEAD"])[1].strip()
+    if merge_base and head:
+        return merge_base, head
+    print("WARN: cannot resolve HEAD or the merge-base - this check is skipped; CI still runs it")
+    return None
+
+
+def take_away_check(body, base):
+    """Run the base ref's ``TAKE_AWAY_CHECK`` on the diff PR Hygiene gives it; 0 or 29."""
+    shas = _merge_base_and_head(base)
+    if shas is None:
+        return 0
+    # The workflow step's own command, kept as bytes: decoding in text mode turns a CR
+    # inside an added line into a new line, which the script would read as one.
+    tool = _tool_argv()
+    argv, refused = tool.resolve(
+        ["git", "-c", "diff.renameLimit=1000", "diff", "--text", "--no-color", "--no-ext-diff"]
+        + ["--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", *shas]
+    )
+    try:
+        if refused:
+            raise OSError(refused[2])
+        # From the root: diff.relative would shorten the paths of a subdirectory's run.
+        top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+        diff = subprocess.run(
+            argv, capture_output=True, env=tool.git_output_env(os.environ), cwd=top or None
+        )
+        if diff.returncode != 0:
+            raise OSError(diff.stderr.decode("utf-8", "replace").strip())
+    except OSError as exc:
+        print("WARN: git diff failed ({}) - take-away check skipped; CI still runs it".format(exc))
+        return 0
+    done = _base_script(
+        (TAKE_AWAY_CHECK,) + TAKE_AWAY_NEEDS, base, (("take-away.diff", diff.stdout),), PR_BODY=body
+    )
+    if done is None:
+        return 0
+    return _report("TAKE-AWAY: ", TAKE_AWAY_CHECK, done, 29)
+
+
+def evidence_check(body, base):
+    """Run the base ref's ``EVIDENCE_CHECK`` on ``body`` for HEAD; return 0 or 30."""
+    shas = _merge_base_and_head(base)
+    if shas is None:
+        return 0
+    done = _base_script((EVIDENCE_CHECK,), base, PR_BODY=body, MERGE_BASE=shas[0], HEAD_SHA=shas[1])
+    if done is None:
+        return 0
+    return _report("", EVIDENCE_CHECK, done, 30)
+
+
+def _report(label, name, done, code):
+    """Print a base script's output; its exit 1 is ``code``, any other failure a WARN."""
+    rc, stdout, stderr = done
+    for line in stdout.splitlines():
+        if line.startswith(_WORKFLOW_ERROR):
+            line = label + line[len(_WORKFLOW_ERROR) :]
+        print(line)
+    if rc not in (0, 1) or (rc == 1 and not stdout.strip()):
+        print("WARN: {} could not run ({}) - skipped".format(name, stderr.strip()))
+        return 0
+    return code if rc else 0
+
+
+def screenshot_problem(body):
+    """What CI's Screenshot Evidence step says about ``body`` on a visual change, or None."""
+    lines = body.split("\n")
+    if any(re.search(FRAME_RE, line, re.IGNORECASE) for line in lines):
+        return None
+    if NO_VISUAL_DELTA not in body:
+        return (
+            "a user-visible frontend surface changed and the body has no screenshot or "
+            "recording. Attach one, or add {} with a '**Why no screenshot:** <reason>' "
+            "line".format(NO_VISUAL_DELTA)
+        )
+    if any(re.search(WHY_NO_FRAME_RE, line, re.IGNORECASE) for line in lines):
+        return None
+    return "{} needs a '**Why no screenshot:** <reason>' line beside it".format(NO_VISUAL_DELTA)
+
+
+def screenshot_check(body, base):
+    """Apply CI's Screenshot Evidence step to ``body``; return 0 or 31."""
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+    rng = remote_ref(base) + "...HEAD"
+    rc, changed, stderr = parse_git(
+        ["git", "-C", top or ".", "diff", "--name-only", "-z", rng, "--", *VISUAL_PATHSPECS]
+    )
+    if rc != 0:
+        print("WARN: git diff failed ({}) - screenshot check skipped".format(stderr.strip()))
+        return 0
+    visual = [name for name in changed.split("\0") if name]
+    problem = screenshot_problem(body) if visual else None
+    if problem is None:
+        return 0
+    print("SCREENSHOTS: {} (first of {}: {})".format(problem, len(visual), visual[0]))
+    return 31
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("base", nargs="?", default="")
@@ -1238,7 +1439,11 @@ def main(argv):
         harvest = harvest_check(body, base)
         machine = real_machine_check(body, base)
         adopted = adopted_wheel_copy_check(body, base)
-        return rc or tpl or sibling or proof or gate_proof or harvest or machine or adopted
+        take_away = take_away_check(body, base)
+        evidence = evidence_check(body, base)
+        shots = screenshot_check(body, base)
+        found = (rc, tpl, sibling, proof, gate_proof, harvest, machine, adopted)
+        return next((code for code in (*found, take_away, evidence, shots) if code), 0)
     return 0
 
 

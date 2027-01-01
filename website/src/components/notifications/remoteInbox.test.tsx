@@ -51,6 +51,11 @@ const LEDGER = {
 const note = (more: object, answer: unknown) => ({ ...base, id: 'note:9.1', kind: 'note', slot: '', open: '', note_ts: '9.1', title: 'Standup', summary: 'now', payload: { note: { kind: 'cron', title: 'Standup', body: 'now', ...more } }, answer })
 const CHAT_ONLY = { ...base, id: 'chat:s1', dismiss_id: 'chat:s1@5', kind: 'question', slot: 's1', open: 's1', title: 'Deploy chat', summary: '', payload: {}, answer: null }
 
+/** A conductor's one item, for workers that wait on requests *ids*. */
+const conductor = (ids: string[], more: object = {}) => ({
+  ...base, id: 'crew-approval:lead', dismiss_id: 'crew-approval:lead', dismiss_ids: ids, crew_count: ids.length, kind: 'approval', slot: 'lead', open: 'lead', title: 'Release', summary: '', payload: {}, answer: null, ...more,
+})
+
 configure({ asyncUtilTimeout: 5000 })
 
 let items: unknown[] = []
@@ -193,6 +198,19 @@ describe('an answer goes to the crew', () => {
     await waitFor(() => expect(listed()).toHaveLength(0))
   })
 
+  it.each([['beside the buttons', NATIVE.answer], ['where only its chat answers', null]])('says that the safety check flagged a call %s, and only then', async (_, answer) => {
+    const { payload } = NATIVE
+    items = [{ ...NATIVE, answer, payload: { ...payload, approval: { ...payload.approval, safety_flagged: '1' } } }]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().getByTestId('safety-flag')).toHaveTextContent("Kiro's safety check flagged this step.")
+    cleanup()
+    items = [NATIVE]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().queryByTestId('safety-flag')).toBeNull()
+  })
+
   it('takes a recorded question off the crew\'s list once its chat has the answer', async () => {
     items = [LEDGER]
     setup()
@@ -264,6 +282,60 @@ describe('an answer goes to the crew', () => {
     await screen.findByTestId('notification-inbox-card')
     fireEvent.click(card().getByRole('button', { name: 'Open chat' }))
     expect(openCrew).toHaveBeenCalledWith('c1', 's1')
+  })
+})
+
+describe("a conductor's waiting workers on a crew", () => {
+  it('are one item that counts them, says what was flagged and opens the conductor', async () => {
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2'], { safety_flagged: '1' })]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(listed()).toHaveLength(1)
+    expect(listed()[0]).toHaveTextContent('Crew members waiting for a tool decision: 2')
+    expect(card().getByTestId('safety-flag')).toBeInTheDocument()
+    expect(card().queryByRole('button', { name: 'Approve once' })).toBeNull()
+    fireEvent.click(card().getByRole('button', { name: 'Open chat' }))
+    expect(openCrew).toHaveBeenCalledWith('c1', 'lead')
+  })
+
+  it('ring again for a new request and not when one of them is answered', async () => {
+    const rung = vi.fn()
+    window.addEventListener(MC_NOTIFICATION_EVENT, rung)
+    onTestFinished(() => window.removeEventListener(MC_NOTIFICATION_EVENT, rung))
+    items = [conductor(['native:w1:r1:m1'])]
+    const { reread } = setup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2'])]
+    await reread()
+    await waitFor(() => expect(listed()[0]).toHaveTextContent('decision: 2'))
+    expect(rung).toHaveBeenCalledTimes(1)
+    items = [conductor(['native:w2:r2:m2'])]
+    await reread()
+    await waitFor(() => expect(listed()[0]).toHaveTextContent('decision: 1'))
+    expect(rung).toHaveBeenCalledTimes(1)
+  })
+
+  it('leave by the requests shown, and the next one lists the conductor again', async () => {
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2'])]
+    post.mockImplementation((async (_id: string, _path: string, body: { ids: string[] }) => ({ ok: true, dismissed: body.ids, refused: 0 })) as never)
+    const { reread } = setup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('notification-inbox-dismiss'))
+    await sendNow()
+    await waitFor(() => expect(post).toHaveBeenCalledWith('c1', 'api/notifications/inbox/dismiss', { ids: ['native:w1:r1:m1', 'native:w2:r2:m2'] }))
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    // Never read without it in between.
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2', 'native:w3:r3:m3'])]
+    await reread()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+  })
+
+  it('of an older crew stay an item per request, and a count that is none is ignored', async () => {
+    const worker = (key: string) => ({ ...NATIVE, id: `native:${key}:r1:m1`, dismiss_id: `native:${key}:r1:m1`, slot: key, open: 'lead', answer: null })
+    items = [worker('w1'), worker('w2')]
+    setup()
+    await waitFor(() => expect(listed()).toHaveLength(2))
+    for (const crew_count of ['2', 0, -1, 1.5, null]) expect(remoteItem(CREW, conductor(['a'], { crew_count }))?.remote.crewCount).toBeUndefined()
   })
 })
 

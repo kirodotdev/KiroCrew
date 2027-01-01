@@ -1,5 +1,6 @@
 # An app module that ends the process in its body fails that app's load
 
+Summary: An app backend module that the app loader (`load_app_module`) runs whose body ends the process (`sys.exit()`, `raise SystemExit`, or a helper it imports doing either) is a failed load of that app: the loader rolls back its modules and raises the same `ImportError` as for any other error in the body, naming the exception type; `KeyboardInterrupt` and cancellation still propagate.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 

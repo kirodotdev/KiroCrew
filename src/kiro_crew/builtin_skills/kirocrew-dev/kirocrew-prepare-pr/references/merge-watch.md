@@ -6,7 +6,7 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core.
 
 **Keep the same loop running until the PR merges** (24-hour budget):
 
-- **Conflict** → Phase 1 rebase, related tests, push with the lease, then
+- **Conflict** → Phase 1 rebase, Phase 2, push with the lease, then
   re-arm auto-merge — a push clears it and may dismiss approvals; check the
   approval names the new head and say so when it does not.
 - **Behind base, no conflict** → the exit-30 rule: a green re-check pushes nothing.

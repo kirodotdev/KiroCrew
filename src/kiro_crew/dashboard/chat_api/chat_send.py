@@ -145,9 +145,10 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
     background (``record_crew_steer_later``), and a failed one reaches the composer
     over the socket, so it never shows a recorded steer that was only delivered.
     """
-    from kiro_crew.dashboard import decision_cards_gate
+    from kiro_crew.dashboard import decision_cards_gate, desktop_run
 
     resp = await decision_cards_gate.settle_after(request, _api_chat_send)
+    await desktop_run.settle(request, resp)
     pending = request.get(_CREW_PERSON_STEER)
     # Only an accepted send is a steer; its receipt is always a plain 200.
     if not pending or resp.status != 200:
@@ -236,6 +237,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _text_injected = launch_origin == "software"
     from kiro_crew.dashboard import cron_inject, outside_text
     from kiro_crew.dashboard import sandboxed_chat_send as _ss
+    from kiro_crew.dashboard.handlers._shared import script_run_creator
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     # Every person-only grant below reads `_person_send`; app-scope checks read `request_app`.
@@ -244,6 +246,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     )
     if refused is not None:
         return refused
+    script_creator = script_run_creator(request, cron_creator)
     message = body.get("message", "")
     not_string = string_field_error("message", message)
     if not_string is not None:
@@ -470,7 +473,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             status=410,
         )
     if cron_creator:
-        refusal, _, reopen = await cron_creator_admission(request, state, slot_name, cron_creator)
+        refusal, persisted, reopen = await cron_creator_admission(
+            request, state, slot_name, cron_creator
+        )
         if refusal is not None:
             return refusal
 
@@ -542,6 +547,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # Attribute the slot to the cron that opened it, inside the synchronous window after the
         # mint, as session_control.create_session does. Never re-stamped on an existing slot.
         stamp = cron_creator_stamp(state, cron_creator)
+        if not persisted:
+            slot._cron_opener = script_creator
         await cron_inject.stamp_cron_chat(state, slot, stamp, reopen)
     elif created_in_send and (_bound := _ss.adopt(request, state, slot)):
         return _bound
@@ -760,6 +767,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # answers (`/knowledge`, `/effort`, `/plan`, `/rewind`) are not on it and steer, on purpose:
     # what they mean depends on the chat's backend and the person's own quick prompts.
     _cmd = not _text_injected and is_harness_slash_command(message.split()[0], cc_provider=False)
+    from kiro_crew.dashboard import desktop_run
+
+    _panel_waits = desktop_run.waits(state, slot, user_meta)
+    if _panel_waits:
+        steer = None  # a turn of its own, never words for the one that runs
     _locked = _composer_locked_answer(request, state, slot, steer and not _cmd)
     if _locked is not None:
         return _locked
@@ -772,6 +784,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _race_answer = await _settle_send_race(request, state, slot, body, message)
     if _race_answer is not None:
         return _race_answer
+    if _host_owner_sent and not (_text_injected or card_origin) and "typed" in body:
+        from kiro_crew.dashboard.named_addresses import note_when_accepted
+
+        note_when_accepted(request, slot, body["typed"])
 
     if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
         return _wait_over
@@ -789,10 +805,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         message = decision_cards_gate.turn_text(request, message, card_tag)
 
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import desktop_run, responsive_chat
+    from kiro_crew.dashboard import responsive_chat
 
-    # A request of the desktop panel never waits in the chat: it starts now, or goes back.
-    _panel_request = desktop_run.is_request(slot, {"meta": user_meta})
+    # A request of the desktop panel starts now, or goes back, unless its ask was told that it
+    # waits its turn: then its words stand in the queue until the desktop agent is free.
+    _panel_request = not _panel_waits and desktop_run.is_request(slot, {"meta": user_meta})
+    if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
+        return _again
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue). A decision card's answer
     # waits behind the turn Resume all still owes, as its queued entry does.
@@ -805,6 +824,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _person_send
         and not card_origin
         and not _crew_paused
+        and not _panel_waits
         and (body.get("responsive") is True or steer)
     ):
         _responsive_eligible = responsive_chat.eligible(
@@ -855,6 +875,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _from_composer = (
         request.get("is_dashboard_user") is True and not _agent_origin and not cron_creator
     )
+
+    from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
 
     # Asked again after the replay await: a Pause all may have landed during it.
     _crew_paused = _crew_paused or crew_pause.holds_send(slot, person=_pause_person)
@@ -1003,6 +1025,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 still_may=(
                     (lambda: decision_cards_busy.may_steer(state, slot)) if _dc_answer else None
                 ),
+                spoken=user_meta is not None and user_meta.get("spoken") is True,
                 **_responsive_steer_kwargs,
             )
             outcome = await steered_answer(slot, _answers, steering)
@@ -1024,6 +1047,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 )
                 retire_answered_card(state, slot, _answers)
             if outcome == STEER_STEERED:
+                request.pop(_send_race.ON_ACCEPTED_REQUEST_KEY, None)  # for a turn of its own only
                 _send_race.commit_request(request, message_id=_send_id_of(user_meta))
                 return web.json_response({"ok": True, "steered": True})
             if outcome == STEER_REQUEUED:
@@ -1098,6 +1122,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 await _sc_entry.cancel_parked(_queued_admission)
                 return _unsaved
             decision_cards_busy.commit(request)
+        # The same words, sent twice at once, can have come in the waits above.
+        if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
+            await _sc_entry.cancel_parked(_queued_admission)
+            return _again
         qid = queue_for_next_turn(
             state,
             slot,
@@ -1141,6 +1169,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             queued_work=_queued_admission,
             text_injected=_text_injected or card_origin,
         )
+        stamp_live_sender(slot, qid, script_creator)
+        if _panel_waits:
+            desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
         retire_answered_card(state, slot, _answers)
         channel_prompt.stamp_queued(slot, qid, body)
@@ -1193,7 +1224,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.chat_utils_injected_rows import signout_gate
     from kiro_crew.dashboard.queue_edit_hold import edit_hold_blocks_user_turn
 
-    _edit_held = edit_hold_blocks_user_turn(slot)
+    # The panel's next request passes those that wait behind it, and no open editor.
+    _next_up = "next" if desktop_run.is_next(slot, user_meta) else None
+    _edit_held = edit_hold_blocks_user_turn(slot, selected=_next_up)
     _so_held = signout_gate(slot, message)
     _signout_queued = _so_held and not slot.running
     # A card never queues or steers: any state that would queue this send instead of
@@ -1213,7 +1246,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     ):
         return desktop_run.refused(slot)
     if ((not (steer and not _agent_origin) or _dc_answer) and (_held or _behind_parked)) or (
-        _teardown_hold or _edit_held or _signout_queued
+        _teardown_hold or _edit_held or _signout_queued or _panel_waits
     ):
         # circular import: session_control imports this package's modules at module level.
         from kiro_crew.dashboard.session_control import containment_meta
@@ -1298,6 +1331,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # answer's authority (decision_cards_busy).
             _hold_meta = decision_cards_busy.saved_meta(request) or _hold_meta
             decision_cards_busy.commit(request)
+        # The same words, sent twice at once, can have come in the waits above.
+        if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
+            await _sc_entry.cancel_parked(_held_admission)
+            return _again
         qid = slot.queue_append(
             message,
             meta=_hold_meta,
@@ -1305,6 +1342,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             directive_owner_origin=_host_owner_sent and not _dc_answer,
             directive_teammate_origin=NO_SENDER if _dc_answer else _teammate_sent,
         )
+        stamp_live_sender(slot, qid, script_creator)
+        if _panel_waits:
+            desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
         retire_answered_card(state, slot, _answers)
         if _sender_outside:
@@ -1801,6 +1841,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:
+            _turn_kwargs["_live_sender_key"] = script_creator
             # A script cron's `ctx.send_to_session`, attested by the transport:
             # the cron's turn, not a person's, so it is neither filed under
             # `user` nor quoted into a linked thread as if someone typed it.

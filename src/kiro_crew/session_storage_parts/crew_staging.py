@@ -26,6 +26,7 @@ from kiro_crew.session_storage_parts.batch_manifest import (
     _read_manifest,
     _sync_batch,
 )
+from kiro_crew.session_storage_parts.pinned_delete import _FD_SAFE_DELETE, _sweep_staged
 from kiro_crew.session_storage_parts.store_layout import (
     _UNIT_ID_RE,
     SessionStorageError,
@@ -305,13 +306,19 @@ def _record_crew_holds(batch_id: str, uid: str, unit_ids: list[str]) -> None:
 
 
 def _release_crew_holds(batch_id: str, uid: str) -> None:
-    """Release every hold recorded for *uid* in *batch_id*: its session is whole or gone."""
+    """Release every hold recorded for *uid* in *batch_id*: its session is whole or gone.
+
+    A link in place of the session's folder holds no list this module wrote, so nothing
+    is read or removed through it.
+    """
     from kiro_crew.crew_log import store as crew_store
     from kiro_crew.crew_log.schema import KIND_SESSION
 
     if not _UNIT_ID_RE.fullmatch(uid):
         return
     path = _crew_holds_path(batch_id, uid)
+    if any(map(platform_compat.is_link_or_junction, (path.parent, path.parent.parent))):
+        return
     for unit_id in _read_crew_holds(path):
         crew_store.release_unit_hold(KIND_SESSION, unit_id)
     with suppress(OSError):
@@ -341,12 +348,16 @@ def _unlisted_crew_staging(batch: Path) -> list[str]:
 
 
 def _discard_crew_staging(batch_id: str) -> int:
-    """Remove a batch's crew-log staging for good; the bytes it held.
+    """Remove a batch's crew-log staging for good; the bytes that went.
 
     Called only for a batch the user selected and that was emptied without a skip.
     Nothing else removes crew-log staging: the batch directory is agent-writable, so
-    its absence is no evidence the user approved deleting what it staged.
+    its absence is no evidence the user approved deleting what it staged. So on Windows,
+    where a file another process holds open will not go, what stays is there until
+    someone removes it by hand, and the last warning names the folder.
     """
+    # shortcut: leftovers are not retried; add a retry once a deletion can be marked as
+    # approved inside the hidden tree.
     base = _crew_staging(batch_id)
     try:
         if platform_compat.is_link_or_junction(base) or not base.is_dir():
@@ -357,5 +368,20 @@ def _discard_crew_staging(batch_id: str) -> int:
     size = _tree_bytes(base)
     for uid in uids:
         _release_crew_holds(batch_id, uid)
-    shutil.rmtree(base, ignore_errors=True)
-    return 0 if base.exists() else size
+    if _FD_SAFE_DELETE:
+        shutil.rmtree(base, ignore_errors=True)
+        return 0 if base.exists() else size
+    try:
+        # The sweep refuses a link at the parent's own name: the trash may be on another
+        # drive through one.
+        _sweep_staged(base.parent.resolve() / base.name, last="")
+    except FileNotFoundError:
+        pass  # Releasing the holds already removed the last of it.
+    except OSError:
+        logger.warning(
+            "crew logs of emptied trash batch %r could not all be removed; the rest is in %s",
+            batch_id,
+            base,
+        )
+        return max(0, size - _tree_bytes(base))
+    return size

@@ -33,6 +33,7 @@ from credential_cut_cases import cut_places, led, part_sent
 from test_browser_reflex import Game, Provider, _ctx
 
 from conftest import requires_symlinks
+from kiro_crew import atomic_write as atomic_write_mod
 from kiro_crew.browser_harness import decide as decide_mod
 from kiro_crew.browser_harness import judge, ops
 from kiro_crew.decisions import consent, gate
@@ -611,10 +612,18 @@ def test_notes_are_newest_first_deduplicated_and_bounded(notes):
 
 def test_the_oldest_site_is_dropped_past_the_cap(notes, monkeypatch):
     monkeypatch.setattr(judge, "MAX_SITES", 2)
-    for i, host in enumerate(("a.example", "b.example", "c.example")):
+    write = atomic_write_mod.atomic_write
+    stamps = iter(range(1_600_000_000, 1_600_000_008, 2))
+
+    def write_then_stamp(path, *args, **kwargs):
+        # Each site's file is stamped before the store prunes, so no stamp is the clock's.
+        write(path, *args, **kwargs)
+        stamp = next(stamps)
+        os.utime(path, (stamp, stamp))
+
+    monkeypatch.setattr(atomic_write_mod, "atomic_write", write_then_stamp)
+    for host in ("a.example", "b.example", "c.example", "d.example"):
         judge.remember(host, ["x"])
-        os.utime(judge._path(host), (1000 + i, 1000 + i))
-    judge.remember("d.example", ["x"])
     assert judge.recall("a.example") == [] and judge.recall("b.example") == []
     assert judge.recall("c.example") == ["x"] and judge.recall("d.example") == ["x"]
 

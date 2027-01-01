@@ -139,6 +139,8 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     terminal_wake_line,
 )
 from kiro_crew.autonudge_service.schedule_bridge import (  # noqa: F401 -- re-exported
+    arming,
+    bridged_loops,
     join_loop_jobs,
 )
 from kiro_crew.autonudge_service.store import (  # noqa: F401 -- re-exported
@@ -653,6 +655,8 @@ class AutoNudgeService:
         # callers are refused after closure; a lease captured before closure
         # remains valid for one persistence submission in this generation.
         self._accepting_mutations = True
+        # Set by load_for_maintenance: a service that is never started arms no timer.
+        self._maintenance_only = False
         self._mutation_generation = 0
         # A timer callback admitted before closure keeps using the same
         # generation lease for the writes its own task makes, including the
@@ -853,6 +857,7 @@ class AutoNudgeService:
         loop as a side effect.
         """
         service = cls(base_dir=base_dir)
+        service._maintenance_only = True
         await asyncio.get_running_loop().run_in_executor(None, service._load)
         return service
 
@@ -1221,23 +1226,29 @@ class AutoNudgeService:
         Returns the LIVE object, not a copy; callers here only read from it. A
         bridge's loop (``schedule_bridge``) is a view built for this read.
         """
-        found = self._loops.get(loop_id)
+        found = _schedule_bridge.own_by_id(self, loop_id)
         for bridge in self._bridges if found is None else ():
             found = bridge.by_id(loop_id)
             if found is not None:
                 break
         return found
 
-    def get_by_slot(self, slot_key: str) -> NudgeLoop | None:
-        found = self._find_by_slot(slot_key)
+    def get_by_slot(self, slot_key: str, *, events: bool = False) -> NudgeLoop | None:
+        """The loop holding *slot_key*'s place. With *events*, else a watch on MCP events
+        there too (``event_bridge``), which holds no place: only its own readers ask."""
+        found = _schedule_bridge.own_by_slot(self, slot_key)
         for bridge in self._bridges if found is None else ():
-            found = bridge.by_slot(slot_key)
+            if events or _schedule_bridge.holds_slot(bridge):
+                found = bridge.by_slot(slot_key)
             if found is not None:
                 break
         return found
 
-    def list_all(self) -> list[NudgeLoop]:
-        return [*self._loops.values(), *(v for bridge in self._bridges for v in bridge.views())]
+    def list_all(self, *, events: bool = False) -> list[NudgeLoop]:
+        """Every loop, and with *events* the watches on MCP events too."""
+        own = [loop for loop in self._loops.values() if _schedule_bridge.shown(self, loop)]
+        bridges = [b for b in self._bridges if events or _schedule_bridge.holds_slot(b)]
+        return [*own, *(v for bridge in bridges for v in bridge.views())]
 
     def pending_wake_briefs(self, loop_id: str) -> str:
         """The wake text owed to *loop_id*'s next delivered cycle, or ``""``.

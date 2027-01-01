@@ -706,6 +706,39 @@ def test_a_long_event_id_is_kept_under_a_stable_key() -> None:
     assert event_key(long_id) != event_key(long_id + "x")
 
 
+@pytest.mark.asyncio
+async def test_a_poll_backs_off_while_its_server_keeps_failing(tmp_path: Path) -> None:
+    from kiro_crew.mcp_gateway import event_holder as module
+    from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+
+    class _Listener(_Asked):
+        async def on_error(self, *_a: Any, **_k: Any) -> bool:
+            return False
+
+        async def on_page(self, *_a: Any) -> str:
+            return module.STORED
+
+    failed = {"error": {"code": -32000, "message": "502", "data": {"kind": "transient"}}}
+    asked = {"error": {"code": -32000, "message": "429", "data": {"retryAfterMs": 900000}}}
+    page = {"result": {"events": [], "resultType": "complete"}}
+    replies = iter([failed] * 7 + [asked, page, failed])
+    spec = HolderSpec(SESSION, CHANNEL, "fake", {"server_name": "fake"}, {"params": {}})
+    holder = EventHolder(spec, lambda: tmp_path / "no.sock", _Listener(True))  # type: ignore[arg-type]
+
+    async def request(*_a: Any) -> dict[str, Any]:
+        return next(replies)
+
+    holder._request = request  # type: ignore[method-assign]
+    poll = module._Poll("pr", {}, None)
+    waits = [await holder._poll_once(None, "evs_1", poll, 0) for _ in range(10)]  # type: ignore[arg-type]
+
+    low = holder._poll_min
+    assert waits[:3] == [low, low * 2, low * 4]
+    assert waits[6] == module.RECONNECT_MAX_SECS
+    assert waits[7] == 900.0
+    assert waits[9] == low
+
+
 class _Asked:
     """A listener that answers ``may_poll`` and records each ask."""
 

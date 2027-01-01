@@ -64,13 +64,15 @@ _BODY_FIELDS = frozenset({"decision", "revision"})
 _BODY_MAX = 4096
 
 #: Request headers a step does not inherit from the decision request: its own body
-#: sets the first two, and a card step carries only its own card headers.
+#: sets the first two, a card step carries only its own card headers, and a channel
+#: press token (``change_card_press_token``) is spent on the decision request.
 _DROPPED_HEADERS = frozenset(
     {
         "content-type",
         "content-length",
         "transfer-encoding",
         "idempotency-key",
+        "x-card-press",
         "x-card-id",
         "x-card-revision",
         "x-card-op",

@@ -265,17 +265,13 @@ class TestEveryKnownBackendIsClassified:
 
     #: Known backends deliberately outside all three compaction sets, each with why.
     #:
-    #: ``strands``: the Strands CLI's project mode sends no compaction status
-    #: (``test/fixtures/acp_frames/strands/``), so Crew's ``/compact`` cannot be
-    #: driven and the usage 0.6.0 reports is not read for a recycle, and whether the
-    #: context is bounded is the PROJECT's choice (strands-harness's
-    #: ``context_manager`` defaults to ``"auto"``, an operator's project may pass
-    #: ``"off"``). Claiming harness-managed would be true for the bundled project
-    #: only, so it declines and the gate's WARNING says so.
-    #:
     #: ``antigravity``: Antigravity 1.4.4 has no verified manual-compaction command
     #: or status frame; declining is safer than claiming Crew can compact it.
-    UNCLASSIFIED: frozenset = frozenset({"strands", ACP_BACKEND_ANTIGRAVITY})
+    #:
+    #: ``strands`` is classified: Crew's gate module serves ``/compact`` for it
+    #: (``test/test_strands_compact.py``), whatever the PROJECT does about its own
+    #: context (strands-harness's ``context_manager``).
+    UNCLASSIFIED: frozenset = frozenset({ACP_BACKEND_ANTIGRAVITY})
 
     def test_every_known_backend_is_classified_or_listed(self) -> None:
         classified = (

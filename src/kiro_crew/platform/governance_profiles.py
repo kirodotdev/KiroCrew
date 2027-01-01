@@ -1142,6 +1142,18 @@ def profile_pin() -> ProfilePin:
     return ProfilePin(store, store.snapshot() if store.resolved() else None)
 
 
+def loaded_profile_pin() -> ProfilePin:
+    """The profiles as last loaded, or the pin in force. Reads memory only, so the event loop
+    may ask; an unloaded store denies every lookup. A caller that needs an edit made since
+    calls :func:`poll_profiles_fresh` on a worker first."""
+    store = _store()
+    held = _PINNED_SNAPSHOT.get()
+    if held is not None and held.store is store:
+        return held
+    snap = store.snapshot()
+    return ProfilePin(store, snap if snap.loaded else None)
+
+
 @contextlib.contextmanager
 def pinned_profile_snapshot(pin: "Optional[ProfilePin]" = None) -> Iterator[None]:
     """Read every profile lookup in the block from *pin* (default: :func:`profile_pin`),

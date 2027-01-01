@@ -188,6 +188,24 @@ async def test_message_rejects_restricted_session(message_env, spool_tmp):
 
 
 @pytest.mark.asyncio
+async def test_message_rejects_alias_of_restricted_session(message_env, spool_tmp):
+    """A slot alias that resolves to a restricted session is refused too."""
+    make_client, state = message_env
+    spool_id = _spool_record()
+    secret = _cbs(spool_id)
+    state._restricted_keys = {"dashboard:sess-msg"}
+    state._slots = {"dashboard:alias": _FakeSlot(key="sess-msg")}
+    async with make_client() as client:
+        resp = await client.post(
+            "/api/mcp-apps/message",
+            headers={"X-Session-Key": "dashboard:alias"},
+            json=_msg_body(spool_id, secret),
+        )
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "restricted_session"
+
+
+@pytest.mark.asyncio
 async def test_message_rejects_session_mismatch(message_env, spool_tmp):
     """A leaked spool id presented from another session is refused."""
     make_client, _state = message_env

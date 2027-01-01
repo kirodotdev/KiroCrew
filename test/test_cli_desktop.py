@@ -409,14 +409,14 @@ class TestNightlyProductDirectory:
         new = nightly / cli_desktop.ARTIFACT_NAME
         old.write_text("{}", encoding="utf-8")
         new.write_text("{}", encoding="utf-8")
-        os.utime(old, (1000, 1000))
-        os.utime(new, (2000, 2000))
+        os.utime(old, (1_600_001_000, 1_600_001_000))
+        os.utime(new, (1_600_002_000, 1_600_002_000))
         monkeypatch.setattr(
             cli_desktop, "desktop_log_dirs", lambda env=None: (release, nightly)
         )
         assert cli_desktop.find_metrics_artifact() == new
         # And the reverse ordering, so the result is mtime-driven not list-order.
-        os.utime(old, (3000, 3000))
+        os.utime(old, (1_600_003_000, 1_600_003_000))
         assert cli_desktop.find_metrics_artifact() == old
 
     def test_the_missing_message_names_every_searched_directory(self, monkeypatch, capsys, tmp_path):

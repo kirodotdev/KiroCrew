@@ -46,8 +46,22 @@ def _frontend_toolchain_present(gate, _floor_monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_failure_history(_floor_monkeypatch):
+    """The tier also brings tests that failed lately, a list that changes with every refresh."""
+    _floor_monkeypatch.setattr(
+        importlib.import_module("run_scoped_tests"), "past_failures", lambda _surface: {}
+    )
+
+
 def _args(**overrides):
-    defaults = {"base": "origin/main", "dry_run": True, "full": False, "tree_scans": False}
+    defaults = {
+        "base": "origin/main",
+        "dry_run": True,
+        "full": False,
+        "tree_scans": False,
+        "budget_minutes": "0",
+    }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
 

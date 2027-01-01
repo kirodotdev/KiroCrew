@@ -142,6 +142,8 @@ export interface BotChannelsRead {
   preview: boolean
   /** A channel host runs: a save, a remove and a connection restart apply at once. */
   live?: boolean
+  /** The host can ask a channel server to prove a message live. */
+  proves_live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
   /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
@@ -170,6 +172,10 @@ export interface BotChannelSave {
   entry?: string
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
+  /** Ids the gateway appends to the stored conversation list under its config lock. */
+  add_conversations?: string[]
+  /** Ids the gateway takes out of it; taking out the last one is refused. */
+  remove_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
   owner_id?: string
 }

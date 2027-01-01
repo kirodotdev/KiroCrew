@@ -1,5 +1,6 @@
 ---
 title: The goal conductor reads each open worker's new transcript lines on every patrol turn and steers drift
+summary: "Shipped in [#36302](https://github.com/kirodotdev/KiroCrew/pull/36302) (the drift read in `goal-conductor/SKILL.md`'s patrol) and [#36618](https://github.com/kirodotdev/KiroCrew/pull/36618) (item-level re-plan on a drift finding). Re-audited 2026-11-14 against `1d08e941b3`. Amended 2026-12-14 to match [#52138](https://github.com/kirodotdev/KiroCrew/pull/52138): re-plans at any level no longer wait for the round boundary."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
