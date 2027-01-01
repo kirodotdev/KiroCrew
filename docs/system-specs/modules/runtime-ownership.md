@@ -174,10 +174,10 @@ key's next start back there first, whatever closed the engine to joins, its star
 age or its class, a new conversation included. The cap and the pool key still hold, a second
 start of the session never shares its process, and the record lapses with the engine's end or
 a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
-other. No other chat joins that engine. On KAS the start is keyed by that engine's Tool
-Search list even when the chat's agent was switched in between and has another list
-(`_resident_surfaces`): no other engine can serve the session, and a tool left off the list
-costs one request. A start that failed after its placement
+other. No other chat joins that engine. On KAS its Tool Search list may be another than the
+chat's, whose agent was switched in between (`kas_deferral_share_fabric.same_but_the_list`):
+no other engine can serve the session, and a tool left off the list costs one request. A chat
+that engine cannot take starts by its own list. A start that failed after its placement
 (`ChatSharePlacement.abandon`) is judged the same way on every harness: a teardown returns
 whether or not it was answered, so `teardown_confirmed` decides. A `session/load` its chat
 gave up (`acp/abandoned_load_fabric.py`) counts the same until it settled and was closed: the

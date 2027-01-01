@@ -17,10 +17,10 @@ A chat's key holds the settings its engine is sent, in place of its agent and sp
 :func:`deferral_surface` picks them before the placement; :func:`list_to_send` sends
 them; :func:`surface_of` answers what an engine was in fact sent. Every one of them asks the
 fit again on the spec as it stands, so a group list is only ever a choice among lists that
-are right. Only the engine that may still hold a chat's session is taken with a list that is
-not: no other can serve it. An installed, edited or removed agent makes another joined list:
-the next start its old engine does not fit founds one, and the engines there are serve on.
-Fabric-only.
+are right. Only the engine that may still hold a chat's session takes that chat with a list
+that is not: no other can serve it (:func:`same_but_the_list`). An installed, edited or
+removed agent makes another joined list: the next start its old engine does not fit founds
+one, and the engines there are serve on. Fabric-only.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import contextlib
 import json
 import logging
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -130,25 +130,19 @@ def deferral_surface(
     work_dir: str | Path | None,
     session_key: str,
     live: Collection[str] = (),
-    stays: tuple[str, ...] = (),
 ) -> str:
     """The key value of a KAS chat of *agent*, or ``""`` to keep its agent and spec keyed.
 
     *live* are the values running engines hold: the group's own list when an engine has it,
-    then any that fits, then the group's list for a new engine. *stays* are those of the
-    engines that may still hold this chat's session: no other can serve it, so one of its
-    kind comes first, whether its list fits or not. Blocking.
+    then any that fits, then the group's list for a new engine. Blocking.
     """
     try:
         mine = _surface(tool_search, agent, work_dir, session_key)
         if mine is None or tool_search is None:
             return ""
         group = _text(tool_search, mine.kind, _group_list(tool_search, agent, mine, session_key))
-        for text in (*stays, *sorted(live, key=lambda text: (text != group, text))):
-            listed = _listed(text)
-            # Only the list may differ: the kind and the thresholds are this chat's.
-            same = _text(tool_search, mine.kind, listed) == text
-            if same and (text in stays or mine.fits(listed)):
+        for text in sorted(live, key=lambda text: (text != group, text)):
+            if _but_the_list(text) == _but_the_list(group) and mine.fits(_listed(text)):
                 return text
         return group
     except Exception:  # noqa: BLE001 - unreadable: keyed by its own agent, as before
@@ -684,9 +678,36 @@ def _keyed(kind: str, settings: dict[str, Any]) -> str:
     return f"{SURFACE_PREFIX}{kind}:" + json.dumps(settings, sort_keys=True, separators=(",", ":"))
 
 
+def _settings(text: str) -> tuple[str, dict[str, Any]]:
+    """The kind and the ``toolSearch`` settings in a key value, empty in one that holds an
+    agent's spec."""
+    if not text.startswith(SURFACE_PREFIX):
+        return "", {}
+    kind, _, settings = text[len(SURFACE_PREFIX) :].partition(":")
+    return kind, json.loads(settings)["toolSearch"]
+
+
 def _listed(text: str) -> frozenset[str]:
     """The ``neverDefer`` list of a key value, empty when a loader's engine is sent none."""
-    if not text.startswith(SURFACE_PREFIX):
-        return frozenset()
-    settings = json.loads(text[len(SURFACE_PREFIX) :].partition(":")[2])
-    return frozenset(settings["toolSearch"].get("neverDefer", ()))
+    return frozenset(_settings(text)[1].get("neverDefer", ()))
+
+
+def _but_the_list(text: str) -> tuple[str, dict[str, Any]]:
+    kind, settings = _settings(text)
+    return kind, {name: value for name, value in settings.items() if name != "neverDefer"}
+
+
+def same_but_the_list(one: Hashable, other: Hashable) -> bool:
+    """Whether two lease keys are equal or differ in the list of up-front tools alone. An
+    engine of the one then serves a chat of the other, which only sees other tools up front."""
+    if one == other:
+        return True
+    kind = chat_runtime_sharing_fabric.ChatRuntimeKey
+    if not (isinstance(one, kind) and isinstance(other, kind)):
+        return False
+    rest = _but_the_list(one.spec_generation)
+    return (
+        rest[0] != ""
+        and rest == _but_the_list(other.spec_generation)
+        and replace(one, spec_generation="") == replace(other, spec_generation="")
+    )

@@ -727,12 +727,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         return any(self._takes_back(e, key, session_key, cap) for e in self._entries)
 
     def _takes_back(self, entry: _Entry, key: Hashable, session_key: str, cap: int) -> bool:
+        from kiro_crew.acp.kas_deferral_share_fabric import same_but_the_list
+
         return (
-            entry.key == key
-            and entry.holds_unconfirmed(session_key)
+            entry.holds_unconfirmed(session_key)
             and len(entry.leases) < cap
             and session_key not in entry.leases.values()
             and self._alive(entry)
+            and same_but_the_list(entry.key, key)
         )
 
     def _wake_place_waiters(self) -> None:
@@ -1014,7 +1016,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         """
         for entry in self._entries:
             # Still resident there, so KAS refuses its prompt from any other engine: back
-            # to it whatever closed it, its burst, its age or its class.
+            # to it whatever closed it, its burst, its age, its class or its list of
+            # up-front tools.
             if self._takes_back(entry, key, session_key, cap):
                 return entry
         now = _now()

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from chat_runtime_sharing_helpers import _PlacementProvider
+from chat_runtime_sharing_helpers import _PlacementProvider, make_placement
 from test_chat_runtime_sharing import spawner
 from test_chat_runtime_sharing_cleanup import fresh_table_fixture  # noqa: F401
 from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
@@ -142,16 +142,27 @@ class TestTheInstalledAgents(_Admitted):
             after
         )
 
-    def test_an_engine_that_may_still_hold_the_chat_comes_first_whatever_its_list(self):
-        """No other engine serves that session. One of another kind could not either."""
-        whole, joined = self.surface("whole"), self.surface("one")
-        direct = joined.replace(share.DEFERS, share.DIRECT, 1)
+    def test_the_engine_that_may_still_hold_a_chat_may_differ_in_its_list_alone(self):
+        """One of another kind or other thresholds defers by another rule, and any other field
+        is what the process runs under."""
+        mine, joined = self.surface("whole"), self.surface("one")
 
-        def ask(*stays: str) -> str:
-            return share.deferral_surface(_ON, "whole", "/work", _CHAT.format(2), (whole,), stays)
+        def key(text: str, **fields: Any) -> Any:
+            provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
+            fields |= {"spec_generation": text, "tool_surface_pinned": True}
+            return make_placement(provider=provider, **fields).key
 
-        assert ask("", direct, joined) == joined != direct
-        assert ask("", direct) == ask() == whole
+        def same(text: str, **fields: Any) -> bool:
+            return share.same_but_the_list(key(mine), key(text, **fields))
+
+        assert joined != mine and same(mine) and same(joined)
+        later = ToolSearchSettings(enabled=True, min_pct=7)
+        assert not same(share.deferral_surface(later, "one", "/work", _CHAT.format(2), ()))
+        assert not same(joined.replace(share.DEFERS, share.DIRECT, 1))
+        assert not same(joined, sandbox_mode="off")
+        # A key that holds its agent's spec holds no list.
+        assert share.same_but_the_list(key("spec-1"), key("spec-1"))
+        assert not share.same_but_the_list(key("spec-1"), key("spec-2"))
 
     def test_settings_edited_again_and_again_keep_a_bounded_number_of_reads(self):
         for pct in range(1, 3 * share._MAX_GROUPS):

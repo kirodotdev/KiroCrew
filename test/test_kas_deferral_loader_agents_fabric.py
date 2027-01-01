@@ -111,6 +111,8 @@ class _Shipped(_Gate):
             return False
 
         mp.setattr(placing, "_refuses_native_subagents", no)
+        #: The Kiro account the gateway is signed in to.
+        self.account = "acct-A"
         self.new_gateway()
 
     def new_gateway(self) -> FabricRuntimeOwnership:
@@ -140,6 +142,8 @@ class _Shipped(_Gate):
         key = key or _key(number)
         provider = SessionPlacementProvider(key)
         provider._tool_search_settings = lambda: settings  # type: ignore[method-assign]
+        provider.pre_spawn_identity = self.account
+        provider.spawn_identity_reader = self._signed_in_to
         share = await placing.resolve_chat_share(
             provider,  # type: ignore[arg-type]
             work_dir=str(self.work_dir),
@@ -166,11 +170,20 @@ class _Shipped(_Gate):
 
         return share, spawn
 
+    async def _signed_in_to(self) -> str:
+        return self.account
+
     async def place(self, share: Any, spawn: Any) -> _PlacedRuntime:
         engine = await share.place(spawn)
         placing.mark_started(share)
         self.leases[share.session_key] = share.lease
         return engine
+
+    async def leave_unanswered(self, engine: _PlacedRuntime, key: str) -> None:
+        """*key*'s chat leaves *engine*, which does not answer its ``session/close``."""
+        engine._unconfirmed_teardowns = {"sid-1"}  # type: ignore[attr-defined]
+        runtime_ownership.table().note_unconfirmed_close(engine.pid, key, "sid-1")
+        await runtime_ownership.table().release(self.leases[key], keep_spare=True)
 
     def own_agent(self, name: str, **fields: Any) -> str:
         """A person's own agent beside the shipped ones, as a session of it runs it."""
@@ -292,20 +305,53 @@ class TestOrdinaryUse(_Shipped):
         """Its ``session/close`` went unanswered, and no other engine can serve that session:
         its list comes second, and none is started for it. Once the close is answered the chat
         starts where its tools are."""
-        table, tools = self.new_gateway(), self.on_main(_CONDUCTOR)
+        tools = self.on_main(_CONDUCTOR)
 
         async def go() -> None:
             engine = await self.open(_CHAT, _key(1))
             await self.open(_CHAT, _key(2))
-            engine._unconfirmed_teardowns = {"sid-1"}  # type: ignore[attr-defined]
-            table.note_unconfirmed_close(engine.pid, _key(1), "sid-1")
-            await table.release(self.leases[_key(1)], keep_spare=True)
+            await self.leave_unanswered(engine, _key(1))
             if answered:
                 engine._unconfirmed_teardowns.clear()  # type: ignore[attr-defined]
             back = await self.open(_CONDUCTOR, _key(1))
             assert self.engines == ([engine, back] if answered else [engine])
             assert (back is engine) is not answered
             assert (self.shown(_CONDUCTOR, back) == tools) is answered
+
+        asyncio.run(go())
+
+    @pytest.mark.parametrize(
+        ("why", "beside"),
+        [
+            *itertools.product(("full", "environment", "account"), (True, False)),
+            ("account, during the placement", False),
+        ],
+    )
+    def test_one_that_engine_cannot_take_back_starts_where_its_tools_are(self, why, beside):
+        """It is full, or runs in another environment or account than a start does now. Its
+        list is then no reason to join the ordinary chat *beside*, which has one like it, nor
+        to start an engine with it, which no second conductor could join."""
+        tools = self.on_main(_CONDUCTOR)
+
+        async def go() -> None:
+            left = await self.open(_CHAT, _key(1))
+            for n in (2, 3):
+                assert await self.open(_CHAT, _key(n)) is left
+            await self.leave_unanswered(left, _key(1))
+            if why == "full":
+                self.mp.setattr(placing, "chat_runtime_cap", lambda **_: 2)
+            elif why == "environment":
+                self.mp.setattr("kiro_crew.acp.agent_env.agent_env_overlay", lambda: {"A": "1"})
+            elif why == "account":
+                self.account = "acct-B"
+            if beside:
+                assert await self.open(_CHAT, _key(4)) is not left
+            share, spawn = await self.resolve(_CONDUCTOR, _key(1))
+            self.account = "acct-B" if why.startswith("account") else self.account
+            back = await self.place(share, spawn)
+            assert back is self.engines[-1] and len(self.engines) == 2 + beside
+            assert self.shown(_CONDUCTOR, back) == tools
+            assert await self.open(_CONDUCTOR, _key(5)) is back
 
         asyncio.run(go())
 

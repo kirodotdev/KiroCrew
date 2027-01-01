@@ -258,7 +258,7 @@ class ChatSharePlacement:
             mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
 
-    def _deferral_key(self, stays: tuple[str, ...] = ()) -> str:
+    def _deferral_key(self) -> str:
         """:func:`_deferral_key` for this chat as its spec stands now: the value it was
         placed under while that still fits. Blocking."""
         if not self._tool_surface_pinned:
@@ -269,7 +269,6 @@ class ChatSharePlacement:
             self._agent,
             self.session_key,
             (self._spec_generation,),
-            stays,
         )
 
     @property
@@ -427,10 +426,9 @@ class ChatSharePlacement:
                     codex_sandbox,
                 ) = await self._read_confirmation()
                 if self._tool_surface_pinned:
-                    stays = _resident_surfaces(self.session_key)
                     # Where no list fits its spec now, the chat keys the spec instead.
                     generation = (
-                        await asyncio.to_thread(self._deferral_key, stays)
+                        await asyncio.to_thread(self._deferral_key)
                         or generation
                         or await asyncio.to_thread(
                             agent_spec_generation, self._work_dir, self._agent
@@ -977,14 +975,13 @@ def _deferral_key(
     agent: str,
     session_key: str,
     live: tuple[str, ...],
-    stays: tuple[str, ...] = (),
 ) -> str:
     """What a KAS chat keys in place of its agent and spec: the Tool Search settings its
-    engine is sent, one of *stays*, or of *live* when that fits. ``""`` for a chat that must
-    key its own, and off KAS. Blocking."""
+    engine is sent, one of *live* when that fits. ``""`` for a chat that must key its own,
+    and off KAS. Blocking."""
     if provider._client.backend == ACP_BACKEND_KAS:
         return kas_deferral_share_fabric.deferral_surface(
-            provider._tool_search_settings(), agent, work_dir, session_key, live, stays
+            provider._tool_search_settings(), agent, work_dir, session_key, live
         )
     return ""
 
@@ -1001,16 +998,6 @@ def _live_surfaces() -> tuple[str, ...]:
             if isinstance(key, ChatRuntimeKey)
             and key.spec_generation.startswith(kas_deferral_share_fabric.SURFACE_PREFIX)
         }
-    )
-
-
-def _resident_surfaces(session_key: str) -> tuple[str, ...]:
-    """The Tool Search settings of the engines that may still hold *session_key*'s session
-    (``FabricRuntimeOwnership.resident_engines``). On the event loop."""
-    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
-    return tuple(
-        kas_deferral_share_fabric.surface_of(engine)
-        for engine in table.resident_engines(session_key)
     )
 
 
@@ -1258,7 +1245,7 @@ async def resolve_chat_share(
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
     per_session = per_session_fields(backend)
-    live_surfaces, stays = _live_surfaces(), _resident_surfaces(session_key)
+    live_surfaces = _live_surfaces()
 
     def _read_placement_inputs() -> tuple[
         str,
@@ -1284,10 +1271,7 @@ async def resolve_chat_share(
         )
         return (
             (
-                (
-                    pinned
-                    and _deferral_key(provider, work_dir, agent, session_key, live_surfaces, stays)
-                )
+                (pinned and _deferral_key(provider, work_dir, agent, session_key, live_surfaces))
                 or agent_spec_generation(work_dir, agent)
                 if pinned or "spec_generation" not in per_session
                 else ""
