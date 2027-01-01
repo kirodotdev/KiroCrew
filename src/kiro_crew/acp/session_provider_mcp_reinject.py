@@ -340,8 +340,8 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                         unless_grant_lost,
                     )
 
-                    stub_token = getattr(old, "stub_session_token", "")
-                    fingerprint = unless_grant_lost(fingerprint, recorded, stub_token)
+                    composed, stub_token = fingerprint, getattr(old, "stub_session_token", "")
+                    fingerprint = unless_grant_lost(composed, recorded, stub_token)
                 if fingerprint == recorded:
                     return False
                 if background_tasks.provider_jobs_held(self) and only_adds_servers(
@@ -354,6 +354,14 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 # later equal compose keep the closed session.
                 old.mcp_projection_fingerprint = ""
                 closed = True
+                if runtime_fabric_on():
+                    from kiro_crew.acp import kas_start_agent_fabric  # noqa: PLC0415 -- on only
+
+                    parked = await kas_start_agent_fabric.park_before_close(
+                        runtime, sid, recorded, composed, priority["start_priority"]
+                    )
+                    # On the hook: a load sent again while the close runs has the same one.
+                    setattr(_send_if_changed, "parked", parked)
                 await runtime.evict_session(sid)
                 return True
 

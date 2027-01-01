@@ -14,6 +14,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from kiro_crew.acp.kas_start_agent import is_start_agent
 from kiro_crew.acp.mcp_projection_fingerprint import (
     _TOKEN_PLACEHOLDER,
     McpProjectionDigest,
@@ -43,6 +44,8 @@ class _FabricDigest(McpProjectionDigest):
     front: str = ""
     #: Crew's own servers the session's engine starts itself, not pooled.
     direct: frozenset[str] = frozenset()
+    #: Whether the request registers the start agent (:mod:`kas_start_agent_fabric`).
+    start_agent: bool = False
 
 
 def digest(text: str, stub_token: str) -> McpProjectionDigest:
@@ -61,6 +64,7 @@ def digest(text: str, stub_token: str) -> McpProjectionDigest:
     result.parts = _compared(carried, on_front)
     result.front = _front_of(carried.get("mcpServers"), on_front)
     result.direct = _started_by_the_engine(carried.get("mcpServers"))
+    result.start_agent = any(is_start_agent(a) for a in carried.get("customAgents") or ())
     return result
 
 

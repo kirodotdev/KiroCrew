@@ -2959,15 +2959,17 @@ agent's spec, compared as it is. Such a rule on a sub-agent's entry may be its a
 which no other part shows, so there it is compared.
 
 With the Runtime Fabric on this load carries its turn's own start priority, which its grant
-and its waits follow. A re-open at a person's priority parks the stored session first, a
-load and a close more (below). A load with a `before_send` hook is never parked, so a
-changed set costs an open chat one close and one load, as it does with the fabric off.
-The agent's own block then connects first, and the turn waits for the same servers in
-either order: its prompt was built before this load and names none of the servers the load
-starts, so `hold_untold_first_turn` holds it for the agent's own, at most
-`MOUNTED_MCP_WAIT_SECS`. A session with no recorded digest was closed before its load was
-composed, so that load has no hook and parks as a re-open does. Pinned by
-`test_kas_mcp_reinject_one_reload_fabric.py`.
+and its waits follow. At a person's priority it has to resume in the start agent, as a
+re-open does (below), so that Kiro Crew's own servers queue first: the turn waits for them
+as long as the start budget lasts, and on the HTTP front they share the engine's queue with
+the person's remote servers. The session is still open, so
+`kas_start_agent_fabric.park_before_close` switches it there before its close, with the
+unbracketed `session/set_mode` a parked re-open sends, and a changed set costs the chat one
+close and one load. It does so only when the set the session runs and the one the load
+carries both register that agent. A session it leaves as it was, or whose switch failed,
+parks as a re-open does, a load and a close more, and so does one with no recorded digest,
+which was closed before its load was composed. A turn stopped during the switch still
+closes the session. Pinned by `test_kas_mcp_reinject_one_reload_fabric.py`.
 
 With the runtime fabric on, a session on a shared engine is asked one question before any
 of this: whether its agent now has the engine start MCP servers itself. If so the session
