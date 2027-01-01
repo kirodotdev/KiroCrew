@@ -379,7 +379,8 @@ same values as `agent.acp_backend` (`kiro` here reads as KAS, as it does there) 
 that Bot's chat and the worker sessions it opens. Empty inherits
 `agent.member_acp_backend`. A dashboard chat you switch to the Bot with the
 agent picker keeps its own harness, and says so once when it is not the one the
-Bot's own chat runs on. A harness this gateway cannot start refuses the
+Bot's own chat runs on. Scheduled runs of a Bot on a shared template use
+`agent.acp_backend`. A harness this gateway cannot start refuses the
 Bot's session with `crewmate_harness_unavailable` rather than running it on
 another harness, and the Bot's `model` and `worker_model` are judged against
 the pinned harness when they change or the harness does, so an edit to another
@@ -391,14 +392,14 @@ Bot's saved spec and its worker-dispatch tools. A save accepts only those.
 Each choice says when the Bot's workers cannot start on it. A pin
 saved by hand to a harness not on that list still shows, marked unavailable.
 **Settings → Agent Harness** sets the same pin: below the default harness menu
-it lists your Bots, each with a harness menu that saves at once (**Use default**
+it lists your Bots, each with a harness menu that saves at once (**Default**
 clears the pin). The list is not shown while you have no Bot or the gateway
 has not said which harness Bots get. When the gateway refuses the Bot's own
 `model` or `worker_model` on the new harness, the save clears that model pin
 too, and picking the old harness again does not bring it back. Picking a
 harness that can run some tools without asking, such as Claude Code, by name
 asks you to confirm first, there and on every other screen that picks a
-harness; **Use default** never asks, even when the default is such a harness.
+harness; **Default** never asks, even when the default is such a harness.
 
 ### Gemini with a Google AI Pro or Ultra subscription
 
