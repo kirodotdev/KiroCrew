@@ -10,12 +10,12 @@ Every other spawn carries :data:`NO_APP_LAYER`, which adds nothing.
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple
 
 from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
-    from kiro_crew.sandbox_plan import CarveoutProbe
+    from kiro_crew.sandbox_plan import CarveoutProbe, SandboxRequest
 
 
 class AppLayer(NamedTuple):
@@ -62,9 +62,8 @@ def operator_write_rule(
     checks), and the deepest one holding the path decides, as both renderers apply the
     layer (``/X`` read-only, ``/X/Docs`` writable, ``/X/Docs/Taxes`` read-only again).
     A path no entry holds is the operator's to write. Both spellings must be allowed.
-    shortcut: an exception the plan refuses only because it holds a crew rule still
-    counts here, since the crew rule is applied over it either way; check the crew
-    guards here too if an exception's own folder must then stay read-only.
+    The crew guards are not checked here: :func:`configured_write_rule` passes only the
+    exceptions the operator-only plan accepted.
     """
     from kiro_crew import sandbox_plan
 
@@ -96,19 +95,68 @@ def operator_write_rule(
 def configured_write_rule(
     protected_roots: Iterable[str] = (),
     layer: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
+    *,
+    accepted: Iterable[str],
 ) -> Callable[[str], bool]:
     """:func:`operator_write_rule` for the ``agent.sandbox_readonly_*`` keys: *layer*, the
     ``(paths, exceptions)`` a caller already read, else the configured ones.
+
+    Only the exceptions among *accepted*, the ``operator_writable`` of the operator-only
+    plan (:func:`operator_plan_writable`), count: that plan also refuses an exception
+    that holds a crew rule, such as one over the strict tier's hidden ``.config/gh``.
     """
     from kiro_crew.sandbox import configured_readonly_layer
     from kiro_crew.sandbox_argv import _operator_layer_probes
 
     paths, exceptions = configured_readonly_layer() if layer is None else layer
+    opened = set(accepted)
+    exceptions = tuple(
+        e
+        for e in exceptions
+        if os.path.isabs(e) and not {os.path.normpath(e), os.path.realpath(e)}.isdisjoint(opened)
+    )
     return operator_write_rule(
         _operator_layer_probes(paths, keep_unprobeable=True),
         _operator_layer_probes(exceptions, keep_unprobeable=False),
         protected_roots=protected_roots,
     )
+
+
+def operator_plan_writable(request: SandboxRequest, **host_options: Any) -> tuple[str, ...]:
+    """The write exceptions the plan for *request* accepts without an app layer.
+
+    That is the operator's policy as it takes effect, after every crew guard the plan
+    checks. *host_options* are the rest of ``sandbox_argv._live_plan_host``'s arguments.
+    """
+    from kiro_crew import sandbox_argv, sandbox_plan
+
+    host = sandbox_argv._live_plan_host(request, **host_options)
+    return sandbox_plan.plan_confinement(request, host).operator_writable
+
+
+def app_write_rule(
+    request: SandboxRequest,
+    layer: AppLayer,
+    protected_roots: Iterable[str],
+    operator_layer: tuple[tuple[str, ...], tuple[str, ...]],
+    host_args: tuple[tuple[str, ...] | None, tuple[str, ...] | None, tuple[str, ...]],
+) -> Callable[[str], bool]:
+    """:func:`configured_write_rule` for *request*'s spawn, over its operator-only plan.
+
+    *host_args* are ``_live_plan_host``'s ``permission_rule_leaves``,
+    ``configured_hooks_dirs`` and ``own_app_dirs``. Without ``write_dirs``
+    :func:`joint_write_layer` asks nothing, so no second plan is made.
+    """
+    if layer.write_dirs is None:
+        return lambda path: True
+    rule_leaves, hooks_dirs, own_app_dirs = host_args
+    accepted = operator_plan_writable(
+        request,
+        permission_rule_leaves=rule_leaves,
+        configured_hooks_dirs=hooks_dirs,
+        own_app_dirs=own_app_dirs,
+    )
+    return configured_write_rule(protected_roots, operator_layer, accepted=accepted)
 
 
 class JointWrites(NamedTuple):
@@ -138,10 +186,10 @@ def joint_write_layer(
     installed app's ``data/`` (*app_exceptions*, ``sandbox_app_seal``), under the app's
     read-only roots stays only inside a folder the app lists, and a folder the app lists
     stays only where *operator_allows* it (:func:`operator_write_rule`). A listed folder
-    never re-opens the app's code (*app_roots*). The session's scratch *windows* under the
-    app's read-only roots that the operator allows are returned in both spellings, for
-    the Seatbelt plan, whose home-wide write deny would otherwise cover them. *held* is
-    the plan host's containment test.
+    never re-opens the app's code (*app_roots*), only a folder inside its ``data/``. The
+    session's scratch *windows* under the app's read-only roots that the operator allows
+    are returned in both spellings, for the Seatbelt plan, whose home-wide write deny
+    would otherwise cover them. *held* is the plan host's containment test.
     """
     write_dirs = layer.write_dirs
     if write_dirs is None:
@@ -153,7 +201,11 @@ def joint_write_layer(
             e for e in entries if not os.path.isabs(e) or not held(e, roots) or held(e, write_dirs)
         )
 
-    writes = tuple(w for w in write_dirs if not held(w, app_roots) and operator_allows(w))
+    writes = tuple(
+        w
+        for w in write_dirs
+        if (not held(w, app_roots) or held(w, app_exceptions)) and operator_allows(w)
+    )
     opened = (
         spelling
         for w in windows
@@ -168,7 +220,7 @@ def joint_write_layer(
 def exposures_outside(
     files: Iterable[str], home: str, hidden_dirs: Iterable[str]
 ) -> tuple[str, ...]:
-    """The tier's re-exposed ``$HOME``-relative *files* that no caller-hidden folder holds.
+    """The re-exposed *files* (``$HOME``-relative or absolute) no folder in *hidden_dirs* holds.
 
     The launcher reads an exposed file before it masks and restores it afterwards, so one
     inside a folder a caller hides on purpose (an app's ``hide`` entry over ``.aws``)

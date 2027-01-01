@@ -15,8 +15,10 @@ Each case pins one rule of ``acp.launch_app_masks`` and the plan layer it feeds
 * a hidden file with a second hard link, a named pipe, or a hide entry that resolves
   over the data home or a policy file, refuses the spawn, and a host that cannot mask
   refuses before any path is compared;
-* a scheduled run binds the owner of the spec that runs, keeps it when the manifest is
-  unreadable, and lets it go when its claim fails; the per-test reset clears it;
+* a scheduled run binds the app whose registration writes the spec that runs, keeps it
+  when the manifest is unreadable, and lets it go when its claim fails; a name two
+  unpinned files claim refuses the run only when one of them is an app's; the per-test
+  reset clears it;
 * an app-masked process is judged confined for the shared MCP servers, and the sharing
   check reads no manifest while the provider is built;
 * the edition's masks are judged at the tier the app raises the spawn to.
@@ -175,6 +177,24 @@ class TestTheTwoWritePolicies:
         plan = _plan(backend, app_layer=AppLayer(write_dirs=(str(projects / "cache"),)))
         assert str(projects / "cache") not in plan.operator_writable
 
+    @pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
+    def test_an_exception_the_crew_guards_refuse_opens_no_app_folder(
+        self, home, backend, monkeypatch
+    ):
+        from kiro_crew import sandbox
+        from kiro_crew.sandbox_app_layer import AppLayer
+
+        (home / ".config" / "gh").mkdir(parents=True)
+        (home / ".config" / "build").mkdir()
+        # ``.config`` holds the strict tier's hidden ``.config/gh``: the plan refuses it.
+        monkeypatch.setattr(
+            sandbox, "configured_readonly_layer", lambda: ((str(home),), (str(home / ".config"),))
+        )
+        assert str(home / ".config") not in _plan_at(backend, "strict").operator_writable
+        build = str(home / ".config" / "build")
+        plan = _plan_at(backend, "strict", app_layer=AppLayer(write_dirs=(build,)))
+        assert build not in plan.operator_writable
+
     def test_another_apps_data_folder_opens_only_inside_a_listed_folder(self, home):
         from kiro_crew.sandbox_app_layer import AppLayer, joint_write_layer
 
@@ -198,6 +218,32 @@ class TestTheTwoWritePolicies:
         assert listed.app_exceptions == (data,)
         assert joint(AppLayer()).app_exceptions == (data,)
 
+    def test_a_listed_folder_inside_an_apps_data_folder_is_writable(self, home):
+        from kiro_crew.sandbox_app_layer import AppLayer, joint_write_layer
+
+        app = str(home / ".kiro" / "crew" / "apps" / "other")
+        data = app + "/data"
+
+        def held(path, roots):
+            return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+        joint = joint_write_layer(
+            AppLayer(write_dirs=(data + "/cache", app + "/code")),
+            (),
+            (data,),
+            held=held,
+            operator_allows=lambda path: True,
+            app_roots=(app,),
+        )
+        # The app's code stays read-only; its writable ``data/`` still opens the folder.
+        assert joint.app_writes == (data + "/cache",)
+        _install("other")
+        (home / ".kiro" / "crew" / "apps" / "other" / "data" / "cache").mkdir(parents=True)
+        for backend in ("namespace", "seatbelt"):
+            plan = _plan(backend, app_layer=AppLayer(write_dirs=(data + "/cache",)))
+            assert app in plan.operator_readonly
+            assert data + "/cache" in plan.operator_writable
+
 
 class TestExposures:
     def test_an_app_hidden_folder_takes_the_tiers_exposure_inside_it(self, home):
@@ -208,6 +254,38 @@ class TestExposures:
         assert exposed in [path for path, _name in plain.expose]
         hidden = _plan_at("namespace", "cc", extra_hidden_dirs=(str(home / ".aws"),))
         assert exposed not in [path for path, _name in hidden.expose]
+
+    def test_an_app_hidden_folder_takes_the_adapters_exposure_inside_it(self, home, served):
+        from kiro_crew.acp.launch import LaunchRequest
+        from kiro_crew.acp.launch_app_masks import apply_app_home_masks
+
+        (home / ".aws").mkdir()
+        (home / ".aws" / "config").write_text("[default]\n")
+        kept = str(home / ".ssh" / "known_hosts")
+
+        async def _env(env, binary):
+            return env
+
+        request = LaunchRequest(
+            argv=["agent"],
+            backend="codex",
+            sandbox_mode="cc",
+            extra_env={},
+            scratch_label="app-sess",
+            env_before_scrub=_env,
+            # The adapter hides ``.aws`` itself and exposes its config: only the app's
+            # own ``hide`` entry takes that exposure away.
+            extra_hidden_dirs=(str(home / ".aws"),),
+            extra_expose_files=(str(home / ".aws" / "config"), kept),
+            identity=SpawnIdentity("app-sess"),
+        )
+        served["manifest"] = _app(agentHomeMasks={"hide": [".cache"]})
+        (home / ".cache").mkdir()
+        unmasked, _masks = asyncio.run(apply_app_home_masks(request, False))
+        assert unmasked.extra_expose_files == request.extra_expose_files
+        served["manifest"] = _app(agentHomeMasks={"hide": [".aws"]})
+        masked, _masks = asyncio.run(apply_app_home_masks(request, False))
+        assert masked.extra_expose_files == (kept,)
 
 
 def _plan_at(backend: str, tier: str, **kwargs):
@@ -250,6 +328,22 @@ class TestTheWriteFolders:
         served["manifest"] = _app(agentWritableDirs=["projects/cache"])
         masks = _resolve(str(home / "work"))
         assert not (home / "projects" / "cache").exists()
+        assert masks.write_dirs == (str(home / "work"),)
+
+    def test_a_listed_folder_in_an_exception_the_plan_refuses_is_not_created(
+        self, home, served, monkeypatch
+    ):
+        from kiro_crew import sandbox
+
+        (home / ".config" / "gh").mkdir(parents=True)
+        monkeypatch.setattr(
+            sandbox, "configured_readonly_layer", lambda: ((str(home),), (str(home / ".config"),))
+        )
+        served["manifest"] = _app(agentWritableDirs=[".config/build"])
+        from kiro_crew.acp.launch_app_masks import resolve_app_home_masks
+
+        masks = resolve_app_home_masks(SpawnIdentity("app-sess"), "strict", str(home / "work"))
+        assert not (home / ".config" / "build").exists()
         assert masks.write_dirs == (str(home / "work"),)
 
     def test_a_plain_listed_folder_is_created_and_writable(self, home, served):
@@ -405,6 +499,20 @@ class TestRefusals:
             _resolve()
 
 
+def _install(app: str, *agents: str) -> None:
+    """Record *app* as installed, its manifest declaring *agents*: its registration."""
+    from kiro_crew.apps import manager as manager_mod
+    from kiro_crew.apps.manager import InstalledApp, _write_installed
+
+    root = manager_mod.app_dir(app)
+    (root / "agents").mkdir(parents=True)
+    for agent in agents:
+        (root / "agents" / f"{agent}.json").write_text(json.dumps({"name": agent}))
+    manifest = {"name": app, "version": "1.0.0", "agents": [f"agents/{a}.json" for a in agents]}
+    (root / manager_mod.APP_MANIFEST_FILENAME).write_text(json.dumps(manifest))
+    _write_installed(app, InstalledApp(name=app, version="1.0.0", enabled=True))
+
+
 class TestScheduledRuns:
     @pytest.fixture
     def runs(self, home, monkeypatch):
@@ -420,6 +528,7 @@ class TestScheduledRuns:
 
     def test_a_scheduled_run_of_an_apps_agent_carries_its_masks(self, home, runs, monkeypatch):
         files, agents = runs
+        _install("demo", "builder")
         files["builder"] = agents / "demo--builder.json"
         (home / ".netrc").write_text("stand-in\n")
         monkeypatch.setattr(
@@ -444,6 +553,7 @@ class TestScheduledRuns:
         from kiro_crew.apps import manager_lookup
 
         files, agents = runs
+        _install("zeta", "builder")
         files["builder"] = agents / "zeta--builder.json"
         # A name match would answer the alphabetically first app, here a disabled one.
         monkeypatch.setattr(
@@ -458,6 +568,7 @@ class TestScheduledRuns:
         from kiro_crew.acp.launch import SessionMaskRefused
 
         files, agents = runs
+        _install("demo", "builder")
         files["builder"] = agents / "demo--builder.json"
         monkeypatch.setattr(agent_home_masks, "_registration_manifest", lambda app: None)
         assert agent_launch.bind_scheduled_run("cron:job-4", "builder") is True
@@ -474,6 +585,7 @@ class TestScheduledRuns:
         from kiro_crew.slack.gateway import GatewayOrchestrator
 
         files, agents = runs
+        _install("demo", "builder")
         files["builder"] = agents / "demo--builder.json"
         monkeypatch.setattr(execution_context, "bind_session_execution", MagicMock())
         monkeypatch.setattr(mate_worker, "note_worker_session", MagicMock())
@@ -493,9 +605,42 @@ class TestScheduledRuns:
         # The spec readers resolve this folder, as the gateway's own agents folder.
         monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
         for app in ("alpha", "zeta"):
+            _install(app, "builder")
             (agents / f"{app}--builder.json").write_text(
                 json.dumps({"name": "builder", "prompt": f"{app} builder"}), encoding="utf-8"
             )
+
+    def test_the_owner_comes_from_the_registration_not_the_file_name(self, home, runs):
+        files, agents = runs
+        _install("factory", "builder")
+        # Selected by the file's own stem: still the registered file of ``factory/builder``.
+        files["factory--builder"] = agents / "factory--builder.json"
+        assert agent_launch.bind_scheduled_run("cron:job-8", "factory--builder") is True
+        assert agent_launch.bound_app("cron:job-8") == "factory"
+        agent_launch.release_scheduled_run("cron:job-8")
+        # A file named like an app's that no installed app registered binds nothing.
+        files["builder"] = agents / "team--builder.json"
+        assert agent_launch.bind_scheduled_run("cron:job-9", "builder") is False
+        assert agent_launch.bound_app("cron:job-9") == ""
+
+    def test_identical_plain_files_for_one_name_leave_the_run_unbound(self, home, monkeypatch):
+        from kiro_crew import agent_spec_pins
+        from kiro_crew.config.paths import kiro_agents_dir
+
+        agents = kiro_agents_dir()
+        agents.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
+        monkeypatch.setattr(agent_spec_pins, "spec_pins", lambda: {})
+        spec = json.dumps({"name": "builder", "prompt": "same"})
+        for stem in ("one", "two"):
+            (agents / f"{stem}.json").write_text(spec, encoding="utf-8")
+        assert agent_launch.bind_scheduled_run("cron:job-10", "builder") is False
+        assert agent_launch.bound_app("cron:job-10") == ""
+        # One app-registered claimant among them refuses the run.
+        _install("alpha", "builder")
+        (agents / "alpha--builder.json").write_text(spec, encoding="utf-8")
+        with pytest.raises(agent_launch.ScheduledRunRefused, match="alpha--builder.json"):
+            agent_launch.bind_scheduled_run("cron:job-11", "builder")
 
     @pytest.mark.asyncio
     async def test_two_unpinned_app_files_for_one_name_refuse_the_cron_run(

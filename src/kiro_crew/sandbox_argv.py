@@ -330,7 +330,7 @@ def _live_plan_host(
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     from kiro_crew.sandbox_app_layer import (  # call-time
         NO_APP_LAYER,
-        configured_write_rule,
+        app_write_rule,
         exposures_outside,
         joint_write_layer,
     )
@@ -1018,9 +1018,12 @@ def _live_plan_host(
         operator_exceptions,
         app_exceptions,
         held=_held,
-        operator_allows=configured_write_rule(
+        operator_allows=app_write_rule(
+            request,
+            app_layer,
             sandbox_plan.stand_in_roots(uid) if namespace else (),
             (operator_paths, operator_exceptions),
+            (permission_rule_leaves, configured_hooks_dirs, own_app_dirs),
         ),
         app_roots=app_roots,
         windows=request.extra_private_dirs,

@@ -130,18 +130,25 @@ def _make_dir_below(real_home: str, rel: str) -> bool:
         os.close(fd)
 
 
-def _write_dirs(home: str, project_folder: str, listed: tuple[str, ...]) -> tuple[str, ...]:
+def _write_dirs(
+    home: str, project_folder: str, listed: tuple[str, ...], tier: str, hidden: tuple[str, ...]
+) -> tuple[str, ...]:
     """The session's working folder and each listed home folder, created when absent.
 
     A listed folder reached through a link below the home folder is left out: it is
     neither created nor writable (:func:`_make_dir_below`). So is one the operator's
-    read-only layer keeps read-only (``sandbox_app_layer.configured_write_rule``): the
-    plan would refuse it, and the gateway creates nothing there.
+    read-only layer keeps read-only (``sandbox_app_layer.configured_write_rule``), as the
+    operator-only plan at *tier* with the app's *hidden* folders applies it: the plan
+    would refuse it, and the gateway creates nothing there.
     """
-    from kiro_crew.sandbox_app_layer import configured_write_rule
+    from kiro_crew import sandbox_plan
+    from kiro_crew.sandbox_app_layer import configured_write_rule, operator_plan_writable
 
+    darwin = sys.platform == "darwin"
+    backend = sandbox_plan.BACKEND_SEATBELT if darwin else sandbox_plan.BACKEND_NAMESPACE
+    request = sandbox_plan.SandboxRequest(tier=tier, backend=backend, extra_hidden_dirs=hidden)
     real_home = os.path.realpath(home)
-    operator_allows = configured_write_rule()
+    operator_allows = configured_write_rule(accepted=operator_plan_writable(request))
     found = []
     if project_folder and os.path.isdir(project_folder):
         found.append(os.path.realpath(project_folder))
@@ -261,11 +268,16 @@ def resolve_app_home_masks(
     if agent_socket:
         sockets.append(agent_socket)
     writable = declared.writable
+    hidden = tuple(dict.fromkeys(dirs))
     return AppHomeMasks(
         mode=raised,
-        hidden_dirs=tuple(dict.fromkeys(dirs)),
+        hidden_dirs=hidden,
         hidden_files=tuple(dict.fromkeys(files)),
-        write_dirs=None if writable is None else _write_dirs(home, project_folder, writable),
+        write_dirs=(
+            None
+            if writable is None
+            else _write_dirs(home, project_folder, writable, _effective_tier(raised), hidden)
+        ),
         declared=True,
         hidden_sockets=tuple(dict.fromkeys(sockets)),
     )
@@ -300,11 +312,17 @@ async def apply_app_home_masks(
             "nest; turn kiro-cli's sandbox off so Kiro Crew's sandbox owns isolation, then "
             "start the session again"
         )
+    from kiro_crew.sandbox_app_layer import exposures_outside
+
     hidden = tuple(dict.fromkeys((*request.extra_hidden_dirs, *masks.hidden_dirs)))
+    # The adapter's own exposures stay unless the app hides their folder: the launcher
+    # would restore a copy inside it (``exposures_outside``).
+    home = os.path.expanduser("~")
     request = dataclasses.replace(
         request,
         sandbox_mode=masks.mode,
         extra_hidden_dirs=hidden,
+        extra_expose_files=exposures_outside(request.extra_expose_files, home, masks.hidden_dirs),
         forward_ssh_auth_sock_override=False,
     )
     return request, masks

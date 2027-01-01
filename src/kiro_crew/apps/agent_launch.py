@@ -832,15 +832,16 @@ def bind_scheduled_run(session_key: str, agent: str) -> bool:
     A cron or ``agent_sequence`` step runs an app's agent by its bare name on a key no
     palette launch bound, so without this its spawn would start without the app's
     ``agentHomeMasks`` and ``agentWritableDirs``. The app is the owner of the file a
-    session of *agent* runs (``agent.session_agent_spec_path``, pins followed): an
-    ``<app>--<agent>.json`` the app bridge wrote in the user agents folder, never a
-    name match among installed apps. The binding holds whether or not that app's
+    session of *agent* runs (``agent.session_agent_spec_path``, pins followed), by the
+    installed app whose registration writes that file (:func:`_registration_owner`),
+    never a name match among installed apps. The binding holds whether or not that app's
     manifest can be read, so the spawn refuses an unreadable one. Called before the
     run's session is allocated, so the spawn, the pool and the runtime-sharing checks
     all see the app; :func:`release_scheduled_run` ends it when the run's session is
     reset or its claim fails. Blocking (reads the agents folder); call it off the event
     loop. True when a binding was made. Raises :class:`ScheduledRunRefused`, after
-    logging it, when two or more files claim *agent* and no pin picks one.
+    logging it, when two or more files claim *agent*, one of them an app's, and no pin
+    picks one.
     """
     if not (session_key and agent):
         return False
@@ -860,15 +861,15 @@ def bind_scheduled_run(session_key: str, agent: str) -> bool:
 
 
 def _registered_owner(agent: str) -> str:
-    """The app whose registered ``<app>--<agent>.json`` a session of *agent* runs, or ``""``.
+    """The app whose registered spec a session of *agent* runs, or ``""``.
 
     ``""`` too when the name resolves to no file. Two or more claimants with no pin
-    that picks one raise :class:`ScheduledRunRefused` naming each file.
+    that picks one raise :class:`ScheduledRunRefused` naming each file when at least one
+    of them is an app's (:func:`_registration_owner`); otherwise the session starts
+    unbound and its runtime applies its own rule for the duplicate.
     """
     from kiro_crew.agent import session_agent_spec_path
     from kiro_crew.agent_discovery import AmbiguousAgentSpecError
-    from kiro_crew.apps.bridges import _namespace, _safe_link_name
-    from kiro_crew.apps.manifest import app_name_error
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
@@ -876,7 +877,9 @@ def _registered_owner(agent: str) -> str:
         if path is None or path.parent.resolve() != kiro_agents_dir().resolve():
             return ""
     except AmbiguousAgentSpecError as exc:
-        files = ", ".join(sorted(p.name for p in exc.paths)) or str(exc)
+        if not any(_registration_owner(Path(p)) for p in exc.paths):
+            return ""
+        files = ", ".join(sorted(Path(p).name for p in exc.paths)) or str(exc)
         raise ScheduledRunRefused(
             f"scheduled run of agent {agent!r} not started: {files} all declare that name "
             f"and no agent.spec_pins entry picks one, so which app's rules apply is unknown; "
@@ -885,10 +888,33 @@ def _registered_owner(agent: str) -> str:
     except Exception:  # noqa: BLE001 - the session start's own resolution refuses it
         logger.debug("scheduled run: spec of agent %r unresolved", agent, exc_info=True)
         return ""
-    app = path.name.partition("--")[0]
-    if app_name_error(app) is not None:
+    return _registration_owner(path)
+
+
+def _registration_owner(path: Path) -> str:
+    """The installed app whose registration writes the spec at *path*, or ``""``.
+
+    That is an app whose manifest declares an agent ``<name>`` registered as *path*
+    (:func:`registered_spec_path`), read from where registration reads it, whatever
+    name selected the file. An installed app of that prefix whose manifest cannot be
+    read keeps the claim, so the spawn refuses instead of starting without its rules.
+    Blocking file I/O.
+    """
+    from kiro_crew.apps.bridges import _safe_link_name
+    from kiro_crew.apps.manager_lookup import _declared_agents, installed_app_names
+    from kiro_crew.apps.manager_records import apps_dir
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    if path.suffix != ".json" or path.parent.resolve() != kiro_agents_dir().resolve():
         return ""
-    return app if path.name == _safe_link_name(_namespace(app, agent)) + ".json" else ""
+    for app in installed_app_names():
+        prefix = _safe_link_name(app + "/")
+        if not path.stem.startswith(prefix):
+            continue
+        declared = _declared_agents(apps_dir() / app)
+        if declared is None or path.stem[len(prefix) :] in declared[2]:
+            return app
+    return ""
 
 
 def release_scheduled_run(session_key: str) -> None:
