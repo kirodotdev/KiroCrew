@@ -143,6 +143,7 @@ _DOCUMENTED = [
     ("windows_ffi_com", "VT_I8", 20),
     ("windows_ffi_com", "VT_ARRAY", 0x2000),
     ("windows_ffi_com", "VT_ARRAY_R8", 0x2005),
+    ("windows_ffi_com", "VT_ARRAY_I4", 0x2003),
     ("windows_ffi_com", "UIA_ScrollPatternNoScroll", -1.0),
     ("windows_ffi_com", "DPI_AWARENESS_CONTEXT_UNAWARE", -1),
     ("windows_ffi_com", "DPI_AWARENESS_CONTEXT_SYSTEM_AWARE", -2),

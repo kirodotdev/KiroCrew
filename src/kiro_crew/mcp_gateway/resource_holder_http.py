@@ -107,6 +107,7 @@ ALLOWED_METHODS = frozenset(
         "resources/subscribe",
         "resources/unsubscribe",
         "events/list",
+        "events/poll",
         "notifications/cancelled",
     }
 )
@@ -202,7 +203,7 @@ class _Refused(ConnectionError):
 
 
 #: Requests whose 400/403 answer refuses the one URI (or event key) they serve, not the session.
-_PER_KEY_METHODS = frozenset({"resources/subscribe", "events/list"})
+_PER_KEY_METHODS = frozenset({"resources/subscribe", "events/list", "events/poll"})
 
 
 class _Unauthorized(Exception):
@@ -454,10 +455,13 @@ class _RemoteLink:
             raise ConnectionError("the link has no open session")
         self._may_send()
         sent = self._sent_revision()
+        headers = self._headers(accept="application/json, text/event-stream")
+        if frame.get("method") == "events/poll":
+            headers["Mcp-Name"] = str(frame["params"]["name"])  # the SEP's routing header
         async with session.post(
             self.url,
             data=json.dumps(frame),
-            headers=self._headers(accept="application/json, text/event-stream"),
+            headers=headers,
             allow_redirects=False,
             timeout=_timeout(REQUEST_TIMEOUT_SECS),
         ) as resp:

@@ -53,8 +53,9 @@ export function decideBusySend({ busyMode = 'split', mode, isRunning, stopState,
   // was told was a decision.
   const effectiveBusyMode: BusySendMode = mode === 'auto' && !jevAutoAvailable ? 'steer' : mode
   // `auto` is an ACTIVE steer: the send goes down the steer route carrying the
-  // flag, and the gateway decides there. Its fallback on every refusal is that
-  // same steer, so the composer's own reading of "acting now" is unchanged.
+  // flag, and the gateway decides there. Its fallback on a refusal before
+  // anything is sent is that same steer, so the composer's own reading of
+  // "acting now" is unchanged.
   const steerActive = busyChoiceAvailable && (steerOnly || effectiveBusyMode !== 'queue')
   const steerAuto = busyChoiceAvailable && !steerOnly && effectiveBusyMode === 'auto'
   return { steerOnly, busyChoiceAvailable, effectiveBusyMode, steerActive, steerAuto }
