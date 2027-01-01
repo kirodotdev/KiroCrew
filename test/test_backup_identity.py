@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+
+import pytest
+
 from kiro_crew.backup_identity import (
     DROPPED,
     cron_identity,
@@ -123,6 +127,30 @@ class TestCrons:
     def test_a_schedule_change_changes_the_hash(self) -> None:
         assert cron_identity([self.JOB]) != cron_identity([{**self.JOB, "schedule": "5 * * * *"}])
 
+    def test_the_dispatch_target_is_identity(self) -> None:
+        base = cron_identity([self.JOB])
+        assert base != cron_identity([{**self.JOB, "agent_id": "other"}])
+        seq = {**self.JOB, "agent_sequence": ["a", "b"]}
+        assert cron_identity([seq]) != base
+        assert cron_identity([seq]) != cron_identity([{**self.JOB, "agent_sequence": ["b", "a"]}])
+
+    def test_the_script_function_is_identity_but_the_config_dir_is_not(self) -> None:
+        job = {**self.JOB, "script": "/home/alice/.kiro/crew/crons/x.py:run"}
+        moved = {**self.JOB, "script": "C:\\Users\\bob\\crew\\crons\\x.py:run"}
+        assert cron_identity([job]) == cron_identity([moved])
+        assert cron_identity([job]) != cron_identity(
+            [{**job, "script": "/home/alice/.kiro/crew/crons/x.py:other"}]
+        )
+        assert cron_identity([job]) != cron_identity([{**job, "script": "/h/crons/y.py:run"}])
+
+    def test_equivalent_schedule_spellings_are_one_identity(self) -> None:
+        a = {**self.JOB, "schedule": {"kind": "cron", "expr": "0 * * * *", "tz": None}}
+        b = {**self.JOB, "schedule": {"tz": None, "expr": "0 * * * *", "kind": "cron"}}
+        c = {**self.JOB, "schedule": {"expr": "0 * * * *", "kind": "cron"}}
+        assert cron_identity([a]) == cron_identity([b]) == cron_identity([c])
+        d = {**self.JOB, "schedule": {"kind": "cron", "expr": "5 * * * *"}}
+        assert cron_identity([a]) != cron_identity([d])
+
 
 def test_tree_identity_hashes_names_and_bytes(tmp_path) -> None:
     (tmp_path / "a").mkdir()
@@ -135,6 +163,20 @@ def test_tree_identity_hashes_names_and_bytes(tmp_path) -> None:
     assert tree_identity(tmp_path / "b") == tree_identity(tmp_path / "a")
     (tmp_path / "b" / "g.md").write_bytes(b"")
     assert tree_identity(tmp_path / "b") != tree_identity(tmp_path / "a")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a refusing directory")
+def test_tree_identity_raises_on_a_directory_it_cannot_list(tmp_path) -> None:
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "ok" / "f.md").write_bytes(b"one")
+    (tmp_path / "locked").mkdir()
+    (tmp_path / "locked" / "g.md").write_bytes(b"two")
+    (tmp_path / "locked").chmod(0)
+    try:
+        with pytest.raises(OSError):
+            tree_identity(tmp_path)
+    finally:
+        (tmp_path / "locked").chmod(0o700)
 
 
 def test_skill_identity_is_name_plus_tree(tmp_path) -> None:

@@ -13,6 +13,7 @@ byte stream by moving a boundary.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -99,27 +100,83 @@ def session_identity(
     return _digest([(key, rows.hexdigest(), head, project)])
 
 
+def _canonical(value: Any) -> Any:
+    """*value* with every mapping key-sorted and every null member dropped, for hashing."""
+    if isinstance(value, Mapping):
+        return {str(k): _canonical(v) for k, v in sorted(value.items()) if v is not None}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(v) for v in value]
+    return value
+
+
+def _schedule_token(schedule: Any) -> str:
+    """The schedule as one string that two equivalent spellings share.
+
+    A mapping is encoded as JSON with sorted keys, so key order and an explicit null
+    are not identity; a plain string is used as it is.
+    """
+    if not schedule:
+        return ""
+    if isinstance(schedule, str):
+        return schedule
+    return json.dumps(_canonical(schedule), sort_keys=True, separators=(",", ":"))
+
+
+def _script_token(script: Any) -> str:
+    """A ``<config_dir>/crons/x.py:func`` reference without the host's config dir.
+
+    The function selector stays: two jobs over one file that call different functions
+    run different code. Backslashes read as separators and the directory above
+    ``crons/`` is dropped, so the same job on two homes compares equal.
+    """
+    ref = str(script or "").strip()
+    if not ref:
+        return ""
+    path, _, selector = ref.rpartition(":")
+    if not path or len(path) == 1 or "/" in selector or "\\" in selector:
+        path, selector = ref, ""  # no selector (or a Windows drive letter)
+    path = path.replace("\\", "/")
+    _, sep, tail = path.rpartition("/crons/")
+    path = "crons/" + tail if sep else path
+    return f"{path}:{selector}" if selector else path
+
+
 def cron_identity(jobs: Iterable[Mapping[str, Any]]) -> str:
-    """(id, schedule, message, command, script sha256, agent, env KEYS), without run state."""
+    """(id, schedule, message, command, script ref and sha256, dispatch agents, env KEYS).
+
+    The dispatch target is part of identity: the persisted ``agent_id``, the ordered
+    ``agent_sequence`` and the script reference with its function selector. Run state is
+    not.
+    """
     return _digest(
         (
             str(j["id"]),
-            str(j.get("schedule") or ""),
+            _schedule_token(j.get("schedule")),
             str(j.get("message") or ""),
             str(j.get("command") or ""),
             str(j.get("script_sha256") or ""),
-            str(j.get("agent") or ""),
+            _script_token(j.get("script")),
+            str(j.get("agent_id") or j.get("agent") or ""),
+            json.dumps([str(a) for a in (j.get("agent_sequence") or [])]),
             "\x1f".join(sorted(str(k) for k in (j.get("env") or {}))),
         )
         for j in jobs
     )
 
 
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
 def tree_identity(root: Path) -> str:
-    """sha256 over every file's relative path and bytes under *root*, in path order."""
+    """sha256 over every file's relative path and bytes under *root*, in path order.
+
+    A directory that cannot be listed or a file that cannot be read raises: a digest over
+    a partial tree would read as a valid identity.
+    """
     h = hashlib.sha256()
     base = Path(root)
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in os.walk(base, onerror=_raise):
         dirnames.sort()
         for name in sorted(filenames):
             path = Path(dirpath) / name
