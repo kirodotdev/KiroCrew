@@ -590,7 +590,9 @@ path and the manifest already avoid this way.
 `test_a_directory_swapped_after_its_identity_check_is_not_removed` covers the
 interval, and `test_a_directory_is_removed_under_a_name_nothing_can_predict`
 covers the unguessable name; the first fails if the re-check goes, the second if
-the rename does.
+the rename does. A directory that already has a staging name is staged again under its
+original name with a new suffix, so a mount that fails the re-check every time (a WSL
+`/mnt/c` folder) keeps one leftover of a fixed length instead of a longer name per retry.
 
 A REFUSAL leaves the object under the staging name; only a matched identity is renamed
 back. Renaming back on a mismatch writes to a name the refusal has just proved is not
