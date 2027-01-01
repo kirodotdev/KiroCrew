@@ -230,6 +230,7 @@ async def _request(_gateway: _Gateway) -> None:
     """A page that opens, a command of the CLI, a webhook: through the real middleware."""
 
     async def answer(_request: web.Request) -> web.StreamResponse:
+        await asyncio.sleep(0.5)  # the rest is over as the request comes, not once it is answered
         return web.Response()
 
     writer = MagicMock(output_size=0)

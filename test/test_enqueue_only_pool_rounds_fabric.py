@@ -1,7 +1,7 @@
 """In a gateway that rests, one pool worker takes the calls of its polls one after another.
 
 The real pool and the real event loop. A task becomes one of the clock's loops by asking it
-for its pause, as the seven loops do.
+for its pause, as those loops do.
 """
 
 from __future__ import annotations
@@ -148,6 +148,21 @@ async def test_a_call_that_blocks_keeps_the_others_for_the_rounds_time_only(
     assert answers == ["ahead", 0, 1, 2] and not blocked.done()
     blocks.release.set()
     assert await finished(blocked, "the call that blocks") == "released"
+
+
+async def test_a_call_that_never_ends_holds_up_no_later_tick(
+    pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file on a disk that is gone: its look keeps one worker, and the others look as ever."""
+    monkeypatch.setattr(enqueue_only_pool_fabric, "_ROUND_SECS", 0.0)
+    hangs = _Blocking()
+    hung = _look(hangs)
+    await hangs.taken()
+    for tick in range(3):
+        assert await finished(_look(lambda n=tick: n), f"a look {tick + 1} ticks later") == tick
+    assert not hung.done()
+    hangs.release.set()
+    assert await finished(hung, "the call that hung") == "released"
 
 
 async def test_nobody_else_waits_for_a_round(pool) -> None:
