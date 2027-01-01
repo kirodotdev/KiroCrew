@@ -135,7 +135,8 @@
     "worker_reopen_failed": "세션을 다시 열지 못했습니다. 다시 시도하세요.",
     "crew_approval_waiting": "도구 결정을 기다리는 크루원: {{count}}",
     "crew_approval_on_card": "{{name}}의 승인 카드에서 결정하세요.",
-    "open_approval_card": "승인 카드 열기"
+    "open_approval_card": "승인 카드 열기",
+    "crew_panel_load_failed": "Crew 패널을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요."
   },
   "terminalTab": {
     "rename": "이름 변경",
@@ -10135,7 +10136,8 @@
         "copy_details": "세부 정보 복사",
         "copy_details_hint": "오류 코드와 시간만 복사합니다",
         "host_sandbox_teammate_named": "이 Crew의 컴퓨터가 지금 채팅을 시작할 수 없어요. {{owner}}(Crew 소유자)에게 확인을 요청하세요.",
-        "repeated_in_a_row_other": "연속 {{count}}번 발생했습니다. 마지막: {{time}}"
+        "repeated_in_a_row_other": "연속 {{count}}번 발생했습니다. 마지막: {{time}}",
+        "load_failed": "이 오류의 세부 정보를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요."
       },
       "folderPanel": {
         "back": "뒤로",
@@ -10804,6 +10806,8 @@
         "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
       },
       "turnBlock": {
+        "browser_card_load_failed": "라이브 브라우저 카드를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
+        "desktop_card_load_failed": "라이브 데스크톱 카드를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
         "earlier_step_other": "이전 단계 {{count}}개",
         "folded_message_other": "메시지 {{count}}개",
         "hide_earlier_steps": "이전 단계 숨기기",

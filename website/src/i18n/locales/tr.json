@@ -1288,6 +1288,7 @@
     },
     "crew_approval_on_card": "Kararı {{name}} içindeki onay kartında verin.",
     "crew_approval_waiting": "Araç kararı bekleyen ekip üyeleri: {{count}}",
+    "crew_panel_load_failed": "Crew paneli yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin.",
     "dashboard": "Genel bakış",
     "dashboard_error": "Yayımlanan görünüm yüklenemedi. Yenilemeyi deneyin.",
     "description": "Bu görevin gösterge paneli: yayımlanan görünümler, ilerleme, sorular ve onaylar.",
@@ -11538,7 +11539,8 @@
         "spec_choice_use_label": "{{agent}} için {{file}} dosyasını kullan",
         "agent_harness": "Ajan altyapısını değiştir",
         "turn_limit": "Tur süre sınırını değiştir",
-        "turn_limit_hint": "Ayarlar → Sohbet → Gelişmiş → Tur Süre Sınırı bölümünü açın. Sonraki turlar en fazla bu süre kadar çalışabilir."
+        "turn_limit_hint": "Ayarlar → Sohbet → Gelişmiş → Tur Süre Sınırı bölümünü açın. Sonraki turlar en fazla bu süre kadar çalışabilir.",
+        "load_failed": "Bu hatanın ayrıntıları yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin."
       },
       "fileBrowserRail": {
         "all_files": "Tüm dosyalar",
@@ -12576,6 +12578,8 @@
         "trust_on": "“Güven” bir yeniden başlatma nedeniyle kapatılmıştı. Yeniden açık."
       },
       "turnBlock": {
+        "browser_card_load_failed": "Canlı tarayıcı kartı yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin.",
+        "desktop_card_load_failed": "Canlı masaüstü kartı yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin.",
         "earlier_step_one": "{{count}} önceki adım",
         "earlier_step_other": "{{count}} önceki adım",
         "folded_message_one": "{{count}} ileti",
