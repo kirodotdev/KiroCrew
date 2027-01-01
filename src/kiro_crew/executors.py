@@ -1723,10 +1723,8 @@ class _AdmissionSlot:
 
 
 async def acquire_embed_admission(timeout: float | None) -> _AdmissionSlot:
-    """Reserve one memory embed-pool slot within *timeout* seconds, else raise.
-
-    ``None`` waits until a slot frees, for a caller that has already said in its
-    chat that it is waiting (the dashboard turn's second wait).
+    """Reserve one memory embed-pool slot within *timeout* seconds, else raise; ``None``
+    waits until one frees (the dashboard turn's second wait, after its chat says so).
 
     The bound a caller that cannot afford the pool's unbounded wait uses. It
     acquires the same per-loop semaphore :func:`run_in_embed_pool` waits on and

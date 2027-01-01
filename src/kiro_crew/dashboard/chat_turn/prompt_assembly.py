@@ -134,10 +134,8 @@ if TYPE_CHECKING:
 # its slots and the turn sits on "thinking" with no deadline. (Background
 # consolidation does not contend here -- it runs on its own memory-background
 # pool, not on the embed pool these slots gate.)
-# A turn that is not admitted by then says so in the chat (``_WAITING_FOR_MEMORY``)
-# and keeps waiting in its place, so a saturated pool never drops the message: the
-# person's own and an automatic one (a worker's report, a patrol wake) alike. The
-# wait stays cancellable, so Stop still ends it.
+# Past it the turn says so in the chat (``_WAITING_FOR_MEMORY``) and keeps its place,
+# so a saturated pool never drops a message, a person's or an automatic one; Stop ends it.
 _BUILD_ADMISSION_TIMEOUT_SECS = 10.0
 #: The line a turn shows while it waits for a memory slot.
 _WAITING_FOR_MEMORY = (
@@ -924,9 +922,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._admission_slot = await acquire_embed_admission(_BUILD_ADMISSION_TIMEOUT_SECS)
         except EmbedAdmissionTimeout:
             # The pool stayed saturated past the deadline. Nothing above ran, so
-            # no input was consumed: say why the chat is waiting, then keep this
-            # turn's place until a slot frees. It runs once, from here; Stop
-            # cancels this wait like any other.
+            # no input was consumed: say why the chat waits, then keep this turn's
+            # place until a slot frees. It runs once, from here; Stop cancels it.
             slot.append("system", _WAITING_FOR_MEMORY, "msg msg-info")
             state.push_slots_update()
             turn._admission_slot = await acquire_embed_admission(None)
