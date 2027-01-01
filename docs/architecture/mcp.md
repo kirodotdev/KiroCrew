@@ -7594,8 +7594,8 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | Agents | Job tools | Budget (schema tokens per request, as the engine counts them) |
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,650 |
-| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
-| `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
+| `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
+| a Bot's conducting worker (`BOT_CONDUCTING_WORKER_JOB_TOOLS`: a `kirocrew-mate-worker` spec holding any grant only the conducting kit adds) | the `kirocrew-mate-conductor` row below, plus `work_brief`, `work_report` and `spawn_run`. Its `kirocrew-dashboard` arrives at session level too, and counts as mounted | 9,500 (`BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET`) |
 | `kirocrew-mate-conductor` (a Bot's own chat) | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `resource_status`, `mcp_server_wait`, and `nothing_to_do`, the call a heartbeat wake ends on. Its `kirocrew-dashboard` arrives at session level, not in its spec file, and counts as mounted | 6,350 |
 | `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,000 |
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
