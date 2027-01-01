@@ -303,6 +303,22 @@ async def test_a_slow_fires_line_names_an_append_that_waits_for_a_worker(
 
 
 @pytest.mark.asyncio
+async def test_a_busy_pools_log_line_names_the_trips_work(
+    crew: Path, store: ScriptHookStore, runtime_fabric_on, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks, append = _hold_checks(monkeypatch), _hold_append(monkeypatch)
+    fire = _fire(store, _audit_hook())
+    named = "1x kiro_crew.hook_audit_fabric.AuditTrip."
+    await async_wait_until(checks.reached.is_set)
+    assert f"{named}_check at " in hook_fire_timing.hook_hop_executor().describe_running()
+    checks.go.set()
+    await async_wait_until(append.reached.is_set)
+    assert f"{named}_write at " in hook_fire_timing.hook_audit_executor().describe_running()
+    append.go.set()
+    await await_until(fire)
+
+
+@pytest.mark.asyncio
 async def test_commands_that_finish_together_all_get_their_line(
     crew: Path, store: ScriptHookStore, fabric: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:

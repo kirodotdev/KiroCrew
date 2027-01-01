@@ -18,6 +18,7 @@ A trip is held here until it ends, and the gateway's stop waits for the ones on 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -77,7 +78,8 @@ class AuditTrip:
         """Run *checks*, and the append they allow, off the loop; return the checks' verdict."""
         self._gates = self._timing.begin(name, (*steps, self._append))
         try:
-            hook_fire_timing.hook_hop_executor().submit(copy_context().run, self._check, checks)
+            run = functools.partial(copy_context().run, self._check, checks)
+            hook_fire_timing.hook_hop_executor().submit(run)
             _trips.add(self)
             self.done.add_done_callback(lambda _done: _trips.discard(self))
             register_pre_exec_stop("shell audit records", _records_written)
@@ -100,7 +102,7 @@ class AuditTrip:
                 return True
             except asyncio.TimeoutError:
                 continue
-        return self.done.done()
+        return False
 
     def _check(self, checks: Callable[[], Any]) -> None:
         """On a hop worker: the checks, then the record handed to the audit pool."""
@@ -115,8 +117,8 @@ class AuditTrip:
                     # Both clocks run from here: waiting behind other records is its time too.
                     self._append.worker_started = time.perf_counter()
                     self.append_due = _monotonic() + self._hook.timeout
-                    pool = hook_fire_timing.hook_audit_executor()
-                    pool.submit(copy_context().run, self._write, record)
+                    run = functools.partial(copy_context().run, self._write, record)
+                    hook_fire_timing.hook_audit_executor().submit(run)
                     return
         except BaseException as exc:  # hop raises it in the fire
             self._failure = exc
