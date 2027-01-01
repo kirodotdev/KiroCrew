@@ -33,7 +33,8 @@
  *   does not: words that are mostly those of what played from just before the
  *   utterance began on are dropped, and the ghost pulses once (`pulse`). The
  *   whole lines of it that an utterance begins with come off first
- *   (`withoutLines`).
+ *   (`withoutLines`). One that is such lines heard wrongly, and nothing else,
+ *   is dropped too (`areMisheard`).
  * - An utterance began when the capture level first reached speech for it
  *   (`SpeechStart`), not when its words arrived: the echo rule reads that time.
  *   Words no sound dates, and those of an utterance the server said began before
@@ -62,8 +63,10 @@ import {
   afterFieldText,
   beforePhrases,
   type ParkedPhrases,
+  areMisheard,
   asksQuestion,
   BargeIn,
+  beganWith,
   DOUBLE_ESCAPE_MS,
   ECHO_TAIL_MS,
   oneLineSaidAll,
@@ -76,6 +79,7 @@ import {
   SOUND_WITHOUT_WORDS_MS,
   SPEECH_ONSET_LEVEL,
   SpeechStart,
+  type Stretch,
   tokens,
   withoutAddress,
   withoutLines,
@@ -108,6 +112,8 @@ const RESTART_TRIES = 20
 interface Utterance {
   words: string
   since: number
+  /** The sounds the level meter heard in it. */
+  sounds: readonly Stretch[]
   /** When its sound began, where the recognizer says so: it can keep a voice it hardly hears
    *  for a minute, and then give all its words at once, with those of a louder one. */
   heardFrom: number | undefined
@@ -344,7 +350,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   /** An utterance goes to the agent, unless it is the agent's own voice. The name
    *  alone sends nothing. */
-  const hear = useCallback(({ words, since, heardFrom, dated, came, last, begunBy: by }: Utterance) => {
+  const hear = useCallback(({ words, since, sounds, heardFrom, dated, came, last, begunBy: by }: Utterance) => {
     if (tokens(words).length === 0) return
     const question = asked.current
     const answers = dated && question !== null && since >= question.at
@@ -357,13 +363,24 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     // with the same words: with that not in front, the answer goes as it is.
     const cut = answers && begins?.off.at(-1) !== read.at(-1) ? null : begins
     const said = cut?.rest ?? words
+    // Lines heard wrongly and nothing else are the voice's too, but for one whose sound the meter dates later
+    // than its start. The first began when it was read, or stands behind a line that came off. Its words can be
+    // there before it ends: its sound is quiet at the end. What began in silence, before all of them, is the
+    // person's; between two the recognizer, not the meter, tells a start early.
+    const now = linesSince(began - ECHO_TAIL_MS, last + ECHO_TAIL_MS).filter(line => line.from <= last)
+      .map(line => ({ ...line, whole: line.whole && beganWith(line, dated ? since : began, sounds) }))
+    const ended = now.length - linesSince(began, last).length
+    const known = dated || heardFrom !== undefined
+    const starts = cut ? [read.indexOf(cut.off.at(-1)!) + 1] : now.flatMap((line, n) => (known && n >= ended && began >= (heardFrom === undefined ? line : now[0]).from && Math.abs(began - line.from) <= ECHO_TAIL_MS ? [n] : []))
+    // The live voice has its own recognizer, and this was not measured with it.
+    const misheard = !answers && !duplexSession() && starts.some(n => areMisheard(said, now.slice(n)))
     const lines = cut?.left ?? linesSince(since - ECHO_TAIL_MS, last)
     // Words of no known start that came once a question had ended are its late sound only
     // as the whole question, or with nothing in them that one line before it did not say.
     const echo = !dated && question !== null && came >= question.at && (by === null || by >= question.at)
       ? isWholeLine(said, formsOf(lines)) || oneLineSaidAll(said, formsOf(lines, question.line))
       : isEcho(said, formsOf(lines))
-    if (tokens(said).length === 0 || (!answers && echo)) {
+    if (tokens(said).length === 0 || misheard || (!answers && echo)) {
       setPulse(n => n + 1)
       return
     }
@@ -388,9 +405,10 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     const by = begunBy.current
     begunAfter.current = nextBegan ? since : null
     begunBy.current = nextBegan ? now : null
+    const sounds = speech.current.sounds(now)
     const words = restoreField()
     speech.current.ended(now, at)
-    return { words, since, heardFrom: beganAt, dated, came, last, begunBy: by }
+    return { words, since, sounds, heardFrom: beganAt, dated, came, last, begunBy: by }
   }, [restoreField])
 
   /** Try the next start again after `RESTART_RETRY_MS`, or give up. */

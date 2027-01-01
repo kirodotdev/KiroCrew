@@ -18,7 +18,7 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
-import { _resetSpoken, noteSpoken, playedSince } from '../lib/spokenLines'
+import { _resetSpoken, linesSince, noteSpoken, playedSince } from '../lib/spokenLines'
 import { ACTIVE, WS_INSTANCES, MockWebSocket, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
 
 // ── Web Speech fake ───────────────────────────────────────────────────
@@ -178,12 +178,12 @@ describe('clientSpeech helper', () => {
 
 // ── voiceSynthesize start/fail contract ───────────────────────────────
 
-function makeEndpoints(rejectCode: string | null) {
+function makeEndpoints(rejectCode: string | null, body: object = {}) {
   const post = vi.fn().mockResolvedValue({} as Response)
   const j = vi.fn().mockImplementation(() =>
     rejectCode === null
       ? Promise.resolve({ ok: true })
-      : Promise.reject(new ApiError(502, 'no audio', JSON.stringify({ code: rejectCode }))))
+      : Promise.reject(new ApiError(502, 'no audio', JSON.stringify({ code: rejectCode, ...body }))))
   const transport = { post, put: vi.fn(), j, jfetch: vi.fn() } as unknown as Parameters<typeof createVoiceEndpoints>[0]
   return createVoiceEndpoints(transport).synthesis
 }
@@ -305,13 +305,26 @@ describe('playback owner client fallback (#22710)', () => {
     _resetSpoken()
     const { spoken } = installSpeechSynthesis()
     const ws = mount({ slot: ACTIVE, request_id: 'rq-heard', clientFallback: true, text: 'The reply said on the client.' })
-    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-heard', code: 'voice_unavailable' } }) })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-heard', code: 'voice_unavailable', words: 'As the voice says it.' } }) })
     for (let i = 1; i <= 9; i++) noteSpoken(`Queued line ${i}.`)
     expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
     act(() => { spoken[0].onstart?.() })
     expect(playedSince(Infinity)).toContain('The reply said on the client.')
+    expect(linesSince(Infinity)).toMatchObject([{ said: 'As the voice says it.' }])
     act(() => { spoken[0].onend?.() })
     expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
+  })
+
+  it('keeps how the gateway reads it also where the HTTP failure comes first', async () => {
+    _resetSpoken()
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-http', clientFallback: true, text: '1. Pull weeds.' })
+    const reading = { speakable: '1. Pull weeds.', words: 'one. Pull weeds.' }
+    await expect(makeEndpoints('voice_unavailable', reading).voiceSynthesize(ACTIVE, '1. Pull weeds.', { clientFallback: true, request_id: 'rq-http' })).rejects.toBeInstanceOf(ApiError)
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-http', code: 'voice_unavailable', ...reading } }) })
+    expect(spoken).toHaveLength(1)
+    act(() => { spoken[0].onstart?.() })
+    expect(linesSince(Infinity)).toMatchObject([{ said: 'one. Pull weeds.' }])
   })
 
   it('speaks the gateway-cleaned text when the error carries speakable', () => {

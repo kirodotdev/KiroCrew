@@ -9,6 +9,7 @@ import {
   noteSpoken,
   noteVoiceCut,
   noteVoiceIdle,
+  noteWords,
   onReplyPlayed,
   personPauses,
   linesSince,
@@ -66,6 +67,15 @@ describe('spokenLines: what plays', () => {
     noteAudible('Only line.', 1_000)
     noteAudible('Only line.', 1_200)
     expect(playedSince(1_000)).toEqual(['Only line.'])
+  })
+
+  it('how text-to-speech reads a number is the line\'s own sound, but a word of it is not one that was read', () => {
+    noteWords('1, Pull weeds.', 'one, Pull weeds.', 'reading')
+    noteWords('I found 2.', 'I found two.')
+    noteAudible('1, Pull weeds.', 1_000)
+    noteAudible('I found 2.', 2_000)
+    expect(linesSince(0).map(({ said, from }) => [said, from])).toEqual([['one, Pull weeds.', 1_000], ['I found two.', 2_000]])
+    expect(playedSince(0)).toEqual(['1, Pull weeds.', 'I found 2.', 'I found two.'])
   })
 
   it('a line was heard whole when it played to its end, before the words came', () => {
