@@ -453,6 +453,56 @@ class TestBundledLinuxX86CpuGate:
         assert "passes through" in caplog.text
         assert str(outside.resolve()) in caplog.text
 
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "dotdot_via_root",
+            pytest.param(
+                "link_target_via_root_dd",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="symlinks need privileges on Windows"
+                ),
+            ),
+            "relative_dotdot_via_root",
+        ],
+    )
+    def test_a_dotdot_through_the_root_itself_is_refused(
+        self, tmp_path: Path, monkeypatch, caplog, layout: str
+    ) -> None:
+        """``checkout/..`` steps into the root and out with nothing read inside it.
+
+        The agent can still swap the root for a link between the check and the
+        load, so the root itself counts as a place resolution passes through.
+        """
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        outside = tmp_path / "outside"
+        (outside / "gpu").mkdir(parents=True)
+        (outside / "gpu" / "libllama.so").write_bytes(b"\x7fELF")
+        if layout == "dotdot_via_root":
+            value = f"{checkout}{os.sep}..{os.sep}outside{os.sep}gpu"
+        elif layout == "link_target_via_root_dd":
+            (outside / "via_root_dd").symlink_to(f"{checkout}/../outside/gpu")
+            value = str(outside / "via_root_dd")
+        else:
+            monkeypatch.chdir(checkout)
+            value = f"..{os.sep}outside{os.sep}gpu"
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, value)
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        def unexpected_cpu_probe():
+            raise AssertionError("a refused override must not reach the bundled CPU gate")
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, unexpected_cpu_probe)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        assert f"passes through {checkout.resolve()}," in caplog.text
+        assert f"resolved path {(outside / 'gpu').resolve()};" in caplog.text
+
     def test_the_roots_come_from_agent_writable_roots(
         self, tmp_path: Path, monkeypatch, caplog
     ) -> None:
