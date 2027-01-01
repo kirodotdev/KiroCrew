@@ -5381,6 +5381,16 @@ with background jobs on read such a turn. Design record:
   `session_handle_dispatch.py`), with its `stopReason`. A response nobody waits for
   (the late answer to a steer) or a `usage_update` inside it does not end it, as it
   does on a backend that sends no `turn_end`.
+- **The turn keeps its session.** The turn runs in the live session, so its start makes
+  no reset that can wait (`_settle_live_session(reads_agent_turn=True)`): a model pick or
+  an inherited model that changed, a queued project reset, the context cap and the
+  background compaction switch all stay owed. Between turns, a queued project or model reset
+  waits while the session runs a job or awaits or holds its unread result turn. The start
+  of a person's turn waits for no job: it applies the reset unless a sub-agent or a busy
+  session defers it. Three do not wait for the turn, and a reset they make ends it: a
+  session on another harness or agent than the chat's, whose hooks this turn would not
+  run, a Kiro account that is gone, and a batch that auto-approves what a PreToolUse hook
+  now covers. An attached sub-agent or a busy session can still defer the first.
 - **Job frames.** The reader loop records `_kiro/job/update` and a
   `tool_call_update` whose `_meta.kiro.job` names a job into the background-task
   record (`kas_background_jobs.observe_frame`, `agent_sdk/background_tasks.py`)
