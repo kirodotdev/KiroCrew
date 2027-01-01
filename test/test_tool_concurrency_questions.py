@@ -55,6 +55,8 @@ def test_every_call_of_a_run_asks_a_question_no_earlier_call_asked(
 
     monkeypatch.setattr(bench, "_round", spy)
     monkeypatch.setattr(bench, "_recall_children", lambda _pid: (0, 0.0))
+    # Windows has no load average.
+    monkeypatch.setattr(bench.os, "getloadavg", lambda: (0.0, 0.0, 0.0), raising=False)
     monkeypatch.setattr(bench, "_gateway_answered", lambda _log: 0)
     args = SimpleNamespace(index_mode="off", shapes="per-session,one-server", rounds=5)
     gateway = SimpleNamespace(proc=SimpleNamespace(pid=UNALLOCATABLE_PID), home=tmp_path)
