@@ -10,6 +10,7 @@ bare ``WinError 126``. No real library is loaded.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import importlib.util
 import logging
@@ -24,6 +25,7 @@ import pytest
 
 import kiro_crew.embeddings as embeddings_mod
 from kiro_crew.embeddings import _platform_libs_dirname
+from kiro_crew.testing.links import make_dir_link
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _reset_embedding_singletons = embeddings_helpers._reset_embedding_singletons
@@ -432,8 +434,24 @@ class TestBundledLinuxX86CpuGate:
         assert f"library file {target} is inside the agent-writable tree" in caplog.text
         assert "directory is inside" not in caplog.text
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="file symlinks need privileges on Windows")
-    @pytest.mark.parametrize("layout", ["dir_link", "file_hop", "real_dir"])
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "dir_link",
+            pytest.param(
+                "file_hop",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="file symlinks need privileges on Windows"
+                ),
+            ),
+            pytest.param(
+                "real_dir",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="file symlinks need privileges on Windows"
+                ),
+            ),
+        ],
+    )
     def test_a_path_through_the_tree_to_an_outside_library_is_refused(
         self, tmp_path: Path, monkeypatch, caplog, layout: str
     ) -> None:
@@ -445,7 +463,7 @@ class TestBundledLinuxX86CpuGate:
         outside.mkdir()
         (outside / "libllama.so").write_bytes(b"\x7fELF")
         if layout == "dir_link":
-            (checkout / "outlink").symlink_to(outside)
+            make_dir_link(checkout / "outlink", outside)
             value = checkout / "outlink"
         else:
             value = tmp_path / "operator"
@@ -557,6 +575,46 @@ class TestBundledLinuxX86CpuGate:
         _as_gate_platform(monkeypatch, gate, plat)
         with pytest.raises(ValueError):
             gate._resolution_places(Path(f"{tmp_path}{os.sep}g\0pu"))
+
+    def test_a_root_spelled_another_way_is_matched_by_identity(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """A root no place is spelled under (a case variant, a second mount) still holds it."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+        from kiro_crew import github_runner
+
+        checkout = tmp_path / "checkout"
+        (checkout / "gpu").mkdir(parents=True)
+        alias = tmp_path / "alias"
+        make_dir_link(alias, checkout)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (alias,))
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            assert gate.checked_override_dir(str(checkout / "gpu")) is None
+        assert f"is inside the agent-writable tree {alias}" in caplog.text
+
+    def test_a_link_it_cannot_read_refuses(self, tmp_path: Path, monkeypatch, caplog) -> None:
+        """A ``readlink`` error other than not-a-link (``EACCES``) is no answer: refuse."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+        from kiro_crew import github_runner
+
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        gpu = tmp_path / "outside" / "gpu"
+        gpu.mkdir(parents=True)
+        real = os.readlink
+
+        def readlink(path, *args, **kwargs):
+            if Path(path) == gpu.parent:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(gate.os, "readlink", readlink)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (checkout,))
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            assert gate.checked_override_dir(str(gpu)) is None
+        assert "cannot check it against the agent-writable tree" in caplog.text
 
     def test_a_check_that_cannot_load_refuses(self, tmp_path: Path, monkeypatch, caplog) -> None:
         """The check lives in a module imported only for an override; if it cannot load, refuse."""
