@@ -153,7 +153,15 @@ def shared_listing(
             raise value
         return {}
     if strict:
-        su._refuse_unprovable_unit(root, unproven, omit_disproved=omit_disproved)
+        try:
+            su._refuse_unprovable_unit(root, unproven, omit_disproved=omit_disproved)
+        except su.ListedUnitUnreadable:
+            # A header that is there by now was published while the listing read the unit:
+            # a session that just opened. The next listing names it, and a header is written
+            # once, so each round is for another unit. One being removed stays refused.
+            if not su._any_now_provable(root, unproven):
+                raise
+            return shared_listing(root, strict=True, omit_disproved=omit_disproved)
     return value  # type: ignore[no-any-return]
 
 

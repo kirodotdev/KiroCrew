@@ -1018,7 +1018,9 @@ Five things read from those units are not carried, and are lost once the units a
   neither counts as unprovable nor stops the rebuild. A unit the strict listing could not prove
   that proves by the time it refuses was published while the listing read it, and one gone by then,
   or whose segments (by name and inode) changed while it was checked, was being removed while it
-  read; all read as "rebuild again" too, and the rebuild's pre-check
+  read; all read as "rebuild again" too (with the runtime fabric on, only the last two: for a unit
+  that was published, a session that just opened, `fabric_store_units.shared_listing` takes the
+  listing again and answers with it), and the rebuild's pre-check
   counts a unit as unreadable only when it is still there, holds content, fails to prove on a
   second read and kept the same segments through both reads. Other holders record a unit when a read
   first reaches it, so entering a held listing costs no read per unit. shortcut: a removal paused
