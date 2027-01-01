@@ -130,7 +130,9 @@ once their closes queue. `session/close` is bounded by `_CLOSE_TIMEOUT` (30 s), 
 the 5 s terminate bound, because KAS disposes the session's MCP servers before it
 answers and answers one process's closes in turn. That bound holds only with the runtime
 fabric on (`runtime_fabric_on()`, read when the close is sent); off, as on main, the close
-waits the 5 s `_TERMINATE_TIMEOUT` (or a lower `_CLOSE_TIMEOUT`). A KAS host is exempt from the
+waits the 5 s `_TERMINATE_TIMEOUT` (or a lower `_CLOSE_TIMEOUT`). The close of a session
+whose record is to go has no bound but its engine's life, and no caller waits that long
+([session](session.md), "Released KAS session records"). A KAS host is exempt from the
 subagent-arm rule: under load a close outlives that bound while KAS still ends the
 session, and the rule sent every later sub-agent to a process of its own.
 

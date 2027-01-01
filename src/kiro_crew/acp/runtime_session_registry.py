@@ -642,6 +642,10 @@ async def evict_session(self: AcpRuntime, session_id: str) -> bool:
                 bound = _CLOSE_TIMEOUT
                 if not runtime_fabric_on():
                     bound = min(bound, _TERMINATE_TIMEOUT)
+                else:
+                    from kiro_crew import kas_session_end_fabric  # noqa: PLC0415 -- on only
+
+                    bound = kas_session_end_fabric.close_bound(self, session_id, bound)
                 await self._send_and_await(
                     METHOD_SESSION_CLOSE, {"sessionId": session_id}, timeout=bound
                 )

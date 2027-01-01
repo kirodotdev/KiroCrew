@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from acp_runtime_helpers import _feed, _RunningLoopStreamReader, _start_reader, _stop_reader
 
 from kiro_crew import (
     cpu_lane,
@@ -53,6 +54,8 @@ _OTHER = "sess_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 _BUCKET = "0123456789abcdef"
 _NOW = 1_900_000_000.0
 _CLOSE, _DELETE = METHOD_SESSION_CLOSE, METHOD_KAS_SESSION_DELETE
+_PAUSES = kas_session_end_fabric._PAUSES
+_DAY = 86400.0
 
 
 class _Engine:
@@ -63,6 +66,9 @@ class _Engine:
         self.folder = home / "sessions" / _BUCKET
         self.list = self.folder / ".index" / "index.json"
         self.sent: list[str] = []
+        #: How long each of those was to be waited for.
+        self.bounds: list[float] = []
+        self.refuses: tuple[str, ...] = ()
         self.closed: set[str] = set()
         #: How many looks still find a closed session's lease: the engine lets go later.
         self.lets_go_after = 1
@@ -107,9 +113,20 @@ class _Engine:
             self.lets_go_after = max(0, self.lets_go_after - 1)
         return held(sid)
 
+    def on_its_own_wire(self) -> tuple[asyncio.StreamReader, list[dict]]:
+        """Give the runtime its real requests back: the pipe of the answers, what it writes."""
+        answers, written = _RunningLoopStreamReader(), []
+        stdin = SimpleNamespace(write=lambda f: written.append(json.loads(f)), drain=AsyncMock())
+        self.runtime._process = SimpleNamespace(returncode=None, stdin=stdin, stdout=answers)
+        del self.runtime._send_and_await
+        return answers, written
+
     async def _answer(self, method: str, params: dict, timeout: float = 0.0, **_kw) -> dict:
         self.sent.append(method)
+        self.bounds.append(timeout)
         await self.answering.wait()
+        if method in self.refuses:
+            raise AcpRuntimeError(f"{method} failed")
         sid = params["sessionId"]
         self.closed.add(sid)
         if method == _CLOSE:
@@ -167,6 +184,12 @@ async def _sweep(engine: _Engine) -> None:
     background = SimpleNamespace(_runtime=engine.runtime, destroy=AsyncMock())
     manager = SimpleNamespace(get_bg_session=AsyncMock(return_value=background))
     await released_sessions.sweep(manager, ACP_BACKEND_KAS)
+
+
+def _ending() -> asyncio.Task[bool]:
+    """The one ending under way."""
+    [task] = kas_session_end_fabric._ENDING.values()
+    return task
 
 
 def _asyncio_with(**own) -> SimpleNamespace:
@@ -261,7 +284,7 @@ async def test_no_way_of_ending_a_session_asks_the_engine_to_list(engine, clock,
     sibling = engine.start(_OTHER)
 
     await _WAYS[way](engine, monkeypatch)
-    clock["now"] += 86400.0
+    clock["now"] += _DAY
     await _sweep(engine)
 
     assert _DELETE not in engine.sent
@@ -279,10 +302,11 @@ async def test_a_session_that_is_only_closed_keeps_its_record(engine, clock):
     await engine.runtime.evict_session(_SID)
     with engine.runtime.keep_record_on_teardown(_OTHER):
         await engine.runtime.terminate_session(_OTHER)
-    clock["now"] += 86400.0
+    clock["now"] += _DAY
     await _sweep(engine)
 
     assert engine.sent == [_CLOSE, _CLOSE]
+    assert engine.bounds == [runtime_session_registry._CLOSE_TIMEOUT] * 2
     assert parked.exists() and left.exists()
     assert _entries() == {}
 
@@ -314,23 +338,43 @@ async def test_the_record_goes_off_the_loop_once_the_engine_has_let_go(engine, m
 
 
 @pytest.mark.asyncio
-async def test_the_entry_is_written_before_the_close_and_due_after_every_wait(engine):
-    engine.start()
+@pytest.mark.parametrize("cut_off", [False, True], ids=["answered", "an-exit-before-the-answer"])
+async def test_the_entry_is_written_before_the_close_and_a_sweep_waits_for_the_engine(
+    engine, clock, cut_off
+):
+    """It is due once an ending whose engine answers in time is over: two removals of one
+    record at the same moment would end in the engine's delete."""
+    record = engine.start()
     engine.answering.clear()
-
-    ending = asyncio.create_task(engine.runtime.terminate_session(_SID))
+    caller = asyncio.create_task(engine.runtime.terminate_session(_SID))
     await async_wait_until(lambda: engine.sent == [_CLOSE])
-    named = _entries()
-    engine.answering.set()
-    await finished(ending, "the ending")
 
-    assert named[_SID] > _NOW + runtime_session_registry._CLOSE_TIMEOUT
+    due = _entries()[_SID]
+    assert due > _NOW + runtime_session_registry._TERMINATE_TIMEOUT + sum(_PAUSES)
+    clock["now"] = due
+    await _sweep(engine)
+    assert record.exists()
+
+    if cut_off:
+        _ending().cancel()
+    else:
+        engine.answering.set()
+    await finished(caller, "the caller")
+    if cut_off:
+        assert record.exists()
+        (engine.home / "session-leases" / f"{_SID}.lease").unlink()
+        await _sweep(engine)
+    assert engine.left_of() == []
     assert _entries() == {}
+    assert engine.sent == [_CLOSE]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("slow", ["the look at the record", "the close", "the engine's delete"])
-async def test_a_caller_leaves_at_its_bound_and_the_ending_goes_on(engine, monkeypatch, slow):
+async def test_a_caller_leaves_at_its_bound_and_the_ending_goes_on(
+    engine, monkeypatch, caplog, slow
+):
+    caplog.set_level(logging.INFO, logger=kas_session_end_fabric.__name__)
     record = engine.start()
     looked, claim = threading.Event(), kas_session_end_fabric._claim
     if slow == "the look at the record":  # every thread of the pool is busy, say
@@ -354,13 +398,64 @@ async def test_a_caller_leaves_at_its_bound_and_the_ending_goes_on(engine, monke
     assert record.exists()
     assert _SID in engine.runtime._unconfirmed_teardowns
     assert _SID not in engine.runtime._session_queues
-    [ending] = kas_session_end_fabric._ENDING.values()
+    left = _said(caplog, kas_session_end_fabric)
+    assert len(left) == 2 and all(_SID in line for line in left)
+    ending = _ending()
     looked.set()
     engine.answering.set()
     assert await finished(ending, "the ending") is True
     assert engine.left_of() == []
     assert engine.sent == [_DELETE if slow == "the engine's delete" else _CLOSE]
+    assert min(engine.bounds) > _DAY  # as long as the engine lives: nobody waits for it
     assert _SID not in engine.runtime._unconfirmed_teardowns
+    assert len(_said(caplog, kas_session_end_fabric)) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [_CLOSE, _DELETE])
+@pytest.mark.parametrize("ledger", ["written", "not writable"])
+async def test_an_ending_the_engine_answers_late_still_ends(engine, monkeypatch, asked, ledger):
+    """After every bound there is: an engine can be busy for a minute. While a session stays
+    marked, Kiro Crew ends no hung command of any chat on that engine."""
+    engine.start()
+    if asked == _DELETE:
+        engine.list_sessions()
+    if ledger == "not writable":
+        folder = released_sessions.released_sessions_dir()
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.write_text("")
+    monkeypatch.setattr(runtime_session_registry, "_TERMINATE_TIMEOUT", 0.0)
+    monkeypatch.setattr(runtime_session_registry, "_CLOSE_TIMEOUT", 0.0)
+    monkeypatch.setattr(released_sessions, "_DELETE_TIMEOUT_SECS", 0.0)
+    answers, written = engine.on_its_own_wire()
+    reading = await _start_reader(engine.runtime)
+    try:
+        await finished(engine.runtime.terminate_session(_SID), "the caller")
+        await async_wait_until(lambda: len(written) == 1)
+        assert _SID in engine.runtime._unconfirmed_teardowns
+        result = await engine._answer(written[0]["method"], written[0]["params"])
+        _feed(answers, {"jsonrpc": "2.0", "id": written[0]["id"], "result": result})
+        await async_wait_until(lambda: not kas_session_end_fabric._ENDING)
+    finally:
+        await _stop_reader(reading)
+
+    assert [request["method"] for request in written] == [asked]
+    assert engine.left_of() == []
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refuses", [(_CLOSE,), (_CLOSE, _DELETE)], ids=["close", "both"])
+async def test_a_close_the_engine_refuses_is_followed_by_its_own_delete(engine, refuses):
+    """It may hold the session still, and its delete ends one as well."""
+    record = engine.start()
+    engine.refuses = refuses
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert engine.sent == [_CLOSE, _DELETE]
+    assert record.exists() is (_SID in engine.runtime._unconfirmed_teardowns) is (len(refuses) == 2)
+    assert list(_entries()) == [_SID]  # the sweep asks again, or finds nothing and drops it
 
 
 @pytest.mark.asyncio
@@ -404,7 +499,7 @@ async def test_a_cancelled_caller_does_not_stop_the_ending(engine):
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await finished(caller, "the cancelled caller")
-    [ending] = kas_session_end_fabric._ENDING.values()
+    ending = _ending()
     engine.answering.set()
     await finished(ending, "the ending")
 
@@ -454,6 +549,22 @@ async def test_each_engine_asked_to_end_a_session_ends_its_own(engine, tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_only_the_endings_own_close_outlasts_the_close_bound(engine):
+    """A chat parked at that moment has a caller that waits for its close."""
+    engine.start()
+    engine.answering.clear()
+    ending = asyncio.create_task(engine.runtime.terminate_session(_SID))
+    await async_wait_until(lambda: engine.sent == [_CLOSE])
+    parking = asyncio.create_task(engine.runtime.evict_session(_SID))
+    await async_wait_until(lambda: engine.sent == [_CLOSE] * 2)
+    engine.answering.set()
+    await finished(asyncio.gather(ending, parking), "both closes")
+
+    assert engine.bounds[0] > _DAY
+    assert engine.bounds[1] == runtime_session_registry._CLOSE_TIMEOUT
+
+
+@pytest.mark.asyncio
 async def test_an_ending_joined_after_its_close_leaves_the_session_confirmed(engine, monkeypatch):
     """Each caller marks the session unconfirmed first, and only the first one's close
     would take the mark away."""
@@ -497,30 +608,6 @@ async def test_an_ending_begun_by_background_work_is_not_held_for_a_persons_turn
     await asyncio.create_task(worker(), context=contextvars.copy_context())
 
     assert classes and not any(classes)
-
-
-@pytest.mark.asyncio
-async def test_a_close_that_is_not_confirmed_leaves_the_record_to_the_sweep(
-    engine, clock, monkeypatch
-):
-    record = engine.start()
-    answer = engine.runtime._send_and_await
-    refuse = AsyncMock(side_effect=asyncio.TimeoutError)
-    monkeypatch.setattr(engine.runtime, "_send_and_await", refuse)
-
-    await engine.runtime.terminate_session(_SID)
-
-    assert record.exists()
-    assert _SID in engine.runtime._unconfirmed_teardowns
-    assert list(_entries()) == [_SID]
-    # The engine gets to the close in the end; the next tick after that finds it let go.
-    monkeypatch.setattr(engine.runtime, "_send_and_await", answer)
-    (engine.home / "session-leases" / f"{_SID}.lease").unlink()
-    clock["now"] += 300.0
-    await _sweep(engine)
-    assert not record.exists()
-    assert _entries() == {}
-    assert engine.sent == []
 
 
 class _Killed(BaseException):
@@ -688,11 +775,16 @@ def _resumed_with_sub_agents(engine: _Engine, monkeypatch) -> None:
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *_a, **_k: cfg))
 
 
-def _with_an_unreadable_record(engine: _Engine, monkeypatch) -> None:
-    def refuse(path):
-        raise PermissionError(13, "Permission denied", str(path))
+def _refuse(path, *_args):
+    raise PermissionError(13, "Permission denied", str(path))
 
-    monkeypatch.setattr(kas_session_end_fabric, "open_file_for_shared_read", refuse)
+
+def _with_an_unreadable_record(engine: _Engine, monkeypatch) -> None:
+    monkeypatch.setattr(kas_session_end_fabric, "open_file_for_shared_read", _refuse)
+
+
+def _in_an_unreadable_store(engine: _Engine, monkeypatch) -> None:
+    monkeypatch.setattr(kas_record_files, "_locate", _refuse)
 
 
 _THE_ENGINES = {
@@ -701,6 +793,7 @@ _THE_ENGINES = {
     "sub-agents of the engine": _with_sub_agents,
     "sub-agents since it was resumed": _resumed_with_sub_agents,
     "an unreadable record": _with_an_unreadable_record,
+    "an unreadable store": _in_an_unreadable_store,
 }
 
 

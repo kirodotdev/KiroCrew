@@ -10,10 +10,11 @@ record (``kas_record_files.delete_unheld``).
 The engine is still asked to delete a record that code must leave alone: one it does not
 find, and one that may have sub-agents' sessions below it. And one in a folder that has the
 list already: the session's row in it holds the first words of the chat, and only the
-engine takes a row out.
+engine takes a row out. It is asked too when it refuses the close.
 
-A record is named in ``released_sessions`` before the close is sent and until it is gone,
-so whatever stops an ending on the way, an exit included, leaves it to that sweep.
+An ending goes on without its callers until the engine has answered, however late, or is
+gone. A record is named in ``released_sessions`` before the close is sent and until it is
+gone, so that sweep has what an exit cuts off and what another program keeps open.
 """
 
 from __future__ import annotations
@@ -35,7 +36,13 @@ logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
-#: When the sweep may take a record over: later than an ending on its way is done with it.
+#: What an ending's own requests may take: as long as the engine lives, whose end fails
+#: them. A session given up at a bound and ended by the engine later would stay marked
+#: unconfirmed for that engine's life. A number, as the bound of every request is one.
+_ITS_LIFE_SECS = 1e9
+
+#: When the sweep may take a record over. An ending is over long before, unless its engine
+#: has not answered yet, and the sweep leaves a record alone that an engine holds.
 _SWEEP_AFTER_SECS = 60.0
 
 #: The waits between two tries at a record, 5 s in all. The engine lets a session go a few
@@ -64,9 +71,9 @@ async def end(runtime: Any, session_id: str, timeout: float) -> bool | None:
     """End *session_id* on *runtime* and have its record gone, *timeout* seconds at most.
 
     True once the record is gone. False when it is not, or not yet: the ending goes on
-    without its caller, and what it leaves is the sweep's. None when the engine's delete is
-    to be sent as it is: to an engine without ``session/close``, and for the ending itself,
-    whose own request comes through here.
+    without its caller. None when the engine's delete is to be sent as it is: to an engine
+    without ``session/close``, and for the ending itself, whose own request comes through
+    here.
     """
     if not runtime.can_release():
         return None
@@ -77,15 +84,24 @@ async def end(runtime: Any, session_id: str, timeout: float) -> bool | None:
         ending.add_done_callback(lambda _ending: _ENDING.pop(key, None))
     elif ending is asyncio.current_task():
         return None
-    await asyncio.wait({ending}, timeout=timeout)
+    answered, _ = await asyncio.wait({ending}, timeout=timeout)
+    if not answered:
+        logger.warning(
+            "session %s has not ended after %gs; its ending goes on", session_id, timeout
+        )
+        ending.add_done_callback(lambda _: logger.info("the ending of %s is over", session_id))
     return ending.done() and not ending.cancelled() and ending.result()
+
+
+def close_bound(runtime: Any, session_id: str, bound: float) -> float:
+    """How long a ``session/close`` is waited for: *bound*, or its engine's life by an ending."""
+    ending = _ENDING.get((id(runtime), session_id))
+    return _ITS_LIFE_SECS if ending is asyncio.current_task() else bound
 
 
 async def _end(runtime: Any, session_id: str) -> bool:
     answer = kas_record_files.ENGINE
-    if await _off_loop(_claim, session_id):
-        if not await runtime.evict_session(session_id):
-            return False
+    if await _off_loop(_claim, session_id) and await runtime.evict_session(session_id):
         answer = await _off_loop(_remove, session_id)
         for pause in _PAUSES:
             if answer != kas_record_files.LATER:
@@ -93,7 +109,7 @@ async def _end(runtime: Any, session_id: str) -> bool:
             await asyncio.sleep(pause)
             answer = await _off_loop(_remove, session_id)
     if answer == kas_record_files.ENGINE and not await runtime.delete_session_record(
-        session_id, timeout=released_sessions._DELETE_TIMEOUT_SECS
+        session_id, timeout=_ITS_LIFE_SECS
     ):
         return False
     # The engine has let the session go. A caller that joined this ending marked it again.

@@ -1790,12 +1790,13 @@ to the conversation the next workflow reuse ends.
   that is not found, for one that may have sessions below it (`workflows/` in its bucket,
   the `kas_subagents` preview on, or that preview's helper among the agents its own
   `session.json` names), and in a folder that has the list already: the session's row there
-  holds the first words of the chat, and only the engine takes it out. The caller waits its
-  usual bound at most and the ending goes on without it; two endings of one session on one
-  engine are one. What an ending leaves (a close not answered within 30 s, an exit, a file
-  another program has open) the sweep deletes. There a record that is held waits for a
-  later tick, behind the due ones not tried yet, and is never sent to the engine, and a
-  lease nobody has touched for an hour holds nothing.
+  holds the first words of the chat, and only the engine takes it out. It is also sent
+  after a close the engine refuses. The caller waits its usual bound at most. The ending
+  goes on without it until the engine has answered, however late, or is gone, and then
+  tries the record for 5 s; two endings of one session on one engine are one. What an exit
+  cuts off and what another program keeps open the sweep deletes. There a record that is
+  held waits for a later tick, behind the due ones not tried yet, and is never sent to the
+  engine, and a lease nobody has touched for an hour holds nothing.
 - **Starting the loop.** `SessionManager.start_pool` always starts the cleanup loop, so a
   gateway that never allocates still runs the boot sandbox reclaim, the periodic sweeps and
   this hook. `get_or_create`, and `open_task_session` when it sets a delay, start it again; the start is
