@@ -75,7 +75,8 @@ def _ids() -> _Rows:
     ids.update(info.name for info in agents if crew_api_models._masked_row(info, mask) is not None)
     rows = [{"id": name} for name in ids]
     # Not kept when the baseline judged one in the place of the installed context
-    # (``platform.context._scan_verdict``).
+    # (``platform.context._scan_verdict``). A check that runs out of memory or stack answers
+    # "a secret", so its name stays out until the names change, as in main's kept verdicts.
     if context._redact_degrades() == degrades:
         _IDS = (made_of, rows)
     return rows
