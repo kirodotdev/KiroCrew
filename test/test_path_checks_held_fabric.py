@@ -175,7 +175,7 @@ def test_the_crew_log_root_is_asked_about_once_per_pass(monkeypatch):
 @requires_symlinks
 @posix_only
 @each_check
-def test_through_a_linked_home_only_a_pass_spares_a_resolve(ask, through_a_link, resolves):
+def test_through_a_linked_home_the_next_pass_resolves_again(ask, through_a_link, resolves):
     with resolved_pass():
         first = ask()
         assert resolves

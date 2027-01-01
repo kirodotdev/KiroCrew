@@ -4,8 +4,7 @@ Resolving a path is one ``lstat`` per folder on the way to it, and each one hand
 to another thread. So a folder whose parents are already settled is asked about by
 itself here, and an answer outlives one pass (:mod:`kiro_crew.resolved_pass`) only in the
 work ledger's memo (``work_ledger_store._contained``). That memo's own text says what
-makes an answer stale, and why it keeps none on Windows or for a data home reached
-through a link.
+makes an answer stale, and when it keeps none.
 
 Every path whose answer is held here, by that memo or by a pass, lies under ``crew-log``,
 ``ledger`` or ``work-ledger`` in the data home. Those three are hidden from sandboxed
