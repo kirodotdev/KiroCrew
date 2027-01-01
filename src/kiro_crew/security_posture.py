@@ -1585,12 +1585,15 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # registered sink.
         "crash_guard.py",
         # Defensive scrub: hooks.py redacts a persisted last_error as it loads a
-        # hook (ScriptHook.from_dict), and hook_runtime/script_hooks.py redacts a
-        # hook's output before storing it in last_error (an internal model field).
+        # hook (ScriptHook.from_dict), hook_runtime/script_hooks.py redacts a
+        # hook's output before storing it in last_error (an internal model field),
+        # and hook_runtime/fire_gates.py redacts the deny list's refusal, which
+        # run_script_hook stores there too.
         # The egress boundary is the dashboard API handler that serializes hooks
         # via to_dict() — already a registered sink.
         "hooks.py",
         "hook_runtime/script_hooks.py",
+        "hook_runtime/fire_gates.py",
         # Helper, not a boundary: ``hook_tool_input`` redacts each string value of a
         # tool call's structured params to build the ``tool_input`` of the PreToolUse
         # stdin payload. The callers that hand that payload to a hook process

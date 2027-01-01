@@ -190,6 +190,7 @@ export default function ChatPane({
   openSideChat,
   onShowPins,
   hostPinError,
+  backgroundTasks = true,
   leading,
   onFileOpen,
   onFolderOpen,
@@ -1508,7 +1509,8 @@ export default function ChatPane({
           ? (
             // `dock-inert` too, marked while it overflows, as the chat page's band:
             // the empty strip beside a short bar passes the wheel to the transcript.
-            <div ref={markOverflowing} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
+            // Hidden, not unmounted, while withheld: a Stop in flight keeps its result.
+            <div ref={markOverflowing} hidden={!backgroundTasks} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
               <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
             </div>
           )
