@@ -176,6 +176,7 @@ async def stop_running_turn(
     surface: ReceiptSurface,
     owner: str,
     deliver: Callable[[str], Awaitable[Any]],
+    on_accept: Callable[[], None] = lambda: None,
 ) -> str:
     """Abort the in-flight turn, drop the caller's queued messages, finalize the receipt.
 
@@ -187,6 +188,9 @@ async def stop_running_turn(
     For that reason it must hand back WHAT LANDED -- a message id, a ts, a bool --
     since a falsy result is how a transport that swallows its own send error says
     the caller was never told, and the escalation then stays unarmed.
+
+    *on_accept* is called once no compaction can decline the Stop, before anything is
+    awaited: a channel drops there what it holds outside the queue.
 
     **The queue clear is the CALLER's, not the session's.** ``owner`` is the token
     :func:`kiro_crew.messaging.queue_drain.owner_token` builds for the person who typed
@@ -245,6 +249,7 @@ async def stop_running_turn(
             await decline_stop(session_key, owner, _say_declined)
             return STOP_REPLY_COMPACTING
         force = True
+    on_accept()
     await note_user_stop(sessions, session_key, owner)
     cancelled_turn = False
     if force:
