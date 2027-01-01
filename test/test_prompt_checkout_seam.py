@@ -363,6 +363,49 @@ async def test_a_teardown_survivor_keeps_the_prompt_counted_across_a_respawn(rep
 
 
 @pytest.mark.asyncio
+async def test_a_shell_command_no_record_holds_keeps_the_prompt_counted_after_a_kill(
+    repo, monkeypatch
+):
+    """A kill whose engine left a shell command running hands over a survivor
+    that no child record holds: the prompt stays counted until the busy check
+    sees that command gone."""
+    from test_acp_runtime_death import _neuter_kill_side_effects
+
+    from kiro_crew.acp import runtime as acp_runtime
+    from kiro_crew.acp import runtime_tree_kill, tool_commands
+
+    if runtime_tree_kill.platform_compat.IS_WINDOWS:
+        pytest.skip("the Windows owned drain confirms the whole tree itself")
+    # Above every pid an OS issues, so it names no real process.
+    command = 2**32 + 7
+    rt, _reader, proc = _runtime(str(repo))
+    _neuter_kill_side_effects(monkeypatch, proc)
+    await rt.send_request(METHOD_PROMPT, {"sessionId": SID, "prompt": []})
+    # An engine that died on a signal ran no cleanup of its own, so the kill
+    # ends its shell commands itself; one is still running afterwards.
+    proc.returncode = -9
+    rt._child_pids = {}
+    asked: list[tuple[int, str]] = []
+
+    async def _one_command_left(runtime, root, instance):
+        asked.append((root, instance))
+        return [command]
+
+    monkeypatch.setattr(tool_commands, "end_tool_commands", _one_command_left)
+    alive = {command}
+    monkeypatch.setattr(
+        acp_runtime, "_prune_dead_descendants", lambda saved: [p for p in saved if p in alive]
+    )
+    await rt.kill(expected=True)
+    assert (proc.pid, "inst-a") in asked
+    assert rt.process_tree_confirmed_dead is False
+    assert await _busy(repo) is True
+    alive.clear()
+    assert await _busy(repo) is False
+    assert not guard.has_lingering()
+
+
+@pytest.mark.asyncio
 async def test_a_windows_drain_that_raises_keeps_the_prompt_until_its_root_is_gone(
     repo, monkeypatch
 ):
