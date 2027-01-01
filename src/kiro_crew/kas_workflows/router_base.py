@@ -290,8 +290,8 @@ class PendingApproval:
             "workflowId": self.workflow_id,
             "nodeId": self.node_id,
             "title": self.title,
-            "command": self.command,
             "path": self.path,
+            "command": self.command,
             "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
