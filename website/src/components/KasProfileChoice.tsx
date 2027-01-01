@@ -20,6 +20,7 @@ export default function KasProfileChoice({
   cancelLabel,
   continueLabel,
   intro,
+  hidden = 0,
   canContinue = true,
   onContinue,
   onCancel,
@@ -34,6 +35,8 @@ export default function KasProfileChoice({
   continueLabel?: string
   /** One line in place of the heading and its body, where a dialog title already names the step. */
   intro?: string
+  /** How many profiles are not listed because this sign-in was made with a code. */
+  hidden?: number
   /** False when there is nothing to pick (a list of one): no Continue button. */
   canContinue?: boolean
   /** True while the pick (or a cancel) is in flight: nothing can be pressed twice. */
@@ -94,6 +97,11 @@ export default function KasProfileChoice({
           </label>
         ))}
       </div>
+      {hidden > 0 ? (
+        <p className="mt-3 text-[13px] text-muted" data-testid="kas-profile-choice-hidden">
+          {t('components.kasLogin.choose_profile_hidden', { hidden })}
+        </p>
+      ) : null}
       <ErrorNotice className="mt-4" askAgent={askAgent} message={notice || null} testId="kas-login-settle-error" />
       <div className="mt-4 flex items-center gap-2">
         {canContinue ? (

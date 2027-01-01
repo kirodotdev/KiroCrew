@@ -786,12 +786,11 @@ def token_auth_middleware(
                     # loopback caller (kiro-cli / MCP) authenticated" from "no
                     # auth ran at all".
                     request["internal_auth"] = True
-                    # A call that names NO session reads as the person, which an app
-                    # backend and a sandboxed process are not. Asked before any other
-                    # check, so nothing else answers for one: an app backend reaches its
-                    # own app's paths only, as that app; a caller whose process cannot be
-                    # identified is refused; a sandboxed one is logged, or refused when
-                    # enforced.
+                    # An app backend reaches its own app's paths only, as that app,
+                    # whatever session it names. A call naming NO session reads as the
+                    # person, so there a caller whose process cannot be identified is
+                    # refused and a sandboxed one is logged, or refused when enforced.
+                    # Asked before any other check, so nothing else answers for them.
                     _refused, _backend_app = await sessionless_internal_call_verdict(
                         request, path, capability_granted=_ipc_granted
                     )
@@ -831,7 +830,8 @@ def token_auth_middleware(
                     # so writing ``""`` here would turn their refusal of this
                     # transport into an admission. Absence keeps those exactly
                     # as they were; presence makes the app-ownership guards bite.
-                    _derived_app = _derive_internal_caller_app(request)
+                    # An app backend's own attribution above outranks its declared key.
+                    _derived_app = _backend_app or _derive_internal_caller_app(request)
                     if _derived_app:
                         request["app"] = _derived_app
                         # POSITIVE non-dashboard-user signal for the WS scope
@@ -1870,6 +1870,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _audit,
         _caller_on_host,
         _caller_placement,
+        _named_session_app,
         _names_no_session,
         _platform_has_sandbox,
         _row_due,

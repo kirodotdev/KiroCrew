@@ -2804,7 +2804,7 @@ checks every call that names no session and did not arrive on an agent-socket
 capability, right after the internal grant and before any other check, with
 `token_auth_sessionless._caller_placement` (the owner-token mint's kind of
 evidence: the connection's peer pid over the unix socket or loopback TCP, matched
-against the app backends this gateway spawned, then the Linux namespaces or the
+against the app backends this gateway spawned or adopted, then the Linux namespaces or the
 macOS sandbox state). An app backend reaches only its own app's paths
 (`token_auth_app_scope._app_owns_path`: `/api/apps/<app>/`), in every mode. Any other
 path, for a read as for a write, answers 403 `app_token_required`
@@ -2876,8 +2876,31 @@ its parent or the root exits, until the tree retires and ends its members. The r
 the root's `Popen`, so the root's pid cannot be reused while the record exists. A worker
 that broke away from the Job, or whose backend was given no Job (cleanup capacity refused,
 or the assignment failed), is matched by descent alone.
-A backend this gateway adopted rather than spawned has no record here, so its calls are not
-attributed to its app.
+A backend this gateway adopted rather than spawned is matched by the owners recorded at
+adoption (`apps.backend.adopted_backend_apps`): a process is the app's when it, or a
+process in its chain of parents below the gateway, is such an owner still running with the
+recorded start identity, or, on POSIX, when the process or one of those parents is in an
+OS session that owner leads. A stop or health rebind keeps displaced owners on record
+until their exit or PID reuse is confirmed. An unreadable identity does not match or
+remove the record. A connection attributed to more than one app is refused, including
+when the apps adopted the same process or matched through different parents or session
+leaders. If the parent chain changes or a lookup fails after an owner matches, both
+named and session-less calls are refused because another owner cannot be ruled out.
+With no match, the lookup still raises the read error. A worker detached from an adopted
+backend with no such parent or session is not matched.
+
+A call that names a session is looked up too, because a backend can declare any session
+(`token_auth_sessionless._named_session_app`). The lookup runs only while
+`apps.backend.backends_may_be_running` answers `True`; with no app backend it costs
+nothing. Only a positive match changes the answer: such a call gets the rule above (its own
+app's paths only, as that app, whatever session it declares, and the declared session
+supplies no app claim). Every other call, one whose process cannot be read included, keeps
+its answer and writes no row from this check. So a named call is still the person's when the
+backend cannot be matched: the two cases above, a lookup that fails, and a backend that
+closes its connection or exits before the gateway reads its owners. Over loopback TCP the
+lookup runs on `internal_caller_executor`; on Linux it first lists the processes under the
+backends (`apps.backend.backend_process_candidates`, one pass over `/proc/<pid>/stat`) and
+reads only their descriptors.
 A connection the gateway itself holds is its own call. A caller no process
 can be named for (no readable owner, owners in two apps, any owner that exited before it
 was matched, or no match while a backend's Job or the caller's chain of parents could not
@@ -2913,7 +2936,8 @@ the mode below. Windows has no OS sandbox: an identified process there is an app
 backend or on the host. The blocking peer read runs on
 `internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
 `sandboxed_internal_caller`, never on the owner-token mint's
-`local_auth_executor`: over loopback TCP the read walks every process's
+`local_auth_executor` (a unix socket's session-less or named-session lookup is cheap and
+runs on `peer_identity_executor`, so it never waits behind a TCP scan): over loopback TCP the read walks every process's
 descriptors, and one call per internal request must not queue the mint.
 The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
 per-session token check) run on the same module's `peer_identity_executor`

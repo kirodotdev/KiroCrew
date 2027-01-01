@@ -977,6 +977,8 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
     if module is not None and hasattr(module, "_spawned_children"):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
+        _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
+        _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
 
 

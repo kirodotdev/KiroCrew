@@ -472,6 +472,8 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+  /** How many listed profiles were left out: this sign-in was made with a code they don't allow. */
+  hidden_profiles?: number
   /** On a failed or expired browser sign-in: the person picked an AWS account on the
    *  Kiro page, so a code for the button they first pressed would not finish it. */
   aws_choice?: boolean
@@ -484,6 +486,8 @@ export interface KasLoginProfileChoice {
   selected: string
   /** The profile in use; '' when it is not one of `profiles`. */
   current: string
+  /** How many listed profiles were left out: this sign-in was made with a code they don't allow. */
+  hidden_profiles?: number
 }
 
 /**
