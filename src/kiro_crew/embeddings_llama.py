@@ -332,7 +332,7 @@ def _emit_embed_timing(
     # would otherwise emit thousands of INFO lines and bury the interactive ones
     # this log exists to surface.
     reportable = wait_ms >= _EMBED_WAIT_LOG_MS and priority != PRIORITY_BULK
-    level = logging.INFO if reportable or True else logging.DEBUG  # PROBE: every embed
+    level = logging.WARNING if reportable or True else logging.DEBUG  # PROBE: every embed
     logger.log(
         level,
         "Embed timing: wait=%.0fms infer=%.0fms n=%d chars=%d prio=%d%s",
@@ -1045,7 +1045,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                     job.started = job.started or started
                     if jobs is None:
                         job.result = self._infer(job.llm, job.texts, job.work)
-                        logger.info(
+                        logger.warning(
                             "PROBE infer prio=%d n=%d chars=%d threads=%s ms=%.0f",
                             prio,
                             len(job.texts),
@@ -1126,7 +1126,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                         out = self._infer_bulk_text(jobs, job, text, stops)
                         # The stopped attempt counts too: it is model time all the same.
                         busy += time.monotonic() - started
-                        logger.info(
+                        logger.warning(
                             "PROBE bulk-text prio=%d batch=%d chars=%d threads=%s ms=%.0f stop=%s",
                             prio,
                             len(job.texts),

@@ -87,7 +87,7 @@ def _serve_embed(vector_store: "VectorMemoryStore") -> Callable[[dict[str, Any]]
             priority if isinstance(priority, int) else PRIORITY_NORMAL,
             query=frame.get("query") is True,
         )
-        logging.getLogger("kiro_crew.probe").info(
+        logging.getLogger("kiro_crew.probe").warning(
             "PROBE child-embed prio=%s query=%s chars=%d ok=%s ms=%.0f",
             priority,
             frame.get("query") is True,
