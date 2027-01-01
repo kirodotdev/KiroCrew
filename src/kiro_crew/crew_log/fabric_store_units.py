@@ -38,7 +38,7 @@ class _ProvedRows(dict[str, "tuple[str, str, int] | None"]):
     #: The file holds every row here but the ``unsaved`` ones, so they can be appended.
     filed = False
 
-    #: Rows the file holds for names the root no longer lists. They are never used; past
+    #: Rows the file holds for names the root does not list. They are never used; past
     #: ``WRITE_AFTER_READS`` the next write replaces the file.
     gone = 0
 
