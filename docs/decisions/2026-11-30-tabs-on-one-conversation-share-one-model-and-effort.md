@@ -1,5 +1,6 @@
 # Tabs on one conversation share one model and reasoning effort
 
+Summary: Tabs on one conversation share its model, reasoning effort and routing choice, so a pick through one tab is what every tab shows, runs and saves, and a tab created onto a live conversation keeps its model and effort.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

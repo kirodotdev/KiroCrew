@@ -524,8 +524,10 @@ export default function DecisionTray() {
     if (allDoneTimer.current) { clearTimeout(allDoneTimer.current); allDoneTimer.current = null }
     setAllDone(false)
     setQuietExit(false)
-    // A tray whose last card was leaving keeps its room for the card that came.
+    // A tray whose last card was leaving keeps its room for the card that came, and is drawn in full
+    // again: here when that card has gone, in its own `finish` while it still leaves.
     reserve.current?.stay()
+    if (tray.current && !leavingIds.current.size) trayAtRest(tray.current)
   }, [cards.length])
 
   // Parts of cards no longer in the row are let go.
@@ -545,8 +547,8 @@ export default function DecisionTray() {
   /** The page as a phone's keyboard leaves it, with the tray where it comes to rest and not where it is on its way there. */
   const read = useCallback((tr: HTMLElement, face?: HTMLElement | null) => {
     const p = readPage(tr, narrow, face, refusedLine.current)
-    return narrow ? { ...p, trayBottom: p.trayBottom - stand.off, viewH: stand.height } : p
-  }, [narrow, stand])
+    return narrow ? { ...p, trayBottom: p.trayBottom - stand.off, viewH: phone ? stand.openHeight : stand.height } : p
+  }, [narrow, phone, stand])
   const hostOf = useCallback((): RowHost | null => {
     const tr = tray.current, st = strip.current, ct = rowContent.current
     if (!tr || !st || !ct) return null
@@ -649,6 +651,8 @@ export default function DecisionTray() {
   // over any motion still running from where it is drawn.
   useLayoutEffect(() => {
     const prev = lifted.current
+    if (openId) stand.opens()
+    else stand.closes()
     if ((prev?.id ?? null) === openId) return
     // No close may run (the row is off the page): the order held for this card is let go all the same.
     if (openId === null) quiet.current.moved()

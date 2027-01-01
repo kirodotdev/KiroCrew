@@ -1,5 +1,6 @@
 ---
 title: Slack channels reach a team Crew through the Kiro relay, on the Crew's own Slack path
+summary: "The contract for Slack channels reaching a team Crew through the Kiro relay: feature word `svc.slack`, frame field `service` set only by the relay, `POST /slack/events` answered 2xx at once, `slack.transport` set to `socket` (default) or `relay`, the delivery and method tables, the native owner and `slack.shared_access` rules, and (§8) a Bot's own Slack connection going through the Relay in relay mode. K1 (events) and K2 (answers) are on main (`slack/relay_inbound.py`, `slack/web_api.py`); §8 is not built yet. Answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Verified at `c66e09b0e5`"
 status: in-progress
 author: zejiangg (drafted with an agent session)
 created: 2026-12-12

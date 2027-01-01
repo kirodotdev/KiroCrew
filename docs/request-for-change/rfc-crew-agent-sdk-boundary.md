@@ -1,5 +1,6 @@
 ---
 title: Crew Agent SDK Boundary — isolate the codebase from ACP, and name the host contract
+summary: "Both named deliverables are on main: the `agent_sdk` package (`drivers/acp.py`, `backend_identity.py`, `provider_identity.py`, `backend_install.py`, `native_commands.py`) and the shrink-only import ratchet `scripts/check_agent_sdk_boundary.py`. What remains is the cleanup the boundary was declared to enable: `providers/base.py` still aliases `AcpEvent` as the \"provider-agnostic\" event type, direct `kiro_crew.acp` import edges remain outside `acp/` and `providers/`, and `acp/worker_pool.py` still imports back from `session_pid.py` behind a cycle guard"
 status: partial
 revision: v4
 author: zejiangg, with Kiro

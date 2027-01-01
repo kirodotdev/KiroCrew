@@ -599,7 +599,7 @@ def _typed_words_as_sent(typed: str, sender_tags: bool = False) -> str:
     )
     from kiro_crew.context_assembly.markers import neutralize_sender_tag
 
-    sent = _neutralize_structural_markers("x" + typed)[1:]
+    sent = _neutralize_structural_markers("x" + typed, typed=True)[1:]
     if sender_tags:
         sent = neutralize_sender_tag("x" + sent)[1:]
     return sent.translate(_MULTIBYTE_TABLE)
@@ -1028,13 +1028,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         from kiro_crew.owner_actions import notes as owner_notes
 
         owner_notes.adopt(state, slot, session_key)
+        from kiro_crew.dashboard import pause_cut_note
+
+        pause_cut_note.at_turn(turn)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
-            from kiro_crew.dashboard import approval_news, approval_opener, refused_request
+            from kiro_crew.dashboard import approval_news, approval_opener
 
             fresh = [
                 notice
@@ -1046,7 +1049,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
-                _carries_other_text |= not all(map(refused_request.is_line, fresh))
+                _carries_other_text |= not all(map(pause_cut_note.brings_no_words, fresh))
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses
@@ -1652,6 +1655,7 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     if (
         turn._saw_terminal_event
         and turn._stop_reason == STOP_REASON_CANCELLED
+        and not turn._terminal_synthetic
         and turn._turn_emitted
         and capabilities_of(turn.client).keeps_history_on_cancel
     ):
@@ -1659,6 +1663,15 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     if not turn._turn_landed or turn._empty_verdict_left_prompt_unanswered:
         return False
     return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
+
+
+def _quiet_cancel_kept(turn: _ChatTurn) -> bool:
+    """Only an answered cancel can confirm the quiet end's prompt stayed in history."""
+    return (
+        turn._stop_reason == STOP_REASON_CANCELLED
+        and getattr(turn, "_quiet_repeat", False)
+        and _copy_landed(turn)
+    )
 
 
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
@@ -1689,17 +1702,10 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     from kiro_crew.dashboard.stop_report_hold import settle_prompt_notices
 
     settle_prompt_notices(state, turn)
-    # Replay settlement belongs on the one path every turn exit crosses.
-    # A clean, non-synthetic landed end_turn is the only ordinary terminal
-    # whose fresh native transcript is durable enough to replace the prior
-    # full-history SID. Exceptions, hard cancellation, synthetic completion,
-    # recovery returns and unlanded terminals re-arm the lease; close_all then
-    # sees provider_switch_replay and preserves the old SID on restart. A re-arm
-    # whose turn kept its prompt (the first-turn history rule below) notes the
-    # replay delivered, so the next prompt does not send it again. A slash
-    # command's native answer never commits the SID, and neither does a turn
-    # admitted on a delivered lease whose process was respawned before its prompt
-    # went out: that conversation never got the replay, so the next turn sends it.
+    # A replay replaces the prior SID only once its history is durable. A
+    # re-armed lease that kept the prompt records delivery for this incarnation
+    # so the next turn skips the copy. A slash command sent no history.
+    quiet_cancel_kept = _quiet_cancel_kept(turn)
     if _replay_accepted_this_turn:
         try:
             _replay_reached = (
@@ -1707,8 +1713,10 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
                 or turn._replay_admitted_incarnation == turn.client.context_incarnation
             )
             _replay_landed = (
-                turn._turn_landed
-                and turn._stop_reason == STOP_REASON_END_TURN
+                (
+                    (turn._turn_landed and turn._stop_reason == STOP_REASON_END_TURN)
+                    or quiet_cancel_kept
+                )
                 and not _terminal_synthetic
                 and not turn._had_empty_response_verdict
                 and not turn.is_slash
@@ -1853,7 +1861,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     # (``not _turn_emitted``: a pre-stream 5xx re-queue, a bare early return)
     # never streamed, so the history did NOT reach the provider and the debt
     # correctly stays armed for the re-queue to rebuild.
-    _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn)
+    _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn) or quiet_cancel_kept
     # By the same rule, the kept agentSpawn output a first observe turn, or a
     # rewound prompt, owed.
     if turn._agent_spawn_context_sent and _first_turn_history_delivered:

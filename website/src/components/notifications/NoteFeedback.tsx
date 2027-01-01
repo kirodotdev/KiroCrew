@@ -1,8 +1,8 @@
 /**
- * The bell's side of "Learn when to ping from my answers" (`dashboard.note_feedback`).
+ * The bell's side of "Let me choose how bots notify me" (`dashboard.note_feedback`).
  *
- * A Bot's note the gateway stamped `learn_bot` offers Sooner, Later and Not
- * needed, as one radio group, on its feed row and in its detail panel; never on
+ * A Bot's note the gateway stamped `learn_bot` offers Alert me, Show quietly and
+ * Hide, as one radio group, on its feed row and in its detail panel; never on
  * the in-app banner. Two matching answers on two notes from one Bot and one
  * channel make that pair's rule, and the note that made it shows a line naming
  * the rule, with Undo. A note a rule shaped carries a tag in its detail panel.
@@ -34,7 +34,6 @@ import { queryReadFailed } from '../../utils/queryReadFailed'
 import ErrorNotice, { HiddenWhileWaiting } from '../ErrorNotice'
 import SegmentedControl from '../SegmentedControl'
 import { Badge, Btn } from '../ui'
-import { channelIdLabel } from './notificationChannels'
 
 const ANSWER_LABEL_KEY: Record<NoteAnswer, string> = {
   sooner: 'components.notifications.noteFeedback.sooner',
@@ -104,7 +103,7 @@ function RuleLine({ rule, canUndo, onUndone }: { rule: NotificationBotRule; canU
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="note-rule-line">
       <span id={lineId} className="text-[12px] text-muted min-w-0">
-        {t(RULE_LINE_KEY[rule.rule], { source: channelIdLabel(rule.source), bot: rule.name || rule.bot })}
+        {t(RULE_LINE_KEY[rule.rule], { bot: rule.name || rule.bot })}
       </span>
       {canUndo && (
         <Btn
@@ -166,9 +165,8 @@ export function NoteFeedbackRow({ n, className = '' }: { n: Notification; classN
     <div ref={rowRef} className={`flex flex-col gap-1 ${className}`} data-testid="note-feedback">
       {gate.canAnswer && (
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-          {/* A sighted reader's caption: "Later" is about the notes to come,
-              not a snooze of this one. The group's own name says it for a
-              screen reader. */}
+          {/* A sighted reader's caption: the choice is about the notes to come,
+              not this one. The group's own name says it for a screen reader. */}
           <span aria-hidden className="text-[11px] text-muted shrink-0">{t('components.notifications.noteFeedback.next_time')}</span>
           <SegmentedControl<NoteAnswer | ''>
             segments={NOTE_ANSWERS.map(key => ({ key, label: t(ANSWER_LABEL_KEY[key]), disabled: answer.isPending }))}

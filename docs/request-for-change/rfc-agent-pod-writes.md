@@ -1,5 +1,6 @@
 ---
 title: An agent writes to the test pods this host's Dev Fleet pinned
+summary: "Accepted 2026-12-22 by the repository owner's ruling, restated in [#57192](https://github.com/kirodotdev/KiroCrew/issues/57192). The core part is in the open pull request on branch `feat/pod-agent-write`: `ctx.pods.api` sends a write to a pod on this host pinned to the app's checkout only when it is one of `instance_pane_route_class.POD_WRITE_FIELDS` (send a message, open or retitle a chat, set the approval mode), matched on the literal path with only its listed body fields, behind the same pin, lock, per-request mint, credential-route refusal and audit row as a read. Dev Fleet's `pod_api` and the core re-pin follow."
 status: in-progress
 author: iamwhatever, with Kiro Crew
 created: 2026-12-22

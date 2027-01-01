@@ -1,5 +1,6 @@
 ---
 title: Federated App Platform — Dynamic ESM Loading with Import Maps
+summary: "Phase 1 substantially shipped, Phase 3 half-built. Phase 2, Phase 1's removals, Phase 4, Phase 5 unstarted"
 status: partial
 author: KiroCrew contributors
 created: 2026-04-18

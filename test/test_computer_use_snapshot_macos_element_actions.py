@@ -3,7 +3,8 @@
 An accessibility click tries ``AXPress`` first, advances to ``AXConfirm`` only on an
 action-unsupported answer and names the verb that worked, stops at the first real AX error,
 opens a right click with ``AXShowMenu`` and never a press, and still attempts a verb the
-element does not advertise. When every direct verb fails, the click presses a pressable
+element does not advertise. In a text field it puts the focus there in place of ``AXConfirm``,
+which would submit the text. When every direct verb fails, the click presses a pressable
 ancestor of comparable size and says so in its result; it declines an ancestor many times
 larger, climbs at most ``MAX_ANCESTOR_PRESS_HOPS`` parents, never climbs from an element
 with no frame, never falls back for a right click, leaks no CF reference, and is never
@@ -45,16 +46,25 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 from test_computer_use_ffi import _Fakes
 
 from kiro_crew.computer_use import (
+    effect,
     macos_driver,
     macos_ffi,
+    macos_ffi_ax,
     macos_skylight,
+    served_call,
     set_value_macos,
     snapshot_macos,
+    type_text_macos,
 )
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     MAX_ANCESTOR_PRESS_HOPS,
+    MOUSE_BUTTON_LEFT,
+    MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
+    READBACK_UNCHANGED,
     ClickRequest,
 )
 from kiro_crew.testing.clock import ManualClock
@@ -173,6 +183,206 @@ class TestTheAccessibilityPressLadder:
         assert "AXPress" in self._performed(fakes)
 
 
+class TestAClickInATextField:
+    """It puts the cursor there. ``AXConfirm``, which a native field lists in place of
+    ``AXPress``, submits the text as Return does, so no click sends it."""
+
+    @staticmethod
+    def _staged(fakes: _Fakes, monkeypatch, actions: "list[str] | None", clock=None, **more):
+        """A driver, the field's record, and a click that says what it sent and focused."""
+        field = fakes.new_element()
+        spec = {"role": "AXTextField", "value": "abc", "handle": field, **more}
+        if actions is not None:
+            spec["actions"] = actions
+        _stage_window(fakes, children=[spec])
+        fakes.ax.settable[(field, "AXFocused")] = True
+        backend = macos_driver.MacOSBackend()
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.role == spec["role"])
+        focused: list = []
+
+        def write(elem, name):
+            if name == "AXFocused":
+                focused.append(elem)
+                fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = elem
+            return macos_ffi.AX_ERR_SUCCESS, False
+
+        monkeypatch.setattr(macos_ffi, "ax_set_true_bounded", write)
+        monkeypatch.setattr(macos_driver.apps_macos, "is_frontmost", lambda _pid: False)
+        (clock or ManualClock()).install(monkeypatch, effect)
+
+        def click(**request):
+            del fakes.ax.calls[:], focused[:]
+            asked = ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, **request)
+            result = backend.click(_APP, rec, asked)
+            return result, TestTheAccessibilityPressLadder._performed(fakes), len(focused)
+
+        return click
+
+    @pytest.mark.parametrize("role", ["AXTextField", "AXTextArea", "AXComboBox"])
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_one_that_lists_AXConfirm_gets_the_focus_and_no_action(
+        self, fakes: _Fakes, monkeypatch, role: str, count: int
+    ):
+        click = self._staged(fakes, monkeypatch, ["AXConfirm", "AXShowMenu"], role=role)
+        result, sent, focused = click(count=count)
+        assert result.ok and (sent, focused) == ([], 1)
+        assert "takes the focus" in result.text
+        assert result.effect.readback == READBACK_MATCHED and not result.took_focus
+        # It has the focus now, and a second write could take it away again.
+        result, sent, focused = click(count=count)
+        assert result.ok and (sent, focused) == ([], 0) and "already" in result.text
+        assert result.effect.readback == READBACK_UNCHANGED and not result.took_focus
+
+    @pytest.mark.parametrize(
+        "actions, tried",
+        [(["AXPress", "AXConfirm"], ["AXPress"]), (["AXShowMenu"], []), ([], ["AXPress"])],
+    )
+    def test_one_that_takes_no_press_gets_the_focus_too(
+        self, fakes: _Fakes, monkeypatch, actions: "list[str]", tried: "list[str]"
+    ):
+        click = self._staged(fakes, monkeypatch, actions)
+        _force_action_result(fakes, "AXPress", macos_ffi.AX_ERR_ACTION_UNSUPPORTED)
+        result, sent, focused = click()
+        assert result.ok and (sent, focused) == (tried, 1)
+
+    def test_one_that_takes_a_press_is_pressed(self, fakes: _Fakes, monkeypatch):
+        click = self._staged(fakes, monkeypatch, ["AXPress", "AXConfirm"])
+        result, sent, focused = click()
+        assert result.ok and (sent, focused) == (["AXPress"], 0)
+
+    def test_a_right_click_opens_its_menu(self, fakes: _Fakes, monkeypatch):
+        click = self._staged(fakes, monkeypatch, ["AXConfirm", "AXShowMenu"])
+        result, sent, focused = click(button=MOUSE_BUTTON_RIGHT)
+        assert result.ok and (sent, focused) == (["AXShowMenu"], 0)
+
+    def test_a_middle_click_neither_focuses_nor_submits_it(self, fakes: _Fakes, monkeypatch):
+        click = self._staged(fakes, monkeypatch, ["AXConfirm", "AXShowMenu"])
+        result, sent, focused = click(button=MOUSE_BUTTON_MIDDLE)
+        assert not result.ok and (sent, focused) == ([], 0)
+
+    @pytest.mark.parametrize("actions", [["AXPress"], ["AXConfirm"]])
+    def test_it_waits_while_another_call_types(
+        self, fakes: _Fakes, monkeypatch, actions: "list[str]"
+    ):
+        """The rest of that text would go on in this field: a press can move the focus too. The
+        window's lock comes second, as it does for that call, so neither waits for the other."""
+        click = self._staged(fakes, monkeypatch, actions)
+        monkeypatch.setattr(served_call, "TURN_WAIT_SECS", 0.0)
+        place, turns = macos_driver.window_state_macos.as_it_was, []
+
+        def as_it_was(*args, **more):
+            turns.append(type_text_macos.TURN.locked())
+            return place(*args, **more)
+
+        monkeypatch.setattr(macos_driver.window_state_macos, "as_it_was", as_it_was)
+        with type_text_macos.TURN:
+            result, sent, focused = click()
+        assert not result.ok and (sent, focused) == ([], 0) and "nothing was sent" in result.text
+        assert not turns
+        assert click()[0].ok and turns == [True] and not type_text_macos.TURN.locked()
+
+    def test_an_app_that_stops_answering_is_not_read_for_long(self, fakes: _Fakes, monkeypatch):
+        """Keys for any other app wait for this click. Past the end of the scope a read answers
+        without asking the app."""
+        clock, ended = ManualClock(), []
+        clock.install(monkeypatch, type_text_macos)
+        clock.install(monkeypatch, macos_ffi_ax)
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"], clock)
+
+        def read(*_a):
+            ended.append(macos_ffi.ax_read_timed_out())
+            clock.advance(set_value_macos.READBACK_BUDGET_SECS)
+            return False
+
+        monkeypatch.setattr(macos_driver.snapshot_macos, "holds_focus", read)
+        assert click()[0].effect.readback == READBACK_INCONCLUSIVE
+        assert ended == [False, False, True, True, True]  # the first is before the write
+
+    def test_one_that_has_the_focus_keeps_the_click(self, fakes: _Fakes, monkeypatch):
+        """Whether or not it could be given: the click goes to no control around it."""
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"])
+        assert click()[2] == 1
+        fakes.ax.settable.clear()
+        monkeypatch.setattr(macos_driver, "_ancestor_press", lambda *_a, **_k: pytest.fail("sent"))
+        result, sent, focused = click()
+        assert result.ok and (sent, focused) == ([], 0)
+
+    def test_a_stop_while_the_focus_is_read_keeps_the_cursor(self, fakes: _Fakes, monkeypatch):
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"])
+        reads: list = []
+        monkeypatch.setattr(
+            macos_driver.snapshot_macos, "holds_focus", lambda *_a: bool(reads.append(1))
+        )
+        stopped = served_call.ServedCall(refusal=lambda: "stopped" if reads else None)
+        with served_call.serving(stopped):
+            result, sent, focused = click()
+        assert reads and (sent, focused) == ([], 0)
+        assert not result.ok and result.text == "stopped"
+
+    @pytest.mark.parametrize("front", [True, None])
+    def test_the_users_own_focus_is_told(self, fakes: _Fakes, monkeypatch, front: "bool | None"):
+        """As it was at the write: the person can be in another app once it is read back."""
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"])
+        answers = [front, False]
+        monkeypatch.setattr(macos_driver.apps_macos, "is_frontmost", lambda _pid: answers.pop(0))
+        assert click()[0].took_focus is front
+
+    @pytest.mark.parametrize("front, took", [(True, None), (None, None), (False, False)])
+    @pytest.mark.parametrize(
+        "answer, seen",
+        [
+            ((macos_ffi.AX_ERR_SUCCESS, False), READBACK_INCONCLUSIVE),
+            ((macos_ffi.AX_ERR_CANNOT_COMPLETE, True), effect.TIMED_OUT.readback),
+        ],
+    )
+    def test_one_that_does_not_show_the_focus_was_only_asked(
+        self, fakes: _Fakes, monkeypatch, answer: tuple, seen: str, front, took
+    ):
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"])
+        monkeypatch.setattr(macos_ffi, "ax_set_true_bounded", lambda *_a: answer)
+        monkeypatch.setattr(macos_driver.apps_macos, "is_frontmost", lambda _pid: front)
+        result, sent, _focused = click()
+        assert result.ok and sent == [] and result.text.startswith("asked element")
+        assert result.effect.readback == seen and result.took_focus is took
+
+    def test_one_that_refuses_the_focus_is_not_submitted_instead(self, fakes: _Fakes, monkeypatch):
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"])
+        failed = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        monkeypatch.setattr(macos_ffi, "ax_set_true_bounded", lambda *_a: (failed, False))
+        result, sent, _focused = click()
+        assert not result.ok and sent == [] and "nothing else was sent" in result.text
+
+    def test_one_that_cannot_have_the_focus_leaves_the_click_to_its_row(
+        self, fakes: _Fakes, monkeypatch
+    ):
+        """Text in a row that is not edited now. ``AXConfirm`` is not sent there either."""
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"])
+        fakes.ax.settable.clear()
+        climbed: list = []
+        monkeypatch.setattr(macos_driver, "_ancestor_press", lambda *_a, **_k: climbed.append(1))
+        _result, sent, focused = click()
+        assert (sent, focused, climbed) == ([], 0, [1])
+
+    @pytest.mark.parametrize(
+        "secure", [{"subrole": "AXSecureTextField"}, {"role": "AXSecureTextField"}]
+    )
+    def test_a_password_field_gets_a_press_and_nothing_else(
+        self, fakes: _Fakes, monkeypatch, secure: dict
+    ):
+        """A press neither reads nor writes its value. What it lists is not read, so the press
+        is tried, and one that takes none is neither submitted nor given the focus."""
+        click = self._staged(fakes, monkeypatch, ["AXConfirm"], **secure)
+        result, sent, focused = click()
+        assert result.ok and (sent, focused) == (["AXPress"], 0)
+        _force_action_result(fakes, "AXPress", macos_ffi.AX_ERR_ACTION_UNSUPPORTED)
+        monkeypatch.setattr(macos_driver, "_ancestor_press", lambda *_a, **_k: pytest.fail("sent"))
+        for button in (MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE):
+            result, sent, focused = click(button=button)
+            assert not result.ok and (sent, focused) == (["AXPress"], 0)
+            assert "password" in result.text
+
+
 class TestTheKeyboardBorrowsTheKeyWindow:
     """An app that is not in front loses what is posted to it while it has no key window."""
 
@@ -229,7 +439,9 @@ class TestTheKeyboardBorrowsTheKeyWindow:
             typing = macos_driver.type_text_macos
             real = typing.type_into
             monkeypatch.setattr(
-                typing, "type_into", lambda *a: held.append(typing.TURN.locked()) or real(*a)
+                typing,
+                "type_into",
+                lambda *a, **k: held.append(typing.TURN.locked()) or real(*a, **k),
             )
             return backend.type_text(_APP, rec, "x")
 
@@ -360,6 +572,15 @@ class TestTheAncestorPressFallback:
         self._kill_direct_verbs(fakes, target)
         result = backend.click(_APP, rec, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
         assert result.ok is True
+
+    def test_a_control_that_was_judged_alone_is_not_pressed_through_it(self, fakes: _Fakes):
+        """What is around a "More" can be a "Send", which nobody was asked about."""
+        backend, rec, target = self._staged(fakes)
+        self._kill_direct_verbs(fakes, target)
+        alone = ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, for_it_alone=True)
+        assert backend.click(_APP, rec, alone).ok is False
+        pressed = fakes.calls_named(fakes.ax, "AXUIElementPerformAction")
+        assert pressed and {args[0] for args in pressed} == {target}
 
     def test_the_result_SAYS_it_pressed_the_container(self, fakes: _Fakes):
         """The model has to know the press landed somewhere other than where it

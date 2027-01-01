@@ -3,16 +3,15 @@
  * per tailnet state that the Security rail summary reads too. One of the
  * sections `SecurityPanel.tsx` composes.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ShieldAlert, Lock, AlertTriangle, ExternalLink, Network, Copy, Check } from 'lucide-react'
 import { Badge, Btn, Toggle } from '../../components/ui'
 import { SettingsCard } from '../../components/settings'
-import InfoTip from '../../components/InfoTip'
 import { api, type TailnetStatusData } from '../../api/client'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
-import { fmtTimeNumeric, joinSentences } from '../../i18n/format'
+import { fmtTimeNumeric } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import TruncatedText from '../../components/TruncatedText'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -86,6 +85,7 @@ export function TailnetOriginCard() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tailnet-status'] }),
   })
   const held = useOwnerOnlyAction('config.access')
+  const descId = useId()
   const [copied, setCopied] = useState(false)
   // Separate from `!copied`: idle and failed both read as not-copied, but only
   // the failure needs a notice.
@@ -137,9 +137,11 @@ export function TailnetOriginCard() {
           <div className="flex items-center gap-1.5 flex-wrap">
             <Network size={14} className="lucide-inline text-muted shrink-0" />
             <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.tailnet_title')}</span>
-            <InfoTip text={joinSentences([i18nT('pages.settings.securityPanel.tailnet_desc'), i18nT('pages.settings.securityPanel.tailnet_tip')])} />
             {state && <Badge variant={TAILNET_STATE_VARIANT[state]}>{i18nT(TAILNET_STATE_KEY[state])}</Badge>}
           </div>
+          {/* Visible in every state: the switch lowers a protection, so what it lets
+              pass is read before the press. */}
+          <p id={descId} className="m-0 mt-0.5 text-[12px] text-muted leading-relaxed">{i18nT('pages.settings.securityPanel.tailnet_desc')}</p>
         </div>
         <span className="shrink-0 flex items-center gap-1.5">
           {pinned && <Lock size={13} className="lucide-inline text-muted" aria-hidden="true" />}
@@ -148,6 +150,7 @@ export function TailnetOriginCard() {
             onChange={next => save.mutate(next)}
             disabled={isLoading || pinned || save.isPending || held}
             label={i18nT('pages.settings.securityPanel.tailnet_title')}
+            describedBy={descId}
           />
         </span>
       </div>
@@ -272,12 +275,6 @@ export function TailnetOriginCard() {
         <p className="text-[12px] text-muted mt-2 leading-relaxed">
           {i18nT('privacyDisclosure.governanceOverrideNote')}
         </p>
-      )}
-
-      {!pinned && (
-        <div className="text-[11px] text-muted mt-2 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.tailnet_restart_note')}
-        </div>
       )}
 
       {/* Switch-only card: nothing to lose on either notice. The origin is

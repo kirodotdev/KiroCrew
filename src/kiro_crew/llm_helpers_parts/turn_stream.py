@@ -43,6 +43,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_RECOVERY_MAX_RETRIES,
     AcpTimeoutError,
     RefusalHopText,
+    ends_text,
     timed_out_continuation,
 )
 from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store, unattended_turn
@@ -85,6 +86,7 @@ from kiro_crew.llm_helpers_parts.turn_usage import (
     _sum_usage,
 )
 from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
+from kiro_crew.messaging.steer_ack import close_open_ack
 from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
@@ -364,6 +366,7 @@ async def stream_and_collect(
     late: LateApprovals | None = None,
     restart_reply: Callable[[LLMEvent], bool] | None = None,
     request_limit_continue: str = "",
+    auto_holds: Callable[[], bool] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -519,6 +522,8 @@ async def stream_and_collect(
             prompt would. Empty (default) carries nothing.
         deny_waivers: Deny-rule keys the turn's owner allowed, handed to each
             permission request (``_resolve_permission``). Empty (default) waives none.
+        auto_holds: Whether an ``AUTO_APPROVE`` turn's grant still holds, asked on
+            each permission request; False judges that call as ``HOOK_BASED``.
         trust_reads: Whether the turn's Reads approval mode holds, asked on each
             permission request and handed to the hook gate as ``trust_reads`` (a
             scheduled job's Reads). None (default) is Reads off.
@@ -725,6 +730,9 @@ async def stream_and_collect(
                         )
                 if spec_hooks is not None:
                     await spec_hooks.observe(event)
+                if ends_text(event):
+                    # A steering note left open here takes in nothing that follows.
+                    result_text = close_open_ack(result_text)
                 result_text = refusal.fold(event, result_text)
                 if event.kind == EVENT_TEXT_CHUNK:
                     text = event.text
@@ -812,6 +820,7 @@ async def stream_and_collect(
                             turn_approval_answered=turn_approval_answered,
                             deny_waivers=deny_waivers,
                             trust_reads=trust_reads,
+                            auto_holds=auto_holds,
                             late=late,
                             on_decision=_note_decision,
                             **(

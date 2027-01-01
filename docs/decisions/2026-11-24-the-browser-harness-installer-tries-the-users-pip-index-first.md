@@ -1,5 +1,6 @@
 # The browser harness installer tries the user's pip index first, wheels only, then pypi.org
 
+Summary: With pip index settings, the browser harness installer's pip step runs first against them, wheels only, and on any failure or timeout once more exactly as without them, against pypi.org.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

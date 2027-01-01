@@ -1,23 +1,22 @@
 /**
- * The desktop agent panel (`/desktop-agent`): its three faces (the input pill,
- * the run's mark at the top center, the island the mark opens) and how it
+ * The desktop agent panel (`/desktop-agent`): its faces (the field, the run
+ * and how it ended, the icon alone) and how it
  * moves between them, Stop (one stop request per press, and none for a stop
  * the shell sent), Escape and Command+D, what the app's shortcut means in each
- * state, and that the shortcut never asks macOS for the microphone. Also what each step's glyph
- * says, that the feed keeps the newest step in view, the approval and question
- * cards the run waits on (they open the island by themselves), the marks that
+ * state, and that the shortcut never asks macOS for the microphone. Also that a run's
+ * steps are nowhere on it, the approval and question cards the run waits on, the marks that
  * tell the gateway an input was the panel's own, and the size the page reports
- * to the shell. The caption's timers are `useIslandView.test.ts`'s, the send
+ * to the shell. The ending's rules are `useIslandView.test.ts`'s, the send
  * order and every send receipt's ruling `DesktopAgentPage.sending.test.tsx`'s,
  * and the fakes and helpers both files share `src/test/desktopAgentPageSetup.tsx`'s.
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
-import { bridge, calls, commandD, echoSteer, endDesktopAgentPageCase, enter, escape, field, fx, installBridge, iconRuns, mount, openIsland, panel, press, pressOn, ready, reply, resetDesktopAgentPageCase, runningStore, sendFailed, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, commandD, echoSteer, endDesktopAgentPageCase, enter, escape, field, fx, installBridge, iconRuns, mount, panel, press, ready, reply, resetDesktopAgentPageCase, runningStore, sendFailed, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { api, ApiError } from '../../api/client'
 import { createTestStore, renderHookWithProviders } from '../../test/helpers'
-import { appendSlotMessage, resolveNativeApprovalRows, selectSlotMessages, setQuestionCard, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
+import { appendSlotMessage, resolveNativeApprovalRows, selectSlotMessages, setQuestionCard, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { answerRestoredNotice } from '../../utils/questionAnswers'
 import { denyOverrideFamilyLine } from '../../components/DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
@@ -64,7 +63,14 @@ describe('desktop agent panel: its faces', () => {
     expect(document.documentElement.hasAttribute('data-desktop-agent-island')).toBe(true)
   })
 
-  it('listening, the ghost listens in its breathing ring beside Stop listening and the level bars, and the orb is Type instead', async () => {
+  it('with nothing to say, the notices have no element in them, so they take no room under the row', async () => {
+    // `empty:hidden` drops their padding only while they are empty: one child, even a hidden one, keeps it.
+    mount(state('idle'))
+    await ready()
+    expect(screen.getByTestId('desktop-agent-notes')).toBeEmptyDOMElement()
+  })
+
+  it('listening, the ghost listens in its breathing ring beside Stop listening and the switch to typing, with no level bars beside the ring', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
@@ -72,150 +78,101 @@ describe('desktop agent panel: its faces', () => {
     expect(panel()).toHaveAttribute('data-view', 'pill')
     expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'listening')
     const row = screen.getByTestId('desktop-agent-voice-row')
-    // The words line is the field, sized to its words: the bars while it is empty.
+    // The words line is the field, sized to its words.
     expect(within(row).getByTestId('desktop-agent-field')).toHaveAttribute('placeholder', i18nT('desktopAgent.panel.status_listening'))
-    expect(screen.queryByTestId('desktop-agent-mode')).toBeNull()
+    expect(within(row).getByTestId('desktop-agent-mode')).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
     expect(within(row).getByTestId('desktop-agent-stop-listening')).toHaveAccessibleName(i18nT('desktopAgent.panel.stop_listening'))
-    expect(within(row).getByTestId('desktop-agent-bars')).toBeInTheDocument()
-    expect(screen.getByTestId('desktop-agent-orb')).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
+    expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Listening')
   })
 
-  it('listening with no words yet, the level bars are the words line\'s width: the field lies over them and its unseen placeholder holds no room', async () => {
+  it('listening with no words yet, the field takes the room of its caret alone: its unseen placeholder holds none', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
     await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
-    const bars = within(screen.getByTestId('desktop-agent-voice-row')).getByTestId('desktop-agent-bars')
-    const line = bars.parentElement!
-    // The bars stand in the line's flow; the field, over them, takes the line's width.
-    expect(field().parentElement).toBe(line)
-    expect(field()).toHaveClass('absolute', 'inset-0', 'w-full')
+    expect(field()).toHaveClass('w-1')
     expect(field()).not.toHaveClass('field-sizing-content')
     expect(field().className).toContain('placeholder:text-transparent')
-    // Words take the bars' place, and the field is as wide as they are.
+    // With words the field is as wide as they are.
     const listening = field()
     type('open')
     expect(field()).toBe(listening)
-    expect(field()).not.toHaveClass('absolute')
+    expect(field()).not.toHaveClass('w-1')
     expect(field()).toHaveClass('field-sizing-content')
-    expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
   })
 
-  it('a send collapses the pill to the run\'s one-row face: the ghost at work in its ring, and Stop', async () => {
+  it('a send turns the pill into the run: the ghost at work in its ring, and Stop', async () => {
     mount(state('idle'))
     await ready()
     type('press 3 in Calculator')
     enter()
-    await viewIs('mark')
-    expect(screen.queryByTestId('desktop-agent-field')).toBeNull()
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'working')
     expect(screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife).toBe('work')
     expect(['sending', 'working']).toContain(screen.getByTestId('desktop-agent-ring').getAttribute('data-ring'))
-    expect(within(screen.getByTestId('desktop-agent-chip')).getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(within(screen.getByTestId('desktop-agent-run-row')).getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working')
   })
 
-  it('the mark opens the island, and its ghost and Escape close it again; Escape never stops the run', async () => {
+  it('one press on Stop stops the run', async () => {
     mount(state('running'))
-    await viewIs('mark')
-    await openIsland()
-    expect(screen.getByTestId('desktop-agent-pause')).toBeInTheDocument()
-    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
-    expect(field()).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('desktop-agent-collapse'))
-    await viewIs('mark')
-    // A press on the face's row opens it too, with no click to go on, and Escape closes it.
-    pressOn(screen.getByTestId('desktop-agent-chip'))
     await viewIs('island')
-    escape()
-    await viewIs('mark')
-    escape()
-    expect(panel()).toHaveAttribute('data-view', 'mark')
-    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
-    expect(bridge.hidePanel).not.toHaveBeenCalled()
-  })
-
-  it('the chip\'s Stop stops the run without opening the island', async () => {
-    mount(state('running'))
-    await viewIs('mark')
     fireEvent.click(screen.getByTestId('desktop-agent-stop'))
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
-    expect(panel()).not.toHaveAttribute('data-view', 'island')
   })
 
-  it('paused, the chip reads Paused and offers Resume beside Stop', async () => {
+  it('paused, the row reads Paused and offers Resume beside Stop', async () => {
     mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
-    await viewIs('mark')
-    const chip = screen.getByTestId('desktop-agent-chip')
-    expect(chip).toHaveTextContent('Paused')
+    await viewIs('island')
+    const row = screen.getByTestId('desktop-agent-run-row')
+    expect(row).toHaveTextContent('Paused')
     // Stop stays in view for the whole run, a paused one too.
-    expect(within(chip).getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(within(row).getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'paused')
-    fireEvent.click(within(chip).getByTestId('desktop-agent-resume'))
+    fireEvent.click(within(row).getByTestId('desktop-agent-resume'))
     await waitFor(() => expect(api.resumeDesktopAgent).toHaveBeenCalledTimes(1))
-    expect(panel()).toHaveAttribute('data-view', 'mark')
-    expect(within(screen.getByTestId('desktop-agent-chip')).queryByTestId('desktop-agent-resume')).toBeNull()
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    expect(within(row).queryByTestId('desktop-agent-resume')).toBeNull()
   })
 
-  it('a new step shows its words on the run\'s row', async () => {
+  it('a run of many steps shows none of them, nor a way to open them, live or over', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Click in Notes'))
-    // A press on the words opens the island.
-    pressOn(screen.getByTestId('desktop-agent-chip-word'))
     await viewIs('island')
-    expect(screen.queryByTestId('desktop-agent-caption')).toBeNull()
-  })
-
-  it('a press on the capsule\'s copy, while the capsule waits for room to grow, opens the island', async () => {
-    // Each face measures its own size, the mark taller once its caption shows, as its copy does;
-    // the surface draws its own style's size.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const face = this.dataset.desktopAgentFace
-      const caption = face === 'mark' && this.querySelector('[data-testid="desktop-agent-chip-word"]')?.textContent === 'Click in Notes'
-      const size = this.hasAttribute('data-desktop-agent-surface')
-        ? { width: Number.parseFloat(this.style.width) || 0, height: Number.parseFloat(this.style.height) || 0 }
-        : face === 'mark' ? (caption ? { width: 320, height: 98 } : { width: 146, height: 54 })
-          : face === 'pill' ? { width: 480, height: 56 } : face || this.parentElement?.dataset.testid === 'desktop-agent-leaving' ? { width: 480, height: 300 } : { width: 0, height: 0 }
-      return { ...size, x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height, toJSON: () => ({}) } as DOMRect
+    act(() => {
+      for (const id of ['call-1', 'call-2', 'call-3']) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool(id, { done: true }) }))
     })
-    // The shell takes the first size, and has not answered the larger one yet. The fake is
-    // this test's own, so its answers cannot reach the next test.
-    bridge.setPanelSize = vi.fn().mockImplementationOnce(async () => true).mockImplementation(() => new Promise(() => {}))
-    const view = mount(state('running'))
-    await viewIs('mark')
-    // The capsule in full view: the face it came from has faded out.
-    const layer = screen.getByTestId('desktop-agent-leaving')
-    await waitFor(() => expect(layer.childElementCount).toBe(0))
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
-    await waitFor(() => expect(layer.style.pointerEvents).toBe('auto'))
-    expect(layer.childElementCount).toBe(1)
-    pressOn(layer)
-    await viewIs('island')
+    const none = () => {
+      expect(panel()).not.toHaveTextContent('Click in Notes')
+      expect(panel().querySelector('ol, ul, [aria-expanded], .lucide-chevron-down, .lucide-chevron-up')).toBeNull()
+    }
+    none()
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Working in Calculator')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } }) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent(/^Done$/))
+    none()
   })
 
-  it('done: the ghost\'s done pose with the reply as the caption', async () => {
+  it('done: the ghost\'s done pose and the reply', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
     })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'done')
     expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'done')
     expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'done')
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Done$/)
-    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
+    expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('It is 4.')
     expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
   })
 
   it('done: the reply stays for as long as the person attends, and the panel never hides by itself', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
@@ -223,79 +180,77 @@ describe('desktop agent panel: its faces', () => {
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
     })
     act(() => { vi.advanceTimersByTime(3_600_000) })
-    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
-    expect(panel()).toHaveAttribute('data-view', 'mark')
+    expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('It is 4.')
+    expect(panel()).toHaveAttribute('data-view', 'island')
     expect(bridge.hidePanel).not.toHaveBeenCalled()
   })
 
-  it('a refused step: the stopped pose, Not done, and the step stays under the mark', async () => {
+  it('a refused step: the stopped pose, Not done and what did not get done', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
       // The turn ended, so the State calls the run done; its last step was not.
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
     })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'not-done'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'notdone'))
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'stopped')
-    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Not done')
-    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('Click in Notes')
-    // The status line says it too, and so does the opened island's row.
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Not done · Click in Notes')
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Not done')
-    // Opened, the step carries its cross.
-    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
-    await viewIs('island')
-    expect(screen.getByTestId('desktop-agent-step')).toHaveAttribute('data-mark', 'failed')
-    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Not done')
-    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'stopped')
   })
 
-  it('a step left to the person: Needs you with the reply, folded and opened, neither done nor failed', async () => {
+  it('a stopped run says Stopped alone, not what it had written so far', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('A long half answer. '.repeat(40)) }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } }))
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent(/^Stopped$/))
+    expect(screen.queryByTestId('desktop-agent-reply')).toBeNull()
+  })
+
+  it('words from before the step that failed are not shown as the answer', async () => {
+    const view = mount(state('running'))
+    await viewIs('island')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('I will add it now.') }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Not done · Click in Notes'))
+    expect(screen.queryByTestId('desktop-agent-reply')).toBeNull()
+  })
+
+  it('a step left to the person: the bell, Needs you and the reply, neither done nor failed', async () => {
+    const view = mount(state('running'))
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { ...reply('I did not press it.'), meta: { ending: 'needs-you' } } }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
     })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'needs-you'))
-    expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'needs-you')
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'needs-you'))
     expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'attention')
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'waiting')
-    expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Needs you')
-    expect(screen.getByTestId('desktop-agent-chip-word')).not.toHaveClass('text-danger-text')
-    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('I did not press it.')
-    // It waits for the person, so the face has the button that hides it.
-    expect(screen.getByTestId('desktop-agent-hide')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('I did not press it.')
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Needs you')
-    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
-    await viewIs('island')
-    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Needs you')
-    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'waiting')
-    // All of what is left to the person shows.
-    const said = screen.getByTestId('desktop-agent-reply')
-    expect(said).not.toHaveClass('max-h-15')
-    // A long one gives way to the field under it.
-    expect(said).toHaveClass('min-h-0', 'overflow-y-auto')
-    expect(said).not.toHaveClass('shrink-0')
   })
 
   it('a Pause that did not go through says so while the run is live, and nothing once it is over: the run ended as it ended', async () => {
     vi.mocked(api.pauseDesktopAgent).mockRejectedValueOnce(new Error('offline'))
     const failed = i18nT('desktopAgent.panel.action_failed')
     const view = mount(state('running'))
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fireEvent.click(screen.getByTestId('desktop-agent-pause'))
     await waitFor(() => expect(screen.getByTestId('desktop-agent-error')).toHaveTextContent(failed))
-    escape()
-    await viewIs('mark')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
     })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'done'))
     expect(screen.queryByText(failed)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -304,8 +259,7 @@ describe('desktop agent panel: its faces', () => {
     let fail: (e: Error) => void = () => {}
     vi.mocked(api.pauseDesktopAgent).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
     const view = mount(state('running'))
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fireEvent.click(screen.getByTestId('desktop-agent-pause'))
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
@@ -324,8 +278,7 @@ describe('desktop agent panel: its faces', () => {
     const settle = { ok: (_: unknown) => {}, fail: (_: Error) => {} }
     vi.mocked(api.pauseDesktopAgent).mockReturnValueOnce(new Promise((resolve, reject) => { settle.ok = resolve as (v: unknown) => void; settle.fail = reject }))
     const view = mount(state('running'))
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fireEvent.click(screen.getByTestId('desktop-agent-pause'))
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } })) })
     await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
@@ -339,18 +292,18 @@ describe('desktop agent panel: its faces', () => {
 
   it('a Stop while a step\'s card waits ends Stopped, though the Stop refused that step', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } }))
     })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'stopped'))
-    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Stopped')
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'stopped'))
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Stopped')
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/)
   })
 
-  it('a summons while the ending is unread opens the ended run; once seen, a summons shows the pill, with New to leave the last chat', async () => {
+  it('a summons while the ending is unread opens the ended run; once seen, a summons shows the field, with New to leave the last chat', async () => {
     localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
     fx.attends = false
     const view = mount(state('running'))
@@ -367,8 +320,11 @@ describe('desktop agent panel: its faces', () => {
     await viewIs('pill')
     // New shows its word, not the icon alone.
     expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
-    fireEvent.click(screen.getByTestId('desktop-agent-new'))
     expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(false)
+    fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    // At the press, before a word: the gateway starts the next chat then.
+    expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true)
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
     act(() => shortcut())
     await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true))
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
@@ -378,20 +334,21 @@ describe('desktop agent panel: its faces', () => {
   })
 
   it('reports its size to the shell', async () => {
+    // An icon of 112 pt, the 8 pt way, and the pill: its size rounded up, and never lower than the icon.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const face = this.dataset.desktopAgentFace !== undefined
-      return { width: face ? 479.5 : 0, height: face ? 55.2 : 0, x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect
+      const [width, height] = this.dataset.desktopAgentFace !== undefined ? [271.5, 43.2] : 'desktopAgentIcon' in this.dataset ? [112, 112] : [0, 0]
+      return { width, height, x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect
     })
     mount(state('idle'))
-    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 480, height: 56 }))
+    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112, icon: 112 }))
   })
 
   it('shows nothing, and takes no press, until the shell took a size for this document', async () => {
-    // The pill measures 480 by 56; the surface draws its own style's size.
+    // The pill measures 352 by 44; the surface draws its own style's size.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const size = this.hasAttribute('data-desktop-agent-surface')
         ? { width: Number.parseFloat(this.style.width) || 0, height: Number.parseFloat(this.style.height) || 0 }
-        : this.dataset.desktopAgentFace !== undefined ? { width: 480, height: 56 } : { width: 0, height: 0 }
+        : this.dataset.desktopAgentFace !== undefined ? { width: 352, height: 44 } : { width: 0, height: 0 }
       return { ...size, x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height, toJSON: () => ({}) } as DOMRect
     })
     // This test's own fake: every size the page tells waits on one answer the test holds.
@@ -406,7 +363,7 @@ describe('desktop agent panel: its faces', () => {
     onTestFinished(() => { vi.useRealTimers() })
     mount(state('idle'))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 480, height: 56 })
+    expect(bridge.setPanelSize).toHaveBeenCalledTimes(1)
     const frame = screen.getByTestId('desktop-agent-frame')
     const face = frame.querySelector('[data-desktop-agent-face]')
     const controls = () => [...frame.querySelectorAll('button, input, textarea, [role="button"], [data-desktop-agent-surface]')]
@@ -427,7 +384,7 @@ describe('desktop agent panel: its faces', () => {
     expect(takesPress(field())).toBe(true)
   })
 
-  it('pill, mark, island and back are one surface: the same element, the ghost on it the whole way', async () => {
+  it('the field and the run are one surface: the same element, beside the same icon', async () => {
     mount(state('idle'))
     await ready()
     const surface = document.querySelector('[data-desktop-agent-surface]')
@@ -436,26 +393,20 @@ describe('desktop agent panel: its faces', () => {
     const same = () => {
       expect(document.querySelector('[data-desktop-agent-surface]')).toBe(surface)
       expect(screen.getByTestId('desktop-agent-ghost-spot')).toBe(ghost)
-      expect(surface!.contains(screen.getByTestId('desktop-agent-ghost'))).toBe(true)
+      expect(screen.getByTestId('desktop-agent-icon').contains(ghost)).toBe(true)
     }
     type('press 3 in Calculator')
     enter()
-    await viewIs('mark')
-    same()
-    await openIsland()
-    same()
-    fireEvent.click(screen.getByTestId('desktop-agent-collapse'))
-    await viewIs('mark')
+    await viewIs('island')
     same()
   })
 })
 
 describe('desktop agent panel: live run', () => {
-  it('the island shows Pause and Stop while running, and Stop calls the route', async () => {
+  it('the run shows Pause and Stop while running, and Stop calls the route', async () => {
     mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working in Calculator')
-    await openIsland()
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
     expect(screen.queryByTestId('desktop-agent-send')).toBeNull()
     fireEvent.click(screen.getByTestId('desktop-agent-pause'))
@@ -469,79 +420,11 @@ describe('desktop agent panel: live run', () => {
 
   it('a takeover pause reads Paused, with Resume and Stop', async () => {
     mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-resume')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/)
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
-  })
-
-  it('marks the last step current while running, and no step while paused', async () => {
-    const view = mount(state('running'))
-    await openIsland()
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { status: 'completed' }) })) })
-    expect((await screen.findByTestId('desktop-agent-step')).dataset.current).toBe('true')
-    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
-    await screen.findByTestId('desktop-agent-resume')
-    expect(screen.getByTestId('desktop-agent-step').dataset.current).toBe('false')
-  })
-
-  const marks = () => screen.getAllByTestId('desktop-agent-step').map(el => el.dataset.mark)
-
-  it('checks a step only once its call returned', async () => {
-    const view = mount(state('running'))
-    await openIsland()
-    act(() => {
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2', { done: true }) }))
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-3') }))
-    })
-    await waitFor(() => expect(marks()).toEqual(['open', 'done', 'current']))
-    const [open, done] = screen.getAllByTestId('desktop-agent-step')
-    expect(done).toHaveTextContent('Done')
-    expect(open).not.toHaveTextContent('Done')
-  })
-
-  it('the last step of a paused run reads Paused, of a stopped run Stopped', async () => {
-    const view = mount(state('running'))
-    await openIsland()
-    act(() => {
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2') }))
-    })
-    await waitFor(() => expect(marks()).toEqual(['done', 'current']))
-    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
-    await waitFor(() => expect(marks()).toEqual(['done', 'paused']))
-    expect(screen.getAllByTestId('desktop-agent-step')[1]).toHaveTextContent('Paused')
-    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
-    await waitFor(() => expect(marks()).toEqual(['done', 'stopped']))
-    expect(screen.getAllByTestId('desktop-agent-step')[1]).toHaveTextContent('Stopped')
-  })
-
-  it('every mark sits in one box of the same size, so the steps\' words line up', async () => {
-    const view = mount(state('running'))
-    await openIsland()
-    act(() => {
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2') }))
-    })
-    const boxes = () => screen.getAllByTestId('desktop-agent-step').map(row => row.firstElementChild)
-    const sameBox = () => {
-      const all = boxes()
-      for (const box of all) {
-        expect(box).toHaveAttribute('data-testid', 'desktop-agent-step-glyph')
-        expect(box?.className).toBe(all[0]?.className)
-      }
-    }
-    await waitFor(() => expect(marks()).toEqual(['done', 'current']))
-    sameBox()
-    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
-    await waitFor(() => expect(marks()).toEqual(['done', 'paused']))
-    sameBox()
-    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
-    await waitFor(() => expect(marks()).toEqual(['done', 'stopped']))
-    sameBox()
   })
 
   it('the Stop button sends one stop request and the status reads Stopping until the run ends', async () => {
@@ -550,13 +433,13 @@ describe('desktop agent panel: live run', () => {
     mount(state('running'))
     const button = await screen.findByTestId('desktop-agent-stop')
     // The danger-edged button with its word on the run's row: Stop ends work.
-    expect(button).toHaveClass('border', 'text-danger', 'h-6')
+    expect(button).toHaveClass('border', 'text-danger', 'h-7')
     expect(within(button).getByTestId('desktop-agent-stop-word')).toHaveTextContent(/^Stop$/)
     expect(button).toHaveAccessibleName('Stop')
     expect(button).toHaveAttribute('title', 'Stop')
     fireEvent.click(button)
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopping$/)
-    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Stopping')
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Stopping')
     // The status says Stopping; the button still names what a press does.
     expect(screen.getByTestId('desktop-agent-stop')).toHaveAccessibleName('Stop')
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
@@ -568,10 +451,22 @@ describe('desktop agent panel: live run', () => {
     // A panel document that never pressed Stop: the shell sent it, or a document before this one.
     mount(state('stopped', { run: { state: 'stopped', reason: 'person', target_app: 'Calculator' } }), runningStore())
     await ready()
-    await viewIs('mark')
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopping$/)
-    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Stopping')
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Stopping')
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+  })
+
+  it('a run whose session is slow to start says so, not Working, and a pause or a stop still wins', async () => {
+    const base = runningStore().getState()
+    const slots = [{ key: SLOT, running: true, session_starting: true }]
+    mount(state('running'), createTestStore({ ...base, dashboard: { ...base.dashboard, slots } } as never))
+    await ready()
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Starting session…$/))
+    expect(ghostMood(panelStatusKey(state('running'), true, false, false, false, false, true), true)).toBe('working')
+    expect(panelStatusKey(null, true, false, false, false, false, true)).toBe('components.artifactChatPanel.starting_session')
+    expect(panelStatusKey(state('paused'), true, false, false, false, false, true)).toBe('desktopAgent.panel.status_paused')
+    expect(panelStatusKey(state('running'), true, false, false, true, false, true)).toBe('desktopAgent.panel.status_stopping')
   })
 
   it('only a live run the State says was stopped by a stop reads Stopping', () => {
@@ -614,156 +509,24 @@ describe('desktop agent panel: live run', () => {
   })
 })
 
-describe('desktop agent panel: the step feed follows', () => {
-  /** Gives the feed a scroll box jsdom does not lay out: *height* is the
-   *  content's, and 100 px of it shows. */
-  function scrollBox() {
-    const box = screen.getByTestId('desktop-agent-feed')
-    const metrics = { height: 0, top: 0 }
-    Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => metrics.height })
-    Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 100 })
-    Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => metrics.top, set: (v: number) => { metrics.top = v } })
-    const scrollTo = (top: number) => { metrics.top = top; fireEvent.scroll(box) }
-    return { metrics, scrollTo }
-  }
-
-  it('keeps the newest step in view, stays put once scrolled up, and follows again at the bottom', async () => {
-    const view = mount(state('running'))
-    await openIsland()
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-0', { done: true }) })) })
-    await screen.findByTestId('desktop-agent-feed')
-    const { metrics, scrollTo } = scrollBox()
-    const add = (id: string, height: number) => {
-      metrics.height = height
-      act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool(id, { done: true }) })) })
-    }
-    add('call-1', 500)
-    expect(metrics.top).toBe(500)
-    add('call-2', 800)
-    expect(metrics.top).toBe(800)
-
-    // The person scrolls up to read: a new step leaves them there.
-    scrollTo(100)
-    add('call-3', 1000)
-    expect(metrics.top).toBe(100)
-
-    // Back at the bottom (within the slack), the feed follows again, and the
-    // run's end is shown too.
-    scrollTo(1000 - 100 - 10)
-    metrics.height = 1200
-    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
-    expect(await screen.findByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
-    expect(metrics.top).toBe(1200)
-  })
-})
-
-describe('desktop agent panel: a step that was not done', () => {
-  const marks = () => screen.getAllByTestId('desktop-agent-step').map(el => el.dataset.mark)
-  const firstStep = () => screen.getAllByTestId('desktop-agent-step')[0]
-
-  async function feedOf(rows: Record<string, unknown>[], live?: (store: ReturnType<typeof createTestStore>) => void) {
-    const view = mount(state('running'))
-    await openIsland()
-    act(() => {
-      for (const message of rows) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: message as never }))
-      live?.(view.store)
-    })
-    return view
-  }
-  const expectNotDone = async () => {
-    await waitFor(() => expect(marks()).toEqual(['failed', 'current']))
-    expect(within(firstStep()).getByText('Not done')).toBeInTheDocument()
-    expect(within(firstStep()).queryByText('Done')).toBeNull()
-  }
-
-  it('a denied approval', async () => {
-    await feedOf([
-      { role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: 'ap-1', tool_call_id: 'call-1', resolved: 'rejected' } },
-      tool('call-1', { done: true }),
-      tool('call-2'),
-    ])
-    await expectNotDone()
-  })
-
-  it('an approval that timed out', async () => {
-    await feedOf([
-      { role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: 'ap-1', tool_call_id: 'call-1', resolved: 'expired' } },
-      tool('call-1', { done: true }),
-      tool('call-2'),
-    ])
-    await expectNotDone()
-  })
-
-  it('a call the gateway refused before it ran', async () => {
-    await feedOf([
-      tool('call-1', { done: true }),
-      { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } },
-      tool('call-2'),
-    ])
-    await expectNotDone()
-  })
-
-  it('a hold refusal, read from the live tool log', async () => {
-    await feedOf([tool('call-1', { done: true }), tool('call-2')], store => {
-      store.dispatch(sseToolActivity({ slot: SLOT, tool: 'computer_click', kind: 'other', purpose: '', input_preview: '', tool_call_id: 'call-1', tool_name: 'computer_click' }))
-      store.dispatch(sseToolResult({ slot: SLOT, tool_call_id: 'call-1', output: 'Error: Paused by the person.' }))
-    })
-    await expectNotDone()
-  })
-
-  it('a tool error, read from the row a reload brings back', async () => {
-    await feedOf([tool('call-1', { done: true, output: 'Error: Calculator is not running.' }), tool('call-2')])
-    await expectNotDone()
-  })
-
-  it('a call that did what it asked keeps its check', async () => {
-    await feedOf([tool('call-1', { done: true, output: 'Clicked.' }), tool('call-2')])
-    await waitFor(() => expect(marks()).toEqual(['done', 'current']))
-    expect(within(firstStep()).getByText('Done')).toBeInTheDocument()
-  })
-})
-
-describe('desktop agent panel: steps that read the same', () => {
-  const rows = () => screen.getAllByTestId('desktop-agent-step')
-
-  it('are one row with a count, and a different step starts a new row', async () => {
-    const view = mount(state('running'), runningStore())
-    await viewIs('mark')
-    await openIsland()
-    act(() => {
-      for (let i = 1; i <= 6; i += 1) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool(`call-${i}`, { done: true }) }))
-    })
-    await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(rows()[0]).toHaveTextContent('Click in Notes')
-    expect(within(rows()[0]).getByTestId('desktop-agent-step-count')).toHaveTextContent(/^×6$/)
-    expect(rows()[0]).toHaveAttribute('data-mark', 'done')
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-7', { input: { app: 'Safari' } }) })) })
-    await waitFor(() => expect(rows()).toHaveLength(2))
-    expect(rows()[1]).toHaveTextContent('Click in Safari')
-    expect(rows()[1]).toHaveAttribute('data-mark', 'current')
-    expect(within(rows()[1]).queryByTestId('desktop-agent-step-count')).toBeNull()
-  })
-})
-
 describe('desktop agent panel: a turn that ended with its reply', () => {
   const head = () => screen.getByTestId('desktop-agent-run-row')
 
   it('stops reading Working, with no Pause or Stop, though the State still says running', async () => {
     const view = mount(state('running'), runningStore())
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
     })
     // The turn still runs: the model may call another tool, so Stop stays.
-    await screen.findByText('It is 4.')
     expect(within(head()).getByTestId('desktop-agent-pause')).toBeInTheDocument()
     expect(within(head()).getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working in Calculator')
     // The chat's turn ends before the State frame that says the run is done.
     act(() => { view.store.dispatch(syncSlotRunningFromServer({ slot: SLOT, running: false, stopping: false })) })
-    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('It is 4.'))
+    expect(panel()).toHaveAttribute('data-live', 'false')
     expect(view.queryClient.getQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY)?.run.state).toBe('running')
     expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
     expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
@@ -773,9 +536,9 @@ describe('desktop agent panel: a turn that ended with its reply', () => {
 
   it('a paused run keeps Resume and Stop, as the gateway keeps it paused', async () => {
     const view = mount(state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Notes' } }))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Paused here.') })) })
-    await openIsland()
+    await viewIs('island')
     expect(within(head()).getByTestId('desktop-agent-resume')).toBeInTheDocument()
     expect(within(head()).getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/)
@@ -783,9 +546,9 @@ describe('desktop agent panel: a turn that ended with its reply', () => {
 
   it('a reply still streaming keeps Working and Stop', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'streaming', content: 'It is', cls: 'msg msg-a' } })) })
-    await openIsland()
+    await viewIs('island')
     expect(within(head()).getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working in Calculator')
   })
@@ -869,12 +632,11 @@ describe('desktop agent panel: Escape and Command+D', () => {
     expect(typing).not.toHaveAttribute('aria-pressed')
   })
 
-  it('while listening, Stop listening takes the switch\'s place, and Command+D still switches to typing', async () => {
+  it('while listening, Stop listening is there, and Command+D switches to typing', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
     await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
-    expect(screen.queryByTestId('desktop-agent-mode')).toBeNull()
     const stop = screen.getByTestId('desktop-agent-stop-listening')
     // A recorder's stop and its name, in the listening color: the bare
     // square is the run's Stop alone, and the slashed microphone says the
@@ -883,8 +645,6 @@ describe('desktop agent panel: Escape and Command+D', () => {
     expect(stop.querySelector('svg[data-desktop-agent-glyph="circle-stop"]')).not.toBeNull()
     expect(within(stop).getByTestId('desktop-agent-stop-name')).toHaveTextContent(i18nT('desktopAgent.panel.stop_listening'))
     expect(stop.querySelector('.rounded-\\[2px\\]')).toBeNull()
-    // The orb here switches to typing, so no chevron says it opens a run.
-    expect(screen.queryByTestId('desktop-agent-open-cue')).toBeNull()
     expect(stop).toHaveAttribute('title', i18nT('desktopAgent.panel.stop_listening'))
     commandD()
     const mode = screen.getByTestId('desktop-agent-mode')
@@ -923,7 +683,7 @@ describe('desktop agent panel: the shortcut', () => {
     expect(bridge.reportState).not.toHaveBeenCalledWith(expect.objectContaining({ live: false, listening: true }))
   })
 
-  it('a notice under a one-row face widens the face up to the panel\'s widest before it wraps', async () => {
+  it('a notice under the field widens the face up to its widest before it wraps', async () => {
     fx.sttReady = false
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
@@ -932,9 +692,8 @@ describe('desktop agent panel: the shortcut', () => {
     const notes = screen.getByTestId('desktop-agent-notes')
     expect(notes).toContainElement(link)
     // As wide as its words, at least the typing face, and no wider than the face may grow.
-    expect(notes).toHaveClass('w-max', 'min-w-68', 'max-w-full')
-    expect(notes).not.toHaveClass('w-68')
-    expect(screen.getByTestId('desktop-agent-island').className).toContain('max-w-[min(340px,var(--da-room-w,340px))]')
+    expect(notes).toHaveClass('w-max', 'min-w-[min(272px,var(--da-room-w,272px))]', 'max-w-full')
+    expect(screen.getByTestId('desktop-agent-island').className).toContain('max-w-[min(352px,var(--da-room-w,352px))]')
   })
 
   it('voice off after Live conversation lacked a step: its setup still opens Settings > Voice', async () => {
@@ -1012,25 +771,24 @@ describe('desktop agent panel: the shortcut', () => {
     expect(bridge.getMicStatus).not.toHaveBeenCalled()
   })
 
-  // The mark has no field and the opened island's is not the pill's: the field
-  // the summons focuses mounts with the pill, after the press.
+  // The icon has no field and a run's is not the pill's: the field
+  // the summons focuses mounts after the press.
   it.each([
-    ['the done mark, unread', 'done', { state: 'idle', reason: '', target_app: '' }, false, 'island'],
-    ['the stopped mark', 'stopped', { state: 'stopped', reason: 'person', target_app: '' }, false, 'pill'],
-    ['the island opened from the done mark', 'done', { state: 'idle', reason: '', target_app: '' }, true, 'pill'],
-  ] as const)('typing mode, the shortcut on %s shows the face with its field focused', async (_where, ending, run, opened, shows) => {
+    ['a done run, unread', 'done', { state: 'idle', reason: '', target_app: '' }, 'island'],
+    ['a stopped run', 'stopped', { state: 'stopped', reason: 'person', target_app: '' }, 'pill'],
+    ['a done run that was read', 'done', { state: 'idle', reason: '', target_app: '' }, 'pill'],
+  ] as const)('typing mode, the shortcut on %s shows the face with its field focused', async (_where, ending, run, shows) => {
     localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
     // Unread, as nobody attends to the panel.
     const unread = shows === 'island'
     fx.attends = !unread
     const view = mount(state('running'))
-    await (unread ? iconRuns() : viewIs('mark'))
+    await (unread ? iconRuns() : viewIs('island'))
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state(run.state, { run: { ...run } }))
     })
     await waitFor(() => expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', ending))
-    if (opened) await openIsland()
     act(() => shortcut())
     await viewIs(shows)
     expect(document.activeElement).toBe(field())
@@ -1076,7 +834,7 @@ describe('desktop agent panel: the shortcut', () => {
   it.each([
     ['the microphone is blocked', 'desktop-agent-allow-mic'],
     ['voice is off', 'desktop-agent-voice-off'],
-  ] as const)('an opened run that stopped while %s: no glyph in its slot, the notes line says it', async (_case, note) => {
+  ] as const)('a run that ended with nothing to say while %s: the field is back, and the notes line says it', async (_case, note) => {
     if (note === 'desktop-agent-allow-mic') installBridge('not-determined')
     else fx.sttReady = false
     const view = mount(state('idle'))
@@ -1084,13 +842,11 @@ describe('desktop agent panel: the shortcut', () => {
     act(() => shortcut())
     await screen.findByTestId(note)
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
-    const row = screen.getByTestId('desktop-agent-run-row')
-    await waitFor(() => expect(within(row).queryByTestId('desktop-agent-stop')).toBeNull())
-    expect(within(row).queryByTestId('desktop-agent-slot')).toBeNull()
-    expect(row.querySelector('.lucide-mic-off, .lucide-mic')).toBeNull()
+    await viewIs('pill')
+    expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-slot')).toBeNull()
     expect(screen.getByTestId(note)).toBeInTheDocument()
   })
 })
@@ -1098,7 +854,7 @@ describe('desktop agent panel: the shortcut', () => {
 describe('desktop agent panel: its own input', () => {
   it('marks a pointer down and a key down in the window once each, before the page sees them', async () => {
     mount(state('running'))
-    await openIsland()
+    await viewIs('island')
     vi.mocked(api.noteDesktopAgentPanelInput).mockClear()
     // Capture phase: a control that stops the event still leaves the mark.
     field().addEventListener('keydown', e => e.stopPropagation())
@@ -1136,7 +892,7 @@ describe('desktop agent panel: approvals', () => {
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state(run.state, { run })) })
   async function withCard(store = createTestStore()) {
     const view = mount(state('running'), store)
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD })) })
     await screen.findByTestId('desktop-agent-approval')
     return view
@@ -1150,7 +906,7 @@ describe('desktop agent panel: approvals', () => {
     expect(panel()).toHaveAttribute('data-view', 'island')
     act(() => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'approved' })) })
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
-    await viewIs('mark')
+    await viewIs('island')
   })
 
   it('the person\'s Stop settles the card as denied, so it goes', async () => {
@@ -1162,7 +918,7 @@ describe('desktop agent panel: approvals', () => {
 
   it('the person\'s Stop clears every card the run raised, a coordinator\'s and a question included', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: {
         role: 'permission', content: 'Write File', cls: 'msg msg-p',
@@ -1383,8 +1139,7 @@ describe('desktop agent panel: approvals', () => {
 
   it('a settled decision reads as status in the opened island, not as an error, and holds nothing open', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fx.approval = { approvalNoticeKind: 'settled', approvalNotice: 'Allowed' }
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
     expect(screen.getByTestId('desktop-agent-approval-status')).toHaveTextContent('Allowed')
@@ -1396,9 +1151,9 @@ describe('desktop agent panel: approvals', () => {
     expect(screen.queryByTestId('desktop-agent-approval-status')).toBeNull()
   })
 
-  it('a card somebody else answers while it is on screen leaves its word in the opened run, not nowhere', async () => {
+  it('a card somebody else answers while it is on screen leaves its word on the run, not nowhere', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     fx.approval = { pendingApproval: true, approvalLabel: 'Click in Notes', approvalKey: 'ap-1' }
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
     await viewIs('island')
@@ -1421,19 +1176,19 @@ describe('desktop agent panel: questions', () => {
   it('a question opens the island, is answered through its wait, and the island closes back to the mark', async () => {
     const resolve = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     ask(view.store, { ask_id: 'ask-1' })
     await viewIs('island')
     answer('Groceries')
     await waitFor(() => expect(resolve).toHaveBeenCalledWith('ask-1', { 'Which note?': 'Groceries' }))
     expect(fx.sendTurn).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByText('Which note?')).toBeNull())
-    await viewIs('mark')
+    await viewIs('island')
   })
 
   it('the card is not held below its own height, so its buttons show', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     ask(view.store, { ask_id: 'ask-1' })
     const region = await screen.findByTestId('desktop-agent-question')
     expect(region).toHaveTextContent('Submit')
@@ -1443,15 +1198,15 @@ describe('desktop agent panel: questions', () => {
 
   it('shows only the desktop chat\'s card', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(setQuestionCard({ slot: 'other-chat', ask_id: 'ask-9', questions: QUESTIONS })) })
     expect(screen.queryByText('Which note?')).toBeNull()
-    expect(panel()).toHaveAttribute('data-view', 'mark')
+    expect(panel()).toHaveAttribute('data-view', 'island')
   })
 
   it('a native card\'s answer steers into the turn waiting on it', async () => {
     const view = mount(state('running'), runningStore())
-    await viewIs('mark')
+    await viewIs('island')
     ask(view.store, { card_id: 'card-1', native: true })
     await viewIs('island')
     answer('Work')
@@ -1466,7 +1221,7 @@ describe('desktop agent panel: questions', () => {
     let answerSend: (value: Record<string, unknown>) => void = () => {}
     const store = runningStore()
     mount(state('running'), store)
-    await viewIs('mark')
+    await viewIs('island')
     fx.sendTurn.mockImplementation(() => new Promise(resolve => { answerSend = resolve }))
     ask(store, { card_id: 'card-1', native: true })
     await viewIs('island')
@@ -1512,15 +1267,14 @@ describe('desktop agent panel: questions', () => {
     answer('Work')
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ slot: SLOT, message: 'Work' })))
     expect(calls).toEqual(['summon', 'ask', 'sendTurn'])
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     expect(field().value).toBe('my draft')
   })
 
   it('an answer whose wait is gone comes back into the field, unsent', async () => {
     vi.spyOn(api, 'answerQuestion').mockRejectedValue(new ApiError(404, 'gone'))
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     ask(view.store, { ask_id: 'ask-1' })
     await viewIs('island')
     answer('Groceries')
@@ -1557,7 +1311,7 @@ describe('desktop agent panel: questions', () => {
       const resolve = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
       const answerStop = stopOnItsWay()
       const view = mount(state('running'))
-      await viewIs('mark')
+      await viewIs('island')
       ask(view.store, { ask_id: 'ask-1' })
       await viewIs('island')
       fireEvent.click(screen.getByText('Groceries'))
@@ -1583,7 +1337,7 @@ describe('desktop agent panel: questions', () => {
       const dismissStatus = vi.spyOn(api, 'dismissQuestionCard').mockResolvedValue({ ok: true } as never)
       stopOnItsWay()
       const view = mount(state('running'))
-      await viewIs('mark')
+      await viewIs('island')
       ask(view.store, { card_id: 'card-1' })
       await viewIs('island')
       fireEvent.click(screen.getByText('Work'))
@@ -1605,7 +1359,7 @@ describe('desktop agent panel: questions', () => {
       let failStop: () => void = () => {}
       vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise((_, reject) => { failStop = () => reject(new ApiError(500, 'down')) }))
       const view = mount(state('running'))
-      await viewIs('mark')
+      await viewIs('island')
       ask(view.store, { ask_id: 'ask-1' })
       await viewIs('island')
       fireEvent.click(screen.getByTestId('desktop-agent-stop'))
@@ -1621,7 +1375,7 @@ describe('desktop agent panel: questions', () => {
     it('while the stop is on its way, the card says Stopping after its Stop, as the run\'s face does', async () => {
       stopOnItsWay()
       const view = mount(state('running'))
-      await viewIs('mark')
+      await viewIs('island')
       ask(view.store, { ask_id: 'ask-1' })
       await viewIs('island')
       const head = within(screen.getByTestId('compact-question-head'))

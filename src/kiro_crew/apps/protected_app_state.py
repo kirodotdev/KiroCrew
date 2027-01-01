@@ -65,8 +65,9 @@ import logging
 import math
 import os
 import stat
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import member_records
 from kiro_crew.apps.execution import APP_NAME_RE
@@ -227,26 +228,42 @@ def write_startup_text(app_name: str, text: str | None) -> None:
     atomic_write(path, text)
 
 
-def write_update_stem(app_name: str, stem: str | None) -> None:
+def write_update_stem(
+    app_name: str, stem: str | None, prior: Mapping[str, Any] | None = None
+) -> None:
     """Record the stem of *app_name*'s open update swap trees; ``None`` removes it.
 
-    Written before the swap moves the old entries out, so adoption recovery restores only
-    a tree this gateway made, never one found in the staging folder (``manager_adopt``).
+    Written, and synced, before the swap moves the old entries out, so recovery restores
+    only a tree this gateway made, never one found in the staging folder
+    (``manager_adopt``). Its removal is synced too: an uninstall deletes the app next, and
+    a record that a power cut brought back would undo that. *prior* is what the update replaces outside the app's folder,
+    kept on a second line for that recovery.
     """
     path = _record_path(APP_UPDATE_TREES_KIND, app_name, "")
     if stem is None:
-        path.unlink(missing_ok=True)
+        if path.exists():
+            path.unlink()
+            fsync_dir(path.parent)
         return
     mkdirs_owner_only(path.parent)
-    atomic_write(path, stem)
+    text = stem if prior is None else f"{stem}\n{json.dumps(prior)}"
+    atomic_write(path, text, fsync=True)
+    fsync_dir(path.parent)
+    fsync_dir(path.parent.parent)
 
 
-def read_update_stem(app_name: str) -> str | None:
-    """The recorded update swap stem, or ``None`` when there is none. Other faults raise."""
+def _read_update_record(app_name: str) -> str | None:
+    """The stem line and, below it, the *prior* line of :func:`write_update_stem`."""
     try:
         return _record_path(APP_UPDATE_TREES_KIND, app_name, "").read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+
+
+def read_update_stem(app_name: str) -> str | None:
+    """The recorded update swap stem, or ``None`` when there is none. Other faults raise."""
+    text = _read_update_record(app_name)
+    return None if text is None else text.partition("\n")[0]
 
 
 def read_startup_text(app_name: str) -> str | None:

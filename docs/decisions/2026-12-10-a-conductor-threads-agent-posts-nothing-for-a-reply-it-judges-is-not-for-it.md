@@ -1,5 +1,6 @@
 # A Conductor thread's agent posts nothing for a reply it judges is not for it
 
+Summary: In a Slack Conductor thread someone besides the owner has written in, a typed reply that does not @-mention the bot tells the agent to judge who it is for; a turn it ends with `nothing_to_do` posts nothing in the thread, and a message that @-mentions the bot is always answered (supersedes, in part, the 2026-11-16 Heartbeat entry's "every other quiet end keeps its outcome line" for that one turn).
 Decided by: Joe Guo (@iamwhatever, maintainer)
 Date: 2026-12-10
 Supersedes: 2026-11-16-a-bots-heartbeat-wake-sends-only-its-final-reply-to-a-linked-thread.md

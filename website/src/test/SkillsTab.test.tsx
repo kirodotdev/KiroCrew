@@ -217,6 +217,19 @@ describe('SkillsTab', () => {
     }
   })
 
+  // #62953: a space behind the word, as a phone keyboard adds, hides nothing.
+  it('ignores the spaces around the filter text', async () => {
+    mockApi.skills.mockResolvedValue([
+      { key: 'a', name: 'release', description: 'first', source: 'kirocrew', loaded_by_agents: [] },
+      { key: 'b', name: 'other', description: 'second', source: 'kirocrew', loaded_by_agents: [] },
+    ])
+    renderWithQuery()
+    expect(await screen.findByLabelText('Select Release')).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText(/filter skills/i), { target: { value: ' release ' } })
+    expect(screen.getByLabelText('Select Release')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Select Other')).toBeNull()
+  })
+
   it('groups package skills under their own section, kiro-user with local skills', async () => {
     mockApi.skills.mockResolvedValue([
       { key: 'kiro-user/x', name: 'x', description: 'kiro-x', source: 'kiro-user', loaded_by_agents: [] },

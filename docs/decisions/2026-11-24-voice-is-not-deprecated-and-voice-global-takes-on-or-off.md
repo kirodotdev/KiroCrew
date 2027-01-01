@@ -1,5 +1,6 @@
 # `!voice` is not deprecated, and `!voice global` takes on or off
 
+Summary: `!voice global on` / `!voice global off` set the saved `voice_reply.enabled`, a bare `!voice global` toggles it, and `!voice` posts no deprecation notice.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

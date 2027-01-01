@@ -45,4 +45,6 @@ def sent(args: dict[str, Any]) -> dict[str, Any]:
 
 def card_ctx(args: dict[str, Any]) -> Any:
     """The part of an op's context its card reads."""
-    return SimpleNamespace(upload_copy=_pack(args), read_allowed=lambda _path: True)
+    return SimpleNamespace(
+        upload_copy=_pack(args), upload_dir="uploads", read_allowed=lambda _path: True
+    )

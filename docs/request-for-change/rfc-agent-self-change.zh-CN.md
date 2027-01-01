@@ -1,5 +1,6 @@
 ---
 title: Agent 自我改造：agent 在它所在的聊天里改它自己的 Kiro Crew
+summary: "Accepted 2026-12-28 by maintainer bolichen97 in [the design sign-off on #61009](https://github.com/kirodotdev/KiroCrew/pull/61009#issuecomment-8137384658); nothing built. An agent changes its own Kiro Crew from the chat it is in, through a card the person presses in every mode, and restarts only when nothing else can load the change. Chinese version: [rfc-agent-self-change.zh-CN.md](rfc-agent-self-change.zh-CN.md). Plan: [plans/2026-12-28-agent-self-change.md](plans/2026-12-28-agent-self-change.md)."
 status: accepted
 author: bolichen97
 created: 2026-12-28
@@ -121,7 +122,7 @@ Dashboard 卡片回复发起的轮，以及频道里不是 owner 的人发的消
 | skill | 马上：gateway 写入时清掉 skill 加载器的缓存 |
 | 给发起聊天加的 MCP server | 在下面说的续跑轮里 |
 | 给其他打开着的聊天加的 MCP server | 它们的下一轮 |
-| 共享的 MCP server，或 Bot worker 上的 | 马上：MCP gateway 守护进程在运行中接纳新的启动目标，而现在它只在启动时读一次 |
+| 共享的 MCP server，或 Bot worker 上的 | 马上：运行中的 MCP gateway 守护进程就地接下新 server 的启动方式（`replace-targets`），其他 server 的调用照常进行。Bot 给守护进程已在服务的 server 再加一个启动方式时没法就地接下：这次保存会为整个网关重启共享 MCP server，预览会在按下之前说明 |
 | 应用 | 马上：启用会启动它的后端；它的工具在续跑轮里进入发起的聊天 |
 | hook、定时任务、workflow、Bot、模板 | 马上 |
 | 设置 | 在实时监听器的重载里生效，除非它属于[需要重启的设置](#需要重启的设置) |
@@ -163,16 +164,17 @@ Dashboard 卡片回复发起的轮，以及频道里不是 owner 的人发的消
 
 ## 需要重启的设置
 
-1075 个设置里有 110 个标了 `restart=True`。逐个对照它的读取方，真正属于进程级的只有四个。其余的要么
-改成实时生效，要么在点的那一刻只重启 Kiro Crew 的某一部分，而不是整个重启。
+1075 个设置里有 110 个标了 `restart=True`。逐个对照它的读取方，真正属于进程级的只有四个。其余的大多
+改成实时生效，或者在点的那一刻只重启 Kiro Crew 的某一部分，而不是整个重启。仍有 37 个保留标记：三个只在
+启动时读，34 个要弹重启卡，其中 30 个是暂时如此（见下面的列表）。
 
 | 结论 | 个数 | 需要做什么 |
 |---|---|---|
 | 其实已经实时生效，标记过时了 | 3 | 去掉标记 |
-| 改一点就能实时生效 | 36 | 在用的时候重新读，或加一个 applier，同时去掉标记：`config/live.py` 不允许在标了重启的路径下注册 applier |
-| 只重启某一部分，不重启 Kiro Crew | 64 | 点的时候重启那一部分（见下表） |
+| 改一点就能实时生效 | 33 | 在用的时候重新读，或加一个 applier，同时去掉标记：`config/live.py` 不允许在标了重启的路径下注册 applier |
+| 只重启某一部分，不重启 Kiro Crew | 37 | 点的时候重启那一部分（见下表） |
 | 只在启动时读 | 3 | 现在就保存，下次启动时用；不弹重启卡，卡上写明什么时候生效 |
-| 要重启 Kiro Crew | 4 | 重启卡 |
+| 要重启 Kiro Crew | 34 | 重启卡 |
 
 **已经实时生效：** `agent.start_collect_timeout_secs`；`knowledge.extraction_effort`（池子重启时会重新读；
 永不缩容的池子在它变化时也回收一次）；`whatsapp.db_path`（没有代码读它）。
@@ -184,30 +186,24 @@ Dashboard 卡片回复发起的轮，以及频道里不是 owner 的人发的消
   `task_dispatch_window`。并发数调低时，对应的信号量要能缩小。
 - `hooks.confirm_tools`、`mcp.honour_auto_approve`：变化时重建 agent 配置。
 - `taskrunner.require_verification`、`taskrunner.test_command`：每次运行时重新读。
-- dashboard：`idle_slot_sweep_days`、`loop_stall_exit_after_secs`、`restore_window_minutes`、
-  `surface_channel_sessions`；`shared_crew` 这一段里除了监听端口以外的字段（`typing_idle_seconds` 和准入
+- dashboard：`idle_slot_sweep_days`、`restore_window_minutes`、`surface_channel_sessions`；`shared_crew` 这一段里除了监听端口以外的字段（`typing_idle_seconds` 和准入
   相关字段，其中大部分本来就每五秒刷新一次）；`tailscale.allowed_logins`、`tailscale.bind_refresh_chains`、
   `tailscale.enabled`、`tailscale.https_port`、`tailscale.pin_scope`、`tailscale.trust_identity`（tailnet
   信任放进一个容器里，整体替换）。
-- `instances.tunnel_base_port`、`tunnel.relay_handle_email_domains`。
+- `tunnel.relay_handle_email_domains`。
 - mcp_gateway：`resource_subscriptions.enabled`、`resource_subscriptions.wake_window_secs`、
   `resource_subscriptions.wakes_per_day`、`event_subscriptions.enabled`。
 - channel_servers：`servers`（它的 `apply_config` 已经只替换变了的 server）、`auto_event_subscriptions`、
-  `auto_event_sessions`、`inboxes`、`webhook_inbox`。
+  `auto_event_sessions`、`inboxes`。
 
 **只重启某一部分：**
 
 | 部分 | 设置 | 重启它会打断什么 |
 |---|---|---|
-| agent 引擎 | `agent.kas_api_key_first`、`kas_api_key_sign_in`、`kas_auth`、`kas_control_plane_endpoint`、`kas_endpoint`、`kas_machine_env_drop`、`kas_region`、`kas_token_path`、`kas_persist_mcp_sign_in`、`native_skill_projection` | 每个聊天的引擎被换掉，和退出登录时换引擎的做法一样；聊天照常继续 |
-| MCP broker | 其余所有 `mcp_gateway.*` 字段、`mcp.extra_path_dirs` | 正在进行的共享调用在短暂排空后失败并重试；打开着的聊天重新连接；后端只存在内存里的登录会丢 |
-| MCP 订阅服务 | `mcp_gateway.resource_subscriptions.event_service`、`resource_subscriptions.remote_enabled` | 订阅从存储里恢复 |
-| 频道连接 | `messaging.dm_scope`、`slack.transport`、`channel_servers.wakes` | 频道重新连接 |
-| 定时任务线程池 | `cron.max_workers` | 新池子接新任务，旧池子跑完手上的 |
-| 额外的监听端口 | `dashboard.entry_port`、`shared_crew.ssm`、`shared_crew.ssm_port`、`shared_crew.tailnet_direct`、`shared_crew.tailnet_direct_https_port` | 这个端口上的连接断开后重连 |
-| 实例管理器 | `instances.enabled` | 到其他实例的 SSH 隧道 |
-| 共享嵌入器 | 11 个 `memory.embed*` 和 `memory.ollama_*` 字段 | 存储重新嵌入期间记忆搜索要等，走设置页现在已经在用的那条路 |
-| 隧道和 relay 客户端 | `tunnel.enabled`、`name_mode`、`name_override`、`relay_lease_credential`、`relay_lease_region`、`relay_lease_token_type`、`relay_lease_url` | 远程查看的人重新连接 |
+| 每个聊天的代理（它的 Kiro Agent 引擎进程） | `agent.kas_api_key_first`、`kas_api_key_sign_in`、`kas_auth`、`kas_control_plane_endpoint`、`kas_endpoint`、`kas_machine_env_drop`、`kas_region`、`kas_token_path`、`kas_persist_mcp_sign_in`、`native_skill_projection` | 不打断正在跑的一轮：这一轮在原来的引擎上跑完。每个聊天的下一轮换到新的引擎进程上，和退出登录时换引擎的做法一样，并把聊天记录重放进去；新聊天、子代理和后台任务都用新进程 |
+| 共享 MCP 服务器 | 其余所有 `mcp_gateway.*` 字段、`mcp.extra_path_dirs` | 正在跑的一轮对共享服务器的调用在短暂排空后以可重试的错误失败；每个聊天的 agent 进程重启（正在跑的那个等这一轮结束），并重新载入对话；资源订阅从存储里恢复；共享服务器只存在内存里的登录会丢 |
+| 资源订阅 | `mcp_gateway.resource_subscriptions.event_service`、`resource_subscriptions.remote_enabled` | 不打断聊天：每个订阅重新连上，从存储里接着来；还在等唤醒窗口的更新会丢掉，下一条更新再唤醒聊天 |
+| 定时任务工作池 | `cron.max_workers` | 什么都不打断：正在跑和排队的任务在旧池子里跑完；下一个任务在新大小的池子里开始 |
 
 卡上写明这次点击会打断什么。只重启某一部分不需要重启卡。
 
@@ -216,6 +212,14 @@ Dashboard 卡片回复发起的轮，以及频道里不是 owner 的人发的消
 **要重启 Kiro Crew：** `dashboard.url`（主监听端口的绑定）、`agent.jail`（进程启动时就在沙箱里重新执行
 自己）、`agent.task_store_journal_mode`（任务数据库打开时设定，而另一个存储也开着同一个文件）、`tunnel.relay_enabled`（组装平台上下文时就选定了隧道提供方，而且和安全有关）。Slack relay
 传输方式下的 `channel_servers.servers` 也要等重启。
+
+下面这 30 个暂时也要弹重启卡。实例管理器（`instances.enabled`、`instances.tunnel_base_port`）、11 个记忆
+嵌入器字段（`memory.embed*`、`memory.ollama_*`；实时切换可能清掉存下的所有向量）、七个隧道和 relay 客户端
+字段（`tunnel.enabled`、`name_mode`、`name_override`、`relay_lease_*`；和安全有关）、额外的监听端口
+（`dashboard.entry_port`，启动时就读；以及 `shared_crew.ssm`、`ssm_port`、`tailnet_direct`、
+`tailnet_direct_https_port`），还有 `dashboard.loop_stall_exit_after_secs`（看门狗的告警、呼叫宽限和退出
+都从它算出来）。另外四个的读取方只在启动时起一次：`messaging.dm_scope`（会话键计数器）、`slack.transport`
+（整个传输层）、`channel_servers.wakes`（它的持久存储）和 `channel_servers.webhook_inbox`（它等待中的行）。
 
 **加共享 MCP server 而不重置聊天。** 现在重启 broker 能应用新的共享 server 集合，但会重置每个打开着的
 聊天。守护进程的 `replace-targets` 帧已经能就地替换它在转发的 server 的启动方式；再加一个以同样方式接纳

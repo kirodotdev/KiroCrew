@@ -1,5 +1,6 @@
 ---
 title: Session Address Model — an opaque conversation identity with an attribute store
+summary: "Phase 0 shipped ([#1366](https://github.com/kirodotdev/KiroCrew/pull/1366) plus four follow-ups): a chat-app conversation opened in a dashboard tab joins that conversation instead of being copied into a second one, the 30-second reconciler is deleted, and `has_dashboard_surface` replaced the name-prefix capability tests with observed state — for one surface and one boolean. Phases 1–4 unstarted, verified at `707b8aef2`: the identity still encodes origin, at least **7** overlapping classifiers and dozens of conversion sites remain, `session_map.json` has no version envelope, capability is still one boolean that a `dashboard:` prefix short-circuits regardless of which surface the turn arrived from, and an unbound channel tab still starts a second session. Revision 3 adds the surface model (dashboard as permanent host, channels as attachments, per-turn ingress)"
 status: partial
 author: nrb
 created: 2026-08-17

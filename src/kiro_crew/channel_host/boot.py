@@ -36,8 +36,10 @@ BUILTIN_DIRNAME = "builtin"
 #: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).
 PREVIEW_NAME = "slack_v2"
 #: The chat apps, by the host's own ``channel_type``, whose listed senders' live
-#: messages follow a Bot chat's Trust: the recorded rule is Slack's alone.
-TRUSTED_LIVE_MEMBERS = frozenset({"slack"})
+#: messages follow a Bot chat's Trust, each by a recorded decision (``docs/decisions``).
+#: Another app joins with a decision of its own, once its server proves who wrote a
+#: message and that it is live.
+TRUSTED_LIVE_MEMBERS = frozenset({"slack", "wecom"})
 #: The host's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "channel-host"
 
@@ -370,6 +372,24 @@ async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     anything then.
     """
     return None if _apply is None else await _apply(restart)
+
+
+async def apply_saved_servers(orch: Any) -> list[str] | None:
+    """The gateway's applier for ``channel_servers.servers``: :func:`apply_config`.
+
+    A save on the Bots page applies its own entry and this finds it already running.
+    With Slack over the relay a running host applies nothing live, so a changed entry
+    waits for a restart there and the log says so; with no host (the ``slack_v2``
+    switch was off at start) no entry runs either way.
+    """
+    applied = await apply_config()
+    task = getattr(orch, "_channel_host_task", None)
+    if applied is None and task is not None and not task.done():
+        logger.warning(
+            "channel host: channel_servers.servers changed while Slack runs over the "
+            "relay; restart Kiro Crew to apply it"
+        )
+    return applied
 
 
 async def _reload_chat(orch: Any, session_key: str) -> None:
@@ -888,7 +908,7 @@ async def _start_channel_host(
         direct message, and nobody while that list is empty.
         """
         if members.get(server) not in TRUSTED_LIVE_MEMBERS:
-            # Another chat app's listed senders get no Trust, so their tool calls ask.
+            # Any other chat app's listed senders get no Trust, so their tool calls ask.
             return False
         return server in real and listed_message(event, admits(server, bot, event))
 

@@ -473,7 +473,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
     else go()
   }
   const filtered = useMemo(() => {
-    const q = mcpFilter.toLowerCase()
+    const q = mcpFilter.trim().toLowerCase()
     return own
       .filter(s => !q || s.name === linkedServer || secretDrafts.has(s.name) || (s.name + (s.command || '') + (s.url || '') + (s.tools || []).join(' ')).toLowerCase().includes(q))
       .sort((a, b) => compareText(a.name, b.name))

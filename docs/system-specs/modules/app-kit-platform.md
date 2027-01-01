@@ -7747,7 +7747,8 @@ card's own outcome and words: `decided`, `settled` (another person decided first
 `already_resolved`, `settledElsewhereLine`), `gone` (`isTerminalApprovalRefusal`) or
 `failed` with the card's sentence and the journaled error report. A pending approval
 whose slot carries `aws_first_use` (a first-use AWS card, whose account and role only the
-chat's own card shows, [security](security.md)) is `rejectOnly`: this form names the tool
+chat's own card shows, [security](security.md)) or `safety_flagged` (Kiro's safety check
+flagged the call) is `rejectOnly`: this form names the tool
 alone, so an approve of it sends nothing and resolves to `reject-only` with a sentence that
 sends the person to the chat, while its reject is sent as any other. The flag and the
 outcome ride level 8 with the hook, as `needsFullChat` does: the refusal is host code, so
@@ -8663,12 +8664,33 @@ tree, or an `-update-out-` tree that holds no record, beside the live record; S1
 an `-update-out-` tree holding the record (no
 live record); S2, an `-update-old-` tree and no live record; S3, an `-update-old-`
 tree beside the new record. `recover_interrupted_adoption` restores S1 (the last
-two restore steps) and S2 (all of them) before APPLY, idempotently. A swap of the
+two restore steps) and S2 (all of them), idempotently. Every gateway start runs it for
+each app with a swap record (`interrupted_updates.recover_all`, from `_settle_agent_specs`),
+before the cron reconcile, which removes the jobs of an app it finds no record of, and
+before any app is vetted, so an app whose update was killed is listed again at the old
+version, on or off as it was. The listener waits for this, so the step costs one listing of
+`member-records/app-update-trees/`, empty unless an update runs or was killed, and it waits
+at most 5 seconds in total for apps another process holds. The reconcile keeps the jobs of
+an app that is still not back (paused when the app may not run), as it does for an app whose
+record cannot be read. What the update replaces outside the app directory (the
+approved permissions, the startup approval, the owner's disable and the UI script copy) is
+kept with the stem in `member-records/app-update-trees/<name>`, synced before the first
+move, and goes back before the record does. What the update itself writes there is kept
+too, because a gateway that outlived the killed process takes the owner's changes
+meanwhile: a value that is neither the old one nor the update's own is such a change, and
+the tighter of the two then stands (approved permissions: only what both approve; the
+owner's disable: off when either says so). A startup approval that is gone is never put
+back: `app startup --revoke` works without a record and leaves the same state as an update
+whose version drops `ui.startup`. Once the new record stands, the sweep below
+drops the UI script copy the update set aside together with the old tree. The gateway acts only on that record: an
+install and an uninstall remove it before they remove any file, so an older killed update
+never comes back over them. An install refused before it replaces the files puts the record
+and the set-aside `data/` back, and forgets what the owner decided for the earlier app
+(memory consent, ticked Bots, browser sites) only as its last steps before that. A swap of the
 earlier shape, which moved the whole tree and set `data/` aside (no app
 directory, or `.<name>-data-tmp` / `.<name>-secret-tmp` beside an `-update-old-`
 tree), takes the branch that puts that shape back; an S2 killed before the
-put-back takes it too. A regular update killed in S1 or S2 is left with no
-record, as a killed update always was. No admissible app name starts with a dot,
+put-back takes it too. No admissible app name starts with a dot,
 so every walk of `apps_dir()` skips a dot-prefixed entry
 (`manager_records._is_sidecar_entry`: `list_apps`, `owning_app_for_agent`,
 `detect_orphaned_builtins`, the config-key scan, the session-approval consent scan,
@@ -8969,6 +8991,11 @@ decodes once reads exactly that path. An app that does not opt in receives no pr
 signer refusal returns 502 `proxy_principal_sign_failed` rather than forwarding
 an opted-in request without its claim.
 
+The backend that `kirocrew app init --backend` writes (`_BACKEND_TEMPLATE` in
+`apps/scaffold.py`) serves its sample route at `/api/status`, the target the proxy
+sends for `/apps/<app>/api/status`, and `/health` for the health probe. It compares
+the path without the query, so a query never changes which route answers.
+
 `apps/proxy_auth.py::verify_proxy_principal_claim` fails closed on every
 malformed field, an issue time outside 60 seconds, and a signature mismatch, and
 compares the HMAC as bytes in constant time. It consumes each `requestId` once
@@ -9236,7 +9263,7 @@ which module owns which part, so a change lands in its owner.
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
 | `manager_uninstall.py` | `uninstall_app` and the `agent.apps_trusted` grant it drops and restores (`trust_grant_removal_blocked`, `_drop_trust_grant`, `_restore_trust_grant`) |
 | `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick and the start's vet pass, which use only the record's fields and `manifest`, pass it; with `manifests=False` it answers `name` and `enabled` from the records alone, for the cron reconcile), `installed_app_names` (the names that listing carries, one record read each, for the agent-spec rebuild), `get_app` (the same `grant_rows` switch; the trust checks in `execution.py`, which can run on the event loop, pass it), the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
-| `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption`, and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
+| `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption` (what it needs beside the files, and its run over every app at a start, are in `apps/interrupted_updates.py`), and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: records, tree, install,
 activation, builtins, external, uninstall, lookup, adopt. No owner imports the facade, and
@@ -17626,6 +17653,10 @@ are gone (`browser_sites.note_granted_session`, `NO_PAGES`): a call approved bef
 revoke or a manifest edit reached the route then opens and reads no page at all. A
 session no app owns browses exactly as before.
 
+**Read-only apps (`permissions.browserReadOnly`, seam level 131).** The app's own dashboard slot can open and read approved pages; no approved sites means no page. The op route refuses all browser operations from a read-only app's subagents, using the spawning app recorded on the run. For its own slot the route refuses non-read operations with `read_only_app` before a card (including `ctx.browser` calls), and refuses the queued op if the mode changed in either direction or became unknown while waiting for the window lock. `tabs list` and the gateway's `pick` and `locate` are reads. An unreadable or missing manifest refuses every slot op before binding, leaving any existing window untouched. The tool gate also refuses non-read operations for callers carrying the app. Takeover, input, open-in-browser, reopen and media actions other than `state` are refused. The manifest parser treats anything but literal `false` as restricted when the flag is present; validation rejects non-booleans and `browserRecipes` alongside it. A read-only chat gets a fresh bare browser context for each card turn and when replacing an ordinary context. A switch back to shared browsing fails unless disposal succeeds or Chromium confirms the bare context is gone. The bare context receives the configured local-network permission but no edition sign-in or credential seed/refresh. Downloads are denied and the relay handles page dialogs. See [browser](browser.md#security).
+
+**A read-only approval is stored in its mode.** The page shows and submits the same grant entries: `read-only:<site>` for a read-only declaration, otherwise the plain site. `enable_app` accepts only entries matching the live declaration. An update that adds the flag converts existing plain approvals to read-only entries for sites still declared; dropping the flag never converts read-only approval into permission to act. An owner-added site has one entry, replaced on reapproval. Outside its mode an owner addition grants nothing, consumes no owner-site slot and does not mask a declared approval. If the app does not declare the site, it appears as disabled. Turn on approves it in the current mode; Remove deletes the stored entry without granting access. The `browserSitesGrant` row carries `readOnly: true` in read-only mode. Dropping the flag widens permissions and an automatic update waits for the owner.
+
 **Accepted trade-off.** The app's agent types and clicks, unasked, in a browser that may
 hold the owner's logins, on the approved pages. The owner accepted this for now; a stronger
 sandbox for agent browsing is a follow-up. Residual: the route finds the session from the
@@ -19367,9 +19398,10 @@ Bot's name and the agent the session runs, the stricter verdict holding. Pinned 
 
 **Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
 steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
-record, its team membership, crew log and page offer under the namespace lock, then its
-avatar, goal check-ins, thread sessions, worktrees and private template copy, with its memory
-store kept as every delete keeps one. The thread teardown
+record, its team membership, crew log, page offer and, with a cron store, the goal check-ins
+of a slug no other live crew derives under the namespace lock, then its avatar, thread
+sessions, worktrees and private template copy, with its memory store kept as every delete
+keeps one. The thread teardown
 (`_destroy_member_thread_sessions`) ends every mapped session past the thread key's
 `.memory-` boundary, the app's turn session for the Bot among them, so a retire ends a turn
 the app is running on the Bot with no selector of its own. It is armed with the Bot's `member_id`,

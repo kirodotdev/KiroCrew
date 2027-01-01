@@ -1,5 +1,6 @@
 ---
 title: Local pictures in the HTML file preview, approved per report
+summary: "Nothing built; it changes no code. Answers [#47480](https://github.com/kirodotdev/KiroCrew/issues/47480); a maintainer ruling is requested. Verified at `140c7d8e74`: `HtmlViewer` in `website/src/components/FileRenderers.tsx` renders an HTML file as `srcDoc` in an `<iframe sandbox=\"\">` and fetches nothing for it, so a relative `<img>` resolves against the dashboard page and shows as broken. Proposes releasing local pictures into that frame only after the user approves the report: a notice with **Load pictures** (lasts until the report or its pictures change) and a smaller **Always load for this report**, approvals kept in a gateway-owned store the sandbox seals read-only and listed in Settings with Remove. Three phases, each shippable alone; phase 1 stores nothing."
 status: draft
 author: wangryan7720
 created: 2026-12-15

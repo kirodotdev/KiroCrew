@@ -1,5 +1,6 @@
 # A managed-venv update keeps the optional extras the running install has
 
+Summary: An in-app update of a `cli.sh` managed-venv install installs the new release with every declared optional extra the running install has; an extra whose packages cannot be installed fails the update, which names the extra and says uninstalling the package that cannot be installed stops carrying it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

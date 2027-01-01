@@ -1,5 +1,6 @@
 # A wake-up that a listed Slack sender's turn sets follows the chat's Trust
 
+Summary: On a Bot connected to Slack through a channel server, a wake-up the Bot sets for its own chat in a turn that a listed sender's proven live message started follows the chat's Trust when it runs, as that turn did, with no card for an ordinary call; a sender the 2026-12-18 to 2026-12-23 entries keep untrusted still sets a wake-up that asks.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 

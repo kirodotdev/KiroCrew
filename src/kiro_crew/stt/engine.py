@@ -61,7 +61,7 @@ from kiro_crew.cpu_affinity import affinity_cpu_count
 from kiro_crew.executors import stt_executor
 from kiro_crew.session_start_sizing import quota_capped_cpus
 from kiro_crew.stt import capabilities as caps_mod
-from kiro_crew.stt import models, preflight, telemetry
+from kiro_crew.stt import chinese_script, models, preflight, telemetry
 from kiro_crew.stt.limits import (
     DECODE_ABORT_GRACE_SECS,
     DEFAULT_IDLE_EVICT_SECS,
@@ -359,7 +359,20 @@ def _decode_segments(
         if should_abort():
             return []
         raise DecodeFailed(f"whisper.cpp decode returned {status}")
-    return list(get_segments(ctx, 0, binding.whisper_full_n_segments(ctx)))
+    segments = list(get_segments(ctx, 0, binding.whisper_full_n_segments(ctx)))
+    if _spoken_language(binding, ctx) == "zh":
+        texts = chinese_script.for_the_person([segment.text for segment in segments])
+        for segment, text in zip(segments, texts):
+            segment.text = text
+    return segments
+
+
+def _spoken_language(binding: Any, ctx: Any) -> str:
+    """The language of the last decode, or ``""`` when the binding does not tell it."""
+    try:
+        return str(binding.whisper_lang_str(binding.whisper_full_lang_id(ctx)))
+    except Exception:
+        return ""
 
 
 @dataclass(frozen=True)

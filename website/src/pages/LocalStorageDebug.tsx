@@ -77,8 +77,8 @@ export default function LocalStorageDebug() {
   const usagePercent = Math.min(100, (totalBytes / ESTIMATED_QUOTA) * 100)
 
   const filtered = useMemo(() => {
-    if (!filter) return entries
-    const q = filter.toLowerCase()
+    const q = filter.trim().toLowerCase()
+    if (!q) return entries
     return entries.filter(e => e.key.toLowerCase().includes(q))
   }, [entries, filter])
 

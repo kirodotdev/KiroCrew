@@ -1,5 +1,6 @@
 # On a Bot connected to Slack through a channel server, `*` in `allow_senders` includes other bots too, and a thread takes only a bounded run of posts from bots heard through `*`
 
+Summary: On a Bot connected to Slack through a channel server, `*` in `allow_senders` includes other bots and apps in the listed conversations too, and their live messages follow the chat's approval settings as a person's do; a Bot never hears its own posts, and a thread takes at most `slack.trusted_bot_turn_limit` posts in a row from bots heard only through `*` until a person writes there; supersedes the 2026-12-21 entry in that part.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-23
 Supersedes: 2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md (in part: whether `*` includes a bot)
