@@ -42,6 +42,7 @@ from kiro_crew.acp import (
     kas_env_launch,
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
+from kiro_crew.acp.crew_servers_wait import _declared_governed
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
@@ -559,6 +560,8 @@ async def load_session(
     sent_kas_memory_mode = ""
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
+    # Whether this load turned Kiro Agent's workflows on.
+    kas_workflows_on = False
     if self._acp_backend == ACP_BACKEND_KAS:
         if self._harness.client_meta_settings:
             # Read once, before the agent batch and the session head are rendered:
@@ -1202,6 +1205,16 @@ async def load_session(
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 
+    if kas_workflows_on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        # The chat's "Use workflows" pick may be newer than the value the load restored.
+        try:
+            await launch_setting.apply_pick(handle, session_key, restored=True)
+        except BaseException:  # a cancel: the session is freed as above
+            await asyncio.shield(self.evict_session(resume_sid))
+            raise
+
     # The MCP start summary a new session writes, timed from the restore request.
     _log_mcp_settle_times(self, resume_sid, rpc_t0)
     logger.info("Resumed session %s on runtime PID %d", resume_sid, self._pid or 0)
@@ -1291,33 +1304,6 @@ async def _park_in_start_agent(
         "parked in the start agent" if parked else "left in its stored mode",
         (time.monotonic() - started) * 1000,
     )
-
-
-def _declared_governed() -> bool:
-    """Whether the operator or the security policy declared registry mode; an
-    unreadable answer is ``False``.
-
-    Deliberately NOT ``session_mcp._registry_mode``, which reads an unreadable
-    config as governed: that is the safe direction for WITHHOLDING spec servers,
-    but here governed LOOSENS readiness (the session starts without waiting for
-    Crew's servers), so the safe direction is the opposite one.
-    """
-    from kiro_crew.platform.governance import registry_mode_set_by_policy
-
-    if registry_mode_set_by_policy():
-        return True
-    try:
-        # Function-local: the loader closes an import cycle through the config plane.
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        cfg = KiroCrewConfig.load()
-        # A half-read config (an unreadable base or overlay) is not a declaration.
-        if cfg._base_unreadable or cfg._overlay_unreadable:
-            return False
-        return cfg.agent.mcp_registry_mode is True
-    except Exception:
-        logger.debug("registry mode unreadable; keeping the readiness timeout", exc_info=True)
-        return False
 
 
 async def _wait_managed_mcp(

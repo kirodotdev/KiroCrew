@@ -1,5 +1,6 @@
 ---
 title: The batch write guard is on by default
+summary: "Decided 2026-11-09 by the repository owner (iamwhatever) through the dispatching conductor chat; shipped in [#33582](https://github.com/kirodotdev/KiroCrew/pull/33582). Verified at `87defc8a5f` with that change: `HooksConfig.batch_write_guard` in `src/kiro_crew/hook_runtime/hook_types.py` defaults to `True` and `from_dict` reads it with `_coerce_bool(..., default=True)`; the `hooks.batch_write_guard` schema entry in `src/kiro_crew/config/loader_config.py` and `config-baseline.json` default to `true`. Related: [#32861](https://github.com/kirodotdev/KiroCrew/issues/32861)."
 status: implemented
 author: kirocrew agent session, directed by iamwhatever
 created: 2026-11-09

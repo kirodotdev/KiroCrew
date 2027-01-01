@@ -1,5 +1,6 @@
 ---
 title: Computer Use runs behind the user's app and shows where it acts (background launch, an in-call take report, one narrow give-back, Windows chord refusals, and an agent cursor beneath the user's app, on by default)
+summary: "Computer Use opens and drives apps behind the app the person is using, says when an app took the front, and draws its cursor directly above the target window. Partly on main since [#51685](https://github.com/kirodotdev/KiroCrew/pull/51685)."
 status: partial
 author: bolichen97
 created: 2026-12-07

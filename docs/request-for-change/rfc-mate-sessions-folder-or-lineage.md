@@ -1,5 +1,6 @@
 ---
 title: Where a crewmate's sessions live — the mate home folder, or lineage stamps with no dispatcher folders
+summary: "Accepted 2026-11-03 when maintainer iamwhatever merged #27837 and picked path B. Path B is mostly on main: lineage stamps ([#26952](https://github.com/kirodotdev/KiroCrew/pull/26952)), Crew panel routing ([#28869](https://github.com/kirodotdev/KiroCrew/pull/28869)), approvals in the mate chat ([#29276](https://github.com/kirodotdev/KiroCrew/pull/29276)), the Sessions tab ([#28931](https://github.com/kirodotdev/KiroCrew/pull/28931)) and hiding a Bot's sessions by default ([#30220](https://github.com/kirodotdev/KiroCrew/pull/30220), [#37713](https://github.com/kirodotdev/KiroCrew/pull/37713)). Dispatchers still get `chat_folder_file_self` (`agent_materialization/conductor_agents.py`). Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: iamwhatever
 created: 2026-11-02

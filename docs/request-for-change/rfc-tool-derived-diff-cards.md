@@ -1,5 +1,6 @@
 ---
 title: Tool-Derived Diff Cards — structured diffs as the primary file-change display
+summary: "Shipped in [#5012](https://github.com/kirodotdev/KiroCrew/pull/5012) (`db31495bc8`). Channel diff rendering is out of scope (§3.3); `OutputEvent` has since gained `tool_input` ([#5131](https://github.com/kirodotdev/KiroCrew/pull/5131)). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: zezhexu
 created: 2026-08-21

@@ -190,6 +190,7 @@ THE_END = (
     "kiro_crew.dashboard.stop_report_hold",
     "kiro_crew.diag.recorder",
     "kiro_crew.eventlog_hooks",
+    "kiro_crew.kas_workflows.launch_setting",
     "kiro_crew.kas_workflows.router",
     "kiro_crew.kas_workflows.wire",
     "kiro_crew.mcp_gateway.overlay_refresh",

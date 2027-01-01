@@ -1,5 +1,6 @@
 ---
 title: A crewmate's harness follows Settings → Agent Harness when the person has not picked one
+summary: "Accepted 2026-11-09 by the owner. Verified at `0cc173d74a`: Phases 4, 5 and 6 are on main (#29509, #29490, #32849, #33540; also #29498, #29495). Phase 2 (refusal texts) landed after that check. Open: Phase 1's `kirocrew doctor` row, Phase 3's `CrewEditorNextDialog` field and `inherited_reason`, and Phase 7's start-time model drop and editor note. Single-tool switches on a harness that cannot honour them stay warning-only (owner, 2026-11-09)."
 status: partial
 author: iamwhatever, with kirocrew-worker
 created: 2026-11-04

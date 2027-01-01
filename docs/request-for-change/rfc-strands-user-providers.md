@@ -1,5 +1,6 @@
 ---
 title: A user provider list on the Strands harness — own keys and base URLs, many providers, switch per chat
+summary: "Accepted 2026-12-14 by maintainer iamwhatever, who merged [#52937](https://github.com/kirodotdev/KiroCrew/pull/52937). Landed: [#52974](https://github.com/kirodotdev/KiroCrew/pull/52974) (pins) and [#52984](https://github.com/kirodotdev/KiroCrew/pull/52984) (engine side). In flight: [#53262](https://github.com/kirodotdev/KiroCrew/pull/53262) (the provider list, card, picker and Test connection). Verified at `72ed34965c`: Strands takes one built-in provider (`agent.strands_provider`) and maps only `STRANDS_ENV_NAMES` as `secret://` values, with no `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`; the gate swaps requests only for `bedrock-mantle`. Proposes `agent.strands_providers`, a list of owner providers with their own key and base URL picked per chat, three gate swaps with no redirects, host `ANTHROPIC_*`/`OPENAI_*` popped at launch, and LTS kept off by D6 and D13. Replaces the route of [#52004](https://github.com/kirodotdev/KiroCrew/pull/52004). Part of [#1693](https://github.com/kirodotdev/KiroCrew/issues/1693)"
 status: in-progress
 author: iamwhatever
 created: 2026-12-14

@@ -532,9 +532,15 @@ class TestDeadIdentifier:
         _write(tree, "docs/decisions/README.md", "# Decisions\n")
         entry = "docs/decisions/2027-01-01-a-pill-is-round.md"
         _write(tree, entry, "# A pill is round\nLast Updated: today\n")
+        misnamed = "docs/decisions/2027-010-1-example.md"
+        _write(tree, misnamed, "# Example\n")
         _write(tree, "docs/decisions/notes.md", "# Notes\n")
+        _write(tree, "docs/request-for-change/README.md", "# RFCs\n")
+        _write(tree, "docs/request-for-change/rfc-a-pill.md", "# RFC: A pill\n")
+        _write(tree, "docs/request-for-change/notes.md", "# Notes\n")
         findings = gate.run(tree)
-        assert findings.unreachable == ["docs/decisions/notes.md"]
+        loose = [misnamed, "docs/decisions/notes.md", "docs/request-for-change/notes.md"]
+        assert findings.unreachable == loose
         assert findings.changelog_preamble == [f"{entry}:2  Last Updated: today"]
 
     def test_a_doc_beside_a_history_record_is_still_checked(self, tree: Path) -> None:

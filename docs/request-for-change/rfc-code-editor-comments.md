@@ -1,5 +1,6 @@
 ---
 title: Comments on code files from the side panel's editor, before a pull request exists
+summary: "Nothing on main. Proposes comments on code files from the side panel's editor (a right-click item and Cmd/Ctrl+L), with Submit All saving unsaved edits first so the lines sent match the file on disk, and refusing when the file changed on disk since it was loaded (with the narrow window its §4 names) ([#18472](https://github.com/kirodotdev/KiroCrew/issues/18472)); a reference implementation is on `biasedbit:feat/code-file-editor-comments`. Verified at `083e552cf` that a code file always opens in the editor (the `editing` initializer in `MarkdownPanel`), that both `SelectionToolbar` mounts are guarded by `!editing`, and that `CodeEditor` has no context menu."
 status: draft
 author: biasedbit
 created: 2026-11-06

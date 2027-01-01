@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -233,6 +234,10 @@ def add_bot(name: str, **fields: Any) -> None:
 @pytest_asyncio.fixture(name="desk")
 async def desk_fixture(tmp_path, monkeypatch, wired):  # noqa: F811 - the fixture's name
     monkeypatch.setattr(cron, "_sel", lambda: MagicMock())
+    # One queued turn costs several fsyncs (transcript saves, event log appends), so a
+    # stalled runner disk outlasts any wait on that turn. No ``desk`` test is about
+    # durability.
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
     desk = Desk(tmp_path)
     with _quiet_sel():
         async with TestClient(TestServer(desk.app())) as client:

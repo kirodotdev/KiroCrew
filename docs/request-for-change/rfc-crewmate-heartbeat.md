@@ -1,5 +1,6 @@
 ---
 title: Crewmate heartbeat -- an opt-in wake that keeps the crewmate working on its own, quietly by default
+summary: "Shipped in [#21172](https://github.com/kirodotdev/KiroCrew/pull/21172): `member_goals.HEARTBEAT_INTERVALS` and the heartbeat functions in `dashboard/goal_reminder.py`; amended by [#25476](https://github.com/kirodotdev/KiroCrew/pull/25476) and [#26401](https://github.com/kirodotdev/KiroCrew/pull/26401). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: buluoray
 created: 2026-10-15

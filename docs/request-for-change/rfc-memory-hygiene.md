@@ -1,5 +1,6 @@
 ---
 title: Keep semantic memory small enough for consolidation to dedupe against
+summary: "Accepted 2026-12-15 by maintainer bolichen97 as a default-off experiment, in [the sign-off on #23591](https://github.com/kirodotdev/KiroCrew/pull/23591#issuecomment-7752265136). Part 1 is on main from [#24511](https://github.com/kirodotdev/KiroCrew/pull/24511) (`memory.kind_routing`). Part 2, the five-pool selection behind `memory.consolidation_selection` (default `newest`), is built in [#23591](https://github.com/kirodotdev/KiroCrew/pull/23591). Parts 3 and 4 (the daily sweep and fact restore) are not built. Verified at `36fa527291`: `_bounded_semantic_table` on main keeps the newest rows under `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION`. Tracks [#16354](https://github.com/kirodotdev/KiroCrew/issues/16354)"
 status: accepted
 author: iamwhatever
 created: 2026-10-22

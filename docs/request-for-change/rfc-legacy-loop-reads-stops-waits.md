@@ -1,5 +1,6 @@
 ---
 title: Legacy monitoring loops -- reading the named pull request while held or ungated, keeping an agent's stop, and an agent-declared wait for a person
+summary: "The product owner's decision of 2026-10-19 (kyleseaman): a legacy loop held for a person that names one pull request reads it every 5 minutes and settles when it merges or closes; an ungated loop naming one pull request wakes early only on a new merge conflict; `autonudge_stop` / `monitor_stop` keep a legacy row as `agent_stop` with the agent's reason; and a legacy loop's own agent may declare it waits on a person, for at most the earlier of 24 hours and its remaining budget. Re-audited at `ad553518b0`: the held-for-approval read and the ungated conflict wake are on main (`autonudge_service/subject_reads.py`, from #21377); the stop applier in `dashboard/session_directive_apply_monitor.py` still removes an ordinary legacy row and no `person_wait_declared` field exists. Implementation in [#21377](https://github.com/kirodotdev/KiroCrew/pull/21377), [#21621](https://github.com/kirodotdev/KiroCrew/pull/21621) and [#21622](https://github.com/kirodotdev/KiroCrew/pull/21622)."
 status: partial
 author: kyleseaman, with kirocrew-worker
 created: 2026-10-19

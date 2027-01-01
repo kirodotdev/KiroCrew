@@ -4329,7 +4329,8 @@ approving, which re-runs it against the current tip. Last, a
   `## Screenshots / video` holds no "to follow" or TBD, and on a watched frontend diff
   its first frame block is captioned `head <sha>` by the same rule; an RFC the diff
   adds or edits that still says `status: draft` or `proposed` needs a body line
-  `RFC status: draft -- <why>`. It warns for pull requests opened before
+  `RFC status: draft -- <why>`, and every RFC the diff adds or edits has a one-line
+  `summary:` in its front matter. It warns for pull requests opened before
   `ENFORCE_FROM` in the script and fails those opened on or after it. The first five
   checks are blocking.
 
