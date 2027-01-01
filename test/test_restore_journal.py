@@ -51,7 +51,7 @@ def journal_factory(tmp_path: Path):
 
 def test_a_fresh_journal_has_applied_nothing(tmp_path: Path, journal_factory) -> None:
     journal = journal_factory(tmp_path)
-    journal.begin(RUN, MANIFEST)
+    journal.begin(RUN, MANIFEST, names=[])
     assert not journal.is_applied("memory.db", _sha(b"x"))
     assert not journal.is_complete(RUN)
 
@@ -60,7 +60,7 @@ def test_the_journal_lives_at_a_fixed_path_and_is_owner_only(
     tmp_path: Path, journal_factory
 ) -> None:
     journal = journal_factory(tmp_path)
-    journal.begin(RUN, MANIFEST)
+    journal.begin(RUN, MANIFEST, names=[])
     journal.mark_applied("config.json", _sha(b"c"))
     path = tmp_path / "restore-journal.json"
     assert json.loads(path.read_text())["runId"] == RUN
@@ -70,43 +70,40 @@ def test_the_journal_lives_at_a_fixed_path_and_is_owner_only(
 
 def test_a_new_object_reads_what_an_earlier_one_wrote(tmp_path: Path, journal_factory) -> None:
     first = journal_factory(tmp_path)
-    first.begin(RUN, MANIFEST)
+    first.begin(RUN, MANIFEST, names=[])
     first.mark_applied("config.json", _sha(b"c"))
     first.cancel()
     second = journal_factory(tmp_path)
-    second.begin(RUN, MANIFEST)
+    second.begin(RUN, MANIFEST, names=[])
     assert second.is_applied("config.json", _sha(b"c"))
 
 
 def test_a_rewritten_file_matches_either_hash(tmp_path: Path, journal_factory) -> None:
     journal = journal_factory(tmp_path)
-    journal.begin(RUN, MANIFEST)
+    journal.begin(RUN, MANIFEST, names=[])
     journal.mark_applied("crons.json", _sha(b"staged"), post_rewrite_sha256=_sha(b"rewritten"))
     assert journal.is_applied("crons.json", _sha(b"staged"))
     assert journal.is_applied("crons.json", _sha(b"rewritten"))
     assert not journal.is_applied("crons.json", _sha(b"other"))
 
 
-def test_complete_is_per_run_and_survives_a_new_object(tmp_path: Path) -> None:
-    journal = RestoreJournal(tmp_path)
-    try:
-        journal.begin(RUN, MANIFEST)
-        # F13 fix: mark_complete requires all preflighted files to be applied
-        # Since we passed no names, we can mark complete immediately
-        journal.mark_complete()
-    except Exception:
-        journal.cancel()
-        raise
+def test_complete_is_per_run_and_survives_a_new_object(tmp_path: Path, journal_factory) -> None:
+    journal = journal_factory(tmp_path)
+    journal.begin(RUN, MANIFEST, names=[])
+    # F13 fix: mark_complete requires all preflighted files to be applied
+    # Since we passed no names, we can mark complete immediately
+    journal.mark_complete()
+    # is_complete is a read-only check, doesn't acquire lock
     assert RestoreJournal(tmp_path).is_complete(RUN)
     assert not RestoreJournal(tmp_path).is_complete("run_000002")
 
 
 def test_a_different_run_starts_a_clean_journal(tmp_path: Path, journal_factory) -> None:
     journal = journal_factory(tmp_path)
-    journal.begin(RUN, MANIFEST)
+    journal.begin(RUN, MANIFEST, names=[])
     journal.mark_applied("config.json", _sha(b"c"))
     journal.mark_complete()
-    journal.begin("run_000002", "n" * 64)
+    journal.begin("run_000002", "n" * 64, names=[])
     assert not journal.is_applied("config.json", _sha(b"c"))
     assert not journal.is_complete("run_000002")
 
@@ -115,10 +112,10 @@ def test_the_same_run_with_a_different_manifest_is_not_trusted(
     tmp_path: Path, journal_factory
 ) -> None:
     journal = journal_factory(tmp_path)
-    journal.begin(RUN, MANIFEST)
+    journal.begin(RUN, MANIFEST, names=[])
     journal.mark_applied("config.json", _sha(b"c"))
     journal.mark_complete()
-    journal.begin(RUN, "z" * 64)
+    journal.begin(RUN, "z" * 64, names=[])
     assert not journal.is_complete(RUN)
     assert not journal.is_applied("config.json", _sha(b"c"))
 
@@ -128,14 +125,14 @@ def test_an_unreadable_journal_starts_clean_rather_than_skipping_files(
 ) -> None:
     (tmp_path / "restore-journal.json").write_text("{not json")
     journal = journal_factory(tmp_path)
-    journal.begin(RUN, MANIFEST)
+    journal.begin(RUN, MANIFEST, names=[])
     assert not journal.is_applied("config.json", _sha(b"c"))
 
 
 class TestApplyFile:
     def test_a_file_is_written_and_journaled(self, tmp_path: Path, journal_factory) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         assert apply_file(journal, tmp_path, "sessions/a.jsonl", b"rows\n") is True
         assert (tmp_path / "sessions" / "a.jsonl").read_bytes() == b"rows\n"
         assert journal.is_applied("sessions/a.jsonl", _sha(b"rows\n"))
@@ -144,7 +141,7 @@ class TestApplyFile:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         apply_file(journal, tmp_path, "config.json", b"{}")
         (tmp_path / "config.json").write_bytes(b'{"edited": true}')
         assert apply_file(journal, tmp_path, "config.json", b"{}") is False
@@ -154,7 +151,7 @@ class TestApplyFile:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         apply_file(journal, tmp_path, "crons.json", b"/old/home", rewrite=lambda b: b"/new/home")
         assert (tmp_path / "crons.json").read_bytes() == b"/new/home"
         assert journal.is_applied("crons.json", _sha(b"/old/home"))
@@ -165,7 +162,7 @@ class TestApplyFile:
         self, tmp_path: Path, rel: str, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         with pytest.raises(ValueError):
             apply_file(journal, tmp_path, rel, b"x")
         assert not (tmp_path.parent / "escape").exists()
@@ -177,7 +174,7 @@ class TestApplyFile:
         target = tmp_path / "memory.db"
         target.write_bytes(b"OLD BYTES")
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
 
         class Killed(BaseException):
             pass
@@ -198,7 +195,7 @@ class TestApplyFile:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
 
         def die(_fd: int) -> None:
             raise KeyboardInterrupt
@@ -221,7 +218,7 @@ class TestContainment:
         outside.mkdir()
         (home / "sessions").symlink_to(outside, target_is_directory=True)
         journal = journal_factory(home)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         with pytest.raises(PinnedPathRefusal):
             apply_file(journal, home, "sessions/a.jsonl", b"x")
         assert list(outside.iterdir()) == []
@@ -233,7 +230,7 @@ class TestContainment:
         victim.write_bytes(b"keep")
         (tmp_path / "config.json").symlink_to(victim)
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         apply_file(journal, tmp_path, "config.json", b"new")
         assert victim.read_bytes() == b"keep"
         assert (tmp_path / "config.json").read_bytes() == b"new"
@@ -244,7 +241,7 @@ class TestContainment:
     ) -> None:
         """F12 fix: Only refuse drive-qualified paths on Windows."""
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         # These should only fail on Windows; on POSIX they are valid filenames
         if platform_compat.IS_WINDOWS:
             with pytest.raises(ValueError):
@@ -254,7 +251,7 @@ class TestContainment:
     def test_backslash_filename_allowed_on_posix(self, tmp_path: Path, journal_factory) -> None:
         """F12 fix: Backslash in filename is allowed on POSIX."""
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         # On POSIX, backslash is a valid character in filenames
         apply_file(journal, tmp_path, "a\\b", b"content")
         assert (tmp_path / "a\\b").read_bytes() == b"content"
@@ -264,7 +261,7 @@ class TestContainment:
         old = os.umask(0)
         try:
             journal = journal_factory(tmp_path)
-            journal.begin(RUN, MANIFEST)
+            journal.begin(RUN, MANIFEST, names=[])
             apply_file(journal, tmp_path, "a/b/c/file.txt", b"x")
         finally:
             os.umask(old)
@@ -276,7 +273,7 @@ class TestContainment:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal.begin(RUN, MANIFEST, names=[])
         apply_file(journal, tmp_path, "skills/s/run.sh", b"#!/bin/sh\n", executable=True)
         apply_file(journal, tmp_path, "skills/s/SKILL.md", b"doc")
         assert (tmp_path / "skills/s/run.sh").stat().st_mode & 0o777 == 0o700
@@ -296,8 +293,8 @@ class TestWindowsPreflight:
     def test_the_same_names_pass_elsewhere(self) -> None:
         preflight_manifest(["notes:v2.md", "Report.md", "report.md", "aux.md"], windows=False)
 
-    def test_begin_checks_the_names_before_it_writes_anything(self, tmp_path: Path) -> None:
-        journal = RestoreJournal(tmp_path)
+    def test_begin_checks_the_names_before_it_writes_anything(self, tmp_path: Path, journal_factory) -> None:
+        journal = journal_factory(tmp_path)
         with pytest.raises(ValueError):
             journal.begin(RUN, MANIFEST, names=["../escape"])
         assert not (tmp_path / "restore-journal.json").exists()
@@ -305,10 +302,10 @@ class TestWindowsPreflight:
 
 class TestDurabilityAndRetry:
     def test_a_failed_journal_write_leaves_the_entry_unrecorded_so_a_retry_runs(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_factory
     ) -> None:
-        journal = RestoreJournal(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal = journal_factory(tmp_path)
+        journal.begin(RUN, MANIFEST, names=[])
         real = restore_journal.atomic_write
         calls = {"n": 0}
 
@@ -327,26 +324,26 @@ class TestDurabilityAndRetry:
         assert journal.is_applied("a.txt", _sha(b"x"))
 
     def test_a_failed_begin_write_does_not_pose_as_a_started_run(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_factory
     ) -> None:
         def boom(*_a: object, **_k: object) -> None:
             raise OSError(errno.ENOSPC, "full")
 
-        journal = RestoreJournal(tmp_path)
+        journal = journal_factory(tmp_path)
         with monkeypatch.context() as mp:
             mp.setattr(restore_journal, "atomic_write", boom)
             with pytest.raises(OSError):
-                journal.begin(RUN, MANIFEST)
-        journal.begin(RUN, MANIFEST)  # lock was released; a retry starts the run
+                journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=[])  # lock was released; a retry starts the run
         assert json.loads((tmp_path / "restore-journal.json").read_text())["runId"] == RUN
 
     def test_no_entry_is_written_when_the_new_name_cannot_be_synced(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_factory
     ) -> None:
         if not platform_compat.IS_POSIX:
             pytest.skip("pinned walk only available on POSIX")
-        journal = RestoreJournal(tmp_path)
-        journal.begin(RUN, MANIFEST)
+        journal = journal_factory(tmp_path)
+        journal.begin(RUN, MANIFEST, names=[])
 
         def eio(*_a: object, **_k: object) -> None:
             raise OSError(errno.EIO, "io")
@@ -357,32 +354,33 @@ class TestDurabilityAndRetry:
         assert not journal.is_applied("d/a.txt", _sha(b"x"))
         assert "d/a.txt" not in json.loads((tmp_path / "restore-journal.json").read_text())["files"]
 
-    def test_a_journal_that_cannot_be_read_is_not_replaced(self, tmp_path: Path) -> None:
+    def test_a_journal_that_cannot_be_read_is_not_replaced(self, tmp_path: Path, journal_factory) -> None:
         (tmp_path / "restore-journal.json").mkdir()  # reading it raises IsADirectoryError
-        journal = RestoreJournal(tmp_path)
+        journal = journal_factory(tmp_path)
         with pytest.raises(OSError):
-            journal.begin(RUN, MANIFEST)
+            journal.begin(RUN, MANIFEST, names=[])
         assert (tmp_path / "restore-journal.json").is_dir()
-        RestoreJournal(tmp_path)  # lock released: no RestoreInProgress on the next try
+        second = journal_factory(tmp_path)  # lock released: no RestoreInProgress on the next try
         with pytest.raises(OSError):
-            journal.begin(RUN, MANIFEST)
+            second.begin(RUN, MANIFEST, names=[])
 
 
 class TestOneRestorePerHome:
-    def test_a_second_restore_is_refused_until_the_first_completes(self, tmp_path: Path) -> None:
-        first = RestoreJournal(tmp_path)
-        first.begin(RUN, MANIFEST)
+    def test_a_second_restore_is_refused_until_the_first_completes(self, tmp_path: Path, journal_factory) -> None:
+        first = journal_factory(tmp_path)
+        first.begin(RUN, MANIFEST, names=[])
         first.mark_applied("config.json", _sha(b"c"))
-        second = RestoreJournal(tmp_path)
+        second = journal_factory(tmp_path)
         with pytest.raises(RestoreInProgress):
-            second.begin("run_000002", "n" * 64)
+            second.begin("run_000002", "n" * 64, names=[])
         # The refused begin erased nothing.
         assert json.loads((tmp_path / "restore-journal.json").read_text())["runId"] == RUN
         first.mark_complete()
-        second.begin("run_000002", "n" * 64)
+        second.begin("run_000002", "n" * 64, names=[])
 
-    def test_cancel_releases_the_lock(self, tmp_path: Path) -> None:
-        first = RestoreJournal(tmp_path)
-        first.begin(RUN, MANIFEST)
+    def test_cancel_releases_the_lock(self, tmp_path: Path, journal_factory) -> None:
+        first = journal_factory(tmp_path)
+        first.begin(RUN, MANIFEST, names=[])
         first.cancel()
-        RestoreJournal(tmp_path).begin(RUN, MANIFEST)
+        second = journal_factory(tmp_path)
+        second.begin(RUN, MANIFEST, names=[])
