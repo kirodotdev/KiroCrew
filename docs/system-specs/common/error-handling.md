@@ -249,11 +249,12 @@ program, from its first refusal on, whatever other errors the turn met before it
 none while an engine of this gateway closes the session. When the window is over, the error
 card names the program, and Resume sends a typed message again.
 
-Neither the chat nor a run nobody watches changes the model or starts a new conversation
-for this error, because the other program would still hold the session. That run
-(`stream_and_collect`) and a channel turn ([messaging](../modules/messaging.md)) send the
-message again only within their own short budgets, then fail with the text that names the
-program.
+No surface changes the model or starts a new conversation for this error, because the
+other program would still hold the session. A run nobody watches (`stream_and_collect`), a
+channel turn ([messaging](../modules/messaging.md)) and a sub-agent with no task row (a
+temporary or incognito one) send the message again only within their own short budgets,
+then fail with the text that names the program. A sub-agent with a task row waits on the
+dependency scope `session:<id>` ([subagent](../modules/subagent.md)).
 
 ## Backend Error Classification
 

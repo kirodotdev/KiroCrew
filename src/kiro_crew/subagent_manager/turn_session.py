@@ -1481,6 +1481,16 @@ def teach_throttle(exc: BaseException, session_key: str, client: Any) -> None:
         turn_off_cap.teach_throttle(exc, session_key, client)
 
 
+def no_model_clears(exc: BaseException) -> bool:
+    """Whether a swap cannot clear *exc*: every model shares the limit, or another engine
+    process holds the session."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and getattr(exc, "held_elsewhere", False) is True:
+        return True
+    return getattr(exc, "user_rate_limit", False) is True
+
+
 async def park_for_dependency(session_key: str, manager: Any, info: Any, signal: Any) -> Any:
     """Park the run on its dependency scope (``_yield_for_dependency``)."""
     from kiro_crew.edition_locks import runtime_fabric_on

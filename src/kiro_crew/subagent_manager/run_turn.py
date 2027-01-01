@@ -1174,7 +1174,7 @@ async def _run_inner_impl(
                     # llm_helpers Case 2.75 for the rationale. Kiro's
                     # per-user rate limit is shared by every model: a swap
                     # cannot clear it, so it surfaces as its own error.
-                    if not _fb_state.chain or getattr(exc, "user_rate_limit", False) is True:
+                    if not _fb_state.chain or _session.no_model_clears(exc):
                         raise
                     if not _fb_state.should_retry_active():
                         _cand = await advance_fallback_candidate(

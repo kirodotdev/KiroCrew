@@ -1234,6 +1234,64 @@ async def test_throttle_on_a_run_with_no_task_row_waits_on_the_coordinator():
     assert calls == ["built_message", "built_message"]
 
 
+async def _held_manager(refusals: int) -> tuple[SubagentManager, list[object], list[str]]:
+    """A run whose session another program holds for its first *refusals* prompts."""
+    from kiro_crew.acp.held_elsewhere_fabric import SessionHeldElsewhere
+
+    calls: list[str] = []
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            if len(calls) <= refusals:
+                raise SessionHeldElsewhere("sess-1", " (pid 4242)", {"message": "held"})
+            yield _text_event("finished after the hold")
+            yield _complete_event()
+
+        return _gen()
+
+    mgr, parks = await _queued_manager(stream_factory)
+    provider = mgr._sessions._provider
+    provider.available_models = MagicMock(return_value=[{"modelId": "fb-1"}])
+    provider.served_model = provider._model = "primary-model"
+    return mgr, parks, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the error is the fabric's; main has none
+async def test_a_held_session_keeps_a_run_with_no_task_row_on_its_model():
+    """No other model clears that hold. The run makes its short retries and fails on the
+    engine's own reason: no swap, and no line that says a model was throttled."""
+    mgr, parks, calls = await _held_manager(refusals=99)
+
+    with patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)):
+        info = await _spawn_with_queue(mgr, _memory_mode="temporary")
+
+    assert mgr._admission.taskq_store().get(info.id) is None, "premise: no row"
+    assert parks == [None] * (1 + TRANSIENT_RETRIES), parks
+    assert calls == ["built_message"] * (1 + TRANSIENT_RETRIES)
+    mgr._sessions._provider.set_model.assert_not_awaited()
+    assert "open in another program (pid 4242)" in info.error
+    assert "throttled" not in info.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_held_session_makes_a_run_with_a_task_row_wait_on_the_coordinator():
+    """The hold took nothing of the prompt, so the same one goes again after the wait."""
+    mgr, parks, calls = await _held_manager(refusals=2)
+    (await mgr.dependency_coordinator_async())._backoff = backoff(0.01, 0.02)
+
+    with patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)):
+        info = await _spawn_with_queue(mgr)
+
+    assert parks == [True, True], parks
+    assert (info.error, calls) == ("", ["built_message"] * 3)
+    assert "finished after the hold" in info.result
+    mgr._sessions._provider.set_model.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_throttle_on_a_run_with_a_task_row_waits_on_the_coordinator():
     """A persistent run still parks on the coordinator's schedule and resumes from it."""
