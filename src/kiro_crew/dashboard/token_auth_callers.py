@@ -95,8 +95,15 @@ def _live_session_keys_on_chain(request: web.Request, chain: Sequence[int]) -> f
     attestation arm rather than a flat denial: absent-from-roster and
     not-a-tenant are different facts, and only a token tells them apart.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     try:
         sessions = request.app["state"].sessions
+        if runtime_fabric_on():
+            # The same answer, asking the OS only about a process whose number is on *chain*.
+            from kiro_crew import session_peer_lookup_fabric  # noqa: PLC0415 -- on only
+
+            return session_peer_lookup_fabric.session_keys_on_chain(sessions, chain)
         rows = sessions.runtime_pids()
     except Exception:
         # No manager reachable from this request (a unit test's bare app, a

@@ -2713,6 +2713,14 @@ The steps and their outcomes are unchanged by the pool they run on.
    cannot edit. Its rows are filtered to sessions (`sid` present) for the same
    reason the publisher filters them. An unreachable manager answers zero, which
    is no evidence rather than a verdict.
+   With the Runtime Fabric switch on, the lookup (`session_peer_lookup_fabric.py`)
+   compares each session's recorded process number with the ancestry first, and asks the
+   OS whether the number still names the session's process only for a process whose number
+   is there, once however many sessions that process hosts. The answer is the same for
+   every table of sessions: the check keeps a recorded number or drops it, never turns it
+   into another one, so a session off the ancestry is in no answer. This step runs on the
+   event loop at every call from a shared MCP server, whose ancestry hosts no session, and
+   such a call asks the OS nothing.
 8. Nothing resolved and no evidence of sharing from either source — no mapping in
    the ancestry, or only a proven recycle, and a manager that knows of none or
    cannot answer → proceed under today's semantics (a warm-pool runtime before
