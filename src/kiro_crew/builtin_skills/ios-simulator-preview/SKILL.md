@@ -63,8 +63,9 @@ python3 "$SKILL_DIR/scripts/sim_mirror.py" start
 Use the bundled launcher, **not** a bare `npx serve-sim`. It handles the parts
 that silently break otherwise: detaching the server so it survives your turn
 ending (a turn-scoped child gets reaped at turn end), device
-selection/creation/boot, scoped stale-mirror cleanup, per-UDID pidfiles, and
-refusing any non-loopback URL.
+selection/creation/boot, scoped stale-mirror cleanup, per-UDID pidfiles,
+taking the address only from serve-sim's own start line (npm's fetch lines stay
+out of the log), and refusing any non-loopback URL.
 
 Optional `--device "<udid-or-name>"` targets a specific simulator (e.g. the one
 your `xcodebuild` destination used). Without it: prefers an already-booted
