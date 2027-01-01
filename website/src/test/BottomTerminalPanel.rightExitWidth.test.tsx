@@ -9,8 +9,10 @@ import { renderWithProviders } from './helpers'
 import BottomTerminalPanel from '../components/BottomTerminalPanel'
 import {
   __resetBottomTerminal, openBottomTerminal, closeBottomTerminal, setTerminalPosition, setBottomTerminalWidth,
-  useRightDockExitWidth,
+  useRightDockExitWidth, removeTab, shownTabId,
 } from '../hooks/useBottomTerminal'
+
+const getOnlyTabId = () => shownTabId()!
 
 vi.mock('../components/LazyCliPanel', () => ({
   default: ({ sessionId }: { sessionId: string }) => <textarea aria-label="terminal input" data-testid={`cli-${sessionId}`} />,
@@ -50,6 +52,24 @@ describe('closing a right-docked terminal', () => {
     // The exit completes (framer-motion's onExitComplete) and the reserve is released.
     await waitFor(() => { expect(container.querySelector('[aria-label="terminal input"]')).toBeNull() })
     await waitFor(() => { expect(reserve.result.current).toBe(0) })
+  })
+
+  it('removing the last tab reserves the width like the close action', () => {
+    act(() => { setTerminalPosition('right'); setBottomTerminalWidth(420); openBottomTerminal() })
+    const reserve = renderHook(() => useRightDockExitWidth())
+    const id = getOnlyTabId()
+    act(() => { removeTab(id) })
+    expect(reserve.result.current).toBe(420)
+  })
+
+  it('a panel that mounts closed releases a width reserved while it was unmounted', () => {
+    act(() => { setTerminalPosition('right'); setBottomTerminalWidth(420); openBottomTerminal() })
+    const reserve = renderHook(() => useRightDockExitWidth())
+    // Closed with no panel on screen (e.g. another window's change): no exit to wait for.
+    act(() => { closeBottomTerminal() })
+    expect(reserve.result.current).toBe(420)
+    renderWithProviders(<BottomTerminalPanel />)
+    expect(reserve.result.current).toBe(0)
   })
 
   it('reserves nothing for a bottom dock', () => {

@@ -264,6 +264,12 @@ const listeners = new Set<() => void>()
 
 function emit() { for (const cb of listeners) cb() }
 
+/* The width a closing right dock still takes in the chat row until its exit
+ * animation completes (0 when none is exiting). Kept apart from the persisted
+ * state so it never reaches storage or other windows. */
+let rightDockExitWidth = 0
+const exitListeners = new Set<() => void>()
+
 /* ── Hydrate-time reconciliation ──
  * `loadPersisted` restores the tab LIST, not the shells: a tab is only a session
  * id, and the backend is the one that knows whether a PTY still answers to it.
@@ -382,6 +388,11 @@ function set(next: BottomTerminalState) {
   for (const id of removed) volatileNames.delete(id)
   const wasOpen = state.open
   const wasFullscreen = state.fullscreen
+  // Every close path (the close action, the last tab removed, another window's
+  // state) reserves a right dock's width while its exit animation runs;
+  // BottomTerminalPanel releases it when that exit completes. A reopen clears it.
+  if (next.open) setRightDockExitWidth(0)
+  else if (wasOpen) setRightDockExitWidth(state.position === 'right' && !state.fullscreen ? clampToViewport(state.width, 'width') : 0)
   // A hidden panel cannot be fullscreen: closing it clears the flag so a later
   // reopen is at the grip size, not maximized unasked.
   state = { ...next, fullscreen: next.open ? next.fullscreen : false, tabs: withLiveNames(next.tabs) }
@@ -403,7 +414,6 @@ function set(next: BottomTerminalState) {
 
 /** Open the panel, minting a first terminal tab if it has none. */
 export function openBottomTerminal(cwd?: string): void {
-  setRightDockExitWidth(0)
   const tabs = state.tabs.length ? state.tabs : [{ id: mintId(), cwd }]
   set({ ...state, open: true, tabs, activeId: state.activeId ?? tabs[0].id })
 }
@@ -411,17 +421,9 @@ export function openBottomTerminal(cwd?: string): void {
 /** Hide the panel WITHOUT killing its shells — they stay warm for reopen. */
 export function closeBottomTerminal(): void {
   if (!state.open) return
-  // A right dock keeps its width in the row while its exit animation runs;
-  // BottomTerminalPanel releases it when that exit completes.
-  setRightDockExitWidth(state.position === 'right' && !state.fullscreen ? clampToViewport(state.width, 'width') : 0)
   set({ ...state, open: false })
 }
 
-/* The width a closing right dock still takes in the chat row until its exit
- * animation completes (0 when none is exiting). Kept apart from the persisted
- * state so it never reaches storage or other windows. */
-let rightDockExitWidth = 0
-const exitListeners = new Set<() => void>()
 function setRightDockExitWidth(px: number): void {
   if (px === rightDockExitWidth) return
   rightDockExitWidth = px
