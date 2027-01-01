@@ -1,0 +1,449 @@
+"""What a slot-list pass keeps of each chat with Runtime Fabric on (``slot_row_memo_fabric``).
+
+The owner's redaction setting is off by default, and the owner's list then shows every
+text as written. Held here: the rows equal rows built from nothing, for every kind of
+chat, change and reader; each thing that ends a memo ends it at the next row, so what the
+owner may see reaches nobody else; and the default state is the one the gateway's own start
+leaves.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import gc
+import json
+import random
+import weakref
+from collections import Counter
+from collections.abc import Callable
+from itertools import chain
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from first_stage_helpers import opened, whole_answers
+from test_credential_redaction_switch import _GOVERNED, _host_policy
+from test_first_stage_chat import home  # noqa: F401 -- a fixture: a home with three saved chats
+from test_slot_row_memo import (  # noqa: F401 -- _state and _no_check_status are fixtures
+    _frames,
+    _no_check_status,
+    _register,
+    _retitle,
+    _state,
+)
+
+from kiro_crew import redaction_seams
+from kiro_crew.dashboard import slot_row_memo_fabric
+from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
+from kiro_crew.dashboard.handlers import credential_redaction
+from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.state_parts import slots_frame
+from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.security import redaction_switch
+from kiro_crew.testing.synthetic_credentials import github_classic
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+SECRET = github_classic(seed=7)
+#: A channel id that reads as a credential: how it is drawn depends on the reader too.
+CHANNEL = github_classic(seed=8)
+
+PAGE, TURN, TEAMMATE, FILES = "owner's page", "owner's turn", "teammate", "owner's Files view"
+
+#: The scope the pass of each reader runs in.
+READERS: dict[str, Callable[[], Any]] = {
+    PAGE: contextlib.nullcontext,
+    TURN: lambda: redaction_seams.output_seam(redaction_seams.CHAT),
+    TEAMMATE: redaction_switch.always_scan,
+    FILES: redaction_switch.owner_view,
+}
+
+
+@pytest.fixture
+def redaction_off() -> None:
+    """The setting as the start of a gateway without a stored choice publishes it."""
+    redaction_seams.publish(True)
+
+
+def _from_nothing(state: DashboardState) -> str:
+    """The same frames with nothing kept of any chat."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(slots_frame, "_row_memo_context", lambda _self: None)
+        return _frames(state)
+
+
+def _assert_equal(got: str, want: str, when: str) -> None:
+    if got != want:  # row by row: two texts of this size take pytest minutes to compare
+        for ours, theirs in zip(chain(*json.loads(got)), chain(*json.loads(want)), strict=True):
+            assert ours == theirs, when
+        pytest.fail(when)
+
+
+def _counted(state: DashboardState) -> tuple[str, Counter[str]]:
+    """The frames of one pass, and how many parts of them it took from a memo or built."""
+    passes: list[Any] = []
+    real = slots_frame._row_memo_context
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(
+            slots_frame, "_row_memo_context", lambda s: passes.append(real(s)) or passes[-1]
+        )
+        frames = _frames(state)
+    (ctx,) = passes
+    return frames, Counter() if ctx is None else ctx.counts
+
+
+def _hits(state: DashboardState) -> tuple[int, int, int]:
+    """How many summaries, titles and channel rows one pass takes from a memo."""
+    counts = _counted(state)[1]
+    return counts["summary_hit"], counts["redacted_hit"], counts["links_hit"]
+
+
+# ── the rows are the same ───────────────────────────────────────────────────
+
+_STOP = json.dumps({"kind": "stop_event", "id": "s1", "state": "stopped"})
+_CARD = json.dumps({"request_id": "r1", "tool": "shell"})
+_CUT = {"kind": "gateway_restart_interruption"}
+
+#: Every kind of row a chat holds: role, text, class, meta.
+ROWS: tuple[tuple[str, str, str, dict[str, Any] | None], ...] = (
+    ("user", "please look at https://github.com/acme/public/pull/4", "msg", None),
+    ("user", f"my token is {SECRET}", "msg", None),
+    ("user", "and one more thing", "msg", {"steer": True}),
+    ("user", "[Wake-up] look again", "msg", {"inboxDeliveryId": "sch_a_1"}),
+    ("user", "/compact", "msg", None),
+    ("assistant", "done, see https://github.com/acme/private/pull/2", "msg", None),
+    ("assistant", f"the **token** is `{SECRET}` and it works", "msg", None),
+    ("assistant", f"which one? [OPTIONS: keep {SECRET} | drop it]", "msg", None),
+    ("assistant", "<thinking>\nhm\n</thinking>\nhere it is", "msg", None),
+    ("assistant", "the history was compacted", "msg", {"kind": "compaction"}),
+    ("assistant", "", "msg", {"file_changes": [{"path": "a.py"}]}),
+    ("tool", "Running: pytest -q", "tool", {"tool_call_id": "t1", "status": "completed"}),
+    ("tool", f"Running: export T={SECRET}", "tool", {"tool_call_id": "t2", "kind": "execute"}),
+    ("tool_result", "12 passed", "tool", None),
+    ("inject", "the queue moved", "reconcile-note", {"noteSession": "a"}),
+    ("inject", "the build failed", "msg", {"injectKind": "webhook"}),
+    ("inject", "the nightly report", "msg", {"injectKind": "cron"}),
+    ("inject", "go on", "msg", {"injectKind": "recovery"}),
+    ("inject", "go on", "msg", {"injectKind": "recovery", "cutTurn": "m1"}),
+    ("nudge", "cycle 3", "msg", None),
+    ("subagent", "the sub-agent is done", "msg", None),
+    ("error", "the model is busy", "msg", None),
+    ("error", "trying again", "msg", {"kind": "transient_retry"}),
+    ("error", "The gateway restarted", "msg", _CUT),
+    ("error", "please sign in", "msg", {"kind": "auth_required"}),
+    ("system", _STOP, _STOP, None),
+    ("system", "stopped", "msg", {"kind": "stop_event"}),
+    ("notice", "a new conversation", "msg", {"kind": "conversation_reset"}),
+    ("permission", "may I?", _CARD, None),
+    ("chunk", "str", "chunk", None),
+    ("done", "", "done", None),
+)
+
+_TITLES = ("A plain title", f"about {SECRET}", "", "wörk in prögress")
+
+
+def _add_row(slot: Any, rng: random.Random) -> None:
+    role, text, cls, meta = rng.choice(ROWS)
+    slot.append(role, text, cls, meta=dict(meta) if meta else None, broadcast=False)
+
+
+def _edit_newest(slot: Any, rng: random.Random) -> None:
+    if slot.messages:
+        text = rng.choice(("edited", f"now {SECRET}", "pick [OPTIONS: left | right]"))
+        slot.messages[-1]["content"] = text
+        slot._dirty = True
+
+
+def _mark_newest(slot: Any, rng: random.Random) -> None:
+    if slot.messages:
+        slot.messages[-1].setdefault("meta", {})["kind"] = rng.choice(("compaction", "stop_event"))
+        slot._dirty = True
+
+
+def _rewind(slot: Any, rng: random.Random) -> None:
+    slot.messages = slot.messages[: -rng.randint(1, 3)]
+    slot._dirty = True
+
+
+def _start_or_end_a_turn(slot: Any, _rng: random.Random) -> None:
+    slot._task = None if slot._task else MagicMock(done=lambda: False)
+
+
+def _ask_or_answer(slot: Any, _rng: random.Random) -> None:
+    slot._question_pending = {} if slot._question_pending else {"q": {}}
+
+
+#: What can happen to one chat between two passes.
+CHANGES: tuple[Callable[[Any, random.Random], None], ...] = (
+    _add_row,
+    _add_row,
+    _edit_newest,
+    _mark_newest,
+    _rewind,
+    _start_or_end_a_turn,
+    _ask_or_answer,
+    lambda slot, rng: _retitle(slot, rng.choice(_TITLES)),
+    lambda slot, _rng: slot.purge_chunks(),
+    lambda slot, rng: setattr(slot, "_slack_channel", rng.choice(("C0123", CHANNEL))),
+)
+
+
+def _change_links(state: DashboardState, key: str, rng: random.Random) -> None:
+    sessions, name, target = state.sessions, f"dashboard:{key}", rng.choice(("1234567", CHANNEL))
+    rng.choice(
+        (
+            lambda: sessions.set_mirror_link(name, ChannelLink("discord", target, None)),
+            lambda: sessions.set_slack_link(name, "1700000000.000100", target),
+            lambda: sessions.set_mirror_paused(name, True),
+            lambda: sessions.clear_mirror_link(name),
+        )
+    )()
+
+
+def _fleet(state: DashboardState, rng: random.Random, chats: int) -> list[Any]:
+    fleet = []
+    with state.suspend_slots_push():
+        for i in range(chats):
+            slot = state.get_or_create_slot(f"chat-{i:03d}")
+            _retitle(slot, rng.choice(_TITLES))
+            for _ in range(rng.choice((0, 1, 4, 12, 45))):
+                _add_row(slot, rng)
+            if rng.random() < 0.4:
+                _change_links(state, slot.key, rng)
+            fleet.append(slot)
+    return fleet
+
+
+def _assert_same_for_every_reader(state: DashboardState, when: str) -> None:
+    # One reader right after the other: each meets what the one before it left.
+    for reader, scope in READERS.items():
+        with scope():
+            first, again, plain = _frames(state), _frames(state), _from_nothing(state)
+        _assert_equal(first, plain, f"{when}: {reader}")
+        _assert_equal(again, plain, f"{when}: {reader}, the second pass")
+        as_written = reader == FILES or (reader != TEAMMATE and redaction_seams.published_off())
+        assert (SECRET in plain) is as_written, f"{when}: {reader}"
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_rows_equal_rows_built_from_nothing(
+    state: DashboardState, redaction_off: None, seed: int
+) -> None:
+    rng = random.Random(seed)
+    fleet = _fleet(state, rng, chats=75)
+    _register(state, "discord", True)
+    _assert_same_for_every_reader(state, "cold")
+    for change in range(3):
+        for slot in fleet:
+            rng.choice(CHANGES)(slot, rng)
+            if rng.random() < 0.1:
+                _change_links(state, slot.key, rng)
+        _assert_same_for_every_reader(state, f"change {change}")
+    redaction_seams.publish(False)
+    _assert_same_for_every_reader(state, "redaction on")
+    redaction_seams.publish(True)
+    for slot in fleet[::2]:
+        _add_row(slot, rng)
+    _assert_same_for_every_reader(state, "redaction off again")
+
+
+# ── the default state keeps its rows ────────────────────────────────────────
+
+
+def _three_chats(state: DashboardState) -> list[Any]:
+    chats = []
+    for key in ("chat-a", "chat-b", "chat-c"):
+        slot = state.get_or_create_slot(key)
+        slot.append("user", "what is the token?", "msg")
+        slot.append("assistant", f"it is {SECRET}", "msg")
+        _retitle(slot, f"{key} about {SECRET}")
+        chats.append(slot)
+    return chats
+
+
+@pytest.mark.asyncio
+async def test_the_state_the_gateways_own_start_leaves_keeps_its_rows(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, home: Any  # noqa: F811
+) -> None:
+    """Nothing here publishes the setting but the start (``first_stage_chat.open_state``)."""
+    assert not redaction_seams.published_off()
+    async with opened(tmp_path, monkeypatch) as at:
+        async with whole_answers(at, monkeypatch) as state:
+            assert redaction_switch.reads_the_default() and redaction_seams.published_off()
+            assert display_redaction_stamp() is None
+            for slot in state._slots.values():
+                slot.append("assistant", f"the token is {SECRET}", "msg")
+            first = _frames(state)
+            assert _hits(state)[:2] == (3, 3)  # this start's sessions double counts no links
+            again = _frames(state)
+            with redaction_switch.always_scan():
+                masked = _frames(state)
+    _assert_equal(again, first, "a later pass")
+    assert SECRET in first and SECRET not in masked
+
+
+def test_a_second_pass_builds_only_the_chat_that_changed(
+    state: DashboardState, redaction_off: None
+) -> None:
+    chats = _three_chats(state)
+    _frames(state)
+    assert _hits(state) == (3, 3, 3)
+    chats[1].append("user", "thanks", "msg")
+    assert _hits(state) == (2, 3, 3)
+    _retitle(chats[2], "another title")
+    assert _hits(state) == (3, 2, 3)
+    state.sessions.set_mirror_link("dashboard:chat-a", ChannelLink("discord", "1234567", None))
+    assert _hits(state) == (3, 3, 0)
+    assert _hits(state) == (3, 3, 3)
+
+
+def test_with_the_fabric_off_such_a_pass_keeps_nothing(
+    state: DashboardState, redaction_off: None, runtime_fabric_off: None
+) -> None:
+    slot = _three_chats(state)[0]
+    slot._row_summary_memo = slot._row_redacted_memo = slot._slot_links_memo = None
+    assert slots_frame._row_memo_context(state) is None
+    assert SECRET in _frames(state)
+    assert slot._row_summary_memo is slot._row_redacted_memo is slot._slot_links_memo is None
+
+
+# ── what ends a memo ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("off", [True, False])
+def test_only_who_sees_text_as_written_while_redaction_is_off_has_a_stamp(off: bool) -> None:
+    redaction_seams.publish(off)
+    for reader, scope in READERS.items():
+        with scope():
+            stamp = slot_row_memo_fabric.as_written_stamp()
+            assert (stamp is not None) is (off and reader != TEAMMATE), reader
+            assert stamp is None or display_redaction_stamp() is None, reader
+
+
+def test_turning_redaction_on_masks_the_next_pass(
+    state: DashboardState, redaction_off: None
+) -> None:
+    _three_chats(state)
+    assert SECRET in _frames(state) and _hits(state) == (3, 3, 3)
+    redaction_seams.publish(False)
+    assert SECRET not in _frames(state)
+    assert not any(slot_row_memo_fabric._as_written.values())  # and nothing as written is left
+
+
+def test_turning_redaction_off_shows_the_next_pass_as_written(state: DashboardState) -> None:
+    _three_chats(state)
+    assert SECRET not in _frames(state) and _hits(state) == (3, 3, 3)
+    redaction_seams.publish(True)
+    assert _hits(state) == (0, 0, 0)
+    assert SECRET in _frames(state)
+    _assert_equal(_frames(state), _from_nothing(state), "turned off")
+
+
+def test_a_setting_turned_on_and_off_again_ends_every_memo(
+    state: DashboardState, redaction_off: None
+) -> None:
+    _three_chats(state)
+    _frames(state)
+    redaction_seams.publish(False)
+    redaction_seams.publish(True)
+    assert _hits(state) == (0, 0, 0)
+    assert _hits(state) == (3, 3, 3)
+
+
+def test_an_organisations_rule_that_keeps_redaction_on_ends_every_memo(
+    state: DashboardState, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setattr(redaction_switch, "_path", lambda: tmp_path / "credential_redaction.json")
+    monkeypatch.setattr(credential_redaction, "_audit", lambda **_row: True)
+    monkeypatch.setattr(credential_redaction, "_pushed_enabled", None)
+    _three_chats(state)
+    _host_policy(monkeypatch, {})
+    credential_redaction.seed_pushed_switch()
+    assert SECRET in _frames(state) and _hits(state) == (3, 3, 3)
+    _host_policy(monkeypatch, _GOVERNED)
+    credential_redaction.push_switch_moved_by_policy({"state": MagicMock()}, MagicMock())
+    assert SECRET not in _frames(state)
+
+
+def test_an_owners_pass_and_a_teammates_run_in_turn(
+    state: DashboardState, redaction_off: None
+) -> None:
+    """Neither is given the other's rows, and neither takes the other's memos away. The
+    source-link chips, which redaction does not touch, both take from one memo."""
+    _three_chats(state)
+    with redaction_switch.always_scan():
+        later = contextvars.copy_context()  # what a task or a timer started in there runs in
+    assert SECRET not in later.run(_frames, state)
+    assert SECRET in _frames(state)
+    for _ in range(2):
+        masked, counts = later.run(_counted, state)
+        assert SECRET not in masked and counts["summary_hit"] == counts["links_hit"] == 3
+        assert counts["chips_hit"] == 3
+        written, counts = _counted(state)
+        assert SECRET in written and counts["summary_hit"] == counts["links_hit"] == 3
+        assert counts["chips_hit"] == 3
+
+
+def test_the_owners_running_turn_has_memos_of_its_own(
+    state: DashboardState, redaction_off: None
+) -> None:
+    """A channel id that reads as a credential shows its tail in the turn's rows and nothing
+    of it in the page's."""
+    state.get_or_create_slot("chat-a").append("user", "hi", "msg")
+    state.sessions.set_mirror_link("dashboard:chat-a", ChannelLink("discord", CHANNEL, None))
+    frames = {}
+    for reader in (PAGE, TURN):
+        with READERS[reader]():
+            frames[reader] = _from_nothing(state)
+    assert CHANNEL[-6:] in frames[TURN] and CHANNEL[-6:] not in frames[PAGE]
+    for hits in (0, 1, 1):
+        for reader, want in frames.items():
+            with READERS[reader]():
+                got, counts = _counted(state)
+            _assert_equal(got, want, reader)
+            assert counts["links_hit"] == hits
+
+
+def _rows_around(state: DashboardState, between: Callable[[int], None]) -> list[bool]:
+    """One pass that runs *between* after each row, as the loop runs; whether each row shows
+    the secret."""
+    rows: list[dict[str, Any]] = []
+    build = slots_frame._build_rows(
+        state,
+        list(state._slots.values()),
+        rows,
+        {},
+        include_check_status=False,
+        dashboard_user=False,
+    )
+    for built, _ in enumerate(build, 1):
+        between(built)
+    return [SECRET in json.dumps(row) for row in rows]
+
+
+def test_redaction_turned_on_between_two_rows_masks_the_rows_after_it(
+    state: DashboardState, redaction_off: None
+) -> None:
+    _three_chats(state)
+    _frames(state)
+    shown = _rows_around(state, lambda built: redaction_seams.publish(False))
+    assert shown == [True, False, False]
+
+
+def test_a_row_built_while_redaction_was_on_is_kept_for_nobody(
+    state: DashboardState, redaction_off: None
+) -> None:
+    """On for the second row only."""
+    _three_chats(state)
+    shown = _rows_around(state, lambda built: redaction_seams.publish(built != 1))
+    assert shown == [True, False, True]
+    _assert_equal(_frames(state), _from_nothing(state), "the next pass")
+
+
+def test_a_closed_chat_is_let_go(state: DashboardState, redaction_off: None) -> None:
+    chats = [weakref.ref(slot) for slot in _three_chats(state)]
+    _frames(state)
+    state._slots.clear()
+    gc.collect()
+    assert [chat() for chat in chats] == [None, None, None]

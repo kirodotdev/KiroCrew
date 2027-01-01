@@ -1112,6 +1112,10 @@ def _row_memo_context(state: "DashboardState") -> RowMemoContext | None:
     from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
 
     redaction = display_redaction_stamp()
+    if redaction is None and runtime_fabric_on():
+        from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
+
+        redaction = slot_row_memo_fabric.as_written_stamp()
     if redaction is None:
         return None
     sessions = getattr(state, "sessions", None)
@@ -1257,6 +1261,11 @@ def _build_rows(
     # Per-slot row memos for this pass; their global key parts are read here,
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
+    fabric_on = runtime_fabric_on()
+    if fabric_on:
+        from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
+
+        build_row = slot_row_memo_fabric.row_builder(self, memo_ctx)
     from kiro_crew.dashboard.background_tasks import bot_slot_check
 
     try:
@@ -1272,11 +1281,16 @@ def _build_rows(
                 continue
             saved_creators[s.key] = getattr(s, "_saved_created_by", "") or ""
             self._drop_orphaned_mcp_report(s)
-            d = self.serialize_slot(
-                s,
-                include_check_status=include_check_status,
-                dashboard_user=dashboard_user,
-            )
+            if fabric_on:
+                d = build_row(
+                    s, include_check_status=include_check_status, dashboard_user=dashboard_user
+                )
+            else:
+                d = self.serialize_slot(
+                    s,
+                    include_check_status=include_check_status,
+                    dashboard_user=dashboard_user,
+                )
             d.update(
                 _subagent_row_fields(
                     s, subs, running_by_slot, queued_by_slot, effective_session_key(s)

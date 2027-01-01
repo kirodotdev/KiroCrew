@@ -4417,6 +4417,20 @@ The owners, lowest layer first:
   counts per memo at debug level. `test_slot_row_memo.py` pins byte-identical
   frames across a sequence of mutations, the tail and text bounds, and that a
   warm pass recomputes no summary, link row or redaction.
+
+  With Runtime Fabric on, `dashboard/slot_row_memo_fabric.py` keeps the summary, the
+  redacted texts and the channel-link rows also for a pass that shows every text as
+  written: the owner's own list while redaction is off, which is the default. Their
+  key holds `as_written_stamp()` in the place of `display_redaction_stamp()`: the
+  words `as written`, how often the setting changed, and whether the pass runs inside
+  the owner's running turn. Every change of the setting, an organisation's rule
+  included, ends them, in the middle of a pass too: each row asks for the stamp again
+  before it is built. They are kept apart from the slot's own attributes, which hold
+  the masked ones, and the first pass after redaction is on drops them. A teammate's
+  or an app's pass runs under `always_scan` and has no such stamp. The source-link
+  chips hold nothing that redaction touches, so their memo stays the slot's own.
+  `test_slot_row_memo_fabric.py` pins that each row equals one built from nothing after
+  every kind of change, and each way a memo ends.
 - `state_parts/chat_slot.py` — the `_ChatSlot` class itself (see above).
 - `state_parts/dashboard_services.py` — the services `DashboardState` hosts: the lazy
   coordinator accessors, the background-turn budget, approvals and questions,
