@@ -2179,7 +2179,8 @@ same-origin`.
 anything leaves the process: `capabilities.browse` governance (a denial refuses
 outright; there is no other browser) and the navigate gate (public http(s) only,
 plus the exact `host:port` entries of `dashboard.browser_local_origins`,
-never the gateway's port; applied to `navigate`, to `http_get`'s URL and to the
+never the gateway's port; an address the owner may have named in the chat is left to the
+gateway; applied to `navigate`, to `http_get`'s URL and to the
 URL a new tab opens with). It then posts `{session_key, op, args}` to `POST /api/browser/op` (strict,
 internal-secret only) and renders the gateway's answer. It holds no state.
 
@@ -2969,6 +2970,8 @@ What counts (`url_gate.named_origins`): `localhost`, `127.0.0.1`, `[::1]` or an 
 address in canonical dotted-quad, in one of three forms on one line: with its port, as
 `localhost:5173` (also with the full-width colon), a whole URL, or a port after the host, which is
 how speech is written down: `localhost 5173` with 4 or 5 digits, `localhost port 80` with 2 to 5. A
+URL that ends at its host without a port keeps its default unless a port word follows in the same
+sentence (`http://localhost port 5173`). A port word without a valid port names nothing. A
 number said so has to end there, at a space, a sentence's mark or a letter of a script without
 spaces, so `localhost 80%` is a load and no port. A host without a port names nothing, and the agent
 asks for it. Host and port are read whole, from one space to the next, by the parser the listed
@@ -2996,8 +2999,10 @@ characters. What the page adds to a message (collapsed pastes, quotes, reference
 files) is not in it. The chat's send route is the one reader. It takes the field from the owner's own
 dashboard request alone, not from a pane relayed from another machine, and keeps what it names once
 the send is accepted for a turn of its own (`send_race.commit_request`): a refused send, the repeat of
-an old one and words into a running turn name nothing. Nor does a message sent to steer (Steer, or
-Auto) that ends in a turn of its own: the page cannot tell before. So that the agent does not ask in a circle, the
+an old one and words into a running turn name nothing. A message sent with `steer` while no turn
+runs (only sub-agents work) carries the field too, and the gateway keeps what it names only when the
+message gets a turn of its own. One steered while the page shows a running turn carries none, so when
+that turn ends first the agent asks. So that the agent does not ask in a circle, the
 refusal has it end its turn with the question: the answer is a new turn then. So a channel, an app, a teammate, a scheduled job, another agent and a model have no way in.
 The field is no new authority: the same session may write the list below. A chat keeps the 32 named
 last, in memory (`_ChatSlot._named_origins`), each with the session key that the chat had then
