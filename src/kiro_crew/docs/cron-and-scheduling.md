@@ -83,6 +83,8 @@ Wake-ups wait in a local file, `<data home>/channel-host/schedule-wakes.db`, mad
 
 With `mcp_gateway.event_subscriptions.enabled` on and an inbox named in `channel_servers.wakes`, the same chat can also wake on a local MCP server's events: `list(kind=sources)` finds the servers that offer events, `list(kind=event, server, event)` reads an event's arguments, `subscribe(server, event, arguments, text)` sets it, `list(kind=subscriptions)` shows each subscription's health, and `cancel` removes it. Each event wakes the chat once, at most 48 times a day per subscription, as an untrusted turn that repeats your `text`. While Trust or YOLO is on in that chat and a workflow can run there, an event's wake waits until one of the two is off. In a Bot's own thread, `subscribe(…, to="bot")` sends the events to the Bot instead: they wake the Bot's own thread whatever chat it is in, and `list(kind=subscriptions, to="bot")` shows them.
 
+With `mcp_gateway.resource_subscriptions.enabled` and `mcp_gateway.resource_subscriptions.remote_enabled` also on, the same calls take a remote (`url`) MCP server of the chat that pushes events. Kiro Crew checks the arguments against the event's own schema before it opens the stream, and each event wakes the chat once with its data. A Bot cannot subscribe to a remote server's events yet: `to="bot"` on a remote server is refused `bot_not_supported`. See [Configuration](configuration.md) for the switches.
+
 ## Schedule Types
 
 | Type | Syntax | Example |

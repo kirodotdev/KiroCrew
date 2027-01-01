@@ -1109,6 +1109,24 @@ reclaims marked directories, so these stay; above 1000 the row becomes a warning
 and prints the manual move to do with the gateway stopped. Doctor itself deletes
 nothing.
 
+### Doctor warns that Windows long paths are off
+
+On Windows, `kirocrew doctor` prints a `long paths:` row. It shows `off` unless
+the registry value `LongPathsEnabled` is a DWORD of `1`, and Windows leaves it
+at `0` by default. While it is off, a file whose full path passes 259
+characters can fail to open or show as missing, for example a deep file in a
+Bot's git worktree. To turn it on, open PowerShell as administrator, run the
+command the row prints, then restart Kiro Crew:
+
+```powershell
+New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force
+```
+
+This fixes it only in part: Windows lifts the limit just for programs built to
+use long paths, such as Python 3.6 and later from python.org. Other programs
+may still stop at 259 characters, and git needs its own `core.longpaths`
+setting. The row is a warning only: it does not make doctor fail.
+
 ### Kiro Crew files belong to another account
 
 `kirocrew doctor`, the gateway log, a refused `kirocrew gateway` start, Settings
