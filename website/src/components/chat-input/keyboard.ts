@@ -8,7 +8,7 @@ import type { SendMode } from '../../pages/chat/ChatSettings'
 import { isRawPasteChord } from '../composerPastePolicy'
 import type { ComposerControl } from '../composerControl'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
-import { isOwnInput } from '../../chat-core/composer/ownDraft'
+import { isOwnInput, isTypedInput } from '../../chat-core/composer/ownDraft'
 import type { usePromptHistory } from './draftHistory'
 import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { PasteBlock } from '../../utils/pasteTokens'
@@ -336,8 +336,8 @@ const EDIT_INPUT_TYPES = new Set([
  *  open whichever picker the text at the caret calls for, and publish the
  *  caret the dictation splice reads. */
 export function useEditorInput({ onChange, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef }: {
-  /** `own`: the person made the change (`ownDraft.ts`). */
-  onChange: (v: string, own: boolean) => void
+  /** `own`: the person made the change; `typing`: by typing it (`ownDraft.ts`). */
+  onChange: (v: string, own: boolean, typing?: boolean) => void
   valueFromUserRef: React.MutableRefObject<boolean>
   openPickersForText: (text: string, before: string) => void
   recordCaret: () => void
@@ -471,7 +471,7 @@ export function useEditorInput({ onChange, valueFromUserRef, openPickersForText,
   const handleTextareaChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     valueFromUserRef.current = true // real DOM edit, not a parent-driven draft restore
     const val = e.target.value
-    onChange(val, isOwnInput(e.nativeEvent))
+    onChange(val, isOwnInput(e.nativeEvent), isTypedInput(e.nativeEvent))
     openPickersForText(val, val.slice(0, e.target.selectionStart ?? val.length))
     recordCaret()
   }, [onChange, openPickersForText, recordCaret, valueFromUserRef])

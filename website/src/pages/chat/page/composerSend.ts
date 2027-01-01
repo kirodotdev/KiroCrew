@@ -392,6 +392,7 @@ export function useComposerSend({
       return false
     }
     const typed = isolated || optionText ? undefined : composerRef.current?.ownText(inputRef.current)
+    const typedDraft = isolated || optionText ? undefined : composerRef.current?.typedText(inputRef.current)
     const raw = (isolated ? optionText ?? '' : optionText || inputRef.current).trim()
     // App launches own only their explicit text, not the composer's staged data.
     const widgetOrigin = !isolated && !!widgetPrefillRef.current && raw.includes(widgetPrefillRef.current)
@@ -573,6 +574,7 @@ export function useComposerSend({
           ? { ...buildOutgoingTurn({ text: raw, files: [...ownFiles], keepFolderTokens: true, project: currentProjectRef.current || '' }, 'send'), typedOnly: false }
           : { wire: raw, bubble: raw, inlined: raw, meta: {}, pastes: [], storedPaste: undefined, typedOnly: true })
       : buildOutgoingTurn({ text: raw, files: sentFiles, pastes: activePastes, sessionRefs: sentSessionRefs, knowledge: knowledgeBlock, quote: sentQuote, project: currentProjectRef.current || '', dictationNote }, 'send')
+    const typedOnly = typedDraft?.trim() === turn.wire
     if (!isolated) knowledgeFetchRef.current.clearPending()
     const sendId = mintSendId()
     if (wasDictated) noteDictatedSend(sendId)
@@ -880,6 +882,7 @@ export function useComposerSend({
     const meta: Record<string, unknown> = { ...turn.meta }
     if (widgetOrigin) meta.origin = 'widget'
     if (challengeOrigin) meta.origin = CHANNEL_CHALLENGE_ORIGIN
+    if (typedOnly) meta.typedOnly = true
     // A client-generated correlation ID so the server echo can be matched
     // to this exact optimistic bubble without relying on content equality.
     // The server preserves meta fields on the user row it appends, so the
