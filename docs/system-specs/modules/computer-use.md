@@ -2657,7 +2657,9 @@ front, or keyboard focus. The rule is the same for every driver.
   `SendInput` has no per-process route, and so does the native Linux driver's
   XTEST route, since X11 sends keys only to the focused window. On macOS they take
   it only when the target app is frontmost: `AXFocused` in a background app moves
-  that app's own focus and not the operator's. The native Linux driver also takes
+  that app's own focus and not the operator's. An element click in a macOS text field that
+  takes no `AXPress` writes the same focus
+  ([why](#a-click-in-a-macos-text-field)). The native Linux driver also takes
   it on an element-addressed left click on a text field, on every route (`x`, `wx`
   and `wa`): AT-SPI has no press for a text field, so the click calls `GrabFocus`,
   and GTK 3 also raises and activates the field's window. A right click asks for
@@ -3211,6 +3213,37 @@ Server 2025: Notepad's 26 rows spend 1.9 ms of a 22 ms walk on it (9 percent), a
 1200-node Edge page 163 ms of a 452 ms walk (36 percent). Reading it from the cache
 request for roles that hold no text would pay off on a large web page only, so it is
 not done until a second kind of window spends a quarter of its walk there.
+
+### A click in a macOS text field
+
+A click in a text field puts the cursor there. On macOS such a field lists `AXConfirm`
+where a button lists `AXPress`, and `AXConfirm` is what Return does: it submits the text,
+so in a chat's or a search field it sends what the field holds. No click sends it there.
+A left click in a field (`type_text_macos.TEXT_ROLES`) performs `AXPress`, and when the
+field takes none `type_text_macos.click` gives it the app's focus and performs no
+action. It writes `AXFocused` once, or not at all when the field already has the focus
+(`unchanged`), and reads it back: `matched` when the field shows it. When it does not
+(`inconclusive`), or the app gave no answer in time (`timed_out`), the result says that the
+field was asked to take the focus, not that it has it. A refused write is an error that says nothing else was
+sent, never another action. A field whose `AXFocused` cannot be set is text in a row rather
+than a place to type, so the click goes on to
+[the enclosing control](#the-click-ladders-last-rung-the-enclosing-control).
+
+The click has the keyboard's turn (`in_turn`), taken before the lock on the window as the
+keyboard verbs take it, so that the rest of a text that another call is typing never goes on
+in this field. No read back starts after `READBACK_BUDGET_SECS`, since other calls wait for
+that turn. Whether the call may still act is asked right before the focus write. Whether the
+app is in front is read before it too, and a field that does not show the focus is told as a
+possible move of the person's own.
+
+A password field gets the press, as it does on Windows: a press neither reads nor writes
+its value, and on a web page it is what puts the cursor there for the person to type. One
+that takes no press is refused, as it is for typing: it never gets the focus or `AXConfirm`,
+and the click does not go on to the control around it. A middle click in any other field
+never writes the focus: it sends the press, to the field or to the control around it. A fast run, which may only send the press that was judged, still
+stops when the field takes none. A right click opens the field's menu (`AXShowMenu`), and
+`AXConfirm` stays available by name through `computer_perform_action`. On Linux the click is a focus too (`GrabFocus`). Pinned by
+`TestAClickInATextField` (`test_computer_use_snapshot_macos_element_actions.py`).
 
 ### The click ladder's last rung: the enclosing control
 
@@ -13797,7 +13830,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
 | `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it, the macOS keyboard verbs and `sky_click` read it |
-| `computer_use/type_text_macos.py` | Typing into a macOS app: the borrowed key window for one that is not in front, the wait until the text has arrived, the note when nothing changed, and the same window for a named key; the focus write both keyboard verbs make first |
+| `computer_use/type_text_macos.py` | Typing into a macOS app: the borrowed key window for one that is not in front, the wait until the text has arrived, the note when nothing changed, and the same window for a named key; the focus write both keyboard verbs make first; a click in a text field that takes no press |
 | `computer_use/set_value_macos.py` | The macOS `set_value` write and its readback through the written element: the surface walk, the value before and after, the budget; its surface walk (`surface_of`) is the one the row selection asks too |
 | `computer_use/ax_select_macos.py` | The macOS row selection: which element click it routes (`routes`), the live settable, surface and enabled reads before it, the `AXSelected` write under the row's own timeout, its readback and the container's selection list, and its three refusals |
 | `computer_use/disabled_target.py` | The refusal when an action would operate a control that reports disabled right now, platform-free, so every driver that makes the live check refuses in the same words |
