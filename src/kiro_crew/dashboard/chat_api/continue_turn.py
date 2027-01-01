@@ -158,6 +158,15 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             released = await asyncio.to_thread(crew_pause.release, slot.key)
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
+            if any(
+                "stopped" in (fields := taken.get("fields", [])) and "ended" not in fields
+                for taken in released.values()
+            ):
+                from kiro_crew.dashboard import pause_cut_note
+
+                # A queued message may run in place of this Continue, as on Resume all.
+                # Not for a turn the person stopped (``ended``).
+                pause_cut_note.mark(slot)
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
             if owed and not slot.running:
                 # As on Resume all: the stopped turn goes on before what queued by itself.
