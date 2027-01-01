@@ -1,5 +1,6 @@
 ---
 title: Member mounts follow the stub set, so a Bot chat's kirocrew-dashboard and kirocrew-panel can reach the shared backend
+summary: "Nothing built; it changes no code. Part of [#51099](https://github.com/kirodotdev/KiroCrew/issues/51099): proposes that a Bot chat's `kirocrew-dashboard` and `kirocrew-panel` mounts carry the session's broker stub when one new function (`member_mount_stub`) allows it, so they reach the shared backend instead of one full copy per Bot chat, after a Phase 0 pull request runs each call in its caller's lane."
 status: draft
 author: jingchaodev
 created: 2026-12-30
