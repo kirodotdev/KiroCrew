@@ -86,7 +86,11 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
 
   const surviving = groups.filter(g => g.rows.length > 0)
 
+  // A close moves focus to the next row; the row the tab switch makes current must not pull the menu back to itself. Each opening starts without the hold.
+  const holdRevealRef = useRef(false)
+
   const handleOpenChange = useCallback((next: boolean) => {
+    holdRevealRef.current = false
     if (!next) focusedIdRef.current = null
     setOpen(next)
   }, [])
@@ -111,8 +115,6 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
     })
   }, [open, onCloseRow, armSkipRestore])
 
-  // A close moves focus to the next row; the row the tab switch makes current must not pull the menu back to itself.
-  const holdRevealRef = useRef(false)
   const closeRow = useCallback((id: string) => {
     const els = Array.from(contentEl?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
     els[els.indexOf(rowEls.current.get(id) as HTMLElement) + 1]?.focus()
@@ -233,7 +235,6 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, closeRow, clos
               else rowEls.delete(row.id)
             }}
             className={closable ? 'group' : undefined}
-            aria-keyshortcuts={closable ? 'Delete' : undefined}
             onKeyDown={closable ? (e) => { if (e.key === 'Delete') { e.preventDefault(); if (!e.repeat) closeRow?.(row.id) } } : undefined}
             onFocus={() => { focusedIdRef.current = row.id }}
             onBlur={(e) => {
@@ -257,7 +258,7 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, closeRow, clos
                 aria-label={closeLabel ?? ''}
                 title={closeLabel}
                 onClick={(e) => { e.stopPropagation(); closeRow?.(row.id) }}
-                className="shrink-0 flex items-center justify-center w-6 h-6 rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70 [@media(pointer:coarse)]:opacity-70"
+                className="shrink-0 flex items-center justify-center w-6 h-6 rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70 [@media(any-pointer:coarse)]:opacity-70"
               >
                 <X size={12} aria-hidden="true" />
               </IconButton>
