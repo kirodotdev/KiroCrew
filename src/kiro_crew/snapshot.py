@@ -859,6 +859,11 @@ def snapshot_main(
         from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
 
         backup_target = LocalDirectoryBackupTarget(out, archive_name=name)
+    else:
+        # For non-local targets, install_id is required to distinguish installations.
+        is_local_target = getattr(backup_target, "is_local", False)
+        if not is_local_target and not install_id:
+            raise ValueError("install_id is required when using a non-local backup_target")
 
     # NO pre-staging WAL checkpoint: it needs a write open, and SQLite re-resolves the name,
     # so a swap after any check would truncate another database's log. The backup API
@@ -959,6 +964,17 @@ def snapshot_main(
             f"home ({_safe_name(mc)}) and to write to {_safe_name(out)}. Nothing was pruned."
         )
         return 1
+
+    # For non-local targets, skip local file verification and pruning.
+    # The tarball was uploaded to the remote target, not written to disk.
+    is_local_target = getattr(backup_target, "is_local", False)
+    if not is_local_target:
+        print(f"✅ Snapshot uploaded to remote target")
+        _report_unresolved_payload(selected, uploading=True)
+        _report_chats_left_out(selected)
+        _report_named_workspaces_left_out(mc, selected)
+        _audit("snapshot_uploaded", f"remote target, install_id={install_id}")
+        return 0
 
     sz = outfile.stat().st_size
     human = f"{sz // 1024}K" if sz < 1024 * 1024 else f"{sz / 1024 / 1024:.1f}M"

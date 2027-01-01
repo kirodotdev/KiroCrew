@@ -1663,6 +1663,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "event_watch/engine.py",
         "event_watch/mcp_source.py",
         "event_watch/service.py",
+        # Calls `prepare_redacted_copy` only to produce a redacted copy FOR REMOTE
+        # TARGETS. Local targets (is_local=True) skip redaction entirely and keep the
+        # full archive. The module emits nothing itself: LocalDirectoryBackupTarget
+        # writes to local disk, and a remote target (supplied by an overlay) is the
+        # egress for the redacted bytes.
+        "snapshot_build.py",
     }
 )
 
