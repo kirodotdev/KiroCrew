@@ -2524,9 +2524,11 @@ gateway start). With it off each is main's:
   `CALL_BUDGET_SECS` (120 s) per call and always answers `left` (with `not_evaluated` when
   it stopped early).
   With `settle` each verdict and close names the bar it was judged against and the `done`
-  report it was judged for (`judged_report_at`, that report's `last_report_at`, taken off
-  the body by `pop_settle_marks`): the store refuses both under the item lock once either
-  was replaced, so an item whose worker withdrew its `done` during the check stays open.
+  report it was judged for (`judged_report`, the `ledger_writes_fabric.report_identity` of
+  that report's content and stamp, taken off the body by `pop_settle_marks`): the store
+  refuses both under the item lock once either was replaced, so an item whose worker
+  withdrew its `done` during the check stays open. A `done` sent again after a lost reply
+  replaces nothing (`docs/system-specs/modules/session-work-ledger.md`).
   Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
   verdict and close under one deadline); one whose reply stays lost is listed under
   `write_unknown`, never `write_failed`, since the item may be closed.

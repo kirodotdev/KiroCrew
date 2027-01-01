@@ -23,6 +23,10 @@ The worker's own copy of a report is written after the lock is released
 stands, so it needs no hold. On a crew's board it is written at once, because the crew's
 log cites the worker's log up to and including that copy.
 
+A worker whose reply was lost sends its ``done`` again. When the item holds that report
+already, the call is answered as recorded and nothing is written (:func:`recorded_already`),
+so the acceptance that runs for the report stands.
+
 Loaded only with the runtime fabric on: ``work_ledger_worker._work_report`` reads the
 switch and imports this module in its on branches.
 """
@@ -41,6 +45,11 @@ from aiohttp import web
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
+from kiro_crew.dashboard.handlers.remote_ingest_peer import _read_work_state
+from kiro_crew.ledger_writes_fabric import held_done
+
+#: The store, read through the facade: only the two phase-2 seams import it.
+work_ledger = routes.work_ledger
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -69,6 +78,38 @@ async def _write_copies(copies: list[tuple[str, dict[str, Any], str]]) -> None:
             logger.warning(
                 "work report for %s landed on the board; the worker's copy did not", item_id
             )
+
+
+def _held(board: str, item_id: str, report: dict[str, Any]) -> Any | None:
+    """The item, when *report* is the ``done`` it holds and the board's log has it. BLOCKING.
+
+    A gateway that stopped between the store's write and the log's leaves a ``done`` the log
+    lacks: that one is recorded again, as is one the log cannot be asked about now.
+    """
+    item = work_ledger.read_work_item(board, item_id)
+    event = item and held_done(item, work_ledger.read_events(board, item_id), report)
+    if not event:
+        return None
+    try:
+        logged = _read_work_state(board)["items"][item_id]["events"]
+    except Exception:  # noqa: BLE001 - not folded yet, or unreadable
+        return None
+    return item if any(row["id"] == event.id for row in logged) else None
+
+
+async def recorded_already(
+    caller: str, board: str, item_id: str, report: dict[str, Any]
+) -> web.Response | None:
+    """The answer to *report*, a ``done``, when it is the one the item holds: the reply and
+    the audit row of a recorded report, with nothing written. ``None`` for one to record."""
+    item = await asyncio.to_thread(_held, board, item_id, report)
+    if item is None:
+        return None
+    routes._audit(caller, "work_report", "ok", resources=f"{item_id} status={item.status}")
+    await asyncio.to_thread(work_ledger.clear_undelivered, caller)
+    return web.json_response(
+        {"ok": True, "item_id": item_id, "status": item.status, "round": item.round}
+    )
 
 
 def start_turn(slot: str) -> contextlib.AbstractAsyncContextManager[None]:

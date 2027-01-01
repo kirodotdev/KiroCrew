@@ -487,7 +487,7 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 ROUTE_TIMEOUT_SECS = 55.0
 
 #: The record body's field naming the ``done`` report a settle write was evaluated for:
-#: that report's ``last_report_at``, as the ledger read gave it. Off the
+#: the :func:`report_identity` of the row the ledger read gave. Off the
 #: ``work_ledger_record`` schema (the route takes it off the body first), so no model
 #: sets it.
 JUDGED_REPORT_FIELD = "judged_report"

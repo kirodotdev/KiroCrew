@@ -3,7 +3,8 @@
 :mod:`kiro_crew.work_ledger_writes` keeps main's admission and main's id minting; its
 on-only helpers (``_new_item_id_on``, ``_admit_create_on``) import this module only with
 ``edition_locks.runtime_fabric_on()`` true. Here: whether the open-item caps are lifted,
-the id a batch dispatch preset, and the report a settle write was judged for. It imports nothing of the store's family, which
+the id a batch dispatch preset, the report a settle write was judged for, and whether a
+``done`` is the one its item holds. It imports nothing of the store's family, which
 reaches the product through its two named modules only.
 """
 
@@ -46,6 +47,27 @@ def report_identity(row: Mapping[str, Any]) -> str:
     """
     held = {name: row.get(name) or None for name in _REPORT_FIELDS}
     return hashlib.sha256(json.dumps(held, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def held_done(item: Any, events: Sequence[Any], report: Mapping[str, Any]) -> Any | None:
+    """The event of the ``done`` *item* holds, when *report*, a ``done`` as the route checked
+    it, is that one sent again; else ``None``.
+
+    It is when it would leave the item as it is and nothing but a ``pass`` was written on it
+    since: after a decision, a steer or a ``fail`` the same words are a new answer. Never
+    with deliverables, each report of which wakes the conductor.
+    """
+    newest = next((e for e in reversed(events) if (e.kind, e.text) != ("verdict", "pass")), None)
+    same = (
+        item.status == report["status"]
+        and item.summary == report["summary"]
+        and item.artifacts == (report.get("artifacts") or {})
+        and report.get("pr") in (None, item.pr)
+        and item.discussion == report["discussion"]
+        and not report["deliverables"]
+        and report.get("wake_at") is None  # the store refuses one on a ``done``
+    )
+    return newest if same and newest is not None and newest.kind == "report" else None
 
 
 def newest_events(events: Sequence[Any], cap: int) -> list[Any]:

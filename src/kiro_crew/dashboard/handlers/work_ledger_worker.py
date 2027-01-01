@@ -467,6 +467,13 @@ async def _work_report(request: web.Request) -> web.Response:
             )
 
         async def _commit_and_record() -> web.Response:
+            if done and runtime_fabric_on():
+                from kiro_crew.dashboard.handlers.work_report_turns_fabric import recorded_already
+
+                report = {**cleaned, "discussion": discussion, "deliverables": new_deliverables}
+                answer = await recorded_already(caller, conductor_key, item_id, report)
+                if answer is not None:
+                    return answer
             try:
                 result = await asyncio.to_thread(
                     _report,
