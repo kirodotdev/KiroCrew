@@ -1,4 +1,4 @@
-"""Which sessions the processes of a caller's chain host, with Runtime Fabric on.
+"""Which sessions a process hosts, with Runtime Fabric on: a caller's chain of processes, or one.
 
 The answer is the one ``companions.runtime_pids`` gives about the same process numbers,
 found in the other order. ``runtime_pids`` asks the OS about every session's process before
@@ -44,3 +44,13 @@ def session_keys_on_chain(sessions: SessionManager, chain: Sequence[int]) -> fro
         if pid in on_pid:
             return frozenset(on_pid[pid])
     return frozenset()
+
+
+def session_rows_on_pid(sessions: SessionManager, pid: int) -> list[dict[str, object]]:
+    """The session rows of ``runtime_pids`` for process *pid*, in the session table's order.
+
+    A row has the three fields ``messaging.identity`` reads; that ``sid`` is there says the
+    row is a session's.
+    """
+    on_pid = session_keys_on_chain(sessions, (pid,))
+    return [{"key": key, "pid": pid, "sid": None} for key in sessions._sessions if key in on_pid]

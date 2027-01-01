@@ -5,6 +5,9 @@ dashboard's Unix socket is verified, asked for a token or passed as unknown. So 
 here puts one table of sessions to it twice, with the switch off and on, and compares the
 answers. What the switch changes is the work: on, the OS is asked only about a process whose
 number is on the caller's chain, and once however many sessions that process hosts.
+
+``messaging.identity._sessions_on_pid`` asks the same about one process, at every turn's start,
+and its answer is a list in the session table's order.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.token_auth_callers import _live_session_keys_on_chain
+from kiro_crew.messaging.identity import _sessions_on_pid
 from kiro_crew.session import SessionManager, _Session
 from kiro_crew.testing.ids import unallocatable_pids
 
@@ -198,14 +202,14 @@ def test_a_provider_that_is_its_own_client_gives_the_same_answer(
     assert answer == frozenset({"dashboard:bare", "dashboard:empty"})
 
 
+class _Broken:
+    @property
+    def _runtime(self) -> object:
+        raise RuntimeError("torn down")
+
+
 def test_a_session_that_cannot_be_read_leaves_no_evidence(monkeypatch, manager, os_asked) -> None:
     """One session's failure is a probe that could not ask, whoever else is on the chain."""
-
-    class _Broken:
-        @property
-        def _runtime(self) -> object:
-            raise RuntimeError("torn down")
-
     table = {
         "dashboard:chat-1": _session(("tenant", A, "same", "running")),
         "dashboard:chat-2": _Session(provider=SimpleNamespace(_client=_Broken())),
@@ -214,8 +218,13 @@ def test_a_session_that_cannot_be_read_leaves_no_evidence(monkeypatch, manager, 
     assert _answers(monkeypatch, manager, [(table, [A])]) == [frozenset()]
 
 
-def test_no_manager_is_no_evidence(monkeypatch) -> None:
-    assert _answers(monkeypatch, SimpleNamespace(), [({}, [A])]) == [frozenset()]
+@pytest.mark.parametrize("app", [{}, {"state": SimpleNamespace(sessions=None)}])
+@pytest.mark.parametrize("switch", ["0", "1"])
+def test_no_manager_is_no_evidence(monkeypatch, switch, app) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", switch)
+    request: Any = SimpleNamespace(app=app)
+
+    assert _live_session_keys_on_chain(request, [A]) == frozenset()
 
 
 # ── a thousand sessions ──
@@ -263,3 +272,46 @@ def test_only_a_process_on_the_chain_is_asked_about(runtime_fabric_on, manager, 
     engine = PIDS[4]
     assert len(_live_session_keys_on_chain(request, [PEER, engine])) == 64
     assert os_asked == [engine]
+
+
+# ── the sessions written for one process ──
+
+
+def _written(monkeypatch: pytest.MonkeyPatch, manager: Any, pid: int) -> list[str]:
+    """The sessions ``session_pid_<pid>.txt`` names, after checking off against on."""
+    keys = []
+    for switch in ("0", "1"):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", switch)
+        keys.append(_sessions_on_pid(manager, pid))
+    assert keys[0] == keys[1]
+    return keys[0]
+
+
+def test_a_process_file_names_the_same_sessions_in_the_same_order(
+    monkeypatch, manager, os_asked
+) -> None:
+    table = _thousand()
+    manager._sessions = dict(sorted(table.items(), key=lambda row: row[0][::-1]))
+
+    found = [_written(monkeypatch, manager, pid) for pid in PIDS[1:]]
+
+    assert {len(keys) for keys in found} == {0, 1, 2, 64}
+    assert all(keys == [key for key in manager._sessions if key in keys] for keys in found)
+
+
+def test_a_process_file_names_nobody_when_a_session_cannot_be_read(
+    monkeypatch, manager, os_asked
+) -> None:
+    manager._sessions = {
+        "dashboard:chat-1": _session(("tenant", A, "same", "running")),
+        "dashboard:chat-2": _Session(provider=SimpleNamespace(_client=_Broken())),
+    }
+
+    assert _written(monkeypatch, manager, A) == []
+
+
+def test_only_the_process_of_the_turn_is_asked_about(runtime_fabric_on, manager, os_asked) -> None:
+    manager._sessions = _thousand()
+
+    assert len(_sessions_on_pid(manager, PIDS[4])) == 64
+    assert os_asked == [PIDS[4]]

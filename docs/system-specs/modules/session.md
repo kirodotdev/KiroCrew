@@ -8334,7 +8334,10 @@ a trust root on its own; publication therefore also writes a
   in-process read) and loses it when the read returns another one; an
   unreadable token is no verdict, so it, like a runtime without a token, falls
   to the handle: the pid goes once the exit status is set or the handle is
-  dropped. A dead transport over a process that still runs keeps it. The section is size-bounded, so a runtime with many
+  dropped. A dead transport over a process that still runs keeps it. With the
+  Runtime Fabric on the same sessions come in the same order from
+  `session_peer_lookup_fabric.session_rows_on_pid`, which reads the token of this
+  one process, not of every session's. The section is size-bounded, so a runtime with many
   sessions records the true count while dropping members — a short membership
   is INCOMPLETE, never a closed set.
   Readers ask two different questions of it and must not share an answer:

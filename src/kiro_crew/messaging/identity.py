@@ -67,8 +67,16 @@ def _sessions_on_pid(sessions: Any, pid: int) -> list[str]:
     "this pid hosts one session", or a manager that cannot answer would make
     every reader confident about a pid it has no evidence for.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     try:
-        rows = sessions.runtime_pids()
+        if runtime_fabric_on():
+            # The same sessions in the same order, asking the OS about this process only.
+            from kiro_crew import session_peer_lookup_fabric  # noqa: PLC0415 -- on only
+
+            rows = session_peer_lookup_fabric.session_rows_on_pid(sessions, pid)
+        else:
+            rows = sessions.runtime_pids()
     except Exception:
         logger.debug("runtime_pids unavailable while publishing identity", exc_info=True)
         return []
