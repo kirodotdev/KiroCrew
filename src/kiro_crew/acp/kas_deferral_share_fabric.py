@@ -310,12 +310,7 @@ def _groups(
 def _group_list(
     tool_search: "ToolSearchSettings", agent: str, mine: Surface, session_key: str
 ) -> frozenset[str]:
-    from kiro_crew.agent_files import is_mate_service_agent
-
     def outdated(held: _Groups) -> bool:
-        # A Bot's chat and its worker run files of another folder, never an installed one.
-        if is_mate_service_agent(agent):
-            return False
         return held.surfaces.get(agent) != mine and (agent, mine) not in held.others
 
     held = _groups(tool_search, session_key, outdated, (agent, mine))

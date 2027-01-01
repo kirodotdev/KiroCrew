@@ -31,9 +31,7 @@ from test_kas_engine_loader import _Gate
 import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent as agent_mod
 from kiro_crew import runtime_ownership, runtime_ownership_leases_fabric
-from kiro_crew.acp import chat_runtime_sharing_fabric
-from kiro_crew.acp import kas_deferral_share_fabric as sharing
-from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
+from kiro_crew.acp import chat_runtime_sharing_fabric, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness._common import MANDATORY_MCPS_ENV
 from kiro_crew.acp.runtime import AcpRuntime
@@ -538,18 +536,6 @@ class TestOtherAgents(_Shipped):
             assert share.joinable is False and await self.open(_CHAT) is not alone
 
         asyncio.run(go())
-
-    def test_a_bots_chat_and_its_worker_read_no_installed_agent_again(self):
-        """Their files are in another folder, so no pass over the installed ones finds them."""
-        passes, real = [], sharing._installed
-        self.mp.setattr(sharing, "_installed", lambda *a: passes.append(a) or real(*a))
-
-        async def go() -> None:
-            for agent in (_CHAT, _BOT_CHAT, _BOT_WORKER, _BOT_CHAT):
-                await self.open(agent)
-
-        asyncio.run(go())
-        assert len(passes) == 1
 
 
 class TestAnAppsAgent(_Shipped):
