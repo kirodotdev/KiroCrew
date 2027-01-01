@@ -2129,9 +2129,12 @@ back: a saved row is looked up only by a key the restore owes.
   still on its way to the slot, and its transcript's own first line all say so
   (`_on_record`, `short_list_boot.shows_again`): a channel conversation goes incognito in
   the channel, on its transcript alone. The transcripts are looked at again whenever the
-  directory moved, and at shutdown. With the Runtime Fabric on, such a look opens only the
-  transcripts that changed: one that has the identity its row was kept with
-  (`ConversationLog.file_identity`) is the file whose first line was read for that row.
+  directory moved, and at shutdown. With the Runtime Fabric on, such a look asks only the
+  transcripts that changed for their first line: one that has the identity its row was kept
+  with (`ConversationLog.file_identity`) is the file that answered for that row. What this
+  spares is the chat's `.turn-state/` file, which every ask opens. The transcript itself is
+  not opened either way while it does not change: its first line comes from the log's
+  metadata cache.
 - **A permanent delete** takes the chat's row out at once
   (`delete_routes._forget_saved_copies`), by the tab's key or by the transcript it runs
   on, which is not its own for a scheduled job's tab. It deletes the file whole when no

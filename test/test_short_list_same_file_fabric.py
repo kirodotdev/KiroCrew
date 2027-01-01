@@ -1,9 +1,9 @@
-"""With the Runtime Fabric on, keeping the open chats' rows opens only a transcript that changed.
+"""With the Runtime Fabric on, keeping the open chats' rows asks no unchanged chat for its line.
 
 A chat can be closed, taken off the record or deleted by another program, so ``short_list.save``
 looks at every open chat's transcript once any file beside it moved. While a transcript is the
 file whose line was read, that line says what it said. What is kept is what main's save keeps
-when it reads every line anew.
+when it asks every chat.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from test_short_list import (  # noqa: F401 - the autouse fixture rides along
     _saved,
 )
 
+from kiro_crew import history_projection_reads, history_turn_state
 from kiro_crew.dashboard import short_list
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
 from kiro_crew.dashboard.short_list_store import SavedRow
@@ -32,8 +33,27 @@ from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 
-@pytest.mark.parametrize("switch, read_again", [("on", ["chat-2-b"]), ("off", NAMES)])
-def test_a_save_reads_the_lines_of(request, tmp_path, monkeypatch, switch, read_again):
+def _count_opens(monkeypatch) -> tuple[list[str], list[str]]:
+    """The stems of the turn-state files and of the transcripts opened for a line from here on."""
+    turn_states: list[str] = []
+    transcripts: list[str] = []
+    read_turn_state = history_turn_state.bounded_read_regular_file
+
+    def _read(path, *rest):
+        turn_states.append(Path(path).stem)
+        return read_turn_state(path, *rest)
+
+    def _open(path, *rest):
+        transcripts.append(Path(path).stem)
+        return open(path, *rest)
+
+    monkeypatch.setattr(history_turn_state, "bounded_read_regular_file", _read)
+    monkeypatch.setattr(history_projection_reads, "open", _open, raising=False)
+    return turn_states, transcripts
+
+
+@pytest.mark.parametrize("switch, asks", [("on", ["chat-2-b"]), ("off", NAMES)])
+def test_a_save_asks_for_the_lines_of(request, tmp_path, monkeypatch, switch, asks):
     request.getfixturevalue(f"runtime_fabric_{switch}")
     clock = ManualClock()
     clock.install(monkeypatch, short_list)
@@ -43,10 +63,16 @@ def test_a_save_reads_the_lines_of(request, tmp_path, monkeypatch, switch, read_
     # A new title changes a row, and no file before the next flush.
     state._slots["chat-3-c"].title = "renamed"
     asked = _count_line_reads(state, monkeypatch)
+    turn_states, transcripts = _count_opens(monkeypatch)
     clock.advance(DUE_S)
     short_list.save(state)
-    assert asked == [slot_transcript_key(name) for name in read_again]
+    assert asked == [slot_transcript_key(name) for name in asks]
     assert _saved(state)["chat-3-c"].row["title"] == "renamed"
+    # An ask costs a look at the chat's turn state. The line of an unchanged transcript comes
+    # from the log's metadata cache, so only the one that changed is opened, on and off.
+    stem = {name: state.conversation_log._path(slot_transcript_key(name)).stem for name in NAMES}
+    assert turn_states == [stem[name] for name in asks]
+    assert transcripts == [stem["chat-2-b"]]
 
 
 def _replaced(path: Path, head: bytes) -> None:
@@ -92,7 +118,7 @@ def _afresh(state) -> dict[str, SavedRow]:
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
-def test_what_is_kept_is_what_reading_every_line_keeps(tmp_path, monkeypatch):
+def test_what_is_kept_is_what_asking_every_chat_keeps(tmp_path, monkeypatch):
     clock = ManualClock()
     clock.install(monkeypatch, short_list)
     came_to: set[str] = set()
