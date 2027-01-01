@@ -1,11 +1,10 @@
-"""With the runtime fabric on, a ledger write is kept for its resend on a full replay table.
+"""With the runtime fabric on, a caller's newest ledger writes are kept for their resend.
 
 The replay table (``session_control_replay``) answers a write that is sent again from its
 first reply, for 128 replies of one caller and 1024 in all. A conductor that accepts a
-large board makes more writes than that inside the table's window, and each one past a
-limit would run unkept: sent again, it would be written twice. The caller of a ledger
-write waits for its answer before its next one, so only a newest write can be sent again,
-and the oldest finished ledger write gives its place up.
+large board makes more writes than 128 inside the table's window, and each one past them
+would run unkept: sent again, it would be written twice. So at its own limit a caller's
+ledger write that finished first gives its place up. No reply of another caller ever does.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ import pytest
 from test_session_control_lost_reply import _reply, _request, _run_as
 from test_work_report_lost_reply import (  # noqa: F401 - the fixtures ride along
     CONDUCTOR,
-    WORKER,
     _bound_item,
     _events,
     _first_reply_lost,
@@ -142,16 +140,16 @@ async def test_a_session_control_reply_keeps_its_place_and_may_take_a_ledger_wri
 
 
 @pytest.mark.asyncio
-async def test_on_a_full_table_anyones_oldest_ledger_write_goes(posts, places):
+async def test_on_a_table_others_filled_a_write_runs_unkept_and_nothing_goes(posts, places):
+    """A write that finished long before others can still be sent again by its own caller."""
     places(own=3, in_all=3)
     for n, caller in ((1, OTHER), (2, ME), (3, OTHER)):
         assert await posts(REPORT, n, caller) == "first"
 
-    assert await posts(WRITE, 4) == "first"
+    assert await posts(WRITE, 4) == "unsaved"
 
-    assert await posts(WRITE, 4) == "replayed"
     assert await posts(REPORT, 2) == "replayed"
-    assert await posts(REPORT, 3, OTHER) == "replayed"
+    assert [await posts(REPORT, n, OTHER) for n in (1, 3)] == ["replayed"] * 2
     assert posts.ran == [1, 2, 3, 4]
 
 
@@ -183,43 +181,22 @@ async def test_off_a_full_table_keeps_what_it_holds(posts, places):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("limit", "caller", "tool", "args", "kind"),
-    [
-        (
-            "MAX_KEPT_REPLIES_PER_CALLER",
-            CONDUCTOR,
-            "work_ledger_record",
-            {"action": "decide", "decision": "take option A"},
-            "decision",
-        ),
-        (
-            "MAX_KEPT_REPLIES",
-            WORKER,
-            "work_report",
-            {"status": "question", "summary": "options A/B/C"},
-            "report",
-        ),
-    ],
-)
-async def test_a_write_whose_reply_was_lost_lands_once_on_a_full_table(
-    gw, monkeypatch, limit, caller, tool, args, kind  # noqa: F811
+async def test_a_conductors_write_whose_reply_was_lost_lands_once_at_its_limit(
+    gw, monkeypatch, places  # noqa: F811
 ):
     """Through the real tool and routes, with one place, which the conductor's goal took."""
     item_id = await _bound_item()
-    monkeypatch.setattr(replay, limit, 1)
+    places(own=1)
     monkeypatch.setattr(mcp_work, "_strict_caller", lambda: (CONDUCTOR, ""))
     goal = {"action": "goal", "goal": "b067", "round": 2}
     assert "Recorded goal" in await asyncio.to_thread(
         mcp_work._call_tool_inner, "work_ledger_record", goal
     )
     assert len(replay._kept) == 1
-    monkeypatch.setattr(mcp_work, "_strict_caller", lambda: (caller, ""))
-    if tool == "work_ledger_record":
-        args = {**args, "item_id": item_id}
 
-    answer = await _first_reply_lost(gw, tool, args)
+    decide = {"action": "decide", "decision": "take option A", "item_id": item_id}
+    answer = await _first_reply_lost(gw, "work_ledger_record", decide)
 
     assert answer.startswith("Recorded"), answer
     assert "Warning" not in answer, answer
-    assert len(_events(item_id, kind)) == 1
+    assert len(_events(item_id, "decision")) == 1
