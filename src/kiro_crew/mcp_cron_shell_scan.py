@@ -36,24 +36,38 @@ from kiro_crew.security.readonly_bash import _EXTGLOB_RE
 # match and reports WHICH name it hit (``match.group("name")``), so no second per-name
 # pass is needed to name the path.
 # A lone backslash (one not next to another) also separates, but only in a Windows
-# path: after a drive letter (`C:\Users\u\.aws\credentials`), after `%VAR%\`, or
-# after a PowerShell home variable (`$env:USERPROFILE\`, `${env:USERPROFILE}\`,
-# `$env:HOME\`, `$HOME\`). A `$` escaped as `\$` is a regex literal, not a lead-in.
+# path, which starts in one of two ways (`_WIN_PATH_LEAD`):
+#   - a Windows root: a drive (`C:\`), a drive behind `\\?\` or `\\.\`, or a share
+#     (`\\host\share\`), then any folders;
+#   - a home reference, then the name itself: `~\`, `%VAR%\`, or `HOME` / `USERPROFILE`
+#     as `$NAME\`, `${NAME}\`, `$env:NAME\` or `${env:NAME}\`.
+# That list is closed. This scan stops an obvious script before the `cron_add` approval
+# prompt; it is not the fence, so another spelling is not a reason to add to it.
+# A `$` escaped as `\$` is a regex literal, not a lead-in. A share needs a plain host of
+# two or more characters at the start of a word, so a regex such as `\\d+\s` is no share.
 # Any other backslash before the name (`\w`, `\S`, `(?:`, `}`) is a regex escape or
 # shell syntax and stays allowed, so r"\.aws\b" or r"~/\.ssh/\S+" scrubbers pass.
 # shortcut: a doubled backslash (a non-raw literal, or a regex scrubber) stays
 # allowed; the pinned benign scrubber bodies use it. Revisit with a separate ruling.
 # Bounded on purpose: an open-ended segment run made a body such as `a:\a:\a:\...`
 # quadratic. `:` stays out of a segment so a `x:\` run cannot chain. The drive letter
-# must not follow `?`, `\` or `-`, so an inline flag such as `(?i:\.aws\b)` is no drive.
+# must not follow `?`, `\` or `-`, so an inline flag such as `(?i:\.aws\b)` is no drive;
+# `\\?\` and `\\.\` are read only whole, at the start of a word.
 # A Windows segment may hold a space (`C:\Users\Jane Doe\`), never another whitespace,
 # and inside a Windows path a multi-component name such as `.kube/config` may use one
 # lone backslash for each `/` (`C:\Users\u\.kube\config`).
+_WIN_PATH_LEAD = (
+    # a Windows root, then folders
+    r"(?:(?:(?<![\w?\\-])|(?<![^\s'\"=])\\\\[?.]\\)[A-Za-z]:\\"
+    r"|(?<![^\s'\"=])\\\\[\w.-]{2,255}\\[\w .-]{1,80}\$?\\)"
+    r"(?:[^\t\n\r\f\v'\"\\:]{1,255}\\){0,32}"
+    # a home reference
+    r"|(?:(?<![\w\\$])~|%[A-Za-z_][\w()]{0,255}%"
+    r"|(?<!\\)\$(?:(?:env:)?(?:USERPROFILE|HOME)|\{(?:env:)?(?:USERPROFILE|HOME)\}))\\(?!\\)"
+)
 _CRON_CRED_PATH_RE = re.compile(
     r"(?:^|[\s'\"=@/~`]|\$\{?HOME\}?"
-    r"|(?P<win>(?<![\w?\\-])[A-Za-z]:\\(?:[^\t\n\r\f\v'\"\\:]{1,255}\\){0,32}"
-    r"|%[A-Za-z_][\w()]{0,255}%\\"
-    r"|(?<!\\)\$(?:env:(?:USERPROFILE|HOME)|\{env:(?:USERPROFILE|HOME)\}|\{?HOME\}?)\\(?!\\)))"
+    r"|(?P<win>" + _WIN_PATH_LEAD + r"))"
     r"(?P<name>"
     + "|".join(re.escape(d).replace("/", r"(?(win)(?:/|\\(?!\\))|/)") for d in _SENSITIVE_HOME_DIRS)
     + r")"

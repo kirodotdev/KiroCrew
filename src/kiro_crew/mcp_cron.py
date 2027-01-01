@@ -1777,11 +1777,11 @@ _LAZY_OWNERS = {
         " _CRON_SECRET_ENV_RE _CRON_SECRET_NAME_RE _CRON_SHELL_KEYWORD_RE _CRON_VAR_REF_ALLOWED"
         " _CRON_VAR_REF_RE _EXTGLOB_MAX_EXPANSIONS _EXTGLOB_OP_RE _EXTGLOB_RE"
         " _MAX_SCRIPT_SCAN_BYTES _SCRIPT_READ_PROBE_BYTES _SENSITIVE_HOME_DIRS"
-        " _SENSITIVE_HOME_DIRS_BY_LOWER _SHELL_STATE_QUOTE _ScanTooComplex _contains_glob_meta"
-        " _extglob_expansions _extglob_group_end _extglob_superset _glob_could_reach_credentials"
-        " _has_bash_brace_expansion _has_unplain_dollar _iter_local_assignments _iter_shell_chars"
-        " _matched_sensitive_name _protected_path_refusal _quote_states _rebinds_home"
-        " _scan_one_level _strip_shell_quotes fnmatch re"
+        " _SENSITIVE_HOME_DIRS_BY_LOWER _SHELL_STATE_QUOTE _ScanTooComplex _WIN_PATH_LEAD"
+        " _contains_glob_meta _extglob_expansions _extglob_group_end _extglob_superset"
+        " _glob_could_reach_credentials _has_bash_brace_expansion _has_unplain_dollar"
+        " _iter_local_assignments _iter_shell_chars _matched_sensitive_name _protected_path_refusal"
+        " _quote_states _rebinds_home _scan_one_level _strip_shell_quotes fnmatch re"
     ).split(),
     "kiro_crew.mcp_cron_vet": (
         "Any Callable CronJob Path _BACKSLASH_ESCAPE_RE _CRON_BRACE_EXPANSION_RE"
@@ -1884,6 +1884,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SCRIPT_READ_PROBE_BYTES,
         _SENSITIVE_HOME_DIRS_BY_LOWER,
         _SHELL_STATE_QUOTE,
+        _WIN_PATH_LEAD,
         _contains_glob_meta,
         _extglob_expansions,
         _extglob_group_end,
