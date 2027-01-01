@@ -10058,7 +10058,6 @@
         "tool_calls_not_listed_many": "{{count}} llamadas anteriores sin mostrar",
         "tool_calls_not_listed_one": "{{count}} llamada anterior sin mostrar",
         "tool_calls_not_listed_other": "{{count}} llamadas anteriores sin mostrar",
-        "wait_summary": "Espera {{duration}}: {{reason}}",
         "waiting_for_output": "Esperando la salida…",
         "waiting_to_start_queued_behind_the_concurrency_l": "esperando para iniciar — en cola por el límite de concurrencia",
         "workflows": "Flujos de trabajo",

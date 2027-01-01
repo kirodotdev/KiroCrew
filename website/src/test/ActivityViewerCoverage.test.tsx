@@ -185,7 +185,7 @@ afterEach(() => { global.fetch = prevFetch })
 describe('ActivityViewer — subagent transcript loading', () => {
   const doneAgent = () => ({ s1: mkAgent('s1', { status: 'done' }) })
 
-  it('loads a finished agent transcript from disk only when the card is opened', async () => {
+  it('loads a finished agent transcript from disk only when asked', async () => {
     const { container } = renderPanel(
       <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
     )
@@ -193,6 +193,7 @@ describe('ActivityViewer — subagent transcript loading', () => {
     expect(api.spawnStatus).not.toHaveBeenCalled()
 
     fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
 
     expect(await screen.findByText('the transcript')).toBeInTheDocument()
     expect(api.spawnStatus).toHaveBeenCalledWith('s1', expect.objectContaining({ signal: expect.anything() }))
@@ -204,6 +205,7 @@ describe('ActivityViewer — subagent transcript loading', () => {
       <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
     )
     fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
 
     expect(await screen.findByText('All sorted.')).toBeInTheDocument()
     expect(container).not.toHaveTextContent('STEERING')
@@ -215,6 +217,7 @@ describe('ActivityViewer — subagent transcript loading', () => {
       <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
     )
     fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
 
     expect(await screen.findByText('Key: [REDACTED].')).toBeInTheDocument()
   })
@@ -225,6 +228,7 @@ describe('ActivityViewer — subagent transcript loading', () => {
       <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
     )
     fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
 
     expect(await screen.findByText('(no output)')).toBeInTheDocument()
   })
@@ -235,6 +239,7 @@ describe('ActivityViewer — subagent transcript loading', () => {
       <ActivityViewer {...baseProps} view="subagents" subagents={doneAgent()} />,
     )
     fireEvent.click(cardHeader(container))
+    fireEvent.click(screen.getByRole('button', { name: 'Load output from disk' }))
 
     // The failure is a notice with the agent hand-off; the retry is its own
     // button beside it, no longer folded into the error text.

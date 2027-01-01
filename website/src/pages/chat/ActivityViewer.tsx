@@ -179,18 +179,11 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   // A run Crew itself spawned, the way SubagentToolCalls tells one.
   const managed = !isNative && !a.engine
   const [collapsed, setCollapsed] = useState(isDone)
-  // The person opened this card, so its output loads without a second click. A
-  // card that ends while on screen stays open for a moment and reads nothing.
-  const [expandedByPerson, setExpandedByPerson] = useState(false)
-  const toggleCollapsed = () => {
-    if (collapsed) setExpandedByPerson(true)
-    setCollapsed(!collapsed)
-  }
   // Auto-collapse when transitioning to done (not on mount)
   const wasDone = useRef(isDone)
   useEffect(() => {
     // Its agent works again: a running card shows its output and has no control to unfold it.
-    if (!isDone && wasDone.current) { wasDone.current = false; setCollapsed(false); setExpandedByPerson(false) }
+    if (!isDone && wasDone.current) { wasDone.current = false; setCollapsed(false) }
     if (isDone && !wasDone.current) { const t = setTimeout(() => setCollapsed(true), 2000); wasDone.current = true; return () => clearTimeout(t) }
   }, [isDone])
   const isRunning = a.status === 'running' || a.status === 'tool'
@@ -397,9 +390,9 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
               role: 'button' as const,
               tabIndex: 0,
               'aria-expanded': !collapsed,
-              onClick: toggleCollapsed,
+              onClick: () => setCollapsed(c => !c),
               onKeyDown: (e: React.KeyboardEvent) => {
-                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCollapsed() }
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setCollapsed(c => !c) }
               },
             }
           : {})}
@@ -533,7 +526,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
             the way the transcript's completion card does. `streaming` holds a
             half-typed fence until it closes. */}
         <div ref={bodyRef} onScroll={onScroll} data-testid="subagent-output-body" className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[240px] overflow-y-auto text-muted/80 leading-relaxed">
-          {output ? <MarkdownRenderer content={output} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected || expandedByPerson} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
+          {output ? <MarkdownRenderer content={output} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
           {a.lastTool && !a.toolCalls?.length && <div className="text-accent mt-1 font-mono"><Wrench className="lucide-inline" /> {sanitizeLlmOutput(a.lastTool)}</div>}
         </div>
       </div>}

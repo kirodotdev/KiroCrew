@@ -9863,7 +9863,6 @@
         "tool_calls": "টুল কল",
         "tool_calls_not_listed_one": "আগের {{count}}টি কল দেখানো হয়নি",
         "tool_calls_not_listed_other": "আগের {{count}}টি কল দেখানো হয়নি",
-        "wait_summary": "{{duration}} অপেক্ষা: {{reason}}",
         "waiting_for_output": "আউটপুটের অপেক্ষায়…",
         "waiting_to_start_queued_behind_the_concurrency_l": "শুরুর অপেক্ষায় — কনকারেন্সি সীমার পেছনে সারিতে আছে",
         "workflows": "ওয়ার্কফ্লো",

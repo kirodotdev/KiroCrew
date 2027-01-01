@@ -9863,7 +9863,6 @@
         "tool_calls": "Tool-Aufrufe",
         "tool_calls_not_listed_one": "{{count}} früherer Aufruf nicht angezeigt",
         "tool_calls_not_listed_other": "{{count}} frühere Aufrufe nicht angezeigt",
-        "wait_summary": "Warten {{duration}}: {{reason}}",
         "waiting_for_output": "Warten auf Ausgabe…",
         "waiting_to_start_queued_behind_the_concurrency_l": "wartet auf den Start — in der Warteschlange hinter der Parallelitätsgrenze",
         "workflows": "Workflows",

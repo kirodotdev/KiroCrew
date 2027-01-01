@@ -22,8 +22,6 @@ import notificationsReducer from '../store/notificationsSlice'
 vi.mock('../api/client', () => ({
   api: {
     workflowRuns: vi.fn().mockResolvedValue({ runs: [] }),
-    // Opening a finished subagent card reads its run back; no test here awaits it.
-    spawnStatus: vi.fn().mockImplementation(() => new Promise(() => {})),
     browseFiles: vi.fn().mockResolvedValue({ path: '/projects/foo', parent: '/', dirs: [], files: [] }),
     pullRequestSource: vi.fn().mockImplementation(() => new Promise(() => {})),
     fileDiff: vi.fn().mockResolvedValue({ diff: '' }),

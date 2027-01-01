@@ -10,9 +10,6 @@
  * opened without them (the frame never reached this client, or the card was
  * restored by a reload or after the run) reads them back once from
  * `GET /api/spawn/{id}`, and a failed read says so in the row with a Retry.
- * On a managed card that failed or was stopped the newest row opens by itself,
- * reading nothing, until the person opens or closes a row; a newer row takes its
- * place, so one row is open without a click.
  */
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
@@ -29,10 +26,9 @@ import type { SubagentActivity, SubagentToolCallRecord } from '../../types'
 import { fmtDateFields, fmtElapsed } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import { deriveToolCallTitle, parseToolArgs } from '../../utils/toolCallTitle'
+import { deriveToolCallTitle } from '../../utils/toolCallTitle'
 import { deriveShellSummary, pickToolLabel } from '../../utils/toolLabel'
 import { toolRailColor } from '../../utils/toolRailColor'
-import { isWaitToolTitle } from '../../utils/waitToolTitle'
 import { ToolDetails } from './ToolDetails'
 
 const RUNNING_PREFIX = /^Running: /
@@ -62,17 +58,6 @@ function rowLabel(c: ToolCall, title: string, simplified: boolean, uiLang: strin
   if (!simplified || derived.derived || derived.kind !== 'execute') return label
   const digest = deriveShellSummary(derived.rawTitle, { bareCommand: true })
   return digest && (digest.includes(', ') || digest.includes(' → ')) ? digest : label
-}
-
-/** What a `wait` call waited on and for how long, from its own input: the
- *  arguments alone, or inside the harness's `{tool_id, arguments}` envelope.
- *  Empty for another tool, or when the input does not say both. */
-function waitSummary(tool: string, input: string | undefined): string {
-  if (!isWaitToolTitle(tool)) return ''
-  const outer = parseToolArgs(input)
-  const { seconds, reason } = parseToolArgs(outer?.arguments) ?? outer ?? {}
-  if (typeof seconds !== 'number' || !(seconds > 0) || typeof reason !== 'string' || !reason.trim()) return ''
-  return i18nT('pages.chat.activityViewer.wait_summary', { duration: fmtElapsed(seconds * 1000), reason: sanitizeLlmOutput(reason) })
 }
 
 function fmtTime(ts: number) {
@@ -119,8 +104,6 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
   const asked = useRef(new Set<string>())
   const readBack = useRef<AbortController | null>(null)
-  // Set by the person's first click on a row: no row opens by itself after it.
-  const touched = useRef(false)
   useEffect(() => () => { readBack.current?.abort() }, [])
   const newestTool = calls[calls.length - 1]?.tool
   useEffect(() => {
@@ -128,6 +111,7 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
     if (el && follow.current) el.scrollTop = el.scrollHeight
     if (el) setFadeTop(el.scrollTop > 0)
   }, [calls.length, newestTool])
+  if (!calls.length) return null
   // Only a Crew-spawned run has a status read to fill a row from.
   const managed = !a.id.startsWith('native:') && !a.engine
   const keys = rowKeys(calls)
@@ -150,7 +134,6 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
       })
   }
   const toggle = (key: string, c: ToolCall) => {
-    touched.current = true
     const opening = !open.has(key)
     setOpen(prev => (opening ? withKey(prev, key) : withoutKey(prev, key)))
     if (!opening) return
@@ -159,29 +142,6 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
     if (!managed || !c.id || c.status || asked.current.has(key)) return
     readRow(key, c.id)
   }
-  // A card that ended badly opens its newest row without a click: the call the run
-  // died in or, when calls overlapped, one that can have finished. After a reload
-  // the rows arrive later, with the status read.
-  // It only opens: the call's own frame or the card's read fills the row.
-  const endedBadly = managed && (a.status === 'error' || a.status === 'stopped')
-  const newestKey = keys[keys.length - 1]
-  // The row this opened last: a newer one takes its place, so one row is open without a click.
-  const selfOpened = useRef<string | null>(null)
-  useEffect(() => {
-    if (!endedBadly || !newestKey || touched.current) return
-    const before = selfOpened.current
-    selfOpened.current = newestKey
-    setOpen(prev => withKey(before && before !== newestKey ? withoutKey(prev, before) : prev, newestKey))
-  }, [endedBadly, newestKey])
-  // The detail grows under a list already scrolled to its end, so on a long run a
-  // row that opened by itself is out of the box until this brings it back in. A
-  // list the person scrolled up stays where they left it.
-  const showNewest = () => {
-    const el = listRef.current
-    const row = el?.lastElementChild
-    if (el && row instanceof HTMLElement && follow.current && !touched.current) el.scrollTop = row.offsetTop - el.offsetTop
-  }
-  if (!calls.length) return null
   // A row the cap dropped can stay in `open`; only a listed one makes the list tall.
   const anyOpen = keys.some(key => open.has(key))
   // `toolCount` is the backend's own count; the timeline is capped and can
@@ -214,7 +174,6 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
           const shown = isOpen ? label : rowLabel(c, tool, simplified, uiLang).replace(RUNNING_PREFIX, '')
           const notCompleted = didNotComplete(c)
           const hasPayload = !!(c.input || c.output)
-          const waited = isOpen ? waitSummary(tool, c.input) : ''
           const callId = c.id
           const readFailed = !!callId && failed.has(key)
           const hasDetail = hasPayload || notCompleted || typeof c.durationMs === 'number' || readFailed
@@ -238,7 +197,6 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
                     key="detail"
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: 'auto', opacity: 1 }}
-                    onAnimationComplete={showNewest}
                     exit={{ height: 0, opacity: 0 }}
                     transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: [0.4, 0.0, 0.2, 1] }}
                     style={{ overflow: 'hidden' }}
@@ -250,11 +208,10 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
                           <Btn type="button" className="px-2 py-0.5 text-[12px]" onClick={e => { e.stopPropagation(); readRow(key, callId) }}>{i18nT('pages.chat.activityViewer.retry')}</Btn>
                         </span>
                       )}
-                      {(notCompleted || typeof c.durationMs === 'number' || waited) && (
+                      {(notCompleted || typeof c.durationMs === 'number') && (
                         <div className="flex flex-wrap gap-2 text-[11px] text-muted">
                           {notCompleted && <span className="text-danger">{statusLabel(c.status ?? '')}</span>}
                           {typeof c.durationMs === 'number' && <span>{i18nT('pages.chat.engineSubagentRecord.took', { duration: fmtElapsed(c.durationMs) })}</span>}
-                          {waited && <span className="min-w-0 break-words">{waited}</span>}
                         </div>
                       )}
                       {hasPayload && (

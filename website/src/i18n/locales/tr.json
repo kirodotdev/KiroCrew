@@ -10679,7 +10679,6 @@
         "tool_calls": "Araç çağrıları",
         "tool_calls_not_listed_one": "Önceki {{count}} çağrı gösterilmiyor",
         "tool_calls_not_listed_other": "Önceki {{count}} çağrı gösterilmiyor",
-        "wait_summary": "{{duration}} bekleme: {{reason}}",
         "waiting_for_output": "Çıktı bekleniyor…",
         "waiting_to_start_queued_behind_the_concurrency_l": "başlamayı bekliyor — eşzamanlılık sınırı nedeniyle kuyrukta",
         "workflow_runs_load_failed": "İş akışı çalıştırmaları yüklenemedi",
