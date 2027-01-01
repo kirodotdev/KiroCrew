@@ -3074,7 +3074,14 @@ each stub's argv as `--read-limit`, and the stub resolves its ceiling as
 default. Because the value rides the overlay, `read_buffer_limit` is an input to the
 rewrite fingerprint, so changing the key regenerates the overlays.
 `test_mcp_gateway_stub_import_budget.py` pins the module set a running stub holds,
-which is what keeps the config package out of it. The Connections page's stdio
+which is what keeps the config package out of it. It also keeps out the Security
+Event Log and the module-level imports of `atomic_write`: a stub verifies its session
+token's signed mapping with the key path `session_pid_sig` builds from the
+`trust_root_path` names, and only the gateway side writes a mapping, a pipe salt or a
+cleaned `mcp.json`, so each of those writers imports `atomic_write` where it writes. The
+probes set `KIROCREW_HOME`. A stub on the default home still imports `atomic_write` when
+`config_dir()` rewrites `~/.kirocrew.breadcrumb`: on Linux and macOS only when it is
+missing or stale, on Windows on every start. The Connections page's stdio
 discovery probe calls `read_limits.resolve_read_buffer_limit()` each time it spawns
 a server, so a server whose `tools/list` the gateway reads does not probe as an
 error. `socket_path`, `overlay_dir`,

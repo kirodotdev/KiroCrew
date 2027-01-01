@@ -333,6 +333,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.send-pending-approvals-to-chat-apps': ['approvals in slack', 'approve from slack', 'approval notifications in chat apps', 'approvals over the notification bridge'],
   'developer.session-environments': ['remote workspace', 'cloud workspace', 'coder', 'sprites', 'run a chat in a container'],
   'developer.shared-crew': ['share my crew', 'invite people', 'people tab', 'team crew', 'multi user'],
+  'developer.use-kiro-workflows': ['workflow', 'workflows', 'kiro workflows', 'kiro agent', 'kas', 'runs', 'steps', 'pause', 'resume'],
   'developer.visual-refresh': ['new look', 'new design', 'redesign', 'new ui'],
   'developer.three-starter-cards-on-a-new-chat': ['first run cards', 'start screen cards', 'new chat suggestions', 'show more ideas', 'page guides'],
   'webhooks.accept-webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],

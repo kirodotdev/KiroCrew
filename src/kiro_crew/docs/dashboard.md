@@ -5,7 +5,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 ## Accessing the Dashboard
 
 - **Local**: open the dashboard URL after authenticating through a dashboard link; loopback requests are not exempt from token authentication.
-- **SSH tunnel**: `ssh -NL 5476:localhost:5476 <host>` then open localhost:5476.
+- **SSH tunnel**: `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>` then open localhost:5476. If ssh says a port is in use, free it before you open any link. On a computer with no IPv6, leave out the `[::1]` part. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 - **Remote**: type `!dashboard` in Slack to get an HMAC-SHA256-signed sign-in link. The link is valid for 5 minutes and establishes a session cookie for up to 20 hours.
 - **Link expiry**: a `?token=` link is accepted for 5 minutes. A browser that already holds a valid session cookie stays signed in when it opens an older link, because the cookie is the current credential. A browser with no session gets the session-expired message instead; run `kirocrew token` for a fresh link.
 - **Custom domain**: after `kirocrew setup`, optionally use `http://kirocrew.localhost:5476`.
@@ -689,6 +689,10 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   follows the bot's approval setting. Untick a bot on the app's page to stop it.
 - **Connected computers**: Chats on this server can work in a folder you approve on another
   computer that you connect. Turning this off stops sharing and never removes files.
+- **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
+  started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
+  the whole gateway, not for one device. A chat picks up a change when its next session starts. It
+  has no effect until the agent backend is Kiro Agent.
 - **Artifact Deploy**: Publishes an artifact to a public HTTPS URL in your own AWS account. Off by
   default: a deploy can cost money in your account, and anyone on the internet can open the page.
 - **MCP sign-in by Kiro Crew**: Chats on a supported harness, such as Kiro Agent, Claude or

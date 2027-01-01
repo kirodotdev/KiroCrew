@@ -260,16 +260,18 @@ Everything below therefore works by putting something in front of loopback.
 ### SSH tunnel (laptop)
 
 ```bash
-ssh -L 5476:localhost:5476 user@your-host.example.com
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" user@your-host.example.com
 ```
 
-Then open `http://localhost:5476` locally. For a non-default remote port, match
-both sides:
-
-```bash
-ssh -N  -L 7779:localhost:7779 user@your-host.example.com   # foreground, no shell
-ssh -fN -L 7779:localhost:7779 user@your-host.example.com   # background
-```
+Then open `http://localhost:5476` locally. Your browser may try `localhost` on
+either `127.0.0.1` or `[::1]`, so the command takes both and exits if it cannot:
+another program on the one ssh missed would receive your sign-in link. If ssh
+says a port is in use, free it and run the command again before you open any
+link. On a computer with no IPv6, leave out the `[::1]` part. For a non-default
+remote port, match both sides, and add `-N` (no shell) or `-fN` (background).
+The commands in this guide reach a gateway listening on `127.0.0.1`, the normal
+case. `kirocrew doctor`, run over SSH on the host, prints the command for the
+address the gateway actually holds.
 
 Pass `-C` to enable SSH transport compression. A hand-rolled tunnel gets no
 compression by default, while Kiro Crew's own tunnel manager turns it on for
@@ -277,18 +279,23 @@ exactly this traffic (`src/kiro_crew/instances/ssh_tunnel_manager_child_text.py`
 forwarded stream carries the dashboard SPA bundle plus all API/WS payloads,
 which are highly compressible, and the gateway does not gzip at the HTTP layer.
 
-To get the tunnel on every connection, add to your local `~/.ssh/config`:
+To keep the forward in `~/.ssh/config`, give it a name of its own, so ordinary
+shells to the host are not affected, then run `ssh -N kirocrew-tunnel`:
 
 ```
-Host your-host.example.com
-    LocalForward 5476 localhost:5476
+Host kirocrew-tunnel
+    HostName your-host.example.com
+    User user
+    ExitOnForwardFailure yes
+    LocalForward 127.0.0.1:5476 127.0.0.1:5476
+    LocalForward [::1]:5476 127.0.0.1:5476
 ```
 
 Works on macOS, Linux, and Windows (OpenSSH ships with Windows 10+; the config
 file is at `%USERPROFILE%\.ssh\config`).
 
 When the tunnel drops, the dashboard says it can't reach the gateway. Run the
-`ssh -L` line again and the page reconnects by itself; if it then asks you to
+`ssh` line again and the page reconnects by itself; if it then asks you to
 sign in, open a new link from `kirocrew token` on the remote host.
 
 A hand-rolled tunnel dies whenever the laptop sleeps. The desktop app can hold
@@ -314,8 +321,8 @@ pane loads `http://localhost:<that port>/` in your browser. When the browser is
 on another machine and you forwarded only the dashboard port, nothing answers on
 that port on your machine: the crew reads `connected`, but its pane times out.
 The pane's error then says it cannot reach the port and names it. It also gives
-one `ssh -L` line that forwards every crew's pane port, each with the same
-number on both sides. Run it beside your dashboard forward, with your gateway
+an `ssh` line that forwards that pane's port, with the same number on both
+sides. Run it beside your dashboard forward, with your gateway
 host in place of `<gateway-host>`, or open the dashboard on the gateway host
 itself. The desktop app does this for you when it holds the tunnel (**Keep an SSH
 tunnel to this crew open**, above): it forwards each pane's port as the pane
@@ -972,10 +979,14 @@ REMOTE_HOST="user@your-host.example.com"
 REMOTE_CMD='source ~/.zshrc; kirocrew token'
 DEBUG_LOG="/tmp/kirocrew_debug.log"
 
-if lsof -i :5476 -sTCP:LISTEN > /dev/null 2>&1; then
+# Reuse only a tunnel this shortcut opened: another listener on port 5476 would
+# receive the link. The control socket is how it knows its own.
+CTL="$HOME/.ssh/kc-%C"
+FORWARDS=(-L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476")
+if ssh -S "$CTL" -O forward "${FORWARDS[@]}" "${REMOTE_HOST}" 2>/dev/null; then
   echo "Tunnel already open"
 else
-  ssh -fNT -L 5476:localhost:5476 "${REMOTE_HOST}"
+  ssh -fNT -M -S "$CTL" -o ExitOnForwardFailure=yes "${FORWARDS[@]}" "${REMOTE_HOST}" || exit 1
   echo "Tunnel opened"
 fi
 

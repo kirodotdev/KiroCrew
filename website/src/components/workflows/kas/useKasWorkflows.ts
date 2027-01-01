@@ -10,7 +10,7 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 
 import { ApiError } from '../../../api/apiError'
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
@@ -86,14 +86,16 @@ export function useKasRecipes(cwd: string, enabled: boolean) {
 /**
  * The project's run history from disk. Re-read whenever the live state learns
  * of a run it did not know (`knownIds` changes), so a run launched from here
- * joins the project list without a disk scan on every state read.
+ * joins the project list without a disk scan on every state read. The rows stay
+ * up for that re-read of the same project only: another project's rows would
+ * offer controls that act on that project's runs.
  */
 export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: string) {
   return useQuery({
     queryKey: [...kasRunsKey(cwd), knownIds],
     queryFn: () => api.kasRuns(cwd),
     enabled: enabled && !!cwd,
-    placeholderData: keepPreviousData,
+    placeholderData: (rows, read) => (read?.queryKey[2] === cwd ? rows : undefined),
   })
 }
 
@@ -211,8 +213,9 @@ export const KAS_WORKFLOWS_CONFIG_KEY = 'agent.kas_workflows'
  * `on` is the stored `agent.kas_workflows` value (reflected even off a Kiro
  * Agent backend, so the toggle shows what is saved); `kasBackend` is whether the
  * backend could serve KAS workflows at all, so the UI can say the switch has no
- * effect until the backend is Kiro Agent. Written through the ordinary config
- * PATCH, which re-reads the probe after.
+ * effect until the backend is Kiro Agent; `known` is whether the saved value has
+ * been read at all; `readError` is why the last probe failed, or null. Written through the ordinary config PATCH, which re-reads the probe
+ * after.
  */
 export function useKasWorkflowsSetting() {
   const queryClient = useQueryClient()
@@ -229,7 +232,8 @@ export function useKasWorkflowsSetting() {
   return {
     on: save.isPending ? !!save.variables : !!engine.data?.kas_workflows,
     kasBackend: !!engine.data?.kas_backend,
-    loaded: engine.isSuccess,
+    known: engine.data !== undefined,
+    readError: engine.error ? (engine.error instanceof Error ? engine.error.message : String(engine.error)) : null,
     save,
   }
 }
