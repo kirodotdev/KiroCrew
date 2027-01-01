@@ -1308,6 +1308,12 @@ def reset_published_for_tests() -> None:
 def _slot_of(unit_id: str) -> str:
     """*unit_id*'s slot, or ``""`` when its header does not prove one."""
     try:
+        if runtime_fabric_on():
+            from kiro_crew.crew_log import fabric_store_units  # noqa: PLC0415 -- on only
+
+            listed = fabric_store_units.listed_unit(unit_id)
+            if listed is not None:
+                return listed[0]
         return str(_projection().slot_of_session(unit_id) or "")
     except Exception:  # pragma: no cover - an unreadable header
         _log_exc(logging.DEBUG, "crew log eager wake could not resolve %s's slot", unit_id)

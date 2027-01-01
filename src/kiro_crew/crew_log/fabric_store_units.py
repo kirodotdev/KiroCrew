@@ -19,6 +19,29 @@ from typing import Any
 
 from kiro_crew.crew_log import slot_index_file
 from kiro_crew.crew_log import store_units as su
+from kiro_crew.crew_log.schema import KIND_SESSION
+from kiro_crew.crew_log.store_paths import crew_log_root
+
+
+def listed_unit(unit_id: str) -> "tuple[str, tuple[str, ...]] | None":
+    """What the newest listing proved of session *unit_id*: its slot, and that slot's units,
+    oldest first. It reads no file.
+
+    ``("", ())`` for a unit whose header names no slot, None for one no listing has proved.
+    A header is written once, so the slot stands for as long as the unit does, and the next
+    listing drops the row of a unit that is gone. A unit created since is not among the
+    slot's units.
+    """
+    held = su._PROVED_ROWS[0]
+    index: Any = su._slot_index
+    # Rows count only beside the map they were listed with, as for the next listing.
+    if held is None or held[2] is not index or held[0][0] != str(crew_log_root(KIND_SESSION)):
+        return None
+    name = su._store_name(unit_id)
+    if name not in held[1]:
+        return None
+    row = held[1][name]
+    return ("", ()) if row is None else (row[0], index[1].get(row[0], ()))
 
 
 class _RootUnlistable(Exception):

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Final
 from kiro_crew.config.paths import data_home
 from kiro_crew.crew_log import projection_slot_memo as memos
 from kiro_crew.crew_log import projection_workers
+from kiro_crew.crew_log.fabric_store_units import listed_unit
 from kiro_crew.crew_log.projection_catalogue import (
     WORKER_FOLD_NAME,
     WORKERS_FOLD_NAME,
@@ -100,7 +101,7 @@ def _is_owed(slot: str, name: str, woken: "Collection[tuple[str, int]]") -> bool
             # A held cell goes on in its newest unit only.
             if held.units[-1:] != (unit,) or seq >= _due(held):
                 return True
-        elif name not in _OPENED or seq >= _SHORT or session_units_for_slot(slot) != (unit,):
+        elif name not in _OPENED or seq >= _SHORT or _units_of(slot, unit) != (unit,):
             return True
     return False
 
@@ -110,3 +111,10 @@ def _due(held: "_SlotMemo") -> int:
     due = held.saved + K - sum(mark.last_seq for mark in held.marks[:-1])
     # One that could not be written is not tried again at every entry.
     return due if held.reached < due else held.reached + K
+
+
+def _units_of(slot: str, unit: str) -> "tuple[str, ...]":
+    """*slot*'s units, *unit* among them. One created after the listing that proved *unit*
+    can be missing: its own first entry asks again."""
+    listed = listed_unit(unit)
+    return session_units_for_slot(slot) if listed is None else listed[1]

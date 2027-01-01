@@ -1169,6 +1169,12 @@ board's own copy of it lands in the conductor's unit. So resolving the header fo
 worker's copy would advance the worker's own board -- which nothing reads. The emitter holds the entry, so it reads the board there; an empty
 board means the header names it, which is true of every type that carries none.
 
+With the runtime fabric on, the folder takes the slot a unit's header names, and the units
+that slot has, from the slot index once a listing has proved that header
+(`fabric_store_units.listed_unit`). It reads the header, and lists the root, only for a
+unit no listing has seen yet. A header is written once, so the index's answer stands for
+as long as the unit does, and the next listing drops the row of a unit that is gone.
+
 **The wake carries the HOME too.** `note_commit` records the data home the committing
 thread resolved (`data_home()`, a memo hit right after the append; a wake whose home
 cannot be resolved carries none, and the worker folds it under the home its own thread
