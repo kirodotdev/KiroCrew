@@ -17,6 +17,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from kiro_crew.testing.wait import default_timeout
+from kirocrew_channel_kit.inbox_events import LIVE_META
 from kirocrew_channel_wecom import server as wecom_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -92,6 +93,9 @@ def test_only_a_listed_group_and_a_listed_sender_get_through(tmp_path: Path, log
         [event] = await _queued(mcp, "m4")
         # The event names the sender and the group, so the Bot can answer there.
         assert (event["data"]["conversation_id"], event["data"]["user_id"]) == ("wrA", "alice")
+        # Marked live as a one-to-one message is: the mark the host's Trust reads.
+        [page] = (await poll(mcp, HARNESS, "0"))["events"]
+        assert page.get("_meta", {}).get(LIVE_META) is True, page
         # An unlisted group's id is logged once, never its text, so an owner can list it.
         assert [f for e, f in logged if e == "dropped_unlisted_group"] == [{"group": "wrZ"}]
 
