@@ -12243,7 +12243,11 @@ legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the user's own
 from the hook's working folder for a bare program name), the home/profile and
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
-and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
+and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known). A `KIROCREW_HOME`
+written with a `~` or as a relative path is passed to the hook as the folder the
+gateway resolves it to (`config.paths.data_home`): `sh` does not expand a `~` read
+from a variable, so the bundled audit hook's record would otherwise be lost or land
+under the hook's working folder. An absolute value is passed as written.
 The hook's `PATH` is the gateway's own followed by
 the user tool directories `kiro_crew.env.augmented_path` adds for the kiro-cli
 and MCP spawns (`~/.local/bin`, Homebrew, `/usr/local/bin` and the like), so a
