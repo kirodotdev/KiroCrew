@@ -112,10 +112,10 @@ async def _settle(
     monkeypatch: pytest.MonkeyPatch,
     *,
     at_check: Callable[[], Coroutine[Any, Any, Any]] | None = None,
-    at_close: Callable[[], Coroutine[Any, Any, Any]] | None = None,
+    at_write: Callable[[], Coroutine[Any, Any, Any]] | None = None,
 ) -> dict[str, Any]:
     """``accept_eval settle=true`` as CONDUCTOR, served by the real routes. *at_check* runs
-    once the evaluator has measured the item, *at_close* before the close is posted."""
+    once the evaluator has measured the item, *at_write* before each write it posts."""
     loop = asyncio.get_running_loop()
 
     def served(call: Coroutine[Any, Any, Any]) -> Any:
@@ -125,8 +125,8 @@ async def _settle(
         return json.loads(served(routes.api_work_ledger_get(_req("GET", path, sk=CONDUCTOR))).text)
 
     def _post(_path: str, body: dict[str, Any], **_kw: Any) -> Any:
-        if at_close is not None and body["action"] == "close":
-            served(at_close())
+        if at_write is not None:
+            served(at_write())
         status, reply = served(_record(CONDUCTOR, body))
         return reply if status == 200 else {"error": f"HTTP {status}", **reply}
 
@@ -188,7 +188,7 @@ async def test_a_done_sent_again_is_answered_as_recorded_and_writes_nothing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["at_check", "at_close"])
+@pytest.mark.parametrize("when", ["at_check", "at_write"])
 async def test_the_acceptance_of_a_done_lands_when_that_done_is_sent_again(
     tmp_path, monkeypatch, when
 ) -> None:
