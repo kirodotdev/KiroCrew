@@ -4467,7 +4467,8 @@ The owners, lowest layer first:
   is re-stated by a `slot_patch` and by the frames
   `fabric_slots_push.note_frame` names, those a page puts on one chat's row or, for an
   agent switch, reads the list again for: `slot_title`, `todo_update`,
-  `mcp_report_update`, `steer_push`, `queue_push`, `slot_agent_switch`, and a
+  `mcp_report_update`, `steer_push`, `queue_push`, `slot_agent_switch`, `subagent_queued`
+  (how many sub-agents wait, and why: a sub-agent patch carries no reason), and a
   `chat_message` of a `user` or `inject` row. Most of the named frames have no list
   after them, so an older row sent later would stay on the page. They all leave by
   `_broadcast` or `broadcast_ws`, which note the chat for the pass whoever is connected:

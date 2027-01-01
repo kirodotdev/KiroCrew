@@ -214,6 +214,7 @@ _ROW_FRAMES = frozenset(
         "slot_agent_switch",
         "slot_title",
         "steer_push",
+        "subagent_queued",
         "todo_update",
     }
 )

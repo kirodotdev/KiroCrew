@@ -737,19 +737,21 @@ async def test_a_deferred_flush_between_slices_is_followed_by_one_rebuilt_pass(
 
 
 class _Subagents:
-    """Sub-agent counts the rows read: running agents by session, no queued depth."""
+    """Sub-agent counts the rows read, by session: who runs, how many wait and why."""
 
     def __init__(self) -> None:
         self.running: set[str] = set()
+        self.waiting: dict[str, int] = {}
+        self.why: dict[str, dict] = {}
 
     def running_agents_for(self, session_key: str) -> list[str]:
         return ["agent"] if session_key in self.running else []
 
     def published_queued_depths(self) -> dict[str, int]:
-        return {}
+        return dict(self.waiting)
 
     def published_queued_labels(self) -> dict[str, dict]:
-        return {}
+        return dict(self.why)
 
 
 @pytest.mark.asyncio
@@ -1107,6 +1109,13 @@ def _agent_switches(state: DashboardState, slot: Any) -> None:
     state.broadcast_ws("slot_agent_switch", {"slot": slot.key, "agent": slot.agent})
 
 
+def _sub_agents_wait(state: DashboardState, slot: Any) -> None:
+    subs, session, why = _Subagents(), f"dashboard:{slot.key}", {"reason": "low_memory"}
+    subs.waiting[session], subs.why[session] = 5, why
+    state.subagents = subs  # type: ignore[assignment]
+    state.broadcast_ws("subagent_queued", {"slot": slot.key, "queued": 5, **why})
+
+
 def _sub_agent_starts(state: DashboardState, slot: Any) -> None:
     subs = _Subagents()
     subs.running.add(f"dashboard:{slot.key}")
@@ -1115,6 +1124,7 @@ def _sub_agent_starts(state: DashboardState, slot: Any) -> None:
 
 
 _TIMES = ("last_ts", "last_turn_ts", "last_activity_ts")
+_WAITING = ("subagents_queued", "subagents_queued_reason")
 
 
 @pytest.mark.asyncio
@@ -1128,8 +1138,9 @@ _TIMES = ("last_ts", "last_turn_ts", "last_activity_ts")
         ("chat_message", _note_lands, False, _TIMES),
         ("chat_message", _channel_row_lands, True, _TIMES),
         ("slot_agent_switch", _agent_switches, True, ("agent",)),
+        ("subagent_queued", _sub_agents_wait, True, _WAITING),
     ],
-    ids=["todo", "mcp-report", "steer", "queued-send", "note", "channel-row", "agent"],
+    ids=["todo", "mcp-report", "steer", "queued-send", "note", "channel-row", "agent", "waiting"],
 )
 async def test_the_list_never_undoes_a_chats_own_frame_sent_while_it_was_built(
     monkeypatch, built, clock, frame, change, busy, fields
@@ -1141,7 +1152,7 @@ async def test_the_list_never_undoes_a_chats_own_frame_sent_while_it_was_built(
     slot = state._slots["chat-0"]
     slot.messages[0]["ts"] = EARLIER
     slot._turn_admission_reserved = busy  # before and after: its turn neither starts nor ends
-    older = state.serialize_slot(slot)
+    older = state.serialize_slots()[0]
     built.clear()
     _sliced(state)
     state._slots_broadcast_last = -1e9
@@ -1149,13 +1160,13 @@ async def test_the_list_never_undoes_a_chats_own_frame_sent_while_it_was_built(
     await _to_first_slice()
     assert "chat-0" in built, "the pass has not built chat-0 yet"
     change(state, slot)
-    newer = state.serialize_slot(slot)
-    assert all(newer[field] != older[field] for field in fields), "the change moved no field"
+    newer = state.serialize_slots()[0]
+    assert all(newer[field] != older.get(field) for field in fields), "the change moved no field"
     await _settle(state)
     assert [m["type"] for _n, m in sent] == [frame, "slots"]
     (listed,) = _slots_lists(sent)
     row = listed["data"][0]
-    assert {field: row[field] for field in fields} == {field: newer[field] for field in fields}
+    assert {field: row.get(field) for field in fields} == {field: newer[field] for field in fields}
 
 
 @pytest.mark.asyncio
