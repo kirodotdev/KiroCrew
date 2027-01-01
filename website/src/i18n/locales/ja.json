@@ -4665,6 +4665,20 @@
       "notificationCard": {
         "from_app": "{{name}} から"
       },
+      "muteKind": {
+        "button": "今後これを通知しない",
+        "covers": "「{{kind}}」の通知をすべてオフにします。",
+        "covers_crew": "{{crew}} の「{{kind}}」の通知をすべてオフにします。",
+        "covers_like": "「{{title}}」など、この種類の通知をすべてオフにします。設定では {{kind}} と表示されます。",
+        "covers_like_crew": "{{crew}} の「{{title}}」など、この種類の通知をすべてオフにします。そちらの設定では {{kind}} と表示されます。",
+        "done": "「{{kind}}」は今後通知しません。「設定 > 通知」で元に戻せます。",
+        "done_crew": "{{crew}} の「{{kind}}」は今後通知しません。{{crew}} の「設定 > 通知」で元に戻せます。",
+        "done_like": "「{{title}}」のような通知は今後届きません。「設定 > 通知」の {{kind}} で元に戻せます。",
+        "done_like_crew": "{{crew}} の「{{title}}」のような通知は今後届きません。{{crew}} の「設定 > 通知」の {{kind}} で元に戻せます。",
+        "failed": "この種類の通知をオフにできませんでした。もう一度お試しください。",
+        "crew_old": "ここからオフにするには、{{crew}} の更新が必要です。",
+        "repeated_other": "{{n}}回 · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "今回のみ承認：この呼び出しが今すぐ実行されます。次に承認が必要な呼び出しでは、また確認されます。",
         "approve_request_leads_to": "承認：上のリクエストを今すぐ実行します。後で承認が必要なリクエストは、もう一度確認します。",

@@ -1934,6 +1934,21 @@
         "roster_load_failed": "Couldn't load bot details.",
         "retry": "Retry"
       },
+      "muteKind": {
+        "button": "Don't remind me about this",
+        "covers": "Turns off every “{{kind}}” note.",
+        "covers_crew": "Turns off every “{{kind}}” note on {{crew}}.",
+        "covers_like": "Turns off every notification of this kind, like “{{title}}”. Settings lists it as {{kind}}.",
+        "covers_like_crew": "Turns off every notification of this kind on {{crew}}, like “{{title}}”. Its Settings list it as {{kind}}.",
+        "done": "You won't be reminded about “{{kind}}” again. Turn it back on in Settings > Notifications.",
+        "done_crew": "You won't be reminded about “{{kind}}” from {{crew}} again. Turn it back on in {{crew}}'s own Settings > Notifications.",
+        "done_like": "You won't get notifications like “{{title}}” again. Turn them back on in Settings > Notifications, under {{kind}}.",
+        "done_like_crew": "You won't get notifications like “{{title}}” from {{crew}} again. Turn them back on in {{crew}}'s own Settings > Notifications, under {{kind}}.",
+        "failed": "Couldn't turn off this kind of reminder. Try again.",
+        "crew_old": "{{crew}} needs an update before you can turn this off from here.",
+        "repeated_one": "{{n}} time · {{time}}",
+        "repeated_other": "{{n}} times · {{time}}"
+      },
       "notificationInbox": {
         "crew_and_bot": "{{crew}} · {{bot}}",
         "crew_off": "Smart notification is off on {{crew}}, so what waits on you there isn't listed here.",

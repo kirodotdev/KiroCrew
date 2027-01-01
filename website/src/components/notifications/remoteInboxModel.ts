@@ -9,6 +9,7 @@
  * be answered in its chat.
  */
 import type { Question } from '../useQuestionCard'
+import { noteRepeat } from './noteRepeat'
 import type { NotificationInboxServerItem } from '../../api/client/notifications'
 import type { Notification } from '../../types'
 import { dispatchIsCommandShaped } from '../../app-sdk/protocol/dispatchShape'
@@ -183,7 +184,7 @@ export function remoteItem(crew: RemoteCrew, raw: unknown): RemoteInboxItem | nu
     const n = record(payload.note)
     const ts = text(item.note_ts)
     wait.silenced = n.silenced === true || !!text(n.silenced)
-    wait.note = { ts, kind: text(n.kind), title: text(n.title), body: text(n.body), channel: text(n.channel), priority: text(n.priority), source: text(n.source), crew_api_app: text(n.crew_api_app), asks_now: n.asks_now === true } as unknown as Notification
+    wait.note = { ts, kind: text(n.kind), title: text(n.title), body: text(n.body), channel: text(n.channel), priority: text(n.priority), source: text(n.source), crew_api_app: text(n.crew_api_app), asks_now: n.asks_now === true, kas_ask: text(n.kas_ask), approval_id: text(n.approval_id), offers_choices: n.offers_choices === true, ...noteRepeat(n.repeats, n.repeated_at ?? ts) } as unknown as Notification
     const does = (action: string) => answerable && (item.answer as unknown[]).some(a => record(a).action === action)
     if (ts && answerable) wait.answer = {
       via: 'note', ts, done: does('dismiss'),
