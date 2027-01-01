@@ -28,6 +28,7 @@ without pulling the gateway in; the gateway's own port and origins are parameter
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import unquote_to_bytes, urlsplit
@@ -318,10 +319,18 @@ def may_be_named(url: str, gateway_port: int | None) -> bool:
 
 #: What can stand between a host and its port when it is said: "localhost port 5173".
 _PORT_WORDS = ("port", "端口", "ポート", "포트")
+#: One of them right after a host, as a word of its own: not "portal", "ポートレート" or
+#: "포트폴리오". A Korean one can carry its particle.
+_SAYS_PORT = re.compile(
+    r"\s*(?:port(?![a-z])|端口|ポート(?![ァ-ヺー])|포트(?![가-힣])|포트(?=는|가|를|번호))",
+    re.IGNORECASE,
+)
 #: The marks a sentence can put right before an address, and right after one. A comma or a full
 #: stop before one is not among them: "dev。localhost" is a longer host.
 _OPENS = "\"'`(<“‘（「『《【"
 _CLOSES = ".,;!?)>\"'`，。；！？）、”’」』》】"
+#: Those of them that end a sentence: what follows is not about that address.
+_ENDS = ".;!?。；！？"
 
 
 def named_origins(text: str) -> tuple[str, ...]:
@@ -330,7 +339,8 @@ def named_origins(text: str) -> tuple[str, ...]:
     One mention is one of three forms, on one line, and anything else names nothing:
     ``localhost:5173`` with or without a path, a whole ``http(s)`` URL, and a host with a port
     after it, as speech is written down (``localhost 5173`` with 4 or 5 digits, ``localhost port
-    80`` with 2 to 5). The colon can be the full-width one of a Chinese keyboard.
+    80`` with 2 to 5). After a URL that ends at its host without a port, the number needs a
+    port word in the same sentence. The colon can be the full-width one of a Chinese keyboard.
 
     Host and port are read whole, from one space to the next, by the parser that the listed ones
     go through: a part of either is none. Only a letter of a script written without spaces ends an
@@ -374,6 +384,7 @@ def _address_parts(piece: str) -> tuple[str, str, str]:
 def _named_in(piece: str, after: str) -> str:
     """The origin that *piece* names, with *after* behind it on its line, or ``""``."""
     piece = piece.lstrip(_OPENS)
+    marks = piece[len(piece.rstrip(_CLOSES + "]")) :]
     if piece.startswith("[") and not piece.startswith("[:"):  # around it, not an IPv6 host's own
         piece = piece[1:].rstrip(_CLOSES + "]")
     if _is_nameable(piece.lower()):
@@ -382,9 +393,16 @@ def _named_in(piece: str, after: str) -> str:
     scheme, authority, path = _address_parts(piece)
     if not path:
         authority = authority.rstrip(_CLOSES)
+    # Without a closing mark or space, text touching the root slash belongs to the path.
+    ends = not path or (path.rstrip(_CLOSES) == "/" and (path != "/" or after[:1].isspace()))
+    open_end = scheme and ends and not set(marks) & set(_ENDS)
     _host, colon, port = authority.rpartition("]")[2].partition(":")
     if colon:
         whole = port.isascii() and port.isdigit()
+    elif open_end and _SAYS_PORT.match(after):
+        said = _said_port(after)
+        whole = bool(said)
+        authority = f"{authority}:{said}"
     else:  # a URL's own default, unless its host goes on in other letters
         whole = bool(scheme) and (bool(path) or not after or after[0].isspace())
     try:

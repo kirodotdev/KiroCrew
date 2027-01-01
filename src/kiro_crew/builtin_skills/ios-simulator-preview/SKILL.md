@@ -85,9 +85,9 @@ This is the only reliable auto-open path — a bare URL in prose merely pre-fill
 the tab. Name the mirrored device in prose too.
 
 Do NOT reach for the `browser` MCP tool here: its `navigate` op refuses loopback,
-private and link-local targets outright, so the mirror URL is unreachable that
-way unless the user listed that exact origin in Settings → Browser. The marker
-is the path.
+private and link-local targets, so the mirror URL is unreachable that way unless
+the owner of this computer wrote that exact `host:port` in this chat or listed it in Settings →
+Browser. The marker is the path.
 
 **A loaded page is not proof the stream is healthy.** Confirm real frames are
 arriving (see Failure modes) before telling the user it works.
