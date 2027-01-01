@@ -237,17 +237,21 @@ export function useSignedLinkAnchor({
                 code === 'conductor_needs_owner_dm'
                 || code === 'conductor_already_mirrored'
                 || code === 'conductor_unattended'
+                || code === 'conductor_already_on_owner_dm'
               ) {
                 // A Conductor session links to Slack only in the owner's DM, and
                 // only when it has no other audience. Any refusal means this
                 // thread is not linked: hold the prompt and say why, as an error
                 // notice. The owner-DM refusal names the chat menu where the
                 // Direct Message row lives. The unattended case says why that
-                // tab cannot use the owner-DM link.
+                // tab cannot use the owner-DM link. A Conductor already on the
+                // owner's DM keeps that link; only this thread was refused.
                 agentMismatch = true
                 dispatch(setAgentSwitchNotice({
                   message: i18nT(code === 'conductor_already_mirrored'
                     ? 'pages.chatPage.slack_link_conductor_target_not_owner_dm'
+                    : code === 'conductor_already_on_owner_dm'
+                      ? 'pages.chatPage.slack_link_conductor_already_on_owner_dm'
                     : code === 'conductor_unattended'
                       ? 'pages.chatPage.slack_link_conductor_unattended'
                       : 'pages.chatPage.slack_link_conductor_needs_owner_dm'),

@@ -11509,6 +11509,7 @@
       "slack_link_agent_mismatch_unknown": "この Slack チャンネルは別のエージェントを使用しており、このセッションはそのスレッドにリンクされていません。Slack を使わずにここでメッセージを送るか、チャンネルのエージェントでセッションを開いてそこでスレッドをリンクしてください。",
       "slack_link_conductor_needs_owner_dm": "この Conductor チャットは開いた Slack スレッドにリンクされませんでした。Slack DM でのみリンクされます。チャットメニューを開き、Slack · Direct Message を選択してください。",
       "slack_link_conductor_target_not_owner_dm": "この Conductor チャットはすでに別の場所に接続されているため、この Slack スレッドにはリンクされませんでした。ダッシュボードで新しい Conductor チャットを開始し、そこで Slack · Direct Message を選択してください。",
+      "slack_link_conductor_already_on_owner_dm": "この Conductor チャットはすでにあなたの Slack DM に接続されており、その接続は維持されます。この Slack スレッドにはリンクされませんでした。",
       "slack_link_conductor_unattended": "この Conductor チャットはスケジュールまたはワークフローによって開始されたため、この Slack スレッドにリンクされませんでした。ダッシュボードで新しい Conductor チャットを開始し、そこで Slack · Direct Message を選択してください。",
       "could_not_start_a_new_session": "新しいセッションを開始できませんでした",
       "could_not_start_session_message_restored": "新しいセッションを開始できませんでした：{{error}}。メッセージは復元されました — もう一度送信して再試行してください。",

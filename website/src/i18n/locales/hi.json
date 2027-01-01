@@ -11778,6 +11778,7 @@
       "slack_link_agent_mismatch_unknown": "यह Slack चैनल एक अलग एजेंट इस्तेमाल करता है, और यह सत्र उसके थ्रेड से नहीं जुड़ा। अपना संदेश यहाँ Slack के बिना भेजो, या चैनल के एजेंट पर एक सत्र खोलकर वहाँ थ्रेड जोड़ो।",
       "slack_link_conductor_needs_owner_dm": "यह Conductor चैट आपके खोले गए Slack थ्रेड से लिंक नहीं हुई: यह केवल आपके Slack DM में लिंक होती है। चैट मेनू खोलें और Slack · Direct Message चुनें।",
       "slack_link_conductor_target_not_owner_dm": "यह Conductor चैट पहले से कहीं और जुड़ी है और इस Slack थ्रेड से लिंक नहीं हुई। डैशबोर्ड में नई Conductor चैट शुरू करें और वहाँ Slack · Direct Message चुनें।",
+      "slack_link_conductor_already_on_owner_dm": "यह Conductor चैट पहले से आपके Slack DM से जुड़ी है, और वह कनेक्शन बना रहेगा। इसे इस Slack थ्रेड से लिंक नहीं किया गया।",
       "slack_link_conductor_unattended": "यह Conductor चैट किसी शेड्यूल या वर्कफ़्लो ने शुरू की थी और इस Slack थ्रेड से लिंक नहीं हुई। डैशबोर्ड में नई Conductor चैट शुरू करें और वहाँ Slack · Direct Message चुनें।",
       "could_not_start_a_new_session": "नया सेशन शुरू नहीं हो सका",
       "could_not_start_session_message_restored": "नया सत्र शुरू नहीं हो सका: {{error}}। तुम्हारा संदेश वापस ले आया गया — दोबारा कोशिश करने के लिए उसे फिर से भेजें।",

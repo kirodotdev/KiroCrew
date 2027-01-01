@@ -12047,6 +12047,7 @@
       "slack_link_agent_mismatch_unknown": "Ce canal Slack utilise un autre agent, et cette session n’a pas été liée à son fil. Envoie ton message ici sans Slack, ou ouvre une session sur l’agent du canal et lie le fil là-bas.",
       "slack_link_conductor_needs_owner_dm": "Ce chat Conductor n'a pas été lié au fil Slack que vous avez ouvert : il se lie uniquement dans votre DM Slack. Ouvrez le menu du chat et choisissez Slack · Direct Message.",
       "slack_link_conductor_target_not_owner_dm": "Ce chat Conductor est déjà connecté ailleurs et n'a pas été lié à ce fil Slack. Démarrez un nouveau chat Conductor dans le tableau de bord et choisissez Slack · Direct Message.",
+      "slack_link_conductor_already_on_owner_dm": "Ce chat Conductor est déjà connecté à votre DM Slack, et cette connexion est conservée. Il n'a pas été lié à ce fil Slack.",
       "slack_link_conductor_unattended": "Ce chat Conductor a été lancé par une planification ou un workflow et n'a pas été lié à ce fil Slack. Démarrez un nouveau chat Conductor dans le tableau de bord et choisissez Slack · Direct Message.",
       "could_not_start_a_new_session": "Impossible de démarrer une nouvelle session",
       "could_not_start_session_message_restored": "Impossible de démarrer une nouvelle session : {{error}}. Ton message a été restauré — envoie-le à nouveau pour réessayer.",

@@ -11778,6 +11778,7 @@
       "slack_link_agent_mismatch_unknown": "Dieser Slack-Kanal nutzt einen anderen Agenten, und diese Sitzung wurde nicht mit seinem Thread verknüpft. Sende deine Nachricht hier ohne Slack oder öffne eine Sitzung mit dem Agenten des Kanals und verknüpfe den Thread dort.",
       "slack_link_conductor_needs_owner_dm": "Dieser Conductor-Chat wurde nicht mit dem geöffneten Slack-Thread verknüpft: Er wird nur in deiner Slack-DM verknüpft. Öffne das Chat-Menü und wähle Slack · Direct Message.",
       "slack_link_conductor_target_not_owner_dm": "Dieser Conductor-Chat ist bereits anderswo verbunden und wurde nicht mit diesem Slack-Thread verknüpft. Starte einen neuen Conductor-Chat im Dashboard und wähle dort Slack · Direct Message.",
+      "slack_link_conductor_already_on_owner_dm": "Dieser Conductor-Chat ist bereits mit deiner Slack-DM verbunden, und diese Verbindung bleibt bestehen. Er wurde nicht mit diesem Slack-Thread verknüpft.",
       "slack_link_conductor_unattended": "Dieser Conductor-Chat wurde von einem Zeitplan oder Workflow gestartet und wurde nicht mit diesem Slack-Thread verknüpft. Starte einen neuen Conductor-Chat im Dashboard und wähle dort Slack · Direct Message.",
       "could_not_start_a_new_session": "Neue Sitzung konnte nicht gestartet werden",
       "could_not_start_session_message_restored": "Eine neue Sitzung konnte nicht gestartet werden: {{error}}. Deine Nachricht wurde wiederhergestellt — sende sie erneut, um es noch einmal zu versuchen.",

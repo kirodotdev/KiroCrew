@@ -11509,6 +11509,7 @@
       "slack_link_agent_mismatch_unknown": "이 Slack 채널은 다른 에이전트를 사용하며, 이 세션은 해당 스레드에 연결되지 않았습니다. 여기서 Slack 없이 메시지를 보내거나, 채널의 에이전트에서 세션을 열고 그곳에서 스레드를 연결하세요.",
       "slack_link_conductor_needs_owner_dm": "이 Conductor 채팅은 연 Slack 스레드에 연결되지 않았습니다. Slack DM에서만 연결됩니다. 채팅 메뉴를 열고 Slack · Direct Message를 선택하세요.",
       "slack_link_conductor_target_not_owner_dm": "이 Conductor 채팅은 이미 다른 곳에 연결되어 있어 이 Slack 스레드에 연결되지 않았습니다. 대시보드에서 새 Conductor 채팅을 시작하고 그곳에서 Slack · Direct Message를 선택하세요.",
+      "slack_link_conductor_already_on_owner_dm": "이 Conductor 채팅은 이미 내 Slack DM에 연결되어 있으며 그 연결은 유지됩니다. 이 Slack 스레드에는 연결되지 않았습니다.",
       "slack_link_conductor_unattended": "이 Conductor 채팅은 일정 또는 워크플로에서 시작되어 이 Slack 스레드에 연결되지 않았습니다. 대시보드에서 새 Conductor 채팅을 시작하고 그곳에서 Slack · Direct Message를 선택하세요.",
       "could_not_start_a_new_session": "새 세션을 시작할 수 없습니다",
       "could_not_start_session_message_restored": "새 세션을 시작할 수 없습니다: {{error}}. 메시지는 복원되었습니다 — 다시 보내서 재시도하세요.",

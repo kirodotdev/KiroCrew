@@ -1265,6 +1265,28 @@ describe('ChatPage URL prompt hand-off', () => {
     }
   })
 
+  it('holds the prompt when the Conductor is already on the owner Slack DM and the thread is refused', async () => {
+    const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
+    const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+    apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
+      409,
+      'refused',
+      JSON.stringify({
+        error: 'This Conductor is already connected to your Slack DM; this thread was not linked.',
+        code: 'conductor_already_on_owner_dm',
+      }),
+    ))
+    const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+
+    const expected = i18next.t('pages.chatPage.slack_link_conductor_already_on_owner_dm')
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toBe(expected))
+    expect(expected).toContain('already connected to your Slack DM')
+    expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
+    expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+  })
+
   it('holds the prompt when a Conductor is already linked to another surface', async () => {
     const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
