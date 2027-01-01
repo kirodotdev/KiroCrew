@@ -2751,6 +2751,11 @@ hook exists every tool call asks which bot its session belongs to: it only reads
 `agents` rows, never hands the object out, and reads the session's worker and
 execution records afresh on every call, so a record written after a session's first
 lookup is seen. Pinned by `test_hook_scope.py`.
+With the Runtime Fabric on, `lesson_triggers_runtime.configured_mode` reads
+`memory.lesson_triggers` from the `context.config` entry, the loaded config that
+`permission_floor` keeps there: the approval of a tool call asks for the mode on the
+event loop, and with the config files unchanged it rebuilds nothing. Pinned by
+`test_lesson_trigger_mode_memo_fabric.py`.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.

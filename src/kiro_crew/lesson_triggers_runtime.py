@@ -65,7 +65,15 @@ def configured_mode() -> str:
     """``memory.lesson_triggers`` from the loaded config, ``off`` when it cannot be read."""
     try:
         from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.edition_locks import runtime_fabric_on
 
+        if runtime_fabric_on():
+            from kiro_crew.config import load_memo
+
+            # Asked on the event loop for each call to approve: the entry the approval floor
+            # reads too, built again when the config's files change.
+            config = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+            return str(config.memory.lesson_triggers)
         return str(KiroCrewConfig.load().memory.lesson_triggers)
     except Exception:  # noqa: BLE001 - a broken config must not stop a tool call
         logger.debug("lesson_triggers mode unreadable", exc_info=True)
