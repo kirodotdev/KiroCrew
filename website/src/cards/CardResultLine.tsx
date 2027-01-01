@@ -43,7 +43,7 @@ interface CardResultLineProps {
 export function resultSummary(card: Card): string {
   const title = cardTitle(card)
   switch (card.status) {
-    case 'undone': return i18nT('components.changeCards.result_undone', { title })
+    case 'undone': return undoneSummary(card) ?? i18nT('components.changeCards.result_undone', { title })
     case 'cancelled': return i18nT('components.changeCards.result_cancelled', { title })
     // A partial send whose undo stopped says so; a short copy is "Partly done".
     case 'partial': return card.result?.summary || i18nT(card.result?.copy_outcome?.undo_left
@@ -74,6 +74,12 @@ function appliedSummary(card: Card, title: string): string {
     if (label) return i18nT('components.changeCards.result_setting_changed', { label })
   }
   return selfChangeSummary(card) ?? i18nT('components.changeCards.result_applied', { title })
+}
+
+/** An undone install or import uninstalled the app again, so its line says that. */
+function undoneSummary(card: Card): string | null {
+  const name = card.kind === 'app.install' || card.kind === 'plugin.import' ? selfChangeName(card) : ''
+  return name ? i18nT('components.changeCards.result_app_uninstalled', { name }) : null
 }
 
 /** What an app, skill or plugin card did, said as the change it is: never "Applied: Install app …". */

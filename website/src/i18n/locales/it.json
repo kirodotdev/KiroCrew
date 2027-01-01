@@ -2428,6 +2428,15 @@
         "connection_calls": "Può chiamare gli strumenti di connessione che indica con il tuo accesso a quella connessione.",
         "browser": "Può vedere, leggere o usare le schede del browser delle proprie chat, come indica.",
         "host_data": "Può leggere o modificare dati che {{productName}} conserva per te, come i tuoi profili AWS, come indica."
+      },
+      "permissionTitles": {
+        "api": "Usare parti di {{productName}}",
+        "events": "Ricevere e inviare aggiornamenti in tempo reale",
+        "mcp_tools": "Far usare ai suoi agenti gli strumenti di {{productName}}",
+        "memory_own": "Conservare ricordi propri",
+        "memory_shared": "Usare la memoria condivisa dalle tue chat",
+        "memory_yes": "Usare la memoria",
+        "memory_value": "Usare la memoria: {{value}}"
       }
     },
     "artifactBody": {
@@ -7861,7 +7870,7 @@
       "field_workflow_command": "Comando",
       "field_workflow_source": "Script",
       "field_workflow_diff": "Modifiche allo script",
-      "risk_workflow": "Lo script viene eseguito su questo computer ogni volta che tu o un agente avviate questo workflow.",
+      "risk_workflow": "Lo script viene eseguito sul computer che esegue {{productName}} ogni volta che tu o un agente avviate questo workflow.",
       "press_workflow_save": "I workflow salvati non si possono rimuovere dalla libreria.",
       "press_workflow_update": "Le revisioni precedenti restano salvate nella libreria. Questa scheda non può ripristinarle.",
       "diff_gap": "Righe invariate nascoste · mostrate le righe {{start}}–{{end}}",
@@ -7881,7 +7890,9 @@
       "file_added": "aggiunto",
       "file_added_runs_code": "aggiunto, esegue codice",
       "skill_more_files": "Altri file: {{formatted}}",
-      "risk_widen_trust_app": "{{name}} potrà eseguire codice sul computer che esegue {{productName}}.",
+      "risk_trust_app": "Questo consente a {{name}} di eseguire codice proprio sul computer che esegue {{productName}}. Non installa {{name}} e non la attiva.",
+      "risk_trust_app_update": "Consideri attendibile {{name}} solo da una cartella locale. Con questo aggiornamento diventa attendibile il codice del suo repository.",
+      "risk_trust_app_ack": "Consenti al codice di {{name}} di accedere ai miei file, alle credenziali salvate e a Internet",
       "undo_unavailable_skill_files": "Non si può annullare: i file di una skill rimossa non vengono conservati.",
       "undo_unavailable_no_earlier_version": "Non si può annullare: non viene conservata nessuna versione precedente.",
       "undo_unavailable_other_version": "Non si può annullare: il registro ora offre un'altra versione.",
@@ -9140,7 +9151,6 @@
     },
     "appDetailPage": {
       "after_installation_run": "Dopo l'installazione, esegui:",
-      "api_access": "Accesso API",
       "app_not_found": "App non trovata",
       "apps": "App",
       "author": "Autore:",
@@ -9191,11 +9201,6 @@
       "loading": "Caricamento…",
       "loading_app_details": "Caricamento dei dettagli dell'app…",
       "mcp_servers": "Server MCP",
-      "mcp_tools": "Strumenti MCP",
-      "memory_app_scoped": "Memoria: solo dell’app",
-      "memory_shared": "Memoria: condivisa",
-      "memory_value": "Memoria: {{value}}",
-      "memory_yes": "Memoria: sì",
       "min_product_version": "{{productName}} minimo: v{{version}}",
       "network_yes": "Usare la rete",
       "hidden_sessions_desc": "Le chat che crea come proprie chat private restano fuori dalla barra laterale e dall'elenco delle sessioni; aprile dalla pagina dell'app. Le sue altre chat restano elencate sotto l'app. Approvazioni e domande delle chat nascoste ti arrivano comunque.",
@@ -9241,7 +9246,6 @@
       "updating": "Aggiornamento in corso…",
       "v": "v",
       "v_2": "· v",
-      "websocket_events": "Eventi WebSocket",
       "webhook_source_desc": "Accetta richieste da servizi esterni, e una richiesta può avviare un lavoro.",
       "webhook_source_id": "Nome nella policy",
       "all_contributors": "Tutti i contributori",

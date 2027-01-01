@@ -2015,6 +2015,15 @@
         "connection_calls": "Belirttiği Bağlantı araçlarını o Bağlantıdaki oturumunuzla çağırabilir.",
         "browser": "Belirttiği gibi kendi sohbetlerinin tarayıcı sekmelerini görüntüleyebilir, okuyabilir veya kullanabilir.",
         "host_data": "Belirttiği gibi {{productName}} uygulamasının sizin için tuttuğu kayıtları okuyabilir veya değiştirebilir, örneğin AWS profillerinizi."
+      },
+      "permissionTitles": {
+        "api": "{{productName}} uygulamasının bazı bölümlerini kullanma",
+        "events": "Canlı güncellemeler alma ve gönderme",
+        "mcp_tools": "Ajanlarının {{productName}} araçlarını kullanmasına izin verme",
+        "memory_own": "Kendi anılarını saklama",
+        "memory_shared": "Sohbetlerinizin paylaştığı belleği kullanma",
+        "memory_yes": "Belleği kullanma",
+        "memory_value": "Belleği kullanma: {{value}}"
       }
     },
     "artifactBody": {
@@ -2815,7 +2824,7 @@
       "risk_widen_ack": "Bunun izinleri genişlettiğini anlıyorum",
       "risk_widen_ack_run_code": "{{name}} uygulamasının, {{productName}} uygulamasını çalıştıran bilgisayarda kod çalıştırmasına izin ver",
       "risk_widen_import": "Bu bot, size sormadan şunları kullanacak: {{servers}}.",
-      "risk_workflow": "Betik, siz veya bir ajan bu iş akışını her başlattığında bu makinede çalışır.",
+      "risk_workflow": "Betik, siz veya bir ajan bu iş akışını her başlattığında {{productName}} uygulamasını çalıştıran bilgisayarda çalışır.",
       "schedule_next_run": "Sonraki çalıştırma",
       "schedule_once": "Bir kez çalışır",
       "schedule_once_when": "{{day}}, {{date}} · {{time}}",
@@ -2883,7 +2892,9 @@
       "file_added": "eklenir",
       "file_added_runs_code": "eklenir, kod çalıştırır",
       "skill_more_files": "Diğer dosyalar: {{formatted}}",
-      "risk_widen_trust_app": "{{name}}, {{productName}} uygulamasını çalıştıran bilgisayarda kod çalıştırmaya güvenilir olacak.",
+      "risk_trust_app": "Bu, {{name}} uygulamasının {{productName}} uygulamasını çalıştıran bilgisayarda kendi kodunu çalıştırmasına izin verir. {{name}} uygulamasını yüklemez veya açmaz.",
+      "risk_trust_app_update": "{{name}} uygulamasına yalnızca yerel bir klasörden güveniyorsunuz. Bu güncellemeyle güven, bunun yerine uygulamanın deposundaki kodu kapsar.",
+      "risk_trust_app_ack": "{{name}} kodunun dosyalarıma, kayıtlı kimlik bilgilerime ve internete erişmesine izin ver",
       "undo_unavailable_skill_files": "Geri alınamaz: kaldırılan becerinin dosyaları saklanmaz.",
       "undo_unavailable_no_earlier_version": "Geri alınamaz: önceki bir sürüm tutulmuyor.",
       "undo_unavailable_other_version": "Geri alınamaz: kayıt artık başka bir sürüm sunuyor.",
@@ -9798,7 +9809,6 @@
       "agent_tool_turn_on_body": "Her seferinde sormadan çağırabilirler.",
       "agent_tool_turn_on_title": "Ajanlarınız {{tool}} aracını kullanabilsin mi?",
       "all_contributors": "Tüm katkıda bulunanlar",
-      "api_access": "API Erişimi",
       "app_not_found": "Uygulama Bulunamadı",
       "approve_kiro_operations": "Bu Kiro işlemlerini onayla",
       "approve_new_permissions": "Yeni izinleri onayla",
@@ -10001,11 +10011,6 @@
       "managed_by_app": "Uygulama",
       "managed_by_gateway": "Ağ geçidi",
       "mcp_servers": "MCP Sunucuları",
-      "mcp_tools": "MCP Araçları",
-      "memory_app_scoped": "Bellek: uygulama kapsamlı",
-      "memory_shared": "Bellek: paylaşılan",
-      "memory_value": "Bellek: {{value}}",
-      "memory_yes": "Bellek: evet",
       "min_product_version": "En düşük {{productName}}: v{{version}}",
       "more_actions": "{{name}} için diğer eylemler",
       "network_yes": "Ağı kullanma",
@@ -10082,7 +10087,6 @@
       "v_2": "· v",
       "webhook_source_desc": "Dış hizmetlerden gelen istekleri kabul eder ve bir istek iş başlatabilir.",
       "webhook_source_id": "İlke adı",
-      "websocket_events": "WebSocket Olayları",
       "worker_auto_approve_desc": "Kendi başlattığı arka plan oturumlarındaki araç çağrılarını onaylayabilir, sohbetlerinizdekileri asla onaylayamaz. Her yetkinin süresi dolar, her yetki denetlenir ve uygulama kapatıldığında sona erer.",
       "owner_grant_for_app": "{{what}}, {{app}} için"
     },
