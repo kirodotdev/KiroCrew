@@ -327,7 +327,7 @@ def preflight_manifest(names: Iterable[str], *, windows: bool | None = None) -> 
         return
 
     # The one implementation of the Windows name rules, shared with the archive extractor.
-    from kiro_crew.snapshot_archive import _safe_name, _windows_cannot_write, _ntfs_case_key
+    from kiro_crew.snapshot_archive import _ntfs_case_key, _safe_name, _windows_cannot_write
 
     seen: dict[str, str] = {}
     bad = [rel for rel, parts in zip(rels, split) if _windows_cannot_write(parts, True, seen)]

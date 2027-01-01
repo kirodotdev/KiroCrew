@@ -634,13 +634,22 @@ def _build_snapshot(
             raise
 
         if backup_target is not None:
+            # Check if this is a LocalDirectoryBackupTarget (pass-through for local writes).
+            # Local targets don't need the upload branch — the file was already written above.
+            from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
+
+            if isinstance(backup_target, LocalDirectoryBackupTarget):
+                # Local target: the file was already written by the code above.
+                # No need for install_id, no redaction re-read, no upload.
+                return outfile
+
             # Upload to BackupTarget after writing local file (F2 fix).
             if install_id is None:
                 raise ValueError("install_id is required when backup_target is given")
 
             # F1 fix: Check redaction and prepare redacted copy if needed.
             # Import here to avoid circular dependency.
-            from kiro_crew.snapshot import prepare_redacted_copy, RedactionFailed
+            from kiro_crew.snapshot import RedactionFailed, prepare_redacted_copy
 
             upload_path = outfile
             redact_workdir = scratch_tree(out, "redact")
@@ -739,12 +748,13 @@ def _upload_with_retry(
     Applies bounded backoff on 429 rate refusals. Quota stops (daily/total)
     propagate immediately as BackupTargetError.
     """
+    import time
+
     from kiro_crew.backup_target import (
-        BackupTargetError,
         RATE_BACKOFF_SECONDS,
+        BackupTargetError,
         classify_429,
     )
-    import time
 
     for attempt in range(max_retries + 1):
         try:

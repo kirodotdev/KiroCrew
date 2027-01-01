@@ -283,6 +283,7 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _install_locked_document,
     _keeps_live_settings,
     _lock_down_restored,
+    _print_replace_settings_notice,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
     _refuse_left_out_files,
@@ -300,7 +301,6 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _settings_kept_by_replace,
     _settings_withheld_by_replace,
     _trees_absent_from_bundle,
-    _print_replace_settings_notice,
     host_local_installable,
 )
 from kiro_crew.snapshot_restore_files import (  # noqa: F401 - facade re-exports

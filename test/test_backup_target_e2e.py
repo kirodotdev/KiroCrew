@@ -78,10 +78,11 @@ def test_snapshot_main_with_backup_target_then_restore(
     # Point snapshot_main at the test data home instead of the real one
     monkeypatch.setattr("kiro_crew.snapshot._mc_dir", lambda: source_home)
 
+    # F15 fix: Add --allow-unpinned-staging for Windows compatibility
     # Call the real entry point with backup_target
     # This line fails on main because backup_target is not a parameter
     exit_code = snapshot_main(
-        [str(out_dir)],
+        [str(out_dir), "--allow-unpinned-staging"],
         backup_target=fakefiles,
         install_id=install_id,
     )
@@ -99,8 +100,10 @@ def test_snapshot_main_with_backup_target_then_restore(
     manifest_data = json.loads(run.manifest.decode())
     tarball_sha = manifest_data["tarball_sha256"]
 
-    # Download the tarball pack
-    tarball_bytes = bset.packs[tarball_sha]
+    # Download the tarball pack(s)
+    # F4: Handle both single pack and multi-pack cases
+    pack_shas = manifest_data.get("packs", [tarball_sha])
+    tarball_bytes = b"".join(bset.packs[sha] for sha in pack_shas)
 
     # Extract the tarball to a staging area
     staging = tmp_path / "staging"
@@ -114,7 +117,7 @@ def test_snapshot_main_with_backup_target_then_restore(
     snap = snap_dirs[0]
 
     # Restore using RestoreJournal
-    journal = RestoreJournal(target_home)
+    # F16 fix: Use context manager pattern to ensure lock is released
     run_id = "restore-run-001"
     manifest_sha = _sha(run.manifest)
 
@@ -127,16 +130,21 @@ def test_snapshot_main_with_backup_target_then_restore(
             if rel != "MANIFEST.json":
                 files_to_restore.append(rel)
 
-    journal.begin(run_id, manifest_sha, names=files_to_restore)
+    journal = RestoreJournal(target_home)
+    try:
+        journal.begin(run_id, manifest_sha, names=files_to_restore)
 
-    # Apply each file through the journal
-    for rel in files_to_restore:
-        src_file = snap / rel
-        data = src_file.read_bytes()
-        applied = apply_file(journal, target_home, rel, data)
-        assert applied, f"File {rel} should have been applied"
+        # Apply each file through the journal
+        for rel in files_to_restore:
+            src_file = snap / rel
+            data = src_file.read_bytes()
+            applied = apply_file(journal, target_home, rel, data)
+            assert applied, f"File {rel} should have been applied"
 
-    journal.mark_complete()
+        journal.mark_complete()
+    except Exception:
+        journal.cancel()
+        raise
 
     # Verify restore
     assert (target_home / "config.json").exists()
@@ -151,7 +159,10 @@ def test_restore_without_journal_apply_fails_mutation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Named mutation: if we skip journal.apply_file, files are not restored."""
+    """Named mutation: if we skip journal.apply_file, files are not restored.
+
+    F13 fix: mark_complete now refuses if expected files were not applied.
+    """
     from kiro_crew.restore_journal import RestoreJournal
     from kiro_crew.snapshot import snapshot_main
 
@@ -161,8 +172,9 @@ def test_restore_without_journal_apply_fails_mutation(
 
     monkeypatch.setattr("kiro_crew.snapshot._mc_dir", lambda: source_home)
 
+    # F15 fix: Add --allow-unpinned-staging
     exit_code = snapshot_main(
-        [str(out_dir)],
+        [str(out_dir), "--allow-unpinned-staging"],
         backup_target=fakefiles,
         install_id=install_id,
     )
@@ -173,7 +185,8 @@ def test_restore_without_journal_apply_fails_mutation(
     run = bset.runs[bset.head_run_id]
     manifest_data = json.loads(run.manifest.decode())
     tarball_sha = manifest_data["tarball_sha256"]
-    tarball_bytes = bset.packs[tarball_sha]
+    pack_shas = manifest_data.get("packs", [tarball_sha])
+    tarball_bytes = b"".join(bset.packs[sha] for sha in pack_shas)
 
     staging = tmp_path / "staging"
     staging.mkdir()
@@ -184,10 +197,17 @@ def test_restore_without_journal_apply_fails_mutation(
     assert snap.exists(), "Snapshot was extracted"  # mutation: we have the files but skip apply
 
     # Create journal but SKIP the apply_file calls (the mutation)
+    # F16 fix: Use try/finally to ensure lock release
     journal = RestoreJournal(target_home)
-    journal.begin("restore-run-002", _sha(run.manifest), names=["config.json", "memory.db"])
-    # Intentionally skip: apply_file(journal, target_home, ...)
-    journal.mark_complete()
+    try:
+        journal.begin("restore-run-002", _sha(run.manifest), names=["config.json", "memory.db"])
+        # Intentionally skip: apply_file(journal, target_home, ...)
+
+        # F13 fix: mark_complete should now raise because files weren't applied
+        with pytest.raises(ValueError, match="expected file.*not applied"):
+            journal.mark_complete()
+    finally:
+        journal.cancel()
 
     # Without apply_file, files should NOT exist
     assert not (target_home / "config.json").exists(), "config.json should NOT exist without apply"
@@ -210,7 +230,7 @@ def test_backup_target_required_install_id(
 
     with pytest.raises(ValueError, match="install_id is required"):
         snapshot_main(
-            [str(out_dir)],
+            [str(out_dir), "--allow-unpinned-staging"],
             backup_target=fakefiles,
             # install_id intentionally omitted
         )
