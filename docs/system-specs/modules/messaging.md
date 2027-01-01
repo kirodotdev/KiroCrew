@@ -5559,12 +5559,13 @@ a batch in `weixin/transport.py`; the checkpoint passes a batch only once each o
 messages reached an end and every earlier batch did too, so a turn still running at a
 crash comes back from iLink. Messages answered past the checkpoint are saved as
 16-hex-character id hashes and skipped when redelivered; restored ids stay saved until
-the replay drains. A `/stop` or `/new` is never saved as answered: it acts on an
-earlier prompt, so when that prompt comes back after a crash the command comes back
-after it. A steered message ends once its session is idle: the dispatcher returns the
-session key it steered into and the transport waits, with no timeout, on the session
-manager's shared `is_busy`, through one poller per session that every follow-up steered
-there shares; a waiting follow-up keeps only its id. A shutdown refusal whose spool write failed
+the replay drains. A `/stop` or `/new` whose sender still has an unfinished message
+in its batch or an earlier one is not saved as answered: when that prompt comes back
+after a crash the command comes back after it; otherwise it is saved like any message.
+A steered message ends once its session is idle: the dispatcher returns the session key
+it steered into and the message is handed to that session's one idle waiter, which polls
+the session manager's shared `is_busy` with no timeout. The dispatch task ends there, so
+a follow-up keeps only its id hash (at most `SYNC_ANSWERED_IDS_CAP` per waiter). A shutdown refusal whose spool write failed
 (`TurnOutcome.spooled`) is dispatched again from its original text with backoff,
 authorization checked before each retry. Polling never pauses, so a `/stop` reaches a
 long turn; past `SYNC_ANSWERED_IDS_CAP` (500) answered ids behind a running turn the

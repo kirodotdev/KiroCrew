@@ -890,31 +890,61 @@ def test_a_stop_behind_a_running_turn_comes_back_with_it_after_a_crash(
     assert turns2 == ["slow job", "/stop"]
 
 
-def test_follow_ups_steered_into_one_session_share_one_idle_poller(tmp_path, monkeypatch) -> None:
-    """Timer work grows with running sessions, not with the follow-ups steered into them."""
+def test_a_stop_from_a_sender_with_nothing_unfinished_is_saved_as_answered(
+    tmp_path, monkeypatch
+) -> None:
+    """Another sender's running turn does not make a /stop replay after a crash."""
+    monkeypatch.setattr(
+        _ILink,
+        "script",
+        {
+            "": ([_msg(1, "slow job", sender="userB")], "c1"),
+            "c1": ([_msg(2, "/stop")], "c2"),
+            "c2": ([_msg(3, "hello")], "c3"),
+        },
+    )
+    _, turns1 = _life(str(tmp_path), monkeypatch, slow="slow job", saved=("", [_h("2"), _h("3")]))
+    assert turns1 == ["slow job", "/stop", "hello"]
+
+    _, turns2 = _life(str(tmp_path), monkeypatch, saved=("c3", []))
+    assert turns2 == ["slow job"]
+
+
+def test_follow_ups_steered_into_one_session_share_one_waiter_and_end_their_tasks(
+    tmp_path, monkeypatch
+) -> None:
+    """Tasks and timer work grow with running sessions, not with follow-ups steered into them."""
     from test_weixin import _make
 
     from kiro_crew.weixin import transport as transport_mod
 
-    monkeypatch.setattr(transport_mod, "STEER_WAIT_POLL_SECS", 0.01)
-    asked: list[str] = []
+    monkeypatch.setattr(transport_mod, "STEER_WAIT_POLL_SECS", 0)
     idle = threading.Event()
+    t, client, _ = _make(tmp_path, session_busy=lambda key: not idle.is_set())
+    client._handler_tasks = set()  # type: ignore[attr-defined]
 
-    def busy(key: str) -> bool:
-        asked.append(key)
-        return not idle.is_set()
+    async def steer(msg: Any) -> str:
+        return _SHARED
 
-    t, _, _ = _make(tmp_path, session_busy=busy)
+    t._dispatch = steer
+    batch = transport_mod._Batch("c1")
 
     async def run() -> None:
-        waits = [asyncio.create_task(t._wait_idle(_SHARED)) for _ in range(5)]
-        await async_wait_until(lambda: len(asked) >= 3, describe=lambda: asked)
+        for n in range(5):
+            await t.receive(_msg(n + 1, f"also {n}"), background=True, batch=batch)
+        await async_wait_until(
+            lambda: len(t._dispatch_tasks) == 1, describe=lambda: len(t._dispatch_tasks)
+        )
         assert len(t._idle_waiters) == 1
+        assert len(batch.pending) == 1
+        assert batch.answered == []
         idle.set()
-        await asyncio.gather(*waits)
+        await async_wait_until(lambda: not batch.pending, describe=lambda: batch)
 
     asyncio.run(run())
-    assert t._idle_waiters == {}
+    assert sorted(batch.answered) == sorted(_h(str(n + 1)) for n in range(5))
+    assert not batch.senders
+    assert t._idle_waiters == {} and t._idle_entries == {}
 
 
 def test_forgetting_restored_ids_at_the_cap_is_warned(tmp_path, monkeypatch, caplog) -> None:

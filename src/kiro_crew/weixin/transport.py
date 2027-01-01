@@ -28,14 +28,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import functools
 import hashlib
 import logging
 import mimetypes
 import os
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -162,11 +161,15 @@ def _answered_key(msg_id: str) -> str:
 
 @dataclass
 class _Batch:
-    """One getupdates reply: its cursor, its turns still running, and the ids they answered."""
+    """One getupdates reply: its cursor, its turns still running, and the ids they answered.
+
+    ``senders`` counts, per sender, the messages of this batch not yet finished.
+    """
 
     cursor: str
     pending: set["asyncio.Task[None]"] = field(default_factory=set)
     answered: list[str] = field(default_factory=list)
+    senders: Counter[str] = field(default_factory=Counter)
 
 
 class WeixinTransport(MessagingTransport):
@@ -214,8 +217,10 @@ class WeixinTransport(MessagingTransport):
         # getupdates (a /stop, another sender) goes out while a turn is live.
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
         # One idle waiter per session a message was steered into, shared by every
-        # follow-up steered there (see _wait_idle).
+        # follow-up steered there, and what it settles once the session is idle:
+        # (batch, sender, answered key) per follow-up (see _settle_when_idle).
         self._idle_waiters: dict[str, asyncio.Task[None]] = {}
+        self._idle_entries: dict[str, list[tuple[_Batch, str, str]]] = {}
         # The getupdates cursor resumes from the last run's checkpoint (loaded in
         # connect()), so a restart does not poll with an empty cursor and replay
         # answered messages. ``_sync_buf`` is the live cursor; the checkpoint is
@@ -617,6 +622,11 @@ class WeixinTransport(MessagingTransport):
         task = asyncio.create_task(self._run_dispatch(msg, msg_id, batch))
         if batch is not None:
             batch.pending.add(task)
+            batch.senders[msg.user_id] += 1
+        self._track(task)
+
+    def _track(self, task: "asyncio.Task[None]") -> None:
+        """Count *task* among the dispatches shutdown cancels and the gateway drains."""
         self._dispatch_tasks.add(task)
         task.add_done_callback(self._dispatch_tasks.discard)
         self._client._handler_tasks.add(task)
@@ -842,9 +852,7 @@ class WeixinTransport(MessagingTransport):
         # Ingestion rewrites the message (temp paths in the text, attachments
         # cleared), so a retry starts again from the original.
         original = dataclasses.replace(msg, attachments=list(msg.attachments or []))
-        # /stop and /new act on an earlier prompt. Their ids are never saved as
-        # answered: if that prompt comes back after a crash, so do they, in order.
-        replays_with_prompt = parse_command(msg.text or "") in ("stop", "new")
+        command = parse_command(msg.text or "") in ("stop", "new")
         steered: str | bool | None = None
         delay = REFUSED_RETRY_FIRST_SECS
         attempt = 0
@@ -873,45 +881,100 @@ class WeixinTransport(MessagingTransport):
                 steered = None
                 msg_id = ""
                 break
+        user_id = msg.user_id
         # The bodies are not needed past the dispatch; a follow-up waiting on its
         # turn keeps only its id.
         del msg, original
-        if batch is not None:
-            if isinstance(steered, str) and steered:
-                await self._wait_idle(steered)
-            me = asyncio.current_task()
-            if me is not None:
-                batch.pending.discard(me)
-            if msg_id and not replays_with_prompt:
-                batch.answered.append(_answered_key(msg_id))
-            await self._commit_checkpoint()
+        if batch is None:
+            return
+        me = asyncio.current_task()
+        if isinstance(steered, str) and steered and self._session_busy is not None and me:
+            # Folded into a running turn: the session's shared waiter finishes it
+            # once that turn ends, and this task ends now.
+            self._settle_when_idle(steered, batch, me, user_id, msg_id)
+            return
+        if me is not None:
+            batch.pending.discard(me)
+        self._sender_done(batch, user_id)
+        # A /stop or /new acts on its sender's earlier prompt. While one is still
+        # unfinished its id is not saved as answered: if that prompt comes back
+        # after a crash, the command comes back after it.
+        if msg_id and not (command and self._sender_pending_through(batch, user_id)):
+            batch.answered.append(_answered_key(msg_id))
+        await self._commit_checkpoint()
 
-    async def _wait_idle(self, session_key: str) -> None:
-        """Wait, with no timeout, until *session_key* runs no turn.
+    @staticmethod
+    def _sender_done(batch: _Batch, user_id: str) -> None:
+        batch.senders[user_id] -= 1
+        if batch.senders[user_id] <= 0:
+            del batch.senders[user_id]
+
+    def _sender_pending_through(self, batch: _Batch, user_id: str) -> bool:
+        """Whether *user_id* has an unfinished message in *batch* or an earlier one."""
+        for b in self._batches:
+            if b.senders.get(user_id):
+                return True
+            if b is batch:
+                break
+        return False
+
+    def _settle_when_idle(
+        self,
+        session_key: str,
+        batch: _Batch,
+        task: "asyncio.Task[None]",
+        user_id: str,
+        msg_id: str,
+    ) -> None:
+        """Hand a steered message to *session_key*'s one idle waiter, with no timeout.
 
         The turn the message was folded into is really in flight, so the message
-        is not answered until it ends. Shutdown cancels this task, which ends the
-        wait; the message is then fetched again from iLink.
+        is not answered until it ends. Every follow-up steered into one session
+        shares the waiter, so timer work and tasks grow with running sessions,
+        not with follow-ups, and each follow-up keeps only its id hash. Shutdown
+        cancels the waiter; its messages are then fetched again from iLink.
         """
-        if self._session_busy is None:
-            return
-        # Every follow-up steered into one session shares one poller, so the
-        # timer work grows with running sessions, not with follow-ups.
         waiter = self._idle_waiters.get(session_key)
-        if waiter is None or waiter.done():
-            waiter = asyncio.create_task(self._poll_idle(session_key))
+        if waiter is None:
+            waiter = asyncio.create_task(self._idle_then_settle(session_key))
             self._idle_waiters[session_key] = waiter
-            waiter.add_done_callback(functools.partial(self._forget_idle_waiter, session_key))
-        await asyncio.shield(waiter)
+            self._track(waiter)
+        batch.pending.add(waiter)
+        batch.pending.discard(task)
+        entries = self._idle_entries.setdefault(session_key, [])
+        entries.append((batch, user_id, _answered_key(msg_id) if msg_id else ""))
+        keyed = [n for n, e in enumerate(entries) if e[2]]
+        if len(keyed) > SYNC_ANSWERED_IDS_CAP:
+            # The same bound as the saved ids: the oldest is forgotten, which a
+            # restart may answer again; its turn still holds the checkpoint back.
+            oldest = keyed[0]
+            b, u, _ = entries[oldest]
+            entries[oldest] = (b, u, "")
+            logger.warning(
+                "weixin: %d answered ids wait on one running turn, over the %d cap; "
+                "forgetting the oldest, which a restart may answer again",
+                len(keyed),
+                SYNC_ANSWERED_IDS_CAP,
+            )
 
-    def _forget_idle_waiter(self, session_key: str, waiter: "asyncio.Task[None]") -> None:
-        if self._idle_waiters.get(session_key) is waiter:
-            del self._idle_waiters[session_key]
-
-    async def _poll_idle(self, session_key: str) -> None:
+    async def _idle_then_settle(self, session_key: str) -> None:
         assert self._session_busy is not None
-        while self._session_busy(session_key):
-            await asyncio.sleep(STEER_WAIT_POLL_SECS)
+        me = asyncio.current_task()
+        try:
+            while self._session_busy(session_key):
+                await asyncio.sleep(STEER_WAIT_POLL_SECS)
+        finally:
+            # A follow-up steered after this point gets a waiter of its own.
+            if self._idle_waiters.get(session_key) is me:
+                del self._idle_waiters[session_key]
+            entries = self._idle_entries.pop(session_key, [])
+        for batch, user_id, key in entries:
+            if me is not None:
+                batch.pending.discard(me)
+            self._sender_done(batch, user_id)
+            if key:
+                batch.answered.append(key)
+        await self._commit_checkpoint()
 
     async def _stop_dispatches(self, *, cancel: bool) -> None:
         """Wait out the poll's dispatch tasks, cancelling them first on shutdown."""
@@ -919,9 +982,6 @@ class WeixinTransport(MessagingTransport):
         if cancel:
             for task in tasks:
                 task.cancel()
-            # A shared idle waiter belongs to no one dispatch, so it ends here.
-            for waiter in list(self._idle_waiters.values()):
-                waiter.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
