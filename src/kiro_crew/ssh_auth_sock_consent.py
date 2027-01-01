@@ -69,10 +69,20 @@ control-plane backend. The gateway reads the list when it spawns gatewayd, and
 gatewayd reads it again before each backend launch, so removing a name stops
 every later launch from receiving the socket; a running backend keeps it until it
 exits (idle eviction, or a gateway restart).
+
+The third grant: the Coder workspace variables
+----------------------------------------------
+``{"coder_agent_env": true}`` in the same leaf keeps the ``CODER_AGENT_*`` variables of
+a Coder workspace in what agents run. They are dropped by default, because
+``CODER_AGENT_TOKEN`` signs in as the workspace and can fetch the owner's Coder-managed
+Git SSH key; Coder's own ``coder gitssh`` needs the token, so git over SSH stops with
+it. Possession, not use: a command can copy the token. Shared MCP gateway backends
+never get these variables, with or without the grant.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -82,11 +92,15 @@ from typing import Any
 
 from kiro_crew.atomic_write import rewrite_in_place
 from kiro_crew.config.loader import ssh_auth_sock_consent_path
+from kiro_crew.sandbox_tiers import has_coder_agent_env
 
 logger = logging.getLogger(__name__)
 
 #: The field naming the shared MCP gateway backends that may receive the socket.
 MCP_GATEWAY_BACKENDS_FIELD = "mcp_gateway_backends"
+
+#: The field keeping a Coder workspace's ``CODER_AGENT_*`` variables in what agents run.
+CODER_AGENT_ENV_FIELD = "coder_agent_env"
 
 #: The punctuation an MCP server name may carry after its first character.
 _SERVER_NAME_PUNCT = frozenset(".-_")
@@ -211,15 +225,105 @@ def mcp_gateway_backends_granted() -> frozenset[str]:
     return frozenset(names)
 
 
-def _kept_grants(data: dict[str, Any]) -> dict[str, Any]:
-    """The grants a write of ``enabled`` must keep: the named-backend field.
+def coder_agent_env_granted() -> bool:
+    """Whether the owner keeps the ``CODER_AGENT_*`` variables in what agents run.
 
-    ``enabled`` and :data:`MCP_GATEWAY_BACKENDS_FIELD` are separate grants, so
-    granting or withdrawing one never touches the other.
+    Fails closed exactly as :func:`is_granted` does.
     """
-    if MCP_GATEWAY_BACKENDS_FIELD in data:
-        return {MCP_GATEWAY_BACKENDS_FIELD: data[MCP_GATEWAY_BACKENDS_FIELD]}
-    return {}
+    return _read_all().get(CODER_AGENT_ENV_FIELD) is True
+
+
+def coder_agent_env_present() -> bool:
+    """Whether this process runs with a Coder workspace's agent variables."""
+    return has_coder_agent_env(os.environ)
+
+
+def coder_agent_env_kept() -> bool:
+    """Whether an agent process started now gets the Coder variables. Blocking."""
+    return coder_agent_env_present() and coder_agent_env_granted()
+
+
+def coder_env_outdated(runtime: object, kept: bool | None = None) -> bool:
+    """Whether an agent process holds the Coder variables and a fresh one would not, or the reverse.
+
+    Read from the names its launch recorded, so a new chat or background session never
+    joins a process from before the owner's last change, whatever the choice was when
+    that process's start was planned. A provider is judged by the client or shared
+    runtime that launched its process. Blocking, unless *kept* hands in a
+    :func:`coder_agent_env_kept` read before.
+    """
+    client = getattr(runtime, "client", runtime)
+    names = getattr(getattr(client, "runtime", client), "_child_env_names", None)
+    if not isinstance(names, frozenset):
+        return False
+    return has_coder_agent_env(names) != (coder_agent_env_kept() if kept is None else kept)
+
+
+async def refuse_outdated_coder_env(process: object) -> None:
+    """Refuse a fresh conversation on a process from before the owner's last change.
+
+    Every ``new_conversation`` calls it, and every caller of those turns the
+    ``NotImplementedError`` into a kill and respawn.
+    """
+    if await asyncio.to_thread(coder_env_outdated, process):
+        raise NotImplementedError(
+            "the owner changed the Coder variables grant, so a fresh conversation "
+            "needs a new process"
+        )
+
+
+def coder_agent_env_withheld_text() -> str:
+    """Why git over SSH stops in a Coder workspace, and the setting that restores it."""
+    return (
+        "The CODER_AGENT_* variables of this Coder workspace are not passed to agents, "
+        "because CODER_AGENT_TOKEN can fetch your Coder Git SSH key. git fetch and git "
+        "push over SSH that go through `coder gitssh` fail in agents until you allow "
+        "it: press Allow Coder token in Settings > Security > SSH agent, or set "
+        f'"{CODER_AGENT_ENV_FIELD}": true in {ssh_auth_sock_consent_path()} from a '
+        "terminal outside Kiro Crew. New sessions then pick it up."
+    )
+
+
+#: Set once the line below was logged, under the lock, so two launches log one line.
+_coder_env_drop_logged = threading.Event()
+_coder_env_drop_lock = threading.Lock()
+
+
+def log_coder_env_withheld() -> None:
+    """Log once per process that agents start without the Coder agent variables.
+
+    ``coder gitssh`` then fails inside the agent with an error that does not name
+    Kiro Crew, so this line names the setting. No variable value is read into it.
+    """
+    with _coder_env_drop_lock:
+        if _coder_env_drop_logged.is_set():
+            return
+        _coder_env_drop_logged.set()
+    logger.warning("%s", coder_agent_env_withheld_text())
+
+
+def set_coder_agent_env(allowed: bool, *, caller: str) -> None:
+    """Record or withdraw the Coder grant, leaving every other field as it is.
+
+    A store that cannot be read or written raises ``OSError`` for the caller to
+    report: writing over it could drop another grant.
+    """
+    with _STORE_LOCK:
+        _write_all({**_read_for_write(), CODER_AGENT_ENV_FIELD: allowed})
+    audit_decision(
+        caller=caller,
+        outcome="granted" if allowed else "revoked",
+        detail=CODER_AGENT_ENV_FIELD,
+    )
+
+
+def _kept_grants(data: dict[str, Any]) -> dict[str, Any]:
+    """The grants a write of ``enabled`` must keep: the other two fields.
+
+    The three are separate grants, so granting or withdrawing one never touches
+    another.
+    """
+    return {k: data[k] for k in (MCP_GATEWAY_BACKENDS_FIELD, CODER_AGENT_ENV_FIELD) if k in data}
 
 
 def read_grant() -> Grant | None:
@@ -243,7 +347,7 @@ def record_grant(*, granted_at: str, caller: str) -> Grant:
     grant = Grant(granted_at=granted_at)
     with _STORE_LOCK:
         # The agent-spawn decision is REPLACED, so a stale foreign key cannot
-        # survive a re-grant; the separate backend grant in the same leaf is kept.
+        # survive a re-grant; the separate grants in the same leaf are kept.
         # No corrupt-sidecar preservation: a malformed store grants no backend
         # either, and a sidecar would be an unfenced artifact.
         _write_all({**_kept_grants(_read_for_write()), **grant.to_dict()})
@@ -279,8 +383,9 @@ def revoke(*, caller: str) -> bool:
             # and audited, so the owner knows to restore it.
             logger.warning(
                 "ssh-agent forward consent store is unreadable; the withdrawal is "
-                "written and any %r grant in it is not kept",
+                "written and any %r or %r grant in it is not kept",
                 MCP_GATEWAY_BACKENDS_FIELD,
+                CODER_AGENT_ENV_FIELD,
             )
             data = {}
             lost_backends = True
@@ -290,7 +395,10 @@ def revoke(*, caller: str) -> bool:
         audit_decision(
             caller=caller,
             outcome="revoked",
-            detail=f"store unreadable; any {MCP_GATEWAY_BACKENDS_FIELD} grant was not kept",
+            detail=(
+                f"store unreadable; any {MCP_GATEWAY_BACKENDS_FIELD} or "
+                f"{CODER_AGENT_ENV_FIELD} grant was not kept"
+            ),
         )
     elif was_granted:
         audit_decision(caller=caller, outcome="revoked")

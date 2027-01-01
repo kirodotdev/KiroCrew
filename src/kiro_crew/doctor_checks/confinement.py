@@ -355,6 +355,27 @@ def _doctor_sandbox(issues: list[str]) -> None:
     _doctor_sandbox_backend(issues)
     _doctor_kiro_internal_sandbox()
     _doctor_ssh_agent_forward()
+    _doctor_coder_agent_env()
+
+
+def _doctor_coder_agent_env() -> None:
+    """Say why git over SSH stops for agents in a Coder workspace.
+
+    Silent outside Coder and once the owner keeps the variables. Not an issue: it is
+    the default. Reported because ``coder gitssh`` does not point at the setting.
+    """
+    from kiro_crew import ssh_auth_sock_consent
+
+    if (
+        not ssh_auth_sock_consent.coder_agent_env_present()
+        or ssh_auth_sock_consent.coder_agent_env_granted()
+    ):
+        return
+    print("  Coder:       ⚠  workspace token not passed to agents")
+    render._print_wrapped(
+        ssh_auth_sock_consent.coder_agent_env_withheld_text(),
+        keep=(str(ssh_auth_sock_consent.ssh_auth_sock_consent_path()),),
+    )
 
 
 def _doctor_ssh_agent_forward() -> None:

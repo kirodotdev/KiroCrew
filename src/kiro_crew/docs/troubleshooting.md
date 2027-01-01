@@ -329,6 +329,28 @@ the socket it points to are both outside the hidden directories. These
 harnesses, and every agent under `strict`, receive `SSH_AUTH_SOCK` only once you
 allow it in Settings → Security → SSH agent.
 
+### Git over SSH fails in a Coder workspace
+
+In a Coder workspace, git over SSH can run `coder gitssh`, which needs
+`CODER_AGENT_TOKEN`. Kiro Crew does not pass the `CODER_AGENT_*` variables to
+agents, because that token can fetch your Coder Git SSH key. Fetching and
+pushing through `coder gitssh` then fails in a session, while it still works in
+your own terminal. Git then prints this line:
+
+```
+error: create agent client: CODER_AGENT_URL must be set
+```
+
+Other SSH errors, such as a key the server refuses, have another cause, and
+allowing the token does not fix them.
+
+To bring it back, the dashboard owner presses **Allow Coder token** in
+Settings → Security → SSH agent, then starts a new session. Or add
+`"coder_agent_env": true` to `~/.kiro/crew/ssh_auth_sock_consent.json` from a
+terminal outside Kiro Crew, keeping what the file already holds. Anything a
+session runs could then copy the token. Git over HTTPS does not need it. An MCP
+server shared between sessions never gets these variables.
+
 ### Agent config missing or stale
 
 ```bash

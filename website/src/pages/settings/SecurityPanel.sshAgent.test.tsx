@@ -35,6 +35,8 @@ vi.mock('../../api/client', async () => ({
     sshAgentConsent: vi.fn(),
     grantSshAgentConsent: vi.fn(),
     revokeSshAgentConsent: vi.fn(),
+    grantCoderAgentEnv: vi.fn(),
+    revokeCoderAgentEnv: vi.fn(),
   },
 }))
 
@@ -108,6 +110,8 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     })
     mocked(api.grantSshAgentConsent).mockResolvedValue({ granted: true, granted_at: GRANTED_AT })
     mocked(api.revokeSshAgentConsent).mockResolvedValue({ granted: false })
+    mocked(api.grantCoderAgentEnv).mockResolvedValue({ granted: true })
+    mocked(api.revokeCoderAgentEnv).mockResolvedValue({ granted: false })
   })
 
   it('not allowed: shows the always-visible risk line, "Not allowed" and an Allow control', async () => {
@@ -477,6 +481,42 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
 
     expect(await screen.findByText(SAVE_FAILED)).toBeInTheDocument()
     expect(within(screen.getByTestId('ssh-agent-row')).getByText('Allowed')).toBeInTheDocument()
+  })
+
+  describe('the Coder workspace token', () => {
+    it('is not shown outside a Coder workspace or by an older gateway', async () => {
+      const { unmount } = await renderSshAgent(consent({ coder_agent_env: { present: false, granted: false } }))
+      expect(screen.queryByTestId('coder-token')).not.toBeInTheDocument()
+      unmount()
+      await renderSshAgent(consent())
+      expect(screen.queryByTestId('coder-token')).not.toBeInTheDocument()
+    })
+
+    it('says when to turn it on and what it costs, and Allow grants only this', async () => {
+      await renderSshAgent(consent({ coder_agent_env: { present: true, granted: false } }))
+      mocked(api.sshAgentConsent).mockResolvedValue(consent({ coder_agent_env: { present: true, granted: true } }))
+      const row = screen.getByTestId('coder-token')
+      expect(row).toHaveTextContent('fails with “CODER_AGENT_URL must be set”')
+      expect(screen.getByTestId('coder-token-risk')).toHaveTextContent('could copy the token')
+      expect(screen.getByTestId('coder-token-state')).toHaveTextContent('Not allowed')
+
+      fireEvent.click(screen.getByTestId('coder-token-allow'))
+
+      await waitFor(() => expect(screen.getByTestId('coder-token-state')).toHaveTextContent(/^Allowed$/))
+      expect(api.grantCoderAgentEnv).toHaveBeenCalledTimes(1)
+      expect(api.grantSshAgentConsent).not.toHaveBeenCalled()
+    })
+
+    it('stays removable outside Coder, and a failed removal still reads Allowed', async () => {
+      await renderSshAgent(consent({ coder_agent_env: { present: false, granted: true } }))
+      mocked(api.revokeCoderAgentEnv).mockRejectedValue(new Error('500'))
+
+      fireEvent.click(screen.getByTestId('coder-token-revoke'))
+
+      expect(await screen.findByText('Could not save the Coder token setting.')).toBeInTheDocument()
+      expect(screen.getByTestId('coder-token-state')).toHaveTextContent(/^Allowed$/)
+      expect(api.revokeSshAgentConsent).not.toHaveBeenCalled()
+    })
   })
 
   /* The RAIL row deliberately carries NO summary: `SettingsSubNav` renders a
