@@ -22,7 +22,7 @@ import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import type { ChatMessage } from '../../../types'
 import { isEndUnknown, isTaskRunning, useBackgroundTaskOutput, useBackgroundTasks, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, stopAllTasks, taskLabel, taskRunMs, taskStopCause, useStopTask, useTaskCommands, useTick, useWakeRunning } from './BackgroundTaskParts'
+import { StopLeftNotice, StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, stopAllTasks, taskLabel, taskRunMs, taskStopCause, useStopTask, useTaskCommands, useTick, useWakeRunning } from './BackgroundTaskParts'
 import { pendingWakeApproval, promptBeforeTool } from './wakeTurns'
 import { clearTaskFocus, useTaskFocus } from './taskFocus'
 import { useDockRestore } from './dockHidden'
@@ -196,7 +196,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
     setRevealId(focused)
     clearTaskFocus(slot)
   }, [focused, slot])
-  const { stop, pendingId, failed, reset } = useStopTask(slot ?? '')
+  const { stop, pendingId, failed, left, reset } = useStopTask(slot ?? '')
   const dockRestore = useDockRestore(slot ?? '')
   const wakeRunning = useWakeRunning(slot ?? '', messages)
   const client = useBgQueryClient()
@@ -294,6 +294,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
         {readFailed && <ErrorNotice impact="partial" message={i18nT('pages.chat.backgroundTasks.list_failed')} askAgent actions={<Btn className={smallBtn} onClick={refetch} data-testid="background-tasks-refresh-retry">{i18nT('pages.chat.backgroundTasks.retry')}</Btn>} testId="background-tasks-refresh-error" />}
         <WakePausedNotice list={list} />
         {(failed || stopAll.isError) && <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={() => { reset(); stopAll.reset() }} testId="background-task-stop-error" />}
+        <StopLeftNotice text={[left, stopAll.data ?? ''].filter(Boolean).join(' ')} testId="background-task-stop-left" />
         {tasks.length === 0 && <div className="text-[13px] text-muted" data-testid="background-tasks-empty">{i18nT('pages.chat.backgroundTasks.empty')}</div>}
         {running.length > 0 && (
           <section className="space-y-2" data-testid="background-tasks-running">

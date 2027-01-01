@@ -117,6 +117,51 @@ describe('Undo after closing a session', () => {
     expect(undoButton()).toBeTruthy()
   })
 
+  it('names each process the stopped tasks left running in a session of its own', async () => {
+    vi.mocked(api.deleteChatSlot).mockResolvedValue({
+      ok: true,
+      background_jobs_running: 1,
+      background_jobs_left_running: [{ pid: 4242, cmd: 'sleep' }],
+    } as never)
+    const { store, close } = setup()
+    close('chat-a')
+    await waitFor(() => expect(screen.getByTestId('agent-switch-notice').textContent)
+      .toContain('still run: 4242 (sleep).'))
+    expect(store.getState().chat.agentSwitchNotice?.undoClose?.key).toBe('chat-a')
+  })
+
+  it('says when the close could not check what its stopped tasks left', async () => {
+    vi.mocked(api.deleteChatSlot).mockResolvedValue({
+      ok: true,
+      background_jobs_running: 1,
+      background_jobs_left_unchecked: true,
+    } as never)
+    const { close } = setup()
+    close('chat-a')
+    await waitFor(() => expect(screen.getByTestId('agent-switch-notice').textContent)
+      .toContain('could not check whether they left a process running'))
+  })
+
+  it('keeps named survivors and the omitted count alongside an unchecked session', async () => {
+    vi.mocked(api.deleteChatSlot).mockResolvedValue({
+      ok: true,
+      background_jobs_running: 2,
+      background_jobs_left_running: [{ pid: 4242, cmd: 'sleep' }],
+      background_jobs_left_total: 4,
+      background_jobs_left_unchecked: true,
+    } as never)
+    const { close } = setup()
+    close('chat-a')
+    await waitFor(() => {
+      const text = screen.getByTestId('agent-switch-notice').textContent
+      expect(text).toContain('still run: 4242 (sleep), +3.')
+      expect(text).toContain('could not check the other tasks.')
+      // One "Session closed." for both cases.
+      expect(text?.split('Session closed.').length).toBe(2)
+    })
+    expect(undoButton()).toBeTruthy()
+  })
+
   it('leaves a newer notice alone when the count arrives late', async () => {
     const closeA = deferred<unknown>()
     vi.mocked(api.deleteChatSlot).mockReturnValueOnce(closeA.promise as never).mockResolvedValue({ ok: true } as never)

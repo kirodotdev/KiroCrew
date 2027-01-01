@@ -120,6 +120,25 @@ async def test_pause_all_stops_a_background_command_and_resume_continues_its_ses
 
 
 @pytest.mark.asyncio
+async def test_a_command_that_left_a_process_counts_as_stopped(routes, jobs, monkeypatch):
+    """The engine confirmed the end; a process the command detached does not undo the stop."""
+    from kiro_crew.agent_sdk import job_leftovers as jl
+
+    providers = jobs("w4")
+    monkeypatch.setattr(jl, "checks_here", lambda: True)
+    monkeypatch.setattr(
+        jl,
+        "check_jobs",
+        lambda provider, session_id, tasks: {
+            t.id: jl.LeftCheck(True, (jl.Leftover(4242, "sleep", 0.0),)) for t in tasks
+        },
+    )
+    resp = await routes.handler.api_crew_pause(_req(_crew(_TREE, providers)))
+    assert json.loads(resp.text)["stopped"] == ["w1", "w3", "w4"]
+    assert crew_pause.record("root")["stopped"] == ["root", "w1", "w3", "w4"]
+
+
+@pytest.mark.asyncio
 async def test_the_note_does_not_say_that_a_command_was_stopped_before_it_was(routes, jobs):
     """The note goes out before the stop, and the command can end by itself in between."""
     providers = jobs("w4")

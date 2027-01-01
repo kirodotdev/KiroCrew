@@ -8317,6 +8317,8 @@
       "dismiss_failed": "この通知を閉じたことを保存できませんでした。再び表示される場合があります。"
     },
     "runBackgroundJobs": {
+      "stop_left_running": "停止しました。停止時点では、次のプロセスがまだ実行中でした：{{processes}}。kill <pid> でプロセスを終了する前に、その pid を確認してください。",
+      "stop_left_unchecked": "停止しました。{{productName}} は、実行中のプロセスが残っているか確認できませんでした。",
       "list_failed": "この実行のバックグラウンドタスクを読み込めませんでした",
       "scope_note": "Stop はそのタスクだけを止めます。実行は続きます。",
       "stop_failed_named": "{{name}} を停止できませんでした",
@@ -10703,6 +10705,8 @@
         "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。",
         "decision_card_save_failed": "「{{title}}」への回答はこのボットに届いておらず、このチャットも保存できませんでした。「設定 > デベロッパー > システム」でディスクの空き容量を確認し、カードが戻ったらもう一度回答してください。",
         "background_job_memory_stopped": "メモリが極端に不足しているため、{{productName}} はこのチャットのバックグラウンドタスク「{{description}}」を停止しています。このタスクは、メモリ使用量が最も多いバックグラウンドタスクの1つでした（{{mb}} MB）。",
+        "background_job_left_running": "バックグラウンドジョブ「{{description}}」は停止しましたが、独立したセッションで起動した可能性のあるプロセスがまだ実行中です：{{processes}}。{{productName}} はこれらを停止していません。実行を続ける必要がないプロセスは、kill <pid> で終了してください。",
+        "background_job_left_unchecked": "バックグラウンドジョブ「{{description}}」は停止しました。{{productName}} は、このジョブが独立したセッションで起動したプロセスがまだ実行中かどうか確認できませんでした。",
         "worker_stop_unsaved": "メンバーを停止しましたが、この停止はまだ保存されていません。再起動後に作業が再び始まった場合は、停止してください。",
         "queue_removal_unsaved": "キュー内のメッセージを削除しましたが、この削除はまだ保存されていません。再起動後に実行された場合は、停止してください。",
         "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
@@ -21790,6 +21794,9 @@
       "new_chat_with": "{{name}} と新しいチャット",
       "session_closed": "セッションを閉じました。",
       "session_closed_tasks_stopped_other": "セッションを閉じました。実行中のバックグラウンドタスク {{count}} 件を停止しました。",
+      "session_closed_tasks_left": "セッションを閉じました。バックグラウンドタスクは停止しましたが、それらが独自のセッションで起動した可能性のあるプロセスがまだ動いています：{{processes}}。動かし続ける必要がないものは kill <pid> で終了してください。",
+      "session_closed_tasks_left_unchecked": "セッションを閉じました。バックグラウンドタスクは停止しました。{{productName}} は、それらが独自のセッションでプロセスを動かしたまま残したかどうかを確認できませんでした。",
+      "session_closed_tasks_left_also_unchecked": "{{productName}} は、ほかのタスクを確認できませんでした。",
       "undo_close": "元に戻す"
     },
     "channelOrigin": {

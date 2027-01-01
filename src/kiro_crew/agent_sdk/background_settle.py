@@ -361,14 +361,19 @@ async def stop_running(
     timeout: float = _CANCEL_TIMEOUT_SECS,
     only: str | None = None,
     results: dict[str, str] | None = None,
+    left: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Stop each job still running on *provider*'s session: ``(confirmed, not confirmed)``.
+    """Stop each job still running on *provider*'s session: ``(stopped, not confirmed)``.
 
     *only*: the one job id a person's Stop names; every other job runs on.
     *results*: when given, gets each asked job's id with how its stop ended:
-    ``confirmed``, ``unconfirmed`` (the engine took the stop and did not say that the
-    job ended), ``refused`` (the engine itself answered with an error) or ``unanswered``,
-    so a person's Stop can say which, job by job.
+    ``confirmed``, ``left_running``, ``unconfirmed`` (the engine took the stop and did not
+    say that the job ended), ``refused`` (the engine itself answered with an error) or
+    ``unanswered``, so a person's Stop can say which, job by job. A stop KAS confirmed that
+    left a process running in a session of its own, or whose check could not run, is
+    ``left_running`` and not confirmed (``agent_sdk.job_leftovers``):
+    *left*, when given, gets that job's id with what an answer's row says of it
+    (``left_running`` or ``left_unchecked``).
 
     Each list holds job descriptions. Recorded first as Kiro Crew's own stop (*reason*,
     ``run_deadline``) with *notice*, then asked of KAS, every job at once within one
@@ -407,6 +412,7 @@ async def stop_running(
         elif (said := _confirmed(answer, task.id)) is not None:
             (confirmed if said else unconfirmed).add(task.id)
 
+    deadline = time.monotonic() + timeout
     unanswered = {t.id for t in running} if timeout <= 0 else set()
     if timeout > 0:
         try:
@@ -414,6 +420,9 @@ async def stop_running(
         except asyncio.TimeoutError:
             logger.warning("background jobs: KAS did not answer the run's stops in time")
             unanswered |= {t.id for t in running if t.id not in confirmed}
+    demoted = await _demote_left(
+        provider, session_id, running, confirmed, left, deadline - time.monotonic()
+    )
     if reason is not None:
         # A stop KAS never answered did not happen; one it answered stands, as the
         # chat's own stops read it (``dashboard.background_tasks.crew_stop``).
@@ -423,14 +432,54 @@ async def stop_running(
         for t in running:
             if t.id in confirmed:
                 results[t.id] = "confirmed"
+            elif t.id in demoted:
+                results[t.id] = "left_running"
             elif t.id in refused:
                 results[t.id] = "refused"
             elif t.id in unconfirmed:
                 results[t.id] = "unconfirmed"
             else:
                 results[t.id] = "unanswered"
-    names = [(t.id in confirmed, t.description or t.id) for t in running]
+    names = [(t.id in confirmed or t.id in demoted, t.description or t.id) for t in running]
     return [n for ok, n in names if ok], [n for ok, n in names if not ok]
+
+
+async def _demote_left(
+    provider: Any,
+    session_id: str,
+    running: list[bt.BackgroundTask],
+    confirmed: set[str],
+    left: dict[str, dict[str, Any]] | None,
+    timeout: float,
+) -> set[str]:
+    """Drop from *confirmed* each job whose stop left a process, or could not be checked;
+    the ids dropped."""
+    from kiro_crew.agent_sdk import job_leftovers as jl
+
+    stopped = [t for t in running if t.id in confirmed]
+    if not stopped or not jl.checks_here():
+        return set()
+    checks = None
+    if timeout > 0:
+        try:
+            checks = await asyncio.wait_for(
+                asyncio.to_thread(jl.check_jobs, provider, session_id, stopped),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            pass
+    demoted: set[str] = set()
+    for task in stopped:
+        check = (checks or {}).get(task.id, jl.LeftCheck(False))
+        if check.checked and not check.left:
+            continue
+        confirmed.discard(task.id)
+        demoted.add(task.id)
+        if left is not None:
+            left[task.id] = (
+                jl.wire_fields(check.left) if check.checked else {"left_unchecked": True}
+            )
+    return demoted
 
 
 async def stop_after_run(provider: Any, text: str) -> str:
@@ -443,7 +492,9 @@ async def stop_after_run(provider: Any, text: str) -> str:
     shortcut: the job's outcome is not read; reading it there is a follow-up.
     """
     why = "the scheduled run had already ended"
-    note = stopped_note(await stop_running(provider, f"Stopped: {why}."), why=why)
+    left: dict[str, dict[str, Any]] = {}
+    stopped = await stop_running(provider, f"Stopped: {why}.", left=left)
+    note = stopped_note(stopped, why=why, left=left)
     return "\n\n".join(p for p in (text, note) if p)
 
 
@@ -459,6 +510,7 @@ def stopped_note(
     unread: bool = False,
     error: str = "",
     asked: bool = True,
+    left: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """The line a run's result carries for what :func:`stop_running` did, else ``""``.
 
@@ -476,6 +528,16 @@ def stopped_note(
             f"Kiro Crew stopped {len(done)} background job(s) still running ({why}): "
             f"{_named(done)}."
         )
+    for job_id, detail in (left or {}).items():
+        if detail.get("left_unchecked"):
+            parts.append(f"Kiro Crew could not check whether job {job_id} left a process running.")
+        elif detail.get("left_running"):
+            pids = ", ".join(f"pid {p['pid']}" for p in detail["left_running"])
+            total = detail["left_running_total"]
+            parts.append(
+                f"Job {job_id} may have left {total} processes running in a session "
+                f"of their own: {pids}. Kiro Crew did not stop them."
+            )
     if unconfirmed and asked:
         parts.append(
             f"Kiro Crew asked to stop {len(unconfirmed)} background job(s) ({why}), but the "
@@ -613,8 +675,9 @@ async def _run_next_wake(
     # Never past the half of the margin kept for the run's own report.
     left = seconds_left - margin / 2
     timeout = max(0.0, min(_CANCEL_TIMEOUT_SECS, margin / 2, left))
-    stopped = await stop_running(provider, f"Stopped: {why}.", timeout=timeout)
-    note = stopped_note(stopped, why=why, unread=unread, asked=timeout > 0)
+    leftovers: dict[str, dict[str, Any]] = {}
+    stopped = await stop_running(provider, f"Stopped: {why}.", timeout=timeout, left=leftovers)
+    note = stopped_note(stopped, why=why, unread=unread, asked=timeout > 0, left=leftovers)
     return False, " ".join(p for p in (note, lost_note(session_key, provider)) if p)
 
 
@@ -678,8 +741,11 @@ async def read_wakes(
         # left after *until* for the run's own report.
         left = until + stop_secs - awake()
         timeout = max(0.0, min(stop_secs, left))
-        stopped = await stop_running(provider, f"Stopped: {why}.", timeout=timeout)
-        note = stopped_note(stopped, why=why, unread=unread, error=error, asked=timeout > 0)
+        leftovers: dict[str, dict[str, Any]] = {}
+        stopped = await stop_running(provider, f"Stopped: {why}.", timeout=timeout, left=leftovers)
+        note = stopped_note(
+            stopped, why=why, unread=unread, error=error, asked=timeout > 0, left=leftovers
+        )
         return texts, " ".join(p for p in (note, lost_note(session_key, provider)) if p)
 
 

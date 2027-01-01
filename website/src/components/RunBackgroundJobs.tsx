@@ -20,7 +20,7 @@ import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
 import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
-import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, stopLeftText, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
 import { useBgQueryClient } from '../pages/chat/backgroundTasks/backgroundTasksData'
 
 /** How often the list is read while it is shown. */
@@ -58,6 +58,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
   // Per job: an overlapping Stop of another job neither frees nor holds this one.
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set())
   const [unconfirmed, setUnconfirmed] = useState<ReadonlySet<string>>(() => new Set())
+  const [stopLeft, setStopLeft] = useState<ReadonlyMap<string, Awaited<ReturnType<typeof api.runBackgroundJobStop>>>>(() => new Map())
   // A confirmed Stop holds that job's button off until a read started after the
   // answer shows the job's end, so a second press never asks again: job id -> read number.
   const [confirmedAt, setConfirmedAt] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -139,8 +140,10 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
       const answer = await api.runBackgroundJobStop(source, id, taskId)
       // The engine may take longer than the route waits: the next read shows the end.
       const confirmed = answer?.confirmed === true
-      setUnconfirmed(prev => toggled(prev, taskId, !confirmed))
-      if (confirmed) setConfirmedAt(prev => new Map(prev).set(taskId, readSeq.current))
+      const hasLeft = Boolean(answer?.left_running?.length || answer?.left_unchecked)
+      if (hasLeft) setStopLeft(prev => new Map(prev).set(taskId, answer))
+      setUnconfirmed(prev => toggled(prev, taskId, !confirmed && !hasLeft))
+      if (confirmed || hasLeft) setConfirmedAt(prev => new Map(prev).set(taskId, readSeq.current))
     } catch (e: unknown) {
       const unknown = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AcceptedBodyUnreadable')
       setStopFailed(prev => new Map(prev).set(taskId, { name, unknown, report: reportForError(e) }))
@@ -165,6 +168,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
         <ul className="flex flex-col gap-0.5 m-0 p-0 list-none">
           {jobs.map(job => {
             const cause = taskStopCause(job)
+            const left = stopLeft.get(job.id)
             return (
               // The row lights up as one unit on hover, so its Stop reads as this job's.
               // Wraps on a narrow panel: the stop cause drops below and the label keeps its width.
@@ -175,8 +179,13 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
                 {cause && <span className="min-w-0 text-[11px] text-muted break-words" data-testid="run-background-job-cause">{cause}</span>}
                 {/* Only while the latest read still shows it running: a late answer to a
                     Stop of a job that has ended since says nothing. */}
-                {unconfirmed.has(job.id) && job.status === 'running' && (
+                {unconfirmed.has(job.id) && !left && job.status === 'running' && (
                   <span className="text-[11px] text-muted" role="status" data-testid="run-background-jobs-stop-unconfirmed">{i18nT('components.runBackgroundJobs.stop_unconfirmed')}</span>
+                )}
+                {left && (
+                  <span className="w-full text-[11px] text-muted break-words" role="status" data-testid="run-background-jobs-stop-left">
+                    {stopLeftText(left)}
+                  </span>
                 )}
                 {canStop && !confirmedAt.has(job.id) && <StopTaskBtn task={job} onStop={taskId => { void stop(taskId, taskLabel(job)) }} pending={stopping.has(job.id)} />}
               </li>

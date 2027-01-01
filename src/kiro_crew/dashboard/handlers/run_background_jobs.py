@@ -119,12 +119,14 @@ async def _stop(
             return _error("That job is not running.", 409, "task_not_running")
         if not bt.BACKEND_ACTIONS.get(task.backend, bt.NO_ACTIONS).cancel:
             return _error("This run's engine cannot stop a job.", 409, "action_unsupported")
-        results = await stop_for_person(provider, only=task_id, person=person)
+        left: dict[str, dict[str, Any]] = {}
+        results = await stop_for_person(provider, only=task_id, person=person, left=left)
         ended = results.get(task_id)
         if ended == "refused":
             return _error("The engine refused to stop the job.", 502, "stop_refused")
         return web.json_response(
-            {"task_id": task_id, "confirmed": ended == "confirmed"}, status=202
+            {"task_id": task_id, "confirmed": ended == "confirmed", **left.get(task_id, {})},
+            status=202,
         )
     return _error("No such background job in this run.", 404, "task_not_found")
 

@@ -15,7 +15,7 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { isEndUnknown, useBgQueryClient } from './backgroundTasksData'
-import { StopTaskBtn, TaskRunFigure, TaskStatusBadge, openBackgroundTasks, smallBtn, taskStopCause, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
+import { StopLeftNotice, StopTaskBtn, TaskRunFigure, TaskStatusBadge, openBackgroundTasks, smallBtn, taskStopCause, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
 
 /** The pill icon and its colour for a row whose call is a background task. */
 export function taskPillIcon(task: BackgroundTask): { Icon: LucideIcon; className: string } {
@@ -32,7 +32,7 @@ export function taskPillIcon(task: BackgroundTask): { Icon: LucideIcon; classNam
 export function ToolJobLine({ slot, task }: { slot: string; task: BackgroundTask }) {
   const dispatch = useAppDispatch()
   const now = useTick(task.status === 'running' && !isEndUnknown(task))
-  const { stop, pendingId, failed, reset } = useStopTask(slot)
+  const { stop, pendingId, failed, left, reset } = useStopTask(slot)
   const cause = taskStopCause(task)
   return (
     <>
@@ -49,6 +49,7 @@ export function ToolJobLine({ slot, task }: { slot: string; task: BackgroundTask
     </div>
     {/* Its own row: the notice brings two controls of its own. */}
     {failed && <div className="ml-5 mt-1"><ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={reset} testId="tool-job-stop-error" /></div>}
+    {left && <div className="ml-5 mt-1"><StopLeftNotice text={left} testId="tool-job-stop-left" /></div>}
     </>
   )
 }

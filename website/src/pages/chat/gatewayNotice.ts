@@ -182,6 +182,8 @@ const NOTICE_FAMILIES = {
   program_wake_failed: { role: 'error', card: 'error' },
   decision_card_save_failed: { role: 'error', card: 'error' },
   background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
+  background_job_left_running: { role: 'notice', card: 'notice', tone: 'warn' },
+  background_job_left_unchecked: { role: 'notice', card: 'notice', tone: 'warn' },
   chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
   bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
@@ -325,6 +327,8 @@ const COPY_KEY = {
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
   decision_card_save_failed: 'pages.chat.gatewayNotice.decision_card_save_failed',
   background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
+  background_job_left_running: 'pages.chat.gatewayNotice.background_job_left_running',
+  background_job_left_unchecked: 'pages.chat.gatewayNotice.background_job_left_unchecked',
   chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
   bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
 } as const satisfies Record<GatewayNoticeToken, string>

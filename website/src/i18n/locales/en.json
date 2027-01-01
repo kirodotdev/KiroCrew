@@ -4736,6 +4736,8 @@
         "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
         "decision_card_save_failed": "Your answer to “{{title}}” did not reach this bot, and this chat could not be saved. Check free disk space in Settings > Developer > System, then answer again when the card is back.",
         "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. It was one of the background tasks using the most memory ({{mb}} MB).",
+        "background_job_left_running": "The background job \"{{description}}\" was stopped, but processes it may have started in a session of its own still run: {{processes}}. {{productName}} did not stop them. If one is not meant to keep running, end it with kill <pid>.",
+        "background_job_left_unchecked": "The background job \"{{description}}\" was stopped. {{productName}} could not check whether a process it started in a session of its own still runs.",
         "worker_stop_unsaved": "A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it.",
         "queue_removal_unsaved": "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.",
         "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."

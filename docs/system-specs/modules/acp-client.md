@@ -5541,6 +5541,41 @@ with background jobs on read such a turn. Design record:
   exit finds none to record as `outcome_unknown` and a chat opened again lists them as
   stopped. A linked slot's session outlives its tab, so its jobs run on and are not
   counted.
+- **What a stopped job left running.** KAS stops a job by signalling its command's
+  process group, so a process the command put in a session of its own (`setsid`, a
+  double fork through one) outlives the stop while KAS answers `confirmed: true`. Kiro
+  Crew stops none of them: such a process may be meant to stay (a server), and nothing
+  says which job started it. It says one is left instead (`agent_sdk/job_leftovers`), on
+  Linux only, from `/proc`: a process of the gateway's user, not finished, whose
+  environment carries `KIRO_SESSION_ID=<the job's session>` (KAS sets it on the
+  commands it runs) and no `KIROCREW_HOOK_EVENT` (Kiro Crew sets the session id on its
+  own hook processes too, `hook_runtime/script_hooks`, and skips them), outside the
+  engine's process tree, and started no earlier than the job's
+  command (`job_call_start`: the minimum observed start from the end's `durationMs`,
+  a person's move or the running call; only without those, the job start minus 60 s). A
+  person's Stop, one job or all, answers that row `confirmed: false` with
+  `left_running: [{pid, cmd}]` plus `left_running_total`
+  (`dashboard/background_job_leftovers.mark_cancel_rows`). The list names at most ten
+  processes; `cmd` is the redacted, single-line program name, from the
+  executable, never the command line. An unreadable executable name leaves only the
+  pid if the process is still alive with the same start time;
+  a run's Stop and a run's deadline do the same (`background_settle.stop_running`,
+  result `left_running`). Every stopped end but a close and the gateway's shutdown,
+  the agent's own stop and the run-time limit included, posts a `background_job_stop`
+  row in the job's chat with a localized `background_job_left_running` or
+  `background_job_left_unchecked` token (`background_job_leftovers.install`). The model
+  note uses only fixed wording, the job id, count and integer pids, never process text.
+  A close answers `background_jobs_left_running` plus `background_jobs_left_total` once
+  its sessions are torn down (`JobsAtClose.left_reply`). The close notice names those
+  processes and appends `, +N` for omitted entries, independently of any unchecked
+  session. Slack stops and run-deadline notes distinguish survivors from an engine
+  that did not confirm a stop. The run panel keeps what a Stop left beneath the job
+  even after the job ends. A run stop uses one deadline for cancellation and inspection;
+  no time left or a scan timeout is unchecked. A check that cannot run
+  (no start known, `/proc` unreadable) answers `left_unchecked` /
+  `background_jobs_left_unchecked` and never `confirmed: true`. Off Linux every answer
+  is the engine's. A process another command of the same chat detached while the job
+  ran is named too: the row says "may".
 - **A `/compact` over a job's turn.** `_kiro/session/compact` starts no turn, so a turn KAS
   starts for a job that ended before or during the request does not belong to its reader.
   KAS refuses the request at once while that turn runs. The reader puts aside every frame

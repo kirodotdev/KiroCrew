@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.agent_sdk import job_leftovers as jl
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,10 @@ _STOP_NOTE = (
     "{notice} No person asked for this stop. If the end notice of this job ({job}) gives "
     '`stopReason="user"`, name Kiro Crew as the one that stopped the job when you report it, '
     "and say why."
+)
+_LEFT_NOTE = (
+    "{notice} When you report the stop of this job ({job}), do not say that all of its "
+    "processes ended."
 )
 _STOP_FAILED_NOTE = "Kiro Crew could not stop {jobs}: {still_runs}. Do not report {it} as stopped."
 _STOP_UNCONFIRMED_NOTE = (
@@ -236,6 +241,23 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
     await _tell(provider, session_id, task.id, _STOP_NOTE.format(notice=said, job=task.id))
 
 
+async def tell_model_left(
+    provider: Any, session_id: str, task: bt.BackgroundTask, check: jl.LeftCheck
+) -> None:
+    """Tell the model only fixed wording, the job id, the count and integer pids."""
+    if check.checked:
+        pids = ", ".join(str(int(p.pid)) for p in check.left[: jl.MAX_NAMED])
+        said = (
+            f"The stopped background job may have left {len(check.left)} processes running "
+            f"in a session of their own. Process ids: {pids}."
+        )
+    else:
+        said = (
+            "Kiro Crew could not check whether the stopped background job left a process running."
+        )
+    await _tell(provider, session_id, task.id, _LEFT_NOTE.format(notice=said, job=task.id))
+
+
 def _named(tasks: Sequence[bt.BackgroundTask]) -> str:
     """*tasks* as a note names them: what each one is, with its id.
 
@@ -313,13 +335,18 @@ async def tell_model_still_runs(
 
 
 async def stop_for_person(
-    provider: Any, *, only: str | None = None, person: bool = True
+    provider: Any,
+    *,
+    only: str | None = None,
+    person: bool = True,
+    left: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     """Stop a run's or a thread's running jobs (*only* one of them) as KAS's own stop: how
     each ended (``background_settle.stop_running``'s ``results``).
 
     The model is told that a person did it, unless *person* is False: an app or an agent
-    pressed it.
+    pressed it. *left*, when given, gets what each stop left running
+    (``background_settle.stop_running``'s ``left``).
     """
     from kiro_crew.agent_sdk import background_settle
 
@@ -328,7 +355,13 @@ async def stop_for_person(
     results: dict[str, str] = {}
     await tell_model_person_stop(provider, tasks)
     await background_settle.stop_running(
-        provider, "", reason=None, timeout=PERSON_STOP_SECS, only=only, results=results
+        provider,
+        "",
+        reason=None,
+        timeout=PERSON_STOP_SECS,
+        only=only,
+        results=results,
+        left=left,
     )
     if person:
         # From the answer, not *tasks*: a job may have started since those were read.
@@ -394,6 +427,7 @@ __all__ = [
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_model_left",
     "tell_model_person_stop",
     "tell_model_still_runs",
     "tell_model_turns_paused",

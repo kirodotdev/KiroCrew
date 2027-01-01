@@ -26,7 +26,7 @@ import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTitle, taskTone, useStopTask, useTaskCommands, useTick } from './BackgroundTaskParts'
+import { StopLeftNotice, StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTitle, taskTone, useStopTask, useTaskCommands, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
 import { useDockHidden } from './dockHidden'
 
@@ -87,7 +87,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   const reduceMotion = useReducedMotion()
   const now = useTick(running > 0)
   const commands = useTaskCommands(slot, tasks)
-  const { stop, pendingId, failed, reset } = useStopTask(slot)
+  const { stop, pendingId, failed, left, reset } = useStopTask(slot)
   const stoppable = allTasks.filter(t => t.can_cancel)
   // The active chat's turn state lives outside `slotRun`; this selector reads both.
   const slotRunning = useAppSelector(s => selectSlotTurnRunning(s, slot))
@@ -141,18 +141,21 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   )
   const open = () => openBackgroundTasks(dispatch, slot)
   const stopFailed = failed || stopAll.isError
-  const stopNotice = stopFailed && (
+  // A Stop that stopped its job but left a process running says so here.
+  const leftText = [left, stopAll.data ?? ''].filter(Boolean).join(' ')
+  const stopNotice = (stopFailed || leftText) && (
     <div className="px-3 pb-1.5">
       {/* askAgent on the chat page: a status pane with no editable field of its own.
           None from a Bot's chat: leaving the Members page drops a staged quote. */}
-      <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent={panelLinks} onDismiss={() => { reset(); stopAll.reset() }} testId="background-tasks-stop-error" />
+      {stopFailed && <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent={panelLinks} onDismiss={() => { reset(); stopAll.reset() }} testId="background-tasks-stop-error" />}
+      <StopLeftNotice text={leftText} testId="background-tasks-stop-left" />
     </div>
   )
   const noticeWhileAway = putAway && stopFailed
   useEffect(() => { onNotice(noticeWhileAway) }, [noticeWhileAway, onNotice])
   useEffect(() => () => onNotice(false), [onNotice])
   // Put away: a failed Stop is still told, nothing else is drawn.
-  if (putAway) return stopNotice ? <div className="pt-1.5">{stopNotice}</div> : null
+  if (putAway) return stopFailed ? <div className="pt-1.5">{stopNotice}</div> : null
   return (
     <div data-testid="background-tasks-section">
       {/* Wraps on a narrow pane: the actions move under the title, never off it. */}

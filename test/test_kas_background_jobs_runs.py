@@ -90,7 +90,14 @@ def _CONFIRMED(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _start_job(task_id: str = JOB) -> None:
-    bt.STORE.upsert(SID, bt.BACKEND_KAS, task_id, status=bt.STATUS_RUNNING, description="build")
+    bt.STORE.upsert(
+        SID,
+        bt.BACKEND_KAS,
+        task_id,
+        status=bt.STATUS_RUNNING,
+        description="build",
+        started_at="2026-01-01T00:00:00+00:00",
+    )
 
 
 # ── which sessions get jobs, and how ──

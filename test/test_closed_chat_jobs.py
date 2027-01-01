@@ -26,7 +26,13 @@ def _run_job(slot, job: str) -> str:
     """A running job in *slot*'s chat, on an engine of its own; its session id."""
     sid = f"sid-{slot.key}"
     bt.STORE.upsert(
-        sid, bt.BACKEND_KAS, job, runtime_tag=f"rt-{slot.key}", status=bt.STATUS_RUNNING
+        sid,
+        bt.BACKEND_KAS,
+        job,
+        runtime_tag=f"rt-{slot.key}",
+        status=bt.STATUS_RUNNING,
+        # A KAS job always names its start, which is what a stop's leftover check reads.
+        started_at="2026-01-01T00:00:00+00:00",
     )
     bt.STORE.bind(sid, effective_session_key(slot), None)
     return sid
