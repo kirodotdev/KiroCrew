@@ -53,6 +53,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.restored_rows import chained_older
+from kiro_crew.dashboard.side_model_pick import chat_model_pick
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
 from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
@@ -1176,6 +1177,7 @@ async def _thread_turn_body(
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         kiro_agent: str | None = None
+        cfg: KiroCrewConfig | None = None
         hooks: HookManager | None = (
             state.context_builder.hooks if state.context_builder is not None else None
         )
@@ -1254,6 +1256,9 @@ async def _thread_turn_body(
             # Memory withheld as in the incognito or temporary parent (on claude,
             # Claude Code's auto-memory off), as on a Side Chat.
             session_kwargs["include_memory"] = False
+        # The chat's own model and effort, as on a Side Chat.
+        model_pick = await chat_model_pick(state, slot, cfg)
+        session_kwargs.update(model_pick.start_kwargs())
 
         # A thread turn never reuses a session: the one it acquires is destroyed
         # in the finally below, so every reply cold-starts under the agent, the
@@ -1268,6 +1273,7 @@ async def _thread_turn_body(
             **session_kwargs,
         )
         acquired_key = session_key
+        await model_pick.settle(provider, session_key)
         threads = await asyncio.to_thread(log.read_threads, history_key)
         # A shell read runs only when its program name can be vouched for. While
         # the environment refuses every name (a PowerShell profile, an inherited

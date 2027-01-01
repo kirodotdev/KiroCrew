@@ -620,7 +620,7 @@ export function useDesktopAgentPanel() {
   const submitRef = useRef<() => void>(() => {})
   /** An utterance's end: the hands-free session's while one is open, else the
    *  field's send. */
-  const endpointRef = useRef<(nextBegan?: boolean) => void>(() => submitRef.current())
+  const endpointRef = useRef<(nextBegan?: boolean, beganAt?: number) => void>(() => submitRef.current())
   const [ownDraft] = useState(newOwnDraft)
   useOwnDraft(ownDraft, slot, text)
   const voice = useComposerVoice({
@@ -628,7 +628,7 @@ export function useDesktopAgentPanel() {
     inputRef: textRef,
     setInput: setText,
     own: ownDraft,
-    onAutoSubmit: nextBegan => endpointRef.current(nextBegan),
+    onAutoSubmit: (...told) => endpointRef.current(...told),
   })
   const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
   /** Words said in a hands-free session. */
@@ -672,8 +672,8 @@ export function useDesktopAgentPanel() {
     send: useCallback(() => submitRef.current(), []),
   })
   const sendSpokenRef = useRef<() => void>(() => {})
-  endpointRef.current = nextBegan => {
-    if (sessionOpen()) sessionEndpoint(nextBegan === true)
+  endpointRef.current = (nextBegan, beganAt) => {
+    if (sessionOpen()) sessionEndpoint(nextBegan === true, beganAt)
     else if (spokenOnlyRef.current || !fieldInView()) sendSpokenRef.current()
     else submitRef.current()
   }

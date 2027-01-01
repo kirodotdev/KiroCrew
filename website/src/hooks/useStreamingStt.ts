@@ -51,8 +51,10 @@ const PREPARE_TIMEOUT_FALLBACK_MS = 300000
 // Older gateways omit their finalization budget. Give their default five-minute
 // native decode ceiling a little transport/cleanup headroom.
 const DEFAULT_FINAL_TIMEOUT_MS = 315000
-// 16 kHz mono Int16: retain a preparation window of speech before auto-stopping.
-const MAX_BUFFERED_BYTES = (READY_TIMEOUT_MS / 1000) * 16000 * 2
+// 16 kHz mono Int16.
+const BYTES_PER_MS = 32
+// Retain a preparation window of speech before auto-stopping.
+const MAX_BUFFERED_BYTES = READY_TIMEOUT_MS * BYTES_PER_MS
 const WORKLET_FLUSH_TIMEOUT_MS = 500
 
 export const streamingSupported =
@@ -82,8 +84,9 @@ interface Opts {
   onDevice?: (label: string, id: string) => void
   /** Fired when the backend endpointer judges the utterance complete, with
    *  whether the next utterance had already begun when it judged (the frame's
-   *  `next_began`). */
-  onEndpoint?: (nextBegan: boolean) => void
+   *  `next_began`), and when the sound of its words began, on this page's clock,
+   *  where the recognizer told that (`began_at_ms`). */
+  onEndpoint?: (nextBegan: boolean, beganAt?: number) => void
   /**
    * What the recogniser is doing while this session waits for it — byte progress
    * of a one-time model download, or a load with no bytes to report — and `null`
@@ -443,6 +446,12 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     // Setup may fail before the audio module finishes loading.
     void readyPromise.catch(() => {})
 
+    // Each batch of sound: how many ms the stream holds with it, and when it came here.
+    const batches: { until: number; at: number }[] = []
+    /** When the sound at *ms* of the stream was heard. A busy page takes a batch late and a gap
+     *  delays only what comes after it, so the shortest delay from there on is the true one. */
+    const heardAt = (ms: number) => ms + Math.min(...batches.filter(b => b.until > ms).map(b => b.at - b.until))
+
     let lastPartial = ''
     let reportedError = false
     cutRef.current = () => {
@@ -519,7 +528,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // so the caller can submit directly.
           // Ignored while muted: silence is all the recogniser hears then, and
           // it would judge the utterance finished and send it.
-          if (msg.complete && !mutedRef.current) onEndpointRef.current?.(msg.next_began === true)
+          const beganAt = heardAt(msg.began_at_ms)
+          if (msg.complete && !mutedRef.current) onEndpointRef.current?.(msg.next_began === true, Number.isFinite(beganAt) ? beganAt : undefined)
         } else if (msg.type === 'status') {
           // Preparation progress, ahead of `ready`. Two stages say work is under
           // way -- the weight fetch, which has bytes, and the load that follows
@@ -691,6 +701,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       if (captureFlushed || session.cancelled || sessionRef.current !== session) return
       const raw = e.data as ArrayBuffer
       if (!(raw instanceof ArrayBuffer)) return
+      batches.push({ until: (batches.at(-1)?.until ?? 0) + raw.byteLength / BYTES_PER_MS, at: Date.now() })
       // A frame read while muted may still hold up to one batch of audio from
       // before the press, so the whole frame goes as zeros.
       const chunk = mutedRef.current ? new ArrayBuffer(raw.byteLength) : raw

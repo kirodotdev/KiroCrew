@@ -284,6 +284,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PRIORITY_NORMAL,
         SCAN_CHECK_ROWS,
         SESSION_QUERY_INSTRUCTION,
+        EmbeddingQueueBusy,
         EmbeddingWork,
         ScanAbandoned,
         _backlog_boost,
@@ -296,6 +297,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bulk_duty_cycle,
         bulk_embed_threads,
         bulk_pace_delay,
+        embed_queue_refused,
         embedding_child_process_enabled,
         embedding_idle_evict_secs,
         embedding_weight_repack,
@@ -304,6 +306,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         query_priority,
         small_memory_host,
         stop_if_abandoned,
+        watch_queue_refusal,
         work_phase,
     )
     from kiro_crew.embeddings_shared import (  # noqa: F401

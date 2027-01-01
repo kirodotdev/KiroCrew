@@ -479,7 +479,7 @@ on `voice_start` a request made elsewhere) as a line of the current reply, in th
 renderer's memory only. A reply's first sentence is asked for only once the person is not in the
 middle of a phrase of an open hands-free session, and its first audio plays only then too (`personPauses`, 8 s at most; computer-use.md,
 "The hands-free voice session"). The desktop agent's self-echo guard reads only what
-played (`noteAudible`, which every playback path notes, read through `playedSince`):
+played (`noteAudible`, which every playback path notes, read through `linesSince`):
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.
 
@@ -498,7 +498,8 @@ the end of playback, and so does a sentence that failed to synthesize when the c
 fallback does not read it instead. A sentence the fallback reads is cut only when the
 webview stops short of its end or loses a queued sentence before it (`speakOnClient`'s
 `onCut`, heard just before its `onPlaying(false)`); one it reads to its end leaves the
-reply to play to its end.
+reply to play to its end. All of these but a failed sentence also stop the line that plays
+(`inLine`), so it was not heard whole.
 `noteVoiceIdle` runs whenever nothing is queued, playing on the media element or the
 PCM player, being spoken by client speech, or awaiting synthesis or audio
 (`replyEndedIfDone`); a reply that is complete and not cut has then played to its
