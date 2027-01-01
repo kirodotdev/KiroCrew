@@ -1,12 +1,13 @@
 """Runtime Fabric on, the batch write guard reads a call once (``acp/batch_guard_fabric.py``).
 
-The engine says one call several times over: its ``tool_call``, its permission request and
-each ``tool_call_update`` carry the whole command and arguments. Held here:
+KAS and kiro-cli say one call several times over: most of their ``tool_call`` and
+``tool_call_update`` frames carry the whole command and arguments, and the event of a
+permission request holds them too, filled in from the ``tool_call``. Held here:
 
 * how often a call's command is split and its texts are read, off as on main, and on;
-* that nothing the guard keeps, answers or logs differs from main: the engine's recorded
-  sessions and seeded random batches feed two windows, one per side of the switch, and the
-  two are compared after every step;
+* that nothing the guard keeps, answers or logs differs from main: the recorded sessions of
+  KAS and kiro-cli and seeded random batches feed two windows, one per side of the switch,
+  and the two are compared after every step;
 * which pieces of a text are read for tokens, and that the ones left out hold none.
 """
 
@@ -16,18 +17,18 @@ import asyncio
 import json
 import logging
 import random
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from acp_frame_replay_harness import read_fixture
+from acp_frame_replay_harness import CORPUS, fixture_dir_name, read_fixture
 
 from kiro_crew.acp import batch_guard, batch_guard_tokens
 from kiro_crew.acp._dispatch import classify_notification
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
     EVENT_PERMISSION_REQUEST,
     EVENT_TOOL_CALL,
     AcpEvent,
@@ -35,9 +36,9 @@ from kiro_crew.acp.types import (
 )
 
 SWITCH = "KIROCREW_RUNTIME_FABRIC"
-RECORDINGS = Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "kas"
 
 _SHA = "1f69e7c13c1bb4c1b0bb1fa5b1e2f75c73a25ae0"
+_PUSH = f"git push origin {_SHA}:main"
 _META = {"kiro": {"toolOrigin": "default"}}
 
 
@@ -92,12 +93,14 @@ def _call_frames(call_id: str, command: str, output: str) -> list[JsonRpcMessage
     ]
 
 
-def _handle(session_id: str = "s1") -> tuple[AcpSessionHandle, list[str]]:
+def _handle(
+    session_id: str = "s1", backend: str = ACP_BACKEND_KAS
+) -> tuple[AcpSessionHandle, list[str]]:
     runtime = MagicMock()
-    runtime.acp_backend = ACP_BACKEND_KAS
+    runtime.acp_backend = backend
     runtime._remote_workspace = None
-    runtime.send_response = AsyncMock()
-    runtime.send_error = AsyncMock()
+    for method in ("send_response", "send_error", "send_notification"):
+        setattr(runtime, method, AsyncMock())
     handle = AcpSessionHandle(session_id, asyncio.Queue(), runtime)
     handle._batch_window.set_feeding(True)
     steered: list[str] = []
@@ -150,7 +153,7 @@ def reads(monkeypatch) -> SimpleNamespace:
     [
         # Off, each of the five events asks for the class and whether the call mints ids.
         pytest.param("git log --oneline -3 | head", 10, 1, id="a read"),
-        # A write is also asked which ids it mints: one more split, off for each event.
+        # A write is split once more to see whether it mints them, off for each event.
         pytest.param("git commit -q -m 'keep the reader'", 15, 2, id="a write"),
     ],
 )
@@ -171,12 +174,12 @@ async def test_a_call_the_engine_repeats_is_read_once(
 async def test_the_verdict_of_a_batched_write_splits_no_command_again(fabric_off_and_on, reads):
     handle, steered = _handle()
     look = _call_frames("look", "git log --oneline -3", f"{_SHA[:9]} fix")
-    push = _call_frames("push", f"git push origin {_SHA}:main", "ok")
+    push = _call_frames("push", _PUSH, "ok")
     await _run(handle, [look[0], push[0]])
     before = reads.commands
     assert await _run(handle, [push[1]]) == [False]
     assert _SHA[:12] in steered[0]
-    # Off: the class, the minted ids (which ask for the class first), and the class again.
+    # Off: the class, whether it mints ids (which asks for the class first), the class again.
     assert reads.commands - before == (0 if fabric_off_and_on else 4)
 
 
@@ -286,35 +289,55 @@ def sides(monkeypatch, caplog) -> _Sides:
 _LOOK = _shell("look", "git log -3")
 
 
+def _hidden(command: str) -> AcpEvent:
+    """A shell call whose command stands in the tool input; its arguments do not show it."""
+    return AcpEvent(
+        kind=EVENT_TOOL_CALL,
+        tool_call_id="c",
+        is_shell=True,
+        raw_tool_params={"rev": _SHA},
+        tool_input=json.dumps({"command": command}),
+    )
+
+
+def _decide(text: str) -> AcpEvent:
+    return _tool("c", "work_ledger_record", "kirocrew-work", action="decide", decision=text)
+
+
+def _deep(part: str, bound: int) -> str:
+    """*part* near the end of the *bound* characters the guard reads of a text, with 600
+    blanks or more behind it: whatever it is, the text keeps its length, start and end."""
+    return "word " * ((bound - 800) // 5) + part.ljust(700)
+
+
+_COMMAND_READ = batch_guard.MAX_CLASSIFIED_COMMAND_CHARS
+_TEXT_READ = batch_guard.MAX_SCANNED_TEXT_CHARS
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("first", "then"),
     [
+        pytest.param(_shell("c", "git status"), _shell("c", _PUSH), id="whole"),
+        pytest.param(_hidden("git status"), _hidden("git push"), id="command"),
+        pytest.param(_decide("merged"), _decide(_SHA), id="arguments"),
+        # A reading holds a long text by its key alone, and the verdict takes the class that
+        # goes with it. These say something else by one character: a line break before ``git
+        # push`` makes it a command, and ``z`` for the first digit makes a sha a plain word.
         pytest.param(
-            _shell("c", "git status"), _shell("c", f"git push origin {_SHA}:main"), id="whole"
-        ),
-        # The command stands in the tool input and the arguments do not show it.
-        pytest.param(
-            AcpEvent(
-                kind=EVENT_TOOL_CALL,
-                tool_call_id="c",
-                is_shell=True,
-                raw_tool_params={"rev": _SHA},
-                tool_input=json.dumps({"command": "git status"}),
-            ),
-            AcpEvent(
-                kind=EVENT_TOOL_CALL,
-                tool_call_id="c",
-                is_shell=True,
-                raw_tool_params={"rev": _SHA},
-                tool_input=json.dumps({"command": "git push"}),
-            ),
-            id="command",
+            _shell("c", _deep(f" {_PUSH}", _COMMAND_READ)),
+            _shell("c", _deep(f"\n{_PUSH}", _COMMAND_READ)),
+            id="whole-long",
         ),
         pytest.param(
-            _tool("c", "work_ledger_record", "kirocrew-work", action="decide"),
-            _tool("c", "work_ledger_record", "kirocrew-work", action="decide", decision=_SHA),
-            id="arguments",
+            _hidden(_deep(" git push", _COMMAND_READ)),
+            _hidden(_deep("\ngit push", _COMMAND_READ)),
+            id="command-long",
+        ),
+        pytest.param(
+            _decide(_deep(f"z{_SHA[1:]}", _TEXT_READ)),
+            _decide(_deep(_SHA, _TEXT_READ)),
+            id="arguments-long",
         ),
         # A frame may name only the server, and the permission request the tool.
         pytest.param(
@@ -332,10 +355,45 @@ async def test_a_frame_that_says_something_else_is_read(sides, first, then):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool",
+    [
+        pytest.param(
+            {
+                "mcp_server_name": "someone-elses",
+                "tool_name": "run",
+                "raw_tool_params": {"command": _PUSH},
+            },
+            id="of-a-server",
+        ),
+        pytest.param(
+            {
+                "tool_name": "use_aws",
+                "raw_tool_params": {
+                    "service_name": "s3api",
+                    "operation_name": "create-bucket",
+                    "parameters": {"bucket": _SHA},
+                },
+            },
+            id="built-in",
+        ),
+    ],
+)
+async def test_a_named_tool_with_a_command_is_no_shell_call(sides, tool):
+    # A harness may mark both as shell, and a command that writes can be read from both. The
+    # tables name neither tool, so the guard judges neither.
+    call = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="c", is_shell=True, **tool)
+    sides.feed(batch_guard.note_dispatched, _LOOK)
+    sides.feed(batch_guard.note_dispatched, call)
+    assert sides.member("c").klass == ""
+    assert await sides.approve(call) is None
+
+
+@pytest.mark.asyncio
 async def test_a_peer_its_request_names_late_is_judged_as_what_it_is(sides):
     args = {"item_id": "it_7c0ffee1"}
     sides.feed(batch_guard.note_dispatched, _tool("look", "", "kirocrew-work", **args))
-    push = _shell("push", f"git push origin {_SHA}:main")
+    push = _shell("push", _PUSH)
     sides.feed(batch_guard.note_dispatched, push)
     assert await sides.approve(_tool("look", "work_ledger_read", "kirocrew-work", **args)) is None
     assert _SHA[:12] in (await sides.approve(push) or "")
@@ -343,7 +401,7 @@ async def test_a_peer_its_request_names_late_is_judged_as_what_it_is(sides):
 
 def test_arguments_sent_before_the_guard_was_on_are_read_once_it_is(monkeypatch, caplog):
     sides = _Sides(monkeypatch, caplog, gated=True)
-    push = _shell("push", f"git push origin {_SHA}:main")
+    push = _shell("push", _PUSH)
     sides.feed(batch_guard.note_dispatched, push)
     assert sides.member("push").tokens == frozenset()
     sides.feed(batch_guard.BatchWindow.set_feeding, True)
@@ -387,7 +445,7 @@ async def test_a_request_that_names_no_tool_is_judged_by_its_own_class(sides):
     # The member keeps the class its announcement gave it; the request has none, whether it
     # is read or says what the last frame said.
     sides.feed(batch_guard.note_dispatched, _LOOK)
-    sides.feed(batch_guard.note_dispatched, _shell("push", f"git push origin {_SHA}:main"))
+    sides.feed(batch_guard.note_dispatched, _shell("push", _PUSH))
     nameless = AcpEvent(kind=EVENT_PERMISSION_REQUEST, tool_call_id="push")
     assert await sides.approve(nameless) is None
     assert await sides.approve(nameless) is None
@@ -407,23 +465,28 @@ async def test_an_operators_prefix_is_still_looked_for_at_the_verdict(sides):
 
 
 @pytest.mark.asyncio
-async def test_every_recorded_session_leaves_the_same_window(monkeypatch):
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_KIRO], ids=fixture_dir_name)
+async def test_every_recorded_session_leaves_the_same_window(backend, monkeypatch):
     monkeypatch.setattr(batch_guard, "guard_settings", lambda: (True, ()))
-    calls = 0
-    for path in sorted(RECORDINGS.glob("*.jsonl")):
+    calls = set()
+    for path in sorted((CORPUS / fixture_dir_name(backend)).glob("*.jsonl")):
         _header, recorded = read_fixture(path)
         frames = [JsonRpcMessage.from_dict(frame) for frame in recorded]
         sessions = {(m.params or {}).get("sessionId") for m in frames}
         for session in sorted(s for s in sessions if s):
-            own = [m for m in frames if (m.params or {}).get("sessionId") == session]
             sides = []
             for switch in ("0", "1"):
                 monkeypatch.setenv(SWITCH, switch)
-                handle, steered = _handle(session)
-                sides.append((await _run(handle, own), steered, _kept(handle._batch_window)))
-            assert sides[0] == sides[1], path.name
-            calls += len(sides[0][2]["members"])
-    assert calls > 20, "the recordings hold few calls: little was compared"
+                sides.append((switch, *_handle(session, backend)))
+            for msg in (m for m in frames if (m.params or {}).get("sessionId") == session):
+                after = []
+                for switch, handle, steered in sides:
+                    monkeypatch.setenv(SWITCH, switch)
+                    answers = await _run(handle, [msg])
+                    after.append((answers, steered, _kept(handle._batch_window)))
+                assert after[0] == after[1], path.name
+                calls |= {(path.name, call_id) for call_id in after[0][2]["members"]}
+    assert len(calls) > 10, "the recordings hold few calls: little was compared"
 
 
 _COMMANDS = (
@@ -548,28 +611,20 @@ async def test_random_batches_get_the_same_answers(seed, monkeypatch, caplog):
 
 # ── which pieces of a text are read for tokens ──
 
-#: Every kind of token, each of which a text may hold alone.
+#: Every kind of token a piece holds, each alone.
 _TOKENS = (
-    *(_SHA, _SHA[:7], _SHA[:9].upper(), "deadbee1", "1deadbee", "it_7c0ffee1", "it_deadbeef"),
-    *("art_deadbeef", "art_" + "0a" * 16, "1793952328", "17939523280000000000", "#45", "#451234"),
-    *("chat-5018-1793952328", "chat-1-2", "pull/4512", "pulls/7", "issues/31/comments", "runs/9"),
+    *(_SHA, _SHA[:7], _SHA[:9].upper(), "abcdef1", "deadbee1", "1deadbee", "it_7c0ffee1"),
+    *("it_deadbeef", "art_deadbeef", "art_" + "0a" * 16, "1793952328", "17939523280000000000"),
+    *("#45", "#451234", "chat-5018-1793952328", "chat-1-2", "pull/4512", "pulls/7", "runs/9"),
+    "issues/31/comments",
 )
-#: What looks like one, and what stands between two.
+#: What no piece holds: what only looks like a token, what is read from the whole text (the
+#: number after ``gh pr merge`` or ``"pr":``, a time), and characters of other scripts.
 _NEAR = (
-    *("deadbeef", "abcdef1", "123456789", "#a", "#1", "chat-x-1", "chat-1", "runs/", "pull", "it_"),
-    *(
-        "it_7c0ffee",
-        "art_12",
-        "words",
-        "x2",
-        "a/b.py",
-        "0" * 90,
-        "naïve",
-        "第12行",
-        "１２３４５",
-        "²",
-    ),
-    *("\ud800", "\U0001f600", "_", "pulls-7", "xruns/12", "gh pr merge", '"pr": 17', "07:30:45"),
+    *("deadbeef", "123456789", "#a", "#1", "chat-x-1", "chat-1", "runs/", "pull", "it_", "_"),
+    *("it_7c0ffee", "art_12", "words", "x2", "a/b.py", "0" * 90, "pulls-7", "xruns/12"),
+    *("gh pr merge", "gh pr merge 7", '"pr": 17', "07:30:45"),
+    *("naïve", "第12行", "１２３４５", "²", "\ud800", "\U0001f600"),
 )
 _BETWEEN = (*" \n-/#:,_\"'\\(", "", "\\n", "\x1f", "\x85", "\xa0", "\u3000", "。", "é", "—")
 
