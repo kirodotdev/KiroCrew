@@ -5,7 +5,8 @@ broadcast, so each asks the Crew API's chat list events for a comparison
 (``crew_api_chat_list_events.observe_soon``). That comparison builds every row on the
 loop, and a fleet's worker titles and closes took a quarter of it at 700 chats. Loaded
 only with the Runtime Fabric switch on; over a list of ``_SLICED_PASS_MIN_ROWS`` chats or
-more, an edit then queues one line that compares what it touched and nothing else:
+more, and over any list while a whole one waits to be compared, an edit then queues one
+line that compares what it touched and nothing else:
 
 * a rename or a moved parent (:func:`tell_rows`): the edited chats' rows. A rename knows
   no parent, so the book's ``parent_id`` and ``conductor`` stand;
@@ -30,6 +31,7 @@ from kiro_crew import fabric_slots_push
 from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+from kiro_crew.dashboard.crew_api_chat_list_fabric import ChatLines
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -55,11 +57,15 @@ class _Edits:
 
 #: By state, the line made last. It takes more edits until it starts.
 _EDITS: weakref.WeakKeyDictionary[Any, _Edits] = weakref.WeakKeyDictionary()
-_LINES: weakref.WeakKeyDictionary[Any, list_events.Lines] = weakref.WeakKeyDictionary()
+_LINES: weakref.WeakKeyDictionary[Any, ChatLines] = weakref.WeakKeyDictionary()
 
 
 def told_by_row(state: DashboardState) -> bool:
-    """Whether *state*'s list is long enough that its edits are told here."""
+    """Whether *state*'s edits are told here: its list is long, or a whole list waits to be
+    compared already and each edit would add one."""
+    waiting = list_events._WAITING.get(state)
+    if waiting is not None and waiting.items:
+        return True
     return len(state._slots) >= fabric_slots_push._SLICED_PASS_MIN_ROWS
 
 
@@ -115,7 +121,7 @@ def _line(state: DashboardState) -> _Edits | None:
         return edits
     made = _Edits()
     # Looked up as it runs: a test replaces it.
-    lines = list_events.Lines("chat list edit", lambda: turn_events._lose_unwritten())
+    lines = ChatLines("chat list edit", lambda: turn_events._lose_unwritten())
     lines = _LINES.setdefault(state, lines)
     made.task = lines.put(state, lambda: _tell(state, made), on_loop=True)
     if made.task is None:

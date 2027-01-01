@@ -289,6 +289,10 @@ def turn_lines(state: Any) -> Lines:
 
     # Looked up as it runs: a test replaces it.
     lines = Lines("chat turn event", lambda: turn_events._lose_unwritten())
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import crew_api_chat_list_fabric  # noqa: PLC0415 -- on only
+
+        lines = crew_api_chat_list_fabric.ChatLines(lines.what, lines.lose)
     return _TURN_LINES.setdefault(state, lines)
 
 
