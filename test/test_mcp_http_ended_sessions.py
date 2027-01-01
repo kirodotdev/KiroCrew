@@ -80,6 +80,20 @@ async def test_a_subscribe_that_cannot_be_recorded_is_refused_and_not_sent(gatew
     assert "result" in await gateway.send(sid, SUBSCRIBE)
 
 
+@pytest.mark.asyncio
+async def test_a_session_that_is_over_on_file_has_nothing_more_to_record(gateway):
+    sid = await gateway.open()
+    assert "result" in await gateway.send(sid, SUBSCRIBE)
+    recorded = gateway.path.read_bytes()
+    gateway.disk_full = True
+    assert "result" in await gateway.send(sid, dict(SUBSCRIBE, id=3, params={"uri": "a://c"}))
+    assert await gateway.delete(sid) == 200
+    gateway.disk_full = False
+    assert gateway.path.read_bytes() == recorded
+    await gateway.crash()
+    assert await gateway.call(sid) == 404
+
+
 # -- a DELETE ------------------------------------------------------------------------
 
 
@@ -104,6 +118,17 @@ async def test_a_session_deleted_on_its_first_daemon_is_over_after_a_crash(gatew
     assert await gateway.delete(sid) == 200
     await gateway.crash()
     assert await gateway.call(sid) == 404
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_session_that_had_made_room_is_over_too(gateway, monkeypatch):
+    """The file has its row still: it is not written anew at each session that goes."""
+    monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 1)
+    sids = [await gateway.open() for _ in range(5)]
+    assert [await gateway.call(sid) for sid in sids[:2]] == [404, 200]
+    assert await gateway.delete(sids[0]) == 200
+    await gateway.crash()
+    assert await gateway.call(sids[0]) == 404
 
 
 @pytest.mark.asyncio
@@ -176,6 +201,27 @@ async def test_a_session_rebuilt_while_its_delete_is_written_is_ended_by_it(gate
 
 
 # -- what still comes back -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("swept", [True, False])
+@pytest.mark.parametrize("by", ["a DELETE", "a subscribe"])
+async def test_an_end_that_was_refused_costs_no_session(gateway, by, swept):
+    """That one goes on here, so the next daemon resumes it like the others.
+
+    *swept*: whether the front's sweep wrote the file anew before this daemon ended.
+    """
+    sids = [await gateway.open() for _ in range(2)]
+    gateway.disk_full = True
+    if by == "a DELETE":
+        assert await gateway.delete(sids[0]) == 500
+    else:
+        assert "error" in await gateway.send(sids[0], SUBSCRIBE)
+    gateway.disk_full = False
+    if swept:
+        await http_front_carry.tidy()
+    await gateway.crash()
+    assert [await gateway.call(sid) for sid in sids] == [200, 200]
 
 
 @pytest.mark.asyncio

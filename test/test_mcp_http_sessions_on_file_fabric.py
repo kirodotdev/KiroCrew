@@ -99,7 +99,8 @@ async def test_a_request_cut_while_it_waits_takes_no_other_row_with_it(gateway, 
     (grant,) = http_front._GRANTS.values()
     async with gateway.busy_disk(gateway.open()) as opening:
         if waited == "an answer":
-            session = SimpleNamespace(noted=http_front_carry._FILE.add("its row"))
+            its_row = http_front_carry._FILE.add(*http_front_carry._names(grant, sids[0]))
+            session = SimpleNamespace(noted=its_row)
             cut = asyncio.ensure_future(http_front_carry.on_file(session))
         else:
             cut = asyncio.ensure_future(http_front_carry.end_rebuilds(grant, sids[0]))
@@ -271,6 +272,31 @@ async def test_an_answer_that_changes_what_a_chat_is_owed_waits_for_its_row(own,
     assert ("result" in said) == (answer == "of the call that made state")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rewritten", [True, False])
+async def test_state_made_while_a_sessions_end_is_written_does_not_bring_it_back(
+    own, monkeypatch, rewritten
+):
+    """Nor does it cost another session its row in the write they share.
+
+    *rewritten*: whether the file is written anew between that end and that write.
+    """
+    if rewritten:
+        monkeypatch.setattr(http_front_carry, "_SMALL", 0)
+    sid = await own.open("browser")
+    async with own.busy_disk(own.delete(sid, "browser")) as deleting:
+        sweep = asyncio.ensure_future(http_front_carry.tidy())
+        acting = asyncio.ensure_future(_acts(own, sid))
+        opening = asyncio.ensure_future(own.open())
+        await _due(2)
+    assert await finished(deleting, "the DELETE's answer") == 200
+    await finished(sweep, "the rewrite")
+    assert "result" in await finished(acting, "the call's answer")
+    other = await finished(opening, "the handshake's answer")
+    await own.crash()
+    assert [await own.call(sid, "browser"), await own.call(other)] == [404, 200]
+
+
 # -- what goes wrong with it -----------------------------------------------------------
 
 
@@ -378,11 +404,9 @@ async def test_a_host_without_the_posix_open_flags_keeps_the_file_too(tmp_path, 
             patched.delattr(os, flag, raising=False)
         carry = load_private_copy(http_front_carry.__name__, "carry_elsewhere", patched)
         file = carry._File(tmp_path / "sessions")
-        line = f"{grant} {session} {server} {{}} {told} 1"
-        assert await finished(file.add(line), "the write")
-        rows, size = carry._read(file.path)
-        assert rows == {grant: {session: (server, "{}", told, True)}}
-        assert size == file.path.stat().st_size
+        file.rows = {grant: {session: carry._Row(server, "{}", told, True)}}
+        assert await finished(file.add(grant, session), "the write")
+        assert carry._read(file.path) == (file.rows, file.path.stat().st_size)
 
 
 @pytest.mark.asyncio

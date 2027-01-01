@@ -701,9 +701,10 @@ file, and it reads the file before its front serves. A row that a kill cut short
 nobody was answered on it. A file that cannot be read, or not written, may lack that a session is
 over or had state, so none of its sessions is resumed and it is removed. On a full disk the
 client is answered all the same, the log says it once, and the front's sweep (30 s) writes the
-whole file anew until that works. Only openings may be missing from the file meanwhile. When a
-row that says that a session is over or has state cannot be written, the file is removed, which
-needs no room: a takeover that hides lost state is worse than a server opened again.
+whole file anew until that works. Openings may be missing from the file meanwhile. An end that
+cannot be written is refused, so its session goes on and keeps its row. Only when a row that says
+that a session has state cannot be written is the file removed, which needs no room: a takeover
+that hides lost state is worse than a server opened again.
 
 The file is written in a thread, one write at a time, each with every row that waits. So a slow
 disk holds only the answers that wait for a row of their own, never the daemon's loop, and

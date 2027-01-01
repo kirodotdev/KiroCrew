@@ -387,7 +387,7 @@ async def test_state_got_while_a_sessions_end_is_written_does_not_bring_it_back(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "unwritten, room_again",
-    [("its state", True), ("its state", False), ("its end, then its state", False)],
+    [(what, room) for what in ("its state", "its end, then its state") for room in (True, False)],
 )
 async def test_state_that_cannot_be_written_down_is_never_hidden(
     server, grant, tmp_path, monkeypatch, unwritten, room_again

@@ -76,7 +76,7 @@ class _File:
     """The rows by grant and session, and the file that has them for the next daemon.
 
     The rows are the loop's. The file is written in a thread, one write at a time, each with
-    every row added by then: a slow disk holds only the answers that wait for a row of theirs
+    everything added by then: a slow disk holds only the answers that wait for a row of theirs
     (:func:`on_file`). It is not synced to the disk, since no engine outlives the host.
     """
 
@@ -89,28 +89,41 @@ class _File:
         self.whole = 0
         #: A write failed: the log has it once, and the next :func:`tidy` writes all anew.
         self.behind = False
-        #: The rows no write has taken yet, and the write that will.
-        self.due: list[str] = []
+        #: What no write has taken yet, as ``(grant, session, is over)``, and the write that will.
+        self.due: list[tuple[str, str, bool]] = []
         self.write: Optional[asyncio.Task[bool]] = None
         #: Held by the one write under way.
         self.turn = asyncio.Lock()
 
-    def add(self, row: str) -> asyncio.Task[bool]:
-        """Append *row*. Returns the write that takes it, which tells whether the file has it."""
-        self.due.append(row)
+    def add(self, grant: str, session: str, over: bool = False) -> asyncio.Task[bool]:
+        """Append the row of *session* as it is by then, or that it is *over*.
+
+        Returns the write that does, which tells whether the file has it.
+        """
+        self.due.append((grant, session, over))
         if self.write is None:
             self.write = asyncio.ensure_future(self._write_due())
         return self.write
 
     async def _write_due(self) -> bool:
         async with self.turn:
-            rows, self.due, self.write = self.due, [], None
-            if self.path is not None:
+            due, self.due, self.write = self.due, [], None
+            rows = [
+                _line(grant, session, self.rows[grant][session])
+                for grant, session, over in due
+                if not over and session in self.rows.get(grant, {})  # its row may be gone by now
+            ]
+            # After the sessions' rows, since the last row of a session counts.
+            rows += [f"{grant} {session} over" for grant, session, over in due if over]
+            if self.path is not None and rows:
                 try:
                     self.size = await asyncio.to_thread(_append, self.path, rows)
                 except OSError:
                     self.failed()
                     return False
+            for grant, session, over in due:
+                if over:
+                    self.rows.get(grant, {}).pop(session, None)
             return True
 
     def failed(self) -> None:
@@ -204,13 +217,13 @@ def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) ->
         return
     named, key = _names(grant, session.session_id)
     rows = _FILE.rows.setdefault(named, {})
-    rows[key] = row = _Row(digest(session.server), init, digest(reply["result"]), False)
+    rows[key] = _Row(digest(session.server), init, digest(reply["result"]), False)
     if past := past_cap(rows, front._session_cap(grant)):
         in_use = {_names(grant, sid)[1] for sid in (*grant.sessions, *grant.rebuilding)}
         for old in set(past) - in_use:
             del rows[old]
     session.on_state_changed = functools.partial(_note_state, grant, session)
-    session.noted = _FILE.add(_line(named, key, row))
+    session.noted = _FILE.add(named, key)
 
 
 def _note_state(grant: Any, session: Any) -> None:
@@ -225,8 +238,8 @@ def _note_state(grant: Any, session: Any) -> None:
     had_state = session.stateful or session.state_lost
     if row is None or row.had_state == had_state:
         return
-    _FILE.rows[named][key] = row = row._replace(had_state=had_state)
-    session.noted = _FILE.add(_line(named, key, row))
+    _FILE.rows[named][key] = row._replace(had_state=had_state)
+    session.noted = _FILE.add(named, key)
 
 
 async def on_file(session: Any) -> None:
@@ -241,14 +254,16 @@ async def on_file(session: Any) -> None:
 
 
 async def end_rebuilds(grant: Any, session_id: str) -> bool:
-    """Mark *session_id* over: no daemon rebuilds it. False when that could not be written.
+    """Mark *session_id* over: no daemon rebuilds it. False when that could not be written,
+    and then it is not over.
 
     Awaited before what it follows from is let happen: a DELETE's answer, or a subscribe
     going to the server.
     """
     named, key = _names(grant, session_id)
-    _FILE.rows.get(named, {}).pop(key, None)
-    return await asyncio.shield(_FILE.add(f"{named} {key} over"))
+    if session_id in grant.sessions and key not in _FILE.rows.get(named, {}):
+        return True  # an open one keeps its row, so this one is over already or never had any
+    return await asyncio.shield(_FILE.add(named, key, over=True))
 
 
 def init_of(grant: Any, session_id: str) -> Optional[dict[str, Any]]:
@@ -284,14 +299,15 @@ def _append(path: Path, rows: list[str]) -> int:
     """Append *rows* to the file at *path*. Returns its size.
 
     The file may lack a row that says no state: its session is not resumed then, or its chat is
-    told once more that the state is gone. Without any other row the file is wrong about one,
-    that it is not over or had no state. So it goes then, which needs no room.
+    told once more that the state is gone. An end that it lacks is refused (:func:`end_rebuilds`).
+    Without a row that says state, it hides that the state is gone. So it goes then, which needs
+    no room.
     """
     try:
         append_line(path, "\n".join(rows), opener=_open)
         return path.stat().st_size
     except OSError:
-        if not all(row.endswith(" 0") for row in rows):
+        if any(row.endswith(" 1") for row in rows):
             with contextlib.suppress(OSError):
                 path.unlink()
         raise
