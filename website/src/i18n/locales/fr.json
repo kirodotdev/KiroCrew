@@ -7891,7 +7891,7 @@
       "file_added_runs_code": "ajouté, exécute du code",
       "skill_more_files": "Autres fichiers : {{formatted}}",
       "risk_trust_app": "Ceci permet à {{name}} d’exécuter son propre code sur l’ordinateur qui exécute {{productName}}. Cela n’installe pas {{name}} et ne l’active pas.",
-      "risk_trust_app_update": "Tu fais confiance à {{name}} seulement depuis un dossier local. Cette mise à jour fait confiance au code de son dépôt à la place.",
+      "risk_trust_app_update": "Tu ne fais confiance à {{name}} que depuis un dossier local. Avec cette mise à jour, la confiance porte sur le code de son dépôt.",
       "risk_trust_app_ack": "Autoriser le code de {{name}} à accéder à mes fichiers, à mes identifiants enregistrés et à Internet",
       "undo_unavailable_skill_files": "Impossible d'annuler : les fichiers d'une compétence supprimée ne sont pas conservés.",
       "undo_unavailable_no_earlier_version": "Impossible d'annuler : aucune version antérieure n'est conservée.",

@@ -2389,9 +2389,9 @@
         "events": "Live-Updates erhalten und senden",
         "mcp_tools": "Die eigenen Agenten {{productName}}-Tools nutzen lassen",
         "memory_own": "Eigene Erinnerungen speichern",
-        "memory_shared": "Das gemeinsame Gedächtnis deiner Chats nutzen",
-        "memory_yes": "Das Gedächtnis nutzen",
-        "memory_value": "Das Gedächtnis nutzen: {{value}}"
+        "memory_shared": "Den gemeinsamen Speicher deiner Chats nutzen",
+        "memory_yes": "Den Speicher nutzen",
+        "memory_value": "Den Speicher nutzen: {{value}}"
       }
     },
     "artifactBody": {

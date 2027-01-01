@@ -248,7 +248,7 @@ describe('the app and skill cards', () => {
     // Never the generic lines.
     expect(box).not.toContain(L('risk_widen'))
     expect(box).not.toContain(L('risk_widen_ack'))
-    expect(screen.getByTestId('change-card-rows').textContent?.includes('https://example.com/radar')).toBe(rows.length > 0)
+    expect(screen.getAllByTestId('change-card-after').map(el => el.textContent)).toEqual(['trusted', ...rows.map(row => row.after)])
   })
 
   it('names what the code reaches in the words the trust prompt uses', () => {

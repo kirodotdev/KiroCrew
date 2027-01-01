@@ -2017,7 +2017,7 @@
         "host_data": "Belirttiği gibi {{productName}} uygulamasının sizin için tuttuğu kayıtları okuyabilir veya değiştirebilir, örneğin AWS profillerinizi."
       },
       "permissionTitles": {
-        "api": "{{productName}} bölümlerini kullanma",
+        "api": "{{productName}} uygulamasının bazı bölümlerini kullanma",
         "events": "Canlı güncellemeler alma ve gönderme",
         "mcp_tools": "Ajanlarının {{productName}} araçlarını kullanmasına izin verme",
         "memory_own": "Kendi anılarını saklama",

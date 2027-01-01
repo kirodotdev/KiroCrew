@@ -7891,7 +7891,7 @@
       "file_added_runs_code": "aggiunto, esegue codice",
       "skill_more_files": "Altri file: {{formatted}}",
       "risk_trust_app": "Questo consente a {{name}} di eseguire codice proprio sul computer che esegue {{productName}}. Non installa {{name}} e non la attiva.",
-      "risk_trust_app_update": "Hai autorizzato {{name}} solo da una cartella locale. Con questo aggiornamento l’autorizzazione passa al codice del suo repository.",
+      "risk_trust_app_update": "Consideri attendibile {{name}} solo da una cartella locale. Con questo aggiornamento diventa attendibile il codice del suo repository.",
       "risk_trust_app_ack": "Consenti al codice di {{name}} di accedere ai miei file, alle credenziali salvate e a Internet",
       "undo_unavailable_skill_files": "Non si può annullare: i file di una skill rimossa non vengono conservati.",
       "undo_unavailable_no_earlier_version": "Non si può annullare: non viene conservata nessuna versione precedente.",

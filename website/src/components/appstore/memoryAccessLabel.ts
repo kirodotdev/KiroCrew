@@ -11,8 +11,9 @@ const MEMORY_ACCESS_KEYS = {
 /** The title (`permissionTitles`) of a truthy `permissions.memory` value. */
 export function memoryAccessLabel(value: boolean | string): string {
   const text = String(value)
-  // The installed manifest stores a boolean `true` as the string "True".
-  if (text.toLowerCase() === 'true') return i18nT('components.appstore.permissionTitles.memory_yes')
+  // A plain `true` reaches here as "True" from the installed manifest, and as "yes"
+  // from an app card's row (`change_card_app_plans._grant_text`).
+  if (text === 'yes' || text.toLowerCase() === 'true') return i18nT('components.appstore.permissionTitles.memory_yes')
   return Object.hasOwn(MEMORY_ACCESS_KEYS, text)
     ? i18nT(MEMORY_ACCESS_KEYS[text as keyof typeof MEMORY_ACCESS_KEYS])
     : i18nT('components.appstore.permissionTitles.memory_value', { value: text })
