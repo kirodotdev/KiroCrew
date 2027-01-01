@@ -76,6 +76,23 @@ def stored_entry(
     )
 
 
+def remote_names_for_provider(provider: Any, session_key: str = "") -> frozenset[str]:
+    """The names of a live session's remote (``url``) servers, as its engine is given
+    them. Blocking. Each is a candidate only: :func:`entry_for_provider` decides."""
+    from kiro_crew.agent import DerivedSpecStale
+    from kiro_crew.agent_sdk.remote_mcp_grant import session_remote_names
+
+    agent, work_dir, backend = _session_binding(provider)
+    if not agent:
+        return frozenset()
+    try:
+        return session_remote_names(
+            agent, work_dir=work_dir or None, session_key=session_key, backend=backend
+        )
+    except DerivedSpecStale:
+        return frozenset()  # as stored_entry: a spec that fails verification names none
+
+
 def entry_for_provider(provider: Any, server: str, session_key: str = "") -> Optional[RemoteEntry]:
     """*server*'s url entry for a live session, as its engine is given it. Blocking.
 

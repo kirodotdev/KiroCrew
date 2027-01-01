@@ -1,5 +1,6 @@
 # Plumb-4B's local server stops an ask once its caller has gone
 
+Summary: Plumb-4B's local server stops the decision in progress before its next model layer once its caller has closed the connection, sends no answer and frees its one slot; the request, the gateway's client and the other local servers are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

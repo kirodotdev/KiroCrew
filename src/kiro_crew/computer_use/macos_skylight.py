@@ -51,9 +51,9 @@ click-group field. Treat every constant here as observed, not specified.
 
 **Fail-closed, always.** :func:`available` reports which symbols are missing and
 every entry point raises a typed, model-readable refusal when the SPI is not
-usable. A future macOS that removes ``SLEventPostToPid`` must degrade to "this
+usable. A future macOS that removes one of them must degrade to "this
 method is unavailable, use app_post" — never to a crash, and never to a silently
-mis-delivered click.
+mis-delivered click. Only ``SLEventPostToPid`` has a public substitute (:func:`_post_recipe`).
 """
 
 from __future__ import annotations
@@ -325,7 +325,7 @@ class _SkyLightSPI:
             return
 
         missing: list[str] = []
-        self.post_to_pid = _bind(sky, _SYM_POST_TO_PID, None, [c_int32, c_void_p], missing)
+        self.post_to_pid = _bind(sky, _SYM_POST_TO_PID, None, [c_int32, c_void_p], [])
         self.set_int_field = _bind(
             sky, _SYM_SET_INT_FIELD, None, [c_void_p, c_uint32, c_int64], missing
         )
@@ -910,23 +910,19 @@ def _post_recipe(
     *,
     pid: int,
 ) -> None:
-    """Post every event :func:`_built_recipe` built, in order, on both channels.
+    """Post every event :func:`_built_recipe` built, in order, and each of them once.
 
     Through the same poster as every other macOS gesture (``macos_ffi._post_built``),
     so the last up is posted whenever a press is out, and each step settles for its
     own ``delay_after``.
+
+    The public per-pid post is only for a macOS without the private one, never a second one:
+    both reach the app, so it would hear every press twice.
     """
-    libs = macos_ffi._frameworks()
+    post = spi.post_to_pid or macos_ffi._frameworks().cg.CGEventPostToPid
 
     def deliver(_step: SkyClickStep, event: c_void_p) -> None:
-        # BOTH channels, deliberately, and not as a retry: the SkyLight
-        # post is what reaches a hit-testing renderer, while the public
-        # per-pid post preserves plain-AppKit compatibility. Dropping
-        # either makes one class of app stop responding. The second post cannot
-        # raise once the first has posted, since both take only a pid and an event
-        # already built, so this deliver too raises only before its event is posted.
-        spi.post_to_pid(int(pid), event)
-        libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
+        post(int(pid), event)
 
     macos_ffi._post_built(
         built,

@@ -6592,6 +6592,7 @@ alignment requires readiness.
 - **Retry ladder**: background startup task = up to 6 attempts with exponential backoff (60s base, 30min cap, may span hours); every gateway restart retries; dashboard Enable/Retry click = `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts for fast feedback. `kirocrew run` (one-shot CLI) never kicks downloads — only the long-lived gateway does
 - Escape hatch: `KIROCREW_SKIP_MODEL_DOWNLOAD=1` skips the download entirely (tests/CI must never trigger a 610MB download; tests additionally pin `OLLAMA_MODELS` to a tmp dir so the salvage path can't fire)
 - Concurrent `ensure_model()` calls (startup task + dashboard Enable click) share one in-flight download. A call that finds the bundled model absent and a custom model configured (`memory.embed_model_path` or `KIROCREW_EMBED_MODEL_PATH`) returns `False` and sets `step: custom_model`, except while a download holds the lock: that download keeps `status` until it ends
+- `kirocrew memory search` with no usable model file falls back to keywords and says why on stderr: for the bundled model, that the gateway downloads it in the background; for a custom model, which is never downloaded, that the model did not load and `kirocrew doctor` has the reason
 - `status` dict (`step`: `idle`/`downloading`/`verifying`/`waiting_retry`/`ready`/`failed`, plus `error` and `attempt`) is readable at any time by the dashboard status endpoint
 
 **Dashboard Enable Flow** (non-blocking, retryable):
@@ -9478,7 +9479,15 @@ either kind; after the eighth position the remaining user rows precede the
 shipped ones, each group in rank order. Reserving most of the head, not all of
 it, is deliberate: a new install's empty usage ledger cannot hand every slot to
 the ~60 shipped skills, and a large user tree cannot evict a shipped skill the
-user actually uses. `_is_user_authored` counts a packaged key, a copy carrying
+user actually uses. A never-used skill ranks by its file's modification time
+while that is under `_NEW_SKILL_BOOST_WINDOW_SECS` (7 days) old. One of the
+user's own skills ranks by the later of that and the change time in its row
+fingerprint, for the same window (`_arrival_boost`), so a copy or an unpack that
+kept the source's modification time still counts as new. A restore moves the
+change time too, so restored skills count as new for a week. Shipped skills are left
+out: the builtin sync re-copies them on an update with their packaged times, and
+their change time would make each updated one look new. A confined project row
+has no fingerprint and is not covered. `_is_user_authored` counts a packaged key, a copy carrying
 the builtin sync's provenance marker, an app skill resolving into a provider
 root, and an edition root as shipped; everything else — user-created,
 `skills.extra_paths`, trusted project, mapped — is the user's. Every build asks
@@ -12143,6 +12152,12 @@ warning on `kiro_crew.hooks` rather than dropped silently. Pinned by
 client, a dashboard turn, a channel turn, a subagent run) builds `tool_response` with
 `hook_output.bounded_hook_output` from the redacted full output: `output` cut to its
 first 2,000 characters, `truncated`, and `output_length`, the length it was cut from.
+A result the ACP reader dropped as oversize (`tool_output_dropped`) is handed as its
+notice, after any output the call already streamed on a dashboard, channel or
+sub-agent turn (a native KAS child's call keeps no earlier output, and neither does the
+ACP client's own audit-source fire, so those get the notice alone), with `truncated`
+true at every site and in the Stop hook's `turn_transcript`. Where the cap cuts, it cuts
+the earlier output and keeps the whole notice (`join_dropped_output`'s *cap*).
 The hooks Crew runs in kiro-cli's place (the `extra_hooks`: an agent spec's own, the
 bundled `kirocrew` audit hook and an autoimported `~/.kiro/hooks/*.sh` script among them,
 and a `~/.kiro/hooks/*.json` file) are the exception, as kiro-cli hands the hooks it runs
@@ -12213,7 +12228,9 @@ environment, not the whole of `os.environ`.** The gateway process holds
 credentials (provider API keys, tokens) in its environment; copying that wholesale
 into every hook command would hand an untrusted shell line those secrets. The
 allowlist (`_HOOK_BASE_ENV_KEYS` in `hooks.py`) preserves only what a hook
-legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the home/profile and
+legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the user's own
+`NoDefaultCurrentDirectoryInExePath` (so `cmd.exe` does not run a same-named file
+from the hook's working folder for a bare program name), the home/profile and
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
 and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
@@ -12907,7 +12924,9 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   process: `crew_fired_spec_hooks` sets the in-memory `ScriptHook.bundled_audit`
   on the spec hook that is the bundled entry at the bundled entry's own event and
   position (`shell_audit_record.bundled_audit_hook_ids`), and `run_script_hook`,
-  after the same governance and deny-list checks, appends that hook's record from
+  after the same governance and deny-list checks (the deny list's allow of the
+  shipped text is kept per input, see [security](security.md), "The bundled audit
+  hook's kept allow"), appends that hook's record from
   the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
   by the hook's own timeout, on its own two-worker pool

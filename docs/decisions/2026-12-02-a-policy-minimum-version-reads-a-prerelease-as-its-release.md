@@ -1,5 +1,6 @@
 # A policy minimum version reads a prerelease as its release
 
+Summary: The mandatory update a policy `updates.min_version` imposes compares releases only: a prerelease, nightly or post stamp in either spelling, on the running build or on the floor, reads as its release (`0.12.3rc2` as `0.12.3`), and no channel setting is consulted.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 

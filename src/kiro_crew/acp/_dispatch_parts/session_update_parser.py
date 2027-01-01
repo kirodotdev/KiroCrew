@@ -600,6 +600,7 @@ def parse_session_update(
     identity_unreadable_cache: dict[str, bool] | None = None,
     harness_backend: str = "",
     spawn_receipts: bool = False,
+    output_dropped: bool = False,
 ) -> list[AcpEvent]:
     """Parse one ``session/update`` inner ``update`` dict into ``AcpEvent``s.
 
@@ -623,6 +624,8 @@ def parse_session_update(
     ``spawn_receipts`` is True only for frames that name the session itself: on
     kiro-cli they may report a ``spawn_sub_agents`` reply
     (:func:`note_spawn_call_receipt`); a child's or a sessionless frame never does.
+    ``output_dropped`` is the frame's ``JsonRpcMessage.output_dropped``, handed to
+    :func:`_build_tool_result_event`.
     """
     if not isinstance(update, dict):
         return []
@@ -664,7 +667,7 @@ def parse_session_update(
                 events.append(settled)
         return events
     if kind == UPDATE_TOOL_CALL_UPDATE:
-        result = _build_tool_result_event(update, cache_scope)
+        result = _build_tool_result_event(update, cache_scope, output_dropped=output_dropped)
         if result is not None:
             events.append(result)
         if spawn_receipts and harness_backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS:

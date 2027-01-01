@@ -365,7 +365,7 @@ export default function KiroCrewCfgTab() {
     <>
       {/* Agents */}
       <Card>
-        <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.kirocrew_agents')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.named_agent_definitions')} /></CardTitle>
+        <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.kirocrew_agents')}</CardTitle>
         {agents.length === 0 ? (
           <EmptyState icon={<Bot className="lucide-inline" />} title={i18nT('pages.overview.kiroCrewCfgTab.no_agents_defined')} subtitle={i18nT('pages.overview.kiroCrewCfgTab.using_legacy_mode_agent_default_agent_as_agent_t')} />
         ) : (
@@ -431,7 +431,7 @@ export default function KiroCrewCfgTab() {
       {/* Workspaces */}
       <Card>
         <div className="flex items-center justify-between gap-2 mb-3.5">
-          <CardTitle className="mb-0"><FolderOpen className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.workspaces')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.named_workspace_directories_each_agent_binds_to')} /></CardTitle>
+          <CardTitle className="mb-0"><FolderOpen className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.workspaces')}</CardTitle>
           <Btn onClick={() => { latestCreateGen.current = createGen + 1; setCreateGen(createGen + 1); setCreatingWs(true) }}><Plus className="lucide-inline" />{i18nT('pages.overview.kiroCrewCfgTab.new_workspace')}</Btn>
         </div>
         {/* The actions column is wide; scroll the table, not the pane, on a narrow screen. */}
@@ -464,7 +464,7 @@ export default function KiroCrewCfgTab() {
 
       {/* Memory Stores */}
       <Card>
-        <CardTitle><Brain className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.memory_stores')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.named_memory_stores_with_optional_per_store_embe')} /></CardTitle>
+        <CardTitle><Brain className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.memory_stores')}</CardTitle>
         {stores.length === 0 ? (
           <EmptyState icon={<Brain className="lucide-inline" />} title={i18nT('pages.overview.kiroCrewCfgTab.no_memory_stores')} subtitle={i18nT('pages.overview.kiroCrewCfgTab.using_global_memory_settings')} />
         ) : (
@@ -521,8 +521,8 @@ export default function KiroCrewCfgTab() {
           )}
           </div>
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.embedding_provider')}</span><span className="text-text font-mono text-[13px]">{cfg.memory.embedding_provider}</span></div>
-          <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? false} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />
-          <CfgToggle key={`toolsearch-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.mcp_tool_search')} path="agent.tool_search" value={cfg.agent.tool_search ?? true} hint={i18nT('pages.overview.kiroCrewCfgTab.enable_dynamic_mcp_tool_discovery_via_kiro_cli_t')} onSave={save} />
+          <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? false} onSave={save} />
+          <CfgToggle key={`toolsearch-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.mcp_tool_search')} path="agent.tool_search" value={cfg.agent.tool_search ?? true} onSave={save} />
           <div className={readonlyCls}><span className="text-muted">{i18nT('pages.overview.kiroCrewCfgTab.max_channels')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.max_channels}</span></div>
           <div className={readonlyCls}><span className="text-muted">{i18nT('pages.overview.kiroCrewCfgTab.max_channel_agents')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.max_channel_agents}</span></div>
         </div>
@@ -565,13 +565,13 @@ export function AgentRunSettings() {
       <SubagentSettings cfg={cfg} onSaved={() => queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })} />
       {provider.capabilities.warmPool && (
       <Card>
-        <CardTitle><Flame className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.warm_pool')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.warm_pool_description')} /></CardTitle>
+        <CardTitle><Flame className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.warm_pool')}</CardTitle>
         {/* No hand-off: the Subagent Settings card above may hold an unsaved
             draft, and a hand-off to the chat would navigate away from it. */}
         <ErrorNotice message={saveErr} variant="inline" />
         <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
           <CfgNumber key={`poolsize-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_size')} settingId="agent.kept-ready" path="session.pool_size" value={cfg.session.pool_size ?? 0} min={0} max={10} hint={i18nT('pages.overview.kiroCrewCfgTab.number_of_pre_spawned_processes_0_disables')} onSave={save} />
-          <CfgSelect key={`poolagent-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_agent')} settingId="agent.uses-bot" path="session.pool_agent" value={cfg.session.pool_agent ?? ''} options={['', ...Object.keys(cfg.agents)]} labels={{'': cfg.default_agent ? i18nT('pages.overview.kiroCrewCfgTab.pool_agent_default_option', { name: cfg.default_agent }) : `(${i18nT('pages.overview.kiroCrewCfgTab.default_agent')})`}} hint={i18nT('pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent')} onSave={save} />
+          <CfgSelect key={`poolagent-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_agent')} settingId="agent.uses-bot" path="session.pool_agent" value={cfg.session.pool_agent ?? ''} options={['', ...Object.keys(cfg.agents)]} labels={{'': cfg.default_agent ? i18nT('pages.overview.kiroCrewCfgTab.pool_agent_default_option', { name: cfg.default_agent }) : `(${i18nT('pages.overview.kiroCrewCfgTab.default_agent')})`}} onSave={save} />
           <CfgNumber key={`poolttl-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_ttl')} settingId="agent.retire-after" path="session.pool_ttl_secs" value={cfg.session.pool_ttl_secs} suffix={i18nT('pages.hooksPage.s')} min={0} max={7200} hint={i18nT('pages.overview.kiroCrewCfgTab.max_age_for_pooled_processes_0_disables_expiry')} onSave={save} />
         </div>
       </Card>
@@ -616,7 +616,7 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
 
   return (
     <Card>
-      <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.subagent_settings')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.controls_how_many_subagents_can_run_concurrently')} /></CardTitle>
+      <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.subagent_settings')}</CardTitle>
       <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
         <label htmlFor="subagent-max-concurrent" data-setting-id="agent.max-concurrent-subagents" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
           <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_concurrent_subagents')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.maximum_subagents_running_at_once', { cap: hardCap })} /></span>

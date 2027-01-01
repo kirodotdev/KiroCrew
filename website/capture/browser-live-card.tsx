@@ -7,6 +7,7 @@
  * canvas painter, the stylesheet and the theme tokens are the shipped ones.
  *
  * Scenes: ?scene=allow | live | hover | takeover | done | lapsed | login | error
+ *         | cut (a turn that was cut and goes on, now at a sign-in page)
  * Add &readonly=1 for a read-only app's chat (no Take over, Open live or Open in),
  * &sheet=1 to open the big view on the live turn, and &hint=1 to open its "Read only" hint.
  * Theme:  &theme=dark|light
@@ -25,6 +26,8 @@ import { browserLiveStore } from '../src/hooks/useBrowserLive'
 import { browserStageStore } from '../src/hooks/useBrowserLive.stage'
 import type { DecodedBrowserFrame } from '../src/hooks/useBrowserLive.frame'
 import BrowserLiveCard from '../src/pages/chat/BrowserLiveCard'
+import TurnBlock from '../src/pages/chat/TurnBlock'
+import type { TurnItem } from '../src/pages/chat/types'
 import '../src/index.css'
 
 initI18n('en')
@@ -137,7 +140,18 @@ async function seed() {
   }
 }
 
-function App({ running }: { running: boolean }) {
+/** `cut`: a turn whose agent was cut off and goes on, so it has a browser record for each part. */
+const call = (id: string, idx: number): TurnItem => ({ kind: 'single', idx, msg: { role: 'tool', content: 'browser', cls: '', ts: String(Date.now() / 1000), meta: { tool_call_id: id, tool_name: 'browser' } } })
+const cutRows = [call('before', 0), { kind: 'single', idx: 1, msg: { role: 'inject', content: '', cls: '', meta: { injectKind: 'recovery' } } }, call('after', 2)] satisfies TurnItem[]
+
+function App({ running, rows }: { running: boolean; rows: TurnItem[] }) {
+  if (scene === 'cut') {
+    return (
+      <div data-capture-root style={{ padding: 24, background: 'var(--bg)', minHeight: '100vh', ['--mc-content-width' as string]: '760px' }}>
+        <TurnBlock turn={{ kind: 'turn', items: rows, complete: false }} renderItem={() => null} browserLiveSessionKey={S} />
+      </div>
+    )
+  }
   return (
     <div data-capture-root style={{ padding: 24, background: 'var(--bg)', minHeight: '100vh', ['--mc-content-width' as string]: '760px' }}>
       <BrowserLiveCard sessionKey={S} anchorKey="call:capture" anchorTs={Date.now()} running={running} />
@@ -147,7 +161,16 @@ function App({ running }: { running: boolean }) {
 
 const hadFrame = await seed()
 const running = scene !== 'done' && scene !== 'lapsed' && scene !== 'error'
-createRoot(document.getElementById('root')!).render(<MemoryRouter><App running={running} /></MemoryRouter>)
+const root = createRoot(document.getElementById('root')!)
+const show = (rows: TurnItem[]) => root.render(<MemoryRouter><App running={running} rows={rows} /></MemoryRouter>)
+show(cutRows.slice(0, 1))
+if (scene === 'cut') {
+  await new Promise(r => setTimeout(r, 300))
+  browserLiveStore.applyEvent({ ...base, state: 'done' })
+  show(cutRows)
+  browserLiveStore.applyEvent({ ...base, turn_id: 'turn-2', state: 'login_needed', url: 'https://github.com/login', title: 'Sign in to GitHub', steps: [] })
+  browserLiveStore.applyFrame(await mockFrame(2, false))
+}
 
 // A frame drawn once the canvas has mounted and subscribed: the first frame is
 // already in the ring, so the painter picks it up on subscribe; this second one

@@ -21,6 +21,7 @@ from aiohttp import web
 from kiro_crew import members
 from kiro_crew.dashboard.chat_delivery import (
     CHAT_BANNER_META_KEY,
+    STEER_STATE_WRITTEN,
     attachment_meta,
     knowledge_meta,
     normalize_send_id,
@@ -514,8 +515,13 @@ def native_turn_active(slot: Any) -> bool:
 
 
 def _recovery_rows(slot: Any) -> list[dict[str, str]]:
-    """Bounded reference copy of the interrupted opener and observed output."""
-    rows = slot.messages
+    """Bounded reference copy of the interrupted opener and observed output.
+
+    A steer the turn has not taken yet is left out: it is the message this pause
+    answers, which the prompt gives as the current request. In the reference, which
+    calls itself "not a new request", it read as work already done and went unanswered.
+    """
+    rows = [row for row in slot.messages if not _untaken_steer(row)]
     start = next(
         (
             i
@@ -549,6 +555,12 @@ def _recovery_rows(slot: Any) -> list[dict[str, str]]:
         newest_first.append(entry)
         remaining -= sum(len(value) for value in entry.values())
     return [opener_entry, *reversed(newest_first)]
+
+
+def _untaken_steer(row: dict) -> bool:
+    """A steer row the running turn has not read: its bytes were written, nothing more."""
+    meta = row.get("meta") or {}
+    return meta.get("steer") is True and meta.get("steerState") == STEER_STATE_WRITTEN
 
 
 def _reference_entry(row: dict, remaining: int) -> dict[str, str]:

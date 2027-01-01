@@ -1,5 +1,6 @@
 # The bot editor lists waiting parent updates, with one Accept per row
 
+Summary: A bot built on a shared template lists, in its editor's Abilities section, the template changes still waiting for the owner (new or changed, which fields, never a value), with one Accept per row that saves that row for this bot alone; a row not accepted stays pending.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

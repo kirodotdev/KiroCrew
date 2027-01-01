@@ -217,7 +217,7 @@ describe('NotificationBanner: arrival', () => {
     expect(cards()[0].getAttribute('data-priority')).toBe('critical')
   })
 
-  it('offers no Sooner, Later or Not needed on a note that can teach: answers are the bell feed\'s', async () => {
+  it('offers no Alert me, Show quietly or Hide on a note that can teach: answers are the bell feed\'s', async () => {
     renderBanner({ after: <NoteFeedbackGateProbe /> })
     arrive(mkN({ title: 'PR merged', learn_bot: 'helper', channel: 'system.monitor' }))
     expect(cards()).toHaveLength(1)

@@ -76,13 +76,9 @@ describe('SecurityPanel - message body fields', () => {
     })
   })
 
-  it('names the credentials refused over 20 KB and says other matches are only logged', async () => {
+  it('says in one line what an allowed field may hold', async () => {
     await renderFields({ defaults: DEFAULTS, owner: [], refused: [] })
-    // The explanation sits in the section's info button, not in the body.
-    const desc = screen.getByTitle(/can be up to 256 KB/).getAttribute('title') ?? ''
-    expect(desc).toMatch(/Over 20 KB, it also refuses a known credential, in plain text or in a link\. Known credentials are access tokens of services such as GitHub, Slack, Stripe or Anthropic, labelled AWS secret keys and private keys\./)
-    expect(desc).toMatch(/only logged as a warning/)
-    expect(desc).not.toMatch(/checked for sensitive paths, credentials/)
+    expect(screen.getByText('An allowed field can hold 262,144 characters instead of 20,480.')).toBeInTheDocument()
   })
 
   it('offers a refused field and allows exactly that row', async () => {
@@ -110,14 +106,11 @@ describe('SecurityPanel - message body fields', () => {
     expect(within(owner).getByText('@mail/send').closest('[data-layout-id]')?.getAttribute('data-layout-id')).toBe(id)
   })
 
-  it('says next to Allow what it allows, that the refused message is not re-sent, and how to undo it', async () => {
+  it('says next to Allow what is still refused after it', async () => {
     await renderFields({ defaults: DEFAULTS, owner: [], refused: [REFUSED] })
     const refused = screen.getByTestId('body-fields-refused')
     const hint = within(refused).getByTestId('body-fields-allow-hint')
-    expect(hint.textContent).toMatch(/reach 256 KB/)
-    expect(hint.textContent).toMatch(/Sensitive-path checks still run/)
-    expect(hint.textContent).toMatch(/a known credential in a field over 20 KB is still refused/)
-    expect(hint.textContent).toMatch(/not sent again/)
+    expect(hint.textContent).toBe('Sensitive paths are still refused. Over 20,480 characters, some known credentials are too.')
     expect(hint.closest('[data-layout-id]')).toBe(within(refused).getByTestId('body-fields-allow').closest('[data-layout-id]'))
   })
 

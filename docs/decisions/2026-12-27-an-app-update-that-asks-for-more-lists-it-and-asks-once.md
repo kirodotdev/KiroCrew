@@ -1,5 +1,6 @@
 # An app update that asks for more lists what is new and asks once
 
+Summary: When a person updates an app and the new version adds permissions that work at once, the update lists them and asks once before anything changes. An update that adds nothing asks nothing.
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-27
 

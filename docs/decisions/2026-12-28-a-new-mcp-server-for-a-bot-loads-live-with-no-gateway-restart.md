@@ -1,5 +1,6 @@
 # A new MCP server for a Bot loads live, with no gateway restart
 
+Summary: A shared MCP server a Bot's card or Add abilities adds loads live with no gateway restart, and nothing says a restart is needed (supersedes both 2026-11-23 Bot MCP restart entries).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 Supersedes: 2026-11-23-a-change-card-says-when-a-bots-new-mcp-server-needs-a-gateway-restart.md

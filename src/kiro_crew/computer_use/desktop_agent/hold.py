@@ -136,6 +136,8 @@ REASON_COMPUTER_USE_OFF = "computer_use_off"
 REASON_DONE = "done"
 #: The turn is over and whether its sub-agents still work could not be read.
 REASON_UNREADABLE = "activity_unreadable"
+#: How many of the runs that ended so are told apart from the others.
+LOST_KEPT = 16
 RUN_REASONS: tuple[str, ...] = (
     REASON_NONE,
     REASON_PERSON,
@@ -374,6 +376,9 @@ class Hold:
         self._state = RunState()
         #: The runs set aside at their open card (:meth:`start_run`), oldest first.
         self._aside: tuple[RunState, ...] = ()
+        #: The numbers of the last :data:`LOST_KEPT` runs that ended since nobody could tell of
+        #: their sub-agents.
+        self._lost: tuple[int, ...] = ()
         #: The number of the newest run.
         self._newest = 0
         self._listener: "Callable[[RunState], None] | None" = None
@@ -415,6 +420,11 @@ class Hold:
         return (run.turn_open and run.run_id == run_id) or any(
             aside.run_id == run_id for aside in self._aside
         )
+
+    def was_lost(self, run_id: int) -> bool:
+        """Whether run *run_id* ended with :data:`REASON_UNREADABLE`, also when it was set aside
+        or another run came since."""
+        return run_id in self._lost
 
     def refusal_for(self, tool_name: str, root_key: "str | None") -> "str | None":
         """The latch's refusal for a desktop session's *tool_name*, or ``None``.
@@ -646,11 +656,14 @@ class Hold:
         aside is over too."""
         with self._lock:
             before = self._state
-            self._aside = tuple(
-                run
-                for run in self._aside
-                if not (_belongs(run, session_key) and run_id in (None, run.run_id))
-            )
+            ends = {
+                run.run_id
+                for run in (*self._aside, before)
+                if run.turn_open and _belongs(run, session_key) and run_id in (None, run.run_id)
+            }
+            self._aside = tuple(run for run in self._aside if run.run_id not in ends)
+            if reason == REASON_UNREADABLE:
+                self._lost = (*self._lost, *ends)[-LOST_KEPT:]
             if not before.session_key or session_key != before.session_key:
                 return before
             if run_id is not None and run_id != before.run_id:
@@ -734,6 +747,7 @@ class Hold:
             self._stop_poller_locked()
             self._state = RunState()
             self._aside = ()
+            self._lost = ()
             self._newest = 0
             self._own_posts = ()
             self._seen_person = ()

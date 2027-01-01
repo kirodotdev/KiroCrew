@@ -2113,6 +2113,32 @@ while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed
 by the session that made them; after a memory-store generation change the older rows still
 wake the Bot.
 
+**Held text** (`channel_host/held_text.py`). The inbox file is readable inside the sandbox
+(`sandbox_leaves.py`: `channel-host` is read-only, not hidden), so a sender whose text came
+through one chat's sign-in (a remote MCP server's event; webhooks next, #63219) keeps that
+text in a hidden store of its own and sends a fixed line plus a reference
+(`data.held = {kind, ref}`). An older build shows the fixed line, untrusted. One look of the
+reader (`Batcher._act`) reads every reference once, in one thread (`held_text.read_all`),
+after the already-ran check: a text rides on its row (`Row.held`), sizes the turn and is what
+the turn shows; `GONE` (a readable store has no such text for this address) leaves with no
+turn, `lost` told once, logged; `WAIT` (no store of the kind registered yet, or its read
+failed) is set aside like a wake whose subscription cannot be judged yet, never lost and
+never let go. The single-row hand-over passes the text in (`held_text.given`), so
+`WakeReceiver._receive` reads nothing again; called another way it reads once in a thread
+and answers `WAIT` with a `NotNow`. Every row signed for the chat that leaves the inbox
+tells `held_text.let_go` with its address (`WakeReceiver._settle`), so its store may remove
+that address's text; nothing removes one by age. A ref whose wake settles while its
+outbox entry is still owed (the inbox stored it, the outbox did not hear) stays, with no
+text, until that entry is gone, so its retried send keeps no text again, and
+each remote event a row stores carries its own hold flag, so its entry is sent held even when
+the store and its row marks are gone. A kind registered with `hands_over=True`
+hands its own rows over: the generic read does nothing for it, and its rows never share a
+turn (`Row.alone`). A reference is bound to its event: its ref is the event's own signed
+id, a schedule's wake or an event whose text is its setter's own names none, only an
+untrusted wake signed for the chat reads one (never a trusted one), and the store answers
+only for the inbox address its sender held it for. Tests: `test/test_remote_events_through_event.py` (the real reader),
+`test/test_remote_mcp_events_subscribe.py`.
+
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
@@ -2598,13 +2624,12 @@ the base on.
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
-  (`channel_servers.webhook_inbox`, whose tip says a webhook is a message another program
-  sends), then "Keep a chat's Loop check-ins running through a restart"
+  (`channel_servers.webhook_inbox`), then "Keep a chat's Loop check-ins running through a restart"
   (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
-  on the quiet-time schedule). Its "On, ..." line says what a Loop check-in is (the chat
-  waking itself when quiet) and that off changes new ones only, moved ones running on; its
-  tip says running ones move at the next restart and only plain check-ins move (not PR,
-  gated, judged, work-ledger, patrol or channel loops). Both keep the 20-word Settings cap;
+  on the quiet-time schedule). Its line says that turning it off changes new ones only. The
+  guide says what a Loop check-in is (the chat waking itself when quiet), that moved ones run
+  on, that running ones move at the next restart and that only plain check-ins move (not PR,
+  gated, judged, work-ledger, patrol or channel loops);
   the config description adds that a wake has the rights of the turn that set it. It is the
   owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
   the owner-only notice. A change card for it asks for the widening acknowledgement either
@@ -2614,14 +2639,14 @@ the base on.
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the
   gateway in place, one started from a terminal included; a changed row's tag says
   "turns on at restart" or "turns off at restart", by the value it will run with.
-  Under its name each row says, in this order, what the person gets while on ("On, a
-  chat finds out as soon as ..., without you checking."; rows 3 and 4: what a restart
-  no longer loses), the consequence ("... acts on it with no one watching."), and last
-  what stops when off: row 1, no tool can message a chat; its tip
-  adds that what chats asked for is kept for when it is back on (the Event service's
+  Under its name each row has one line, the one consequence to know before a click: rows 1
+  and 2, "The chat then acts on it with no one watching."; rows 3 and 4, that off, a restart
+  loses the updates or messages that wait for a busy chat (they wait in memory either way).
+  No row has an info icon. The dashboard guide (`dashboard.md`, Developer) says what each row
+  gives and what stops when it is off: row 1, no tool can message a chat, and what chats asked
+  for is kept for when it is back on (the Event service's
   rows and cursors stay on disk); row 2, no new follow, and the follows chats have stop
-  (stored subscriptions are not resumed); rows 3 and 4, a restart loses
-  the updates or messages that wait for a busy chat (they wait in memory either way).
+  (stored subscriptions are not resumed).
   A row something holds back drops that line and says why under the row, outside the
   part that fades with the locked switch, at full `text-muted` (the page's "Needs MCP
   events" pattern), with the switch `aria-describedby` that reason, starting with it: on the third

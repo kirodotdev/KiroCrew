@@ -1,5 +1,6 @@
 # A Discord with thread IDs and no allowed user ID says so in the session menu, and its target list stays as it is
 
+Summary: When the channel targets hold Discord threads and no Discord DM, the session menu ends with an "Add your Discord user ID" row that opens the Discord settings; the target list gains no placeholder DM, and the agent's context gets no Discord-only section.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

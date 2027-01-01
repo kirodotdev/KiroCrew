@@ -411,6 +411,7 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
     _no_browser_host_lookups,
 )
 from conftest_resets_browser_windows import _fresh_browser_windows  # noqa: E402,F401
+from conftest_resets_bundled_audit_vet import _forget_kept_bundled_audit_allows  # noqa: E402,F401
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
@@ -518,6 +519,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )
@@ -538,6 +540,7 @@ from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
+from conftest_resets_held_text import _reset_held_texts  # noqa: E402,F401
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )

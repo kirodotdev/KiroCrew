@@ -111,14 +111,13 @@ describe('Feature previews section, switches that moved away', () => {
 })
 
 describe('Feature previews section, App tools in bot chats', () => {
-  it('says each call follows the bot\'s own approval setting, never that the bot always asks', async () => {
+  it('says where each app is allowed, never that the bot always asks', async () => {
     // At a Trust posture a call runs without a prompt, so "the bot still asks"
     // would be a false safety claim on the switch that turns this on.
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { feature_previews: {} } } as never)
     renderSection()
     const row = (await screen.findByText('App tools in bot chats')).closest('[data-setting-label]')
-    const card = row?.querySelector('[data-settings-hint] [title]')?.getAttribute('title') ?? ''
-    expect(card).toMatch(/each call follows the bot's approval setting\./)
-    expect(card).not.toMatch(/asks before/i)
+    expect(row).toHaveTextContent('You allow each app on its own page.')
+    expect(row).not.toHaveTextContent(/asks before/i)
   })
 })

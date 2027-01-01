@@ -99,6 +99,7 @@ describe('resolveLegacyHighlightId', () => {
       'developer.remote-instance-sessions', 'developer.remote-crew-sessions',
       'about.auto-update-on-restart', 'about.update-notifications',
       'notifications.show-a-banner-for-new-notifications',
+      'notifications.learn-when-to-ping-from-my-answers',
     ]) {
       const target = resolveLegacyHighlightId(legacy)
       expect(ids.has(target), `${legacy} -> ${target} missing from registry`).toBe(true)

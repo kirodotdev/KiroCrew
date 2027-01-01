@@ -1,5 +1,6 @@
 # Windows read commands count as reads in the read-only shell check
 
+Summary: On Windows only, the read-only shell check recognises `dir`, `type`, `findstr`, `Get-Content`, `Get-ChildItem` and `Select-String` as reads, so a plain Windows read runs without an approval card under "Trust read-only commands"; `where` and `more` stay unlisted and redirects and non-read pipes still ask.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

@@ -1,5 +1,6 @@
 # An explicit `discord.owner_id` that is also allow-listed names the Discord owner beside other allowed users
 
+Summary: A channel's explicit owner setting (for Discord, an opt-in `discord.owner_id` that is also in `discord.allowed_user_ids`) names its owner beside other allowed users, read through `owner_direct_target`; with no setting `sole_direct_target` holds unchanged, and a set owner who is not allow-listed names nobody. Supersedes the 2026-11-08 owner entry in part
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-10
 Supersedes: 2026-11-08-a-channel-names-its-owner-only-from-one-configured-dm.md (in part: a channel with an explicit owner setting; with none set, that entry holds unchanged)

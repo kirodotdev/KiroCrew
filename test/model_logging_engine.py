@@ -16,7 +16,7 @@ from kiro_crew.testing import fake_acp_backend as fake
 MODELS = [m for m in os.environ.get("ENGINE_MODELS", "").split(",") if m]
 fake.REPLY_TEXT = os.environ.get("ENGINE_REPLY_TEXT") or fake.REPLY_TEXT
 _told = {}
-_handle, _result = fake._handle, fake._result
+_handle, _result, _report_model_select = fake._handle, fake._result, fake._report_model_select
 _method = [None]
 
 
@@ -38,6 +38,18 @@ def result(req_id, answer):
     if MODELS and _method[0] == "session/new" and "sessionId" in answer:
         answer = {**answer, "configOptions": _select("auto")}
     _result(req_id, answer)
+
+
+def report_model_select(session_id):
+    # The packaged fake's select after set_mode lists `auto` alone and would
+    # replace this engine's list, so this engine sends its own select there.
+    if not MODELS:
+        _report_model_select(session_id)
+    elif fake._KAS_RELAY:
+        options = _select(_told.get(session_id, "auto"))
+        fake._update(
+            session_id, {"sessionUpdate": "config_option_update", "configOptions": options}
+        )
 
 
 def handle(msg):
@@ -64,6 +76,7 @@ def handle(msg):
 
 
 fake._handle, fake._result = handle, result
+fake._report_model_select = report_model_select
 
 if __name__ == "__main__":
     fake.main()

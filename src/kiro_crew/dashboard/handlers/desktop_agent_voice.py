@@ -7,7 +7,8 @@
   owner chose that too. Origin check, the desktop agent's own gate, then Computer Use, the preview
   and voice input on and that provider still the owner's choice, else an ``error`` frame.
   ``&consent=`` is the ``State``'s ``voice_consent`` as the page had it at the press: with
-  another number by now, as after another AWS account was confirmed, nothing starts.
+  another number by now, as after another AWS account was confirmed, nothing starts. The
+  ``State`` has one, and the page sends one, only while core's own provider is the choice.
 * ``GET`` and ``PUT .../voice-provider``: the providers this edition registers, the owner's
   choice, and a picked one this edition lacks. The PUT is the only writer that picks one
   (:mod:`kiro_crew.computer_use.desktop_agent.voice_choice`), and ends the open sessions of any other.
@@ -19,6 +20,7 @@ A session also ends when Computer Use, the preview or voice input goes off.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import weakref
 from dataclasses import dataclass
@@ -136,7 +138,8 @@ async def api_desktop_agent_voice(request: web.Request) -> web.StreamResponse:
         watch: "asyncio.Future[None] | None" = None
         try:
             if converse:
-                outcome = await _converse(request, ws, agent, name, provider, ended)
+                with _signs_in_once(name):
+                    outcome = await _converse(request, ws, agent, name, provider, ended)
                 return ws
             session = provider.open_session(stt)
             watch = asyncio.ensure_future(_end_with_grants(agent, name, ended, session))
@@ -162,6 +165,15 @@ async def api_desktop_agent_voice(request: web.Request) -> web.StreamResponse:
         return ws
     finally:
         del _open[ended]
+
+
+def _signs_in_once(name: str) -> "contextlib.AbstractContextManager[None]":
+    """Around one conversation, also while it waits for the one it takes over from."""
+    if name != speech_providers.DUPLEX_BUILTIN:
+        return contextlib.nullcontext()
+    from kiro_crew.duplex_nova import signs_in_once
+
+    return signs_in_once()
 
 
 async def _converse(
@@ -400,6 +412,9 @@ def end_nova_sessions(agent: "DesktopAgent | None") -> None:
     """On the loop. The AWS confirmation of core's own provider changed: what listens now does so
     in the account confirmed before. The owner did it, so the next conversation asks it again.
     A start that *agent*'s panel was asked for before it, and that still waits, starts nothing."""
+    from kiro_crew.duplex_nova import drop_keys
+
+    drop_keys()
     for owner, kept in list(_memories.items()):
         if kept.provider == speech_providers.DUPLEX_BUILTIN:
             _forget(owner, kept)
