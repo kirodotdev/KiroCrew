@@ -132,7 +132,7 @@ def test_an_unreadable_journal_starts_clean_rather_than_skipping_files(
 class TestApplyFile:
     def test_a_file_is_written_and_journaled(self, tmp_path: Path, journal_factory) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["sessions/a.jsonl"])
         assert apply_file(journal, tmp_path, "sessions/a.jsonl", b"rows\n") is True
         assert (tmp_path / "sessions" / "a.jsonl").read_bytes() == b"rows\n"
         assert journal.is_applied("sessions/a.jsonl", _sha(b"rows\n"))
@@ -141,7 +141,7 @@ class TestApplyFile:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["config.json"])
         apply_file(journal, tmp_path, "config.json", b"{}")
         (tmp_path / "config.json").write_bytes(b'{"edited": true}')
         assert apply_file(journal, tmp_path, "config.json", b"{}") is False
@@ -151,7 +151,7 @@ class TestApplyFile:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["crons.json"])
         apply_file(journal, tmp_path, "crons.json", b"/old/home", rewrite=lambda b: b"/new/home")
         assert (tmp_path / "crons.json").read_bytes() == b"/new/home"
         assert journal.is_applied("crons.json", _sha(b"/old/home"))
@@ -162,9 +162,16 @@ class TestApplyFile:
         self, tmp_path: Path, rel: str, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
-        with pytest.raises(ValueError):
-            apply_file(journal, tmp_path, rel, b"x")
+        # F4 fix: paths outside home are refused at begin() by preflight_manifest,
+        # or at apply_file() if rel is empty string (begin accepts it but apply rejects).
+        if rel in ("../escape", "/abs/path", "a/../../escape"):
+            with pytest.raises(ValueError):
+                journal.begin(RUN, MANIFEST, names=[rel])
+        else:
+            # Empty string is accepted by begin but rejected by apply_file
+            journal.begin(RUN, MANIFEST, names=[rel] if rel else [])
+            with pytest.raises(ValueError):
+                apply_file(journal, tmp_path, rel, b"x")
         assert not (tmp_path.parent / "escape").exists()
 
     def test_a_kill_after_the_temp_file_is_written_leaves_the_old_bytes(
@@ -174,7 +181,7 @@ class TestApplyFile:
         target = tmp_path / "memory.db"
         target.write_bytes(b"OLD BYTES")
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["memory.db"])
 
         class Killed(BaseException):
             pass
@@ -195,7 +202,7 @@ class TestApplyFile:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["new.json"])
 
         def die(_fd: int) -> None:
             raise KeyboardInterrupt
@@ -218,7 +225,7 @@ class TestContainment:
         outside.mkdir()
         (home / "sessions").symlink_to(outside, target_is_directory=True)
         journal = journal_factory(home)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["sessions/a.jsonl"])
         with pytest.raises(PinnedPathRefusal):
             apply_file(journal, home, "sessions/a.jsonl", b"x")
         assert list(outside.iterdir()) == []
@@ -230,7 +237,7 @@ class TestContainment:
         victim.write_bytes(b"keep")
         (tmp_path / "config.json").symlink_to(victim)
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["config.json"])
         apply_file(journal, tmp_path, "config.json", b"new")
         assert victim.read_bytes() == b"keep"
         assert (tmp_path / "config.json").read_bytes() == b"new"
@@ -241,17 +248,22 @@ class TestContainment:
     ) -> None:
         """F12 fix: Only refuse drive-qualified paths on Windows."""
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
-        # These should only fail on Windows; on POSIX they are valid filenames
-        if platform_compat.IS_WINDOWS:
+        # F4 fix: paths with drive letters are refused at begin() by preflight_manifest on Windows.
+        # On POSIX, C: prefixed paths are valid filenames, but // paths look absolute.
+        if platform_compat.IS_WINDOWS or rel.startswith("//"):
+            # On Windows all three are invalid; on POSIX //host/share/x is absolute
             with pytest.raises(ValueError):
-                apply_file(journal, tmp_path, rel, b"x")
+                journal.begin(RUN, MANIFEST, names=[rel])
+        else:
+            # On POSIX, C:evil.txt and C:/evil.txt are valid relative paths
+            journal.begin(RUN, MANIFEST, names=[rel])
+            apply_file(journal, tmp_path, rel, b"x")
 
     @posix_only
     def test_backslash_filename_allowed_on_posix(self, tmp_path: Path, journal_factory) -> None:
         """F12 fix: Backslash in filename is allowed on POSIX."""
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["a\\b"])
         # On POSIX, backslash is a valid character in filenames
         apply_file(journal, tmp_path, "a\\b", b"content")
         assert (tmp_path / "a\\b").read_bytes() == b"content"
@@ -261,7 +273,7 @@ class TestContainment:
         old = os.umask(0)
         try:
             journal = journal_factory(tmp_path)
-            journal.begin(RUN, MANIFEST, names=[])
+            journal.begin(RUN, MANIFEST, names=["a/b/c/file.txt"])
             apply_file(journal, tmp_path, "a/b/c/file.txt", b"x")
         finally:
             os.umask(old)
@@ -273,7 +285,7 @@ class TestContainment:
         self, tmp_path: Path, journal_factory
     ) -> None:
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["skills/s/run.sh", "skills/s/SKILL.md"])
         apply_file(journal, tmp_path, "skills/s/run.sh", b"#!/bin/sh\n", executable=True)
         apply_file(journal, tmp_path, "skills/s/SKILL.md", b"doc")
         assert (tmp_path / "skills/s/run.sh").stat().st_mode & 0o777 == 0o700
@@ -306,19 +318,21 @@ class TestDurabilityAndRetry:
     def test_a_failed_journal_write_leaves_the_entry_unrecorded_so_a_retry_runs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_factory
     ) -> None:
+        """F5 fix: Inject failure into the entries writer, not the header writer."""
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
-        real = restore_journal.atomic_write
+        journal.begin(RUN, MANIFEST, names=["a.txt"])
+        entries_path = tmp_path / "restore-journal-entries.jsonl"
         calls = {"n": 0}
+        real_open = os.open
 
-        def flaky(path: Path, *args: object, **kwargs: object) -> None:
-            if Path(path).name == "restore-journal.json":
+        def flaky_open(path: str, *args: object, **kwargs: object) -> int:
+            if str(path) == str(entries_path):
                 calls["n"] += 1
                 if calls["n"] == 1:
                     raise OSError(errno.ENOSPC, "full")
-            real(path, *args, **kwargs)  # type: ignore[arg-type]
+            return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(restore_journal, "atomic_write", flaky)
+        monkeypatch.setattr(os, "open", flaky_open)
         with pytest.raises(OSError):
             apply_file(journal, tmp_path, "a.txt", b"x")
         assert not journal.is_applied("a.txt", _sha(b"x"))
@@ -345,7 +359,7 @@ class TestDurabilityAndRetry:
         if not platform_compat.IS_POSIX:
             pytest.skip("pinned walk only available on POSIX")
         journal = journal_factory(tmp_path)
-        journal.begin(RUN, MANIFEST, names=[])
+        journal.begin(RUN, MANIFEST, names=["d/a.txt"])
 
         def eio(*_a: object, **_k: object) -> None:
             raise OSError(errno.EIO, "io")

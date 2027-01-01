@@ -163,18 +163,25 @@ class RestoreJournal:
         fd = os.open(
             self._entries_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY_FILE_MODE
         )
+        # R4-7 fix: Once fdopen succeeds, it owns the fd (closefd=True) and will close it.
+        # If fdopen fails, we must close fd manually.
+        f = None
         try:
-            with os.fdopen(fd, "a", encoding="utf-8", closefd=True) as f:
-                f.write(line)
-                f.flush()
-                os.fsync(f.fileno())
+            f = os.fdopen(fd, "a", encoding="utf-8", closefd=True)
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
         except BaseException:
-            # fdopen did not take ownership, close manually
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            if f is None:
+                # fdopen failed, fd was not taken over
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             raise
+        finally:
+            if f is not None:
+                f.close()
         fsync_dir(self._home)
         # Update in-memory cache
         self._applied_files[rel] = {"sha256": sha256}
