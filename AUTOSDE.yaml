@@ -769,6 +769,17 @@ custom-rules:
           observes task failures another way. Do not flag a body that already yields (`asyncio.wait`, `await_until`, a
           sleep) or a set whose task removes itself before it ends
           (testing-conventions § A hang is a lost run).
+      34. (D7) An exact backend call list, or a call or walk count, recorded
+          across a product path that polls on the real clock, with the wait
+          not pinned. After a click, `computer_perform_action` or key,
+          `ComputerUseService.snapshot` walks again until the outcome shows or
+          `what_changed.WAIT_SECS` ends, so a fake that changes nothing is
+          walked a different number of times on each runner
+          (`assert asked.calls == expected_calls`, one extra `snapshot`,
+          #63414). Pin the wait (`monkeypatch.setattr(what_changed,
+          "WAIT_SECS", 0.0)`) or control the clock. Do not flag a filtered
+          assertion that holds for any number of walks (`all(...)`, non-empty)
+          (testing-conventions § Wall-clock races).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
