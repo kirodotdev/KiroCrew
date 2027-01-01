@@ -172,6 +172,7 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.session-environments',
   'developer.kiro-managed-environments',
   'developer.ask-kiro-crew',
+  'developer.use-kiro-workflows',
 ])
 
 /** With `dashboard.tips_enabled` off the rail can drop Discovery, and `sub=discovery`

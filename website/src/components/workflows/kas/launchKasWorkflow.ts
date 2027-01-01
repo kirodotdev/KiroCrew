@@ -79,14 +79,13 @@ export interface KasLaunchResult {
   run?: KasRunRow
 }
 
-/** Drop blank inputs so an untouched field is "not given" rather than "". */
+/** Drop blank inputs so an untouched field is "not given" rather than "". A recipe
+ *  names its inputs, and `fromEntries` keeps one named `__proto__`, which an
+ *  assignment by that name would lose. */
 export function cleanInputs(inputs: Record<string, string> | undefined): Record<string, string> | undefined {
   if (!inputs) return undefined
-  const out: Record<string, string> = {}
-  for (const [name, value] of Object.entries(inputs)) {
-    if (value.trim()) out[name] = value
-  }
-  return Object.keys(out).length ? out : undefined
+  const given = Object.entries(inputs).filter(([, value]) => value.trim())
+  return given.length ? Object.fromEntries(given) : undefined
 }
 
 export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchArgs): Promise<KasLaunchResult> {
