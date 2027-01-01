@@ -67,6 +67,7 @@ def test_a_file_is_a_registry_when_main_says_so(spelled, kiro, tmp_path, monkeyp
     assert set(answers.values()) == {True, False}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has a home for any name")
 def test_a_kiro_home_that_names_nobody_is_left_out_as_main_does(home, tmp_path, monkeypatch):
     monkeypatch.setenv("KIRO_HOME", "~nobody-of-this-name/kiro")
     with pytest.raises(RuntimeError):

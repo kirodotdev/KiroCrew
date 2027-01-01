@@ -935,6 +935,9 @@ async def test_a_run_cut_at_a_result_goes_on_for_its_hooks_alone(
         elif whose == "a sub-agent":
             run = _sub_agents_run(client, tmp_path, f"run{wait}")
         else:
+            # What the gate grants by name stands on every system, as in that file's own tests.
+            stands = AsyncMock(return_value=None)
+            monkeypatch.setattr("kiro_crew.name_grant.refusal_for_event", stands)
             provider = channel_turns._Provider([], tmp_path)
             provider.stream, provider.approve_tool = stream, says_yes
             turn = channel_turns._driver(provider)
@@ -1121,11 +1124,15 @@ async def _left_behind(case: _Case, on: bool, base: Path) -> dict[str, Any]:
         "ended": ended,
         "hook": (hook.run_count, hook.last_status, hook.last_error, bool(hook.last_run)),
         "rows": rows,
-        "warned": warned,
+        # How long a fire took is the machine's doing, not the side's.
+        "warned": [text for text in warned if not text.startswith("Slow hook fire")],
         # Each line without its stamp: a second can pass between the two sides.
         "lines": [line[20:] for line in log.read_bytes().splitlines()] if log.is_file() else None,
     }
-    return json.loads(json.dumps(left, default=repr).replace(str(crew), "<crew>"))
+    told = json.dumps(left, default=repr)
+    for written in (repr(str(crew)).strip("'"), str(crew)):  # an error quotes a path's repr
+        told = told.replace(json.dumps(written).strip('"'), "<crew>")
+    return json.loads(told)
 
 
 @pytest.mark.asyncio

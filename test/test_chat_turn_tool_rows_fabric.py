@@ -301,10 +301,12 @@ def test_a_flush_finds_every_chunk_row_wherever_its_segment_starts(mids) -> None
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
 _STOPPED = AcpEvent(kind=EVENT_COMPLETE, stop_reason="cancelled")
-#: What two runs of one script do not share: the time of an answer, and random ids and the times
-#: of rows (no two are the same), each of which gets a name by the order in which they come.
+#: What two runs of one script do not share: the time of an answer; random ids, each of which
+#: gets a name by the order in which they come; and the times of rows, which are only told to be
+#: times: on a coarse clock two rows carry the same one in one run and not in the other.
 _ANSWERED_AT = re.compile(r'"resolved_at": [\d.]+')
-_MADE_UP = re.compile(r'"(?:m-[0-9a-f]{16}|[0-9a-f]{12}|[0-9a-f]{32}|\d{4}-\d\d-\d\dT[^"]+)"')
+_MADE_UP = re.compile(r'"(?:m-[0-9a-f]{16}|[0-9a-f]{12}|[0-9a-f]{32})"')
+_A_TIME = re.compile(r'"\d{4}-\d\d-\d\dT[^"]+"')
 
 
 @pytest.fixture
@@ -492,7 +494,7 @@ def _told(record: TurnRecord | None, notes: list[dict[str, str]]) -> list[str]:
     names: dict[str, str] = {}
 
     def _line(line: Any) -> str:
-        text = _ANSWERED_AT.sub("", json.dumps(line, default=str))
+        text = _A_TIME.sub('"<a time>"', _ANSWERED_AT.sub("", json.dumps(line, default=str)))
         return _MADE_UP.sub(lambda found: names.setdefault(found[0], f"<{len(names)}>"), text)
 
     did = [_line(line) for line in lines]

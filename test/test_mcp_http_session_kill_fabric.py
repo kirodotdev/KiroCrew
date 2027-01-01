@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
+from fake_pool_mcp_server import recorded
 from mcp_http_front_helpers import _held_listeners, name_no_rule  # noqa: F401
 
 from kiro_crew.mcp_gateway import http_listener, http_session, manager_http_regrant
@@ -26,15 +28,22 @@ pytestmark = [
 ]
 
 #: gatewayd in front of the fake server. That one counts as running from the start: the
-#: front serves a person's server only then.
+#: front serves a person's server only then. It starts without the host's sandbox, which
+#: not every test machine can build, as the floor fixture ``_no_backend_sandbox`` has it
+#: for a daemon in the test's own process.
 _DAEMON = """
 import asyncio, sys
 from pathlib import Path
-from kiro_crew.mcp_gateway import gatewayd, http_front
+from kiro_crew.mcp_gateway import backend, gatewayd, http_front
 
 fake, work, sock, owner, _flag, listener = sys.argv[1:]
 start = http_front.start
 http_front._backend_up = lambda _register: True
+
+async def unwrapped(argv, *_args, **_kwargs):
+    return argv, None, False
+
+backend._sandboxed_backend_argv = unwrapped
 
 async def started(*args):
     print(await start(*args), flush=True)
@@ -140,6 +149,9 @@ async def test_a_session_opened_right_before_a_kill_is_used_on_the_next_daemon(
             for held, old in opened:
                 used = _post(held, "tools/call", {"name": "x", "arguments": {}}, old)
                 assert await finished(used, "a call on the old session") == (200, old)
+        # Each call reached a server under its own chat's name.
+        callers = Counter(recorded(str(tmp_path / "callers")))
+        assert callers == {"dashboard:first": 3, "dashboard:second": 2, "dashboard:third": 1}
     finally:
         process.kill()
         await finished(process.wait(), "the last daemon's end")
