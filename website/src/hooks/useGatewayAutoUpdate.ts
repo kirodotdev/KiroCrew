@@ -37,6 +37,7 @@ import { failedWithNoData } from '../api/queryState'
 import { setConfigPathValue, useOptimisticConfigPaths } from '../pages/settings/useOptimisticConfigPaths'
 import { i18nT } from '../i18n/t'
 import { errMessage } from '../utils/thunkError'
+import { useWindowFocusRefetch } from './useWindowFocusRefetch'
 import { parseErrorCode } from '../utils/errorReport'
 
 const AUTO_UPDATE_PATH = 'overnight_update'
@@ -191,6 +192,7 @@ export function useGatewayAutoUpdate(
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   })
+  useWindowFocusRefetch(pin.refetch)
   const applies = useQuery<boolean>({ queryKey: AUTO_UPDATE_APPLIES_KEY, queryFn: skipToken, staleTime: Infinity, gcTime: Infinity })
   const answer = useQuery<boolean>({ queryKey: AUTO_UPDATE_ANSWER_KEY, queryFn: skipToken, staleTime: Infinity, gcTime: Infinity })
 

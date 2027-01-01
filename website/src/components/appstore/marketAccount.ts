@@ -20,6 +20,7 @@ import { api } from '../../api/client'
 import type {
   MarketListingResponse, MarketListingsResponse, MarketRegistriesResponse, MarketRegistryStatus,
 } from './types'
+import { useWindowFocusRefetch } from '../../hooks/useWindowFocusRefetch'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export const MARKET_REGISTRIES_QUERY_KEY = ['market-registries'] as const
@@ -163,15 +164,17 @@ export async function readMarketListing(registry: string, ref: string): Promise<
   return data
 }
 
-/** The shared store-status read: on tab focus, every 30 s while visible, and on demand. */
+/** The shared store-status read: on tab or window focus, every 30 s while visible, and on demand. */
 export function useMarketRegistriesQuery() {
-  return useQuery({
+  const query = useQuery({
     queryKey: MARKET_REGISTRIES_QUERY_KEY,
     queryFn: readMarketRegistries,
     staleTime: MARKET_STATUS_POLL_MS,
     refetchInterval: MARKET_STATUS_POLL_MS,
     refetchOnWindowFocus: 'always',
   })
+  useWindowFocusRefetch(query.refetch)
+  return query
 }
 
 /** The shared store-status read's answer. */

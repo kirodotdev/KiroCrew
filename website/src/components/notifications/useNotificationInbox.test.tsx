@@ -483,6 +483,13 @@ describe('useNotificationInbox', () => {
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
   })
 
+  it('the briefs are read again when a window that stayed visible takes focus', async () => {
+    const { read } = setup({ slots: [OPTIONS_ROW] })
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    act(() => { fireEvent.focus(window) })
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  })
+
   it('an answer typed on a choice is still there once the dashboard is in another language', async () => {
     onTestFinished(async () => { await act(async () => { await i18next.changeLanguage('en') }) })
     setup({ slots: [OPTIONS_ROW] })
