@@ -15,7 +15,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.events import bot_bindings, bot_rows
-from kiro_crew.events.api import HEALTH_RETRYING, Refused
+from kiro_crew.events.api import HEALTH_RETRYING, SOURCE_MCP, Refused
 
 if TYPE_CHECKING:
     from kiro_crew.events.local import LocalEvents
@@ -38,6 +38,8 @@ class BoundRows:
     _permitted: "Permitted"
     _events: "LocalEvents"
     _checked: dict[str, tuple[float, Optional[bool]]]
+    #: ``(holder key, server) -> session`` of each subscribe in flight through a binding.
+    _approving: dict[tuple[str, str], str]
     holders: Optional["Holders"]
 
     if TYPE_CHECKING:
@@ -48,6 +50,45 @@ class BoundRows:
 
     def _binds(self) -> bool:
         return self._bindings is not None and self._bindings.on()
+
+    async def may_bind_unmounted(self, server: str) -> bool:
+        """Whether a Bot may bind *server* although its chat does not have it: the switch
+        is on and it is its owner's user-level source now. Unreadable is a no."""
+        if not self._binds():
+            return False
+        assert self._bindings is not None
+        return await self._bindings.user_source(server) is True
+
+    def _home(self, row: dict[str, Any]) -> str:
+        """The session key *row*'s holder is keyed by: its binding's own while the switch
+        is on (``bot_bindings.holder_of``), else the session that made it. A switch change
+        moves a row at its next start."""
+        return bot_bindings.holder_of(row) if self._binds() else str(row["made_by"])
+
+    def _held_as(self, session_key: str, owner: str) -> str:
+        """The holder a subscribe for *owner* (a ``bot_id``, or ``""``) from *session_key*
+        lists and polls through."""
+        return bot_bindings.holder_key(owner) if owner and self._binds() else session_key
+
+    def approver_of(self, key: str, server: str) -> Optional[str]:
+        """The session a binding holder's overlay reads are made as: the caller of a
+        subscribe in flight, else the maker of the Bot's newest live pinned row on
+        *server*; None for a key that is no binding's. Blocking."""
+        hint = self._approving.get((key, server))
+        if hint:
+            return hint
+        bot = bot_bindings.bot_of_key(key)
+        if not bot:
+            return None
+        rows = [
+            row
+            for row in self._events.rows_of_kind(SOURCE_MCP)
+            if row["source"].get("owner") == bot
+            and row["source"].get("server") == server
+            and bot_bindings.pin_of(row) is not None
+            and not _facade()._terminal(row)
+        ]
+        return str(rows[-1]["made_by"]) if rows else None
 
     async def _pin_now(
         self, session_key: str, server: str, entry: dict[str, Any]
@@ -148,9 +189,18 @@ class BoundRows:
         if part:
             await self._say_retrying([row], bot_bindings.pause_text(part, server))
             return False
-        launch = await self._bindings.launch_of(row["made_by"], server)
+        launch = await self._bindings.launch_of(self._home(row), server)
         if launch is not None:
             part = bot_bindings.differs(pin, launch)
+        if not part and bot_bindings.via_user(row):
+            # Its Bot's chat does not have the server: it must still be the owner's
+            # user-level source. Unreadable waits.
+            user = await self._bindings.user_source(server)
+            if user is None:
+                await self._say_retrying([row], "its user-level source cannot be read now")
+                return False
+            if user is False:
+                part = bot_bindings.USER_PART
         if not part:
             if launch is not None and launch.get("unserved"):
                 # Fail closed, and no pause: the stub may be missing only for a moment.
@@ -195,7 +245,7 @@ class BoundRows:
 
     def _is_live(self, row: dict[str, Any]) -> bool:
         peek = getattr(self.holders, "holder", None)
-        holder = peek(row["made_by"], row["source"]["server"]) if callable(peek) else None
+        holder = peek(self._home(row), row["source"]["server"]) if callable(peek) else None
         return bool(holder is not None and holder.is_live)
 
     async def _schema_part(self, row: dict[str, Any], pin: dict[str, Any]) -> Optional[str]:
@@ -207,12 +257,12 @@ class BoundRows:
             return None
         source = row["source"]
         server, event = source["server"], source["event"]
-        holder = self.holders.holder(row["made_by"], server)  # type: ignore[union-attr]
+        holder = self.holders.holder(self._home(row), server)  # type: ignore[union-attr]
 
         async def still_allowed() -> None:
             # Asked again before each later page, as a listing for the agent is.
             allowed = await self._permitted(
-                row["made_by"],
+                bot_bindings.subject(row),
                 server,
                 _facade()._binding_of(row),
                 to=row["to"],

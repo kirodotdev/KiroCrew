@@ -59,20 +59,24 @@ class SourceReads:
         until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
         checked: bool = False,
         tool: Optional[str] = None,
+        held_as: str = "",
     ) -> tuple[list[dict[str, Any]], bool]:
         """*server*'s ``events/list`` and whether it was read to its end, read on this
         session's own holder after the policy said yes (*checked*: the caller just asked
         it), and asked again before each page. *find* reads on until that event, *until*
         until it says what was read is enough.
         With *keep* (the caller's own hold check) the holder stays held for the caller,
-        which releases it with that check."""
+        which releases it with that check. *held_as* names the holder when it is not this
+        session's own (a Bot's binding, ``bot_bindings.holder_key``); the policy is asked
+        as this session all the same."""
+        held = held_as or session_key
         if not checked:
             await self._allowed(session_key, server, binding, tool=tool)
         holders = self._held()
         check = keep or self._hold_check(session_key, server, binding, tool=tool)
         # The call's own question is asked again before the holder registers or
         # reconnects for it: a hold is no grant of its own.
-        holder = await holders.ensure(session_key, server, fresh=True, hold=True, check=check)
+        holder = await holders.ensure(held, server, fresh=True, hold=True, check=check)
         kept = False
         try:
             await holder.wait_live(_facade().LIVE_WAIT_SECS if keep else _facade().LIST_WAIT_SECS)
@@ -87,7 +91,7 @@ class SourceReads:
             return listed
         finally:
             if not kept:
-                await holders.release(session_key, server, held=True, check=check)
+                await holders.release(held, server, held=True, check=check)
 
     async def sources(
         self,
@@ -97,6 +101,7 @@ class SourceReads:
         *,
         events_after: Optional[str] = None,
         binding: Binding = None,
+        held_as: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         """A page of this session's servers past *after*, each with its health and event
         names past *events_after* (a continuation of one server's names).
@@ -105,7 +110,9 @@ class SourceReads:
         the policy, and being one of this session's servers. :func:`sources_page` is the
         only writer of names, so a no, an error or a timeout never names one. Each
         server's checks run at once, so one that is slow to answer never holds up
-        another's."""
+        another's. *held_as* maps a server to the holder it is read on when that is not
+        this session's own (``_listing``)."""
+        held = held_as or {}
         names = sorted(s for s in set(servers) if after is None or s > after)
         if not names:
             return {"servers": [], "next": None}
@@ -115,7 +122,7 @@ class SourceReads:
                 allowed = await self._permitted(session_key, server, binding, audit=True)
                 if allowed is not True:
                     return allowed  # A no, or no answer (the chat cannot be read).
-                return await self._held().attached(session_key, server) is True
+                return await self._held().attached(held.get(server, session_key), server) is True
             except Exception:  # noqa: BLE001 - no answer, never a yes
                 logger.warning("events: a server could not be checked for a listing")
                 return None
@@ -144,7 +151,7 @@ class SourceReads:
                 taken += 1
                 asked.append(server)
                 results[server] = await self._source_entry(
-                    session_key, server, events_after, binding
+                    session_key, server, events_after, binding, held.get(server, "")
                 )
                 if results[server] is None:
                     taken -= 1  # Not named: the next server takes its place.
@@ -159,7 +166,12 @@ class SourceReads:
         return _facade().sources_page(names, checks, results, after)
 
     async def _source_entry(
-        self, session_key: str, server: str, after: Optional[str], binding: Binding
+        self,
+        session_key: str,
+        server: str,
+        after: Optional[str],
+        binding: Binding,
+        held_as: str = "",
     ) -> Optional[dict[str, Any]]:
         """*server*'s entry on a sources page, read past *after*: None when it turned out
         not to be this chat's to see, when it offers no events, or when its listing failed
@@ -169,7 +181,12 @@ class SourceReads:
 
         try:
             listed, whole = await self._listing(
-                session_key, server, binding, until=_facade().enough_names(after), checked=True
+                session_key,
+                server,
+                binding,
+                until=_facade().enough_names(after),
+                checked=True,
+                held_as=held_as,
             )
         except NoEvents:
             return None  # A healthy server that offers no events is not a source.
@@ -185,10 +202,16 @@ class SourceReads:
         return _facade().server_entry(server, listed, whole, after)
 
     async def describe(
-        self, session_key: str, server: str, event: str, *, binding: Binding = None
+        self,
+        session_key: str,
+        server: str,
+        event: str,
+        *,
+        binding: Binding = None,
+        held_as: str = "",
     ) -> dict[str, Any]:
         """One event's description, delivery and ``inputSchema``, bounded."""
-        entry = await self._entry(session_key, server, event, binding)
+        entry = await self._entry(session_key, server, event, binding, held_as=held_as)
         return {
             "server": server,
             "event": event,
@@ -212,12 +235,13 @@ class SourceReads:
         *,
         keep: Optional[Callable[[], Awaitable[Optional[bool]]]] = None,
         tool: Optional[str] = None,
+        held_as: str = "",
     ) -> dict[str, Any]:
         from kiro_crew.mcp_gateway.event_holder import NotAttached
 
         try:
             listed, whole = await self._listing(
-                session_key, server, binding, keep=keep, find=event, tool=tool
+                session_key, server, binding, keep=keep, find=event, tool=tool, held_as=held_as
             )
         except NotAttached as exc:
             raise Refused(
@@ -234,7 +258,7 @@ class SourceReads:
                 return entry
         if keep is not None:
             # The caller's hold ends with this refusal; it never reaches its release.
-            await self._held().release(session_key, server, held=True, check=keep)
+            await self._held().release(held_as or session_key, server, held=True, check=keep)
         if not whole:
             raise Refused(
                 "unavailable",
