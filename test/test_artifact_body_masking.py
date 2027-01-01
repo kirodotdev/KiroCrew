@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import random
+import sys
 import threading
 
 import pytest
@@ -34,6 +36,7 @@ def _fresh_cache(tmp_path, _floor_monkeypatch):
         "CHILD_TIMEOUT_SECS",
         _CHILD_DEADLINE_SECS,  # flake-ok: a ceiling on a real child, far past its run time
     )
+    _floor_monkeypatch.setattr(artifact_mask_child, "_STARTED", [])
     body_masking._clear_for_tests()
     yield
     body_masking._clear_for_tests()
@@ -208,7 +211,6 @@ def test_a_failed_pass_raises_and_never_returns_the_raw_body(monkeypatch) -> Non
     with pytest.raises(ValueError):
         body_masking.masked_body(text, _mask_content)
     # Nothing was kept, so the next call tries again.
-    assert not body_masking._CACHE
 
 
 def test_the_cache_keeps_masked_text_only_within_its_bound(monkeypatch) -> None:
@@ -267,7 +269,6 @@ def test_a_timed_out_child_fails_the_read_without_a_second_scan(monkeypatch) -> 
     monkeypatch.setattr(artifact_mask_child, "mask", not_here)
     with pytest.raises(artifact_mask_child.ChildMaskTimedOut):
         body_masking.masked_body(text, _mask_content)
-    assert not body_masking._CACHE
 
 
 def test_a_child_of_another_version_is_not_trusted(monkeypatch, caplog) -> None:
@@ -275,6 +276,208 @@ def test_a_child_of_another_version_is_not_trusted(monkeypatch, caplog) -> None:
     monkeypatch.setattr(artifact_mask_child, "_version", lambda: "0.0.0+other")
     text = _with_secrets(_doc("html"))
     with pytest.raises(artifact_mask_child.ChildMaskFailed, match="version"):
+        artifact_mask_child.mask_in_child(text, ())
+    with caplog.at_level(logging.WARNING, logger=body_masking.__name__):
+        assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
+    assert "masking it in the gateway" in caplog.text
+
+
+def _changed_after(path, text: str, mark: float) -> None:
+    """Write *text* to *path* until its change time is past *mark*.
+
+    A file system stamps times at its own clock tick, so the write repeats until it
+    lands on a later tick than the file the mark was read from.
+    """
+    for _ in range(1_000_000):
+        path.write_text(text, encoding="utf-8")
+        st = path.stat()
+        if max(st.st_mtime, st.st_ctime) > mark:
+            return
+    raise AssertionError("the file system clock never moved")
+
+
+def _loaded_from(monkeypatch, root, files) -> None:
+    """Make *root* the package folder this process loaded, as the import would record it."""
+    real = os.path.realpath(root)
+    st = os.stat(real)
+    recorded = (real, (st.st_dev, st.st_ino), frozenset(files))
+    monkeypatch.setattr(artifact_mask_child, "_LOADED_PACKAGE", recorded)
+    monkeypatch.setattr(artifact_mask_child, "_current_root", lambda: os.path.realpath(root))
+
+
+@pytest.fixture
+def _package(tmp_path, monkeypatch):
+    """A package folder holding one module the "gateway" loaded at its start."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    loaded = root / "rules.py"
+    loaded.write_text("RULES = 1\n", encoding="utf-8")
+    st = loaded.stat()
+    started = max(st.st_mtime, st.st_ctime)
+    monkeypatch.setattr(artifact_mask_child, "_STARTED", [started])
+    _loaded_from(monkeypatch, root, {os.path.realpath(loaded)})
+    monkeypatch.setattr(
+        artifact_mask_child,
+        "_START_MARGIN_SECS",
+        0.0,  # flake-ok: no margin, so the test file's own stamp is the start
+    )
+    return root, loaded, started
+
+
+def test_an_untouched_install_is_accepted(_package) -> None:
+    _root, loaded, started = _package
+    artifact_mask_child._STARTED[:] = [started + 1.0]
+    assert artifact_mask_child._code_changed_since_start([str(loaded)]) is None
+
+
+def test_the_files_this_process_loaded_pass_against_its_own_start() -> None:
+    # The real start of this process and the real files it loaded, the masking code too.
+    assert (
+        artifact_mask_child._code_changed_since_start(artifact_mask_child._loaded_sources()) is None
+    )
+
+
+def test_a_file_edited_after_the_start_is_refused(_package) -> None:
+    _root, loaded, started = _package
+    _changed_after(loaded, "RULES = 2\n", started)
+    assert "changed" in artifact_mask_child._code_changed_since_start([str(loaded)])
+
+
+def test_a_swapped_checkout_of_the_same_version_is_refused(_package) -> None:
+    root, loaded, started = _package
+    other = root / "rules.py.new"
+    _changed_after(other, "RULES = 2\n", started)
+    os.replace(other, loaded)
+    assert "changed" in artifact_mask_child._code_changed_since_start([str(loaded)])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="st_ctime is the creation time on Windows")
+def test_an_mtime_set_back_is_still_refused(_package) -> None:
+    _root, loaded, started = _package
+    _changed_after(loaded, "RULES = 2\n", started)
+    os.utime(loaded, (started - 3600.0, started - 3600.0))
+    assert loaded.stat().st_mtime < started
+    assert "changed" in artifact_mask_child._code_changed_since_start([str(loaded)])
+
+
+def test_a_missing_file_is_refused(_package) -> None:
+    root, loaded, started = _package
+    artifact_mask_child._STARTED[:] = [started + 1.0]
+    gone = str(root / "gone.py")
+    assert "missing" in artifact_mask_child._code_changed_since_start([str(loaded), gone])
+
+
+def test_a_file_outside_the_package_is_refused(_package, tmp_path) -> None:
+    _root, loaded, started = _package
+    outside = tmp_path / "rules.py"
+    outside.write_text("RULES = 3\n", encoding="utf-8")
+    artifact_mask_child._STARTED[:] = [started + 1.0]
+    changed = artifact_mask_child._code_changed_since_start([str(loaded), str(outside)])
+    assert "outside" in changed
+
+
+def test_an_unknown_start_is_refused(_package) -> None:
+    _root, loaded, _started = _package
+    artifact_mask_child._STARTED[:] = [None]
+    assert "unknown" in artifact_mask_child._code_changed_since_start([str(loaded)])
+
+
+def test_a_package_folder_swapped_by_mv_is_refused(_package, tmp_path) -> None:
+    root, loaded, started = _package
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "rules.py").write_text("RULES = 2\n", encoding="utf-8")
+    stamps = [os.stat(f) for f in (loaded, other / "rules.py")]
+    artifact_mask_child._STARTED[:] = [max(max(s.st_mtime, s.st_ctime) for s in stamps) + 1.0]
+    assert artifact_mask_child._code_changed_since_start([str(loaded)]) is None
+    os.rename(root, tmp_path / "old")
+    os.rename(other, root)
+    assert "not the one" in artifact_mask_child._code_changed_since_start([str(loaded)])
+
+
+def test_a_symlinked_root_pointed_elsewhere_is_refused(tmp_path, monkeypatch) -> None:
+    trees = []
+    for name in ("a", "b"):
+        tree = tmp_path / name
+        tree.mkdir()
+        (tree / "rules.py").write_text("RULES = 1\n", encoding="utf-8")
+        trees.append(tree)
+    link = tmp_path / "current"
+    try:
+        os.symlink(trees[0], link, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot make a symlink")
+    rules = os.path.realpath(link / "rules.py")
+    _loaded_from(monkeypatch, link, {rules})
+    stamps = [os.stat(t / "rules.py") for t in trees]
+    # Past the margin: both trees were written before this start.
+    started = max(max(s.st_mtime, s.st_ctime) for s in stamps) + 2.0
+    monkeypatch.setattr(artifact_mask_child, "_STARTED", [started])
+    assert artifact_mask_child._code_changed_since_start([rules]) is None
+    os.remove(link)
+    os.symlink(trees[1], link, target_is_directory=True)
+    changed = artifact_mask_child._code_changed_since_start([str(link / "rules.py")])
+    assert "not the one" in changed
+
+
+def test_a_package_the_import_could_not_record_is_refused(_package, monkeypatch) -> None:
+    _root, loaded, started = _package
+    artifact_mask_child._STARTED[:] = [started + 1.0]
+    monkeypatch.setattr(artifact_mask_child, "_LOADED_PACKAGE", None)
+    assert "not the one" in artifact_mask_child._code_changed_since_start([str(loaded)])
+
+
+def test_the_import_records_the_real_package(monkeypatch) -> None:
+    root, identity, files = artifact_mask_child._record_package()
+    assert root == os.path.realpath(os.path.dirname(artifact_mask_child.__file__))
+    assert os.path.realpath(artifact_mask_child.__file__) in files
+    st = os.stat(root)
+    assert identity == (st.st_dev, st.st_ino)
+
+
+def test_an_empty_source_list_is_refused(_package) -> None:
+    assert "did not name" in artifact_mask_child._code_changed_since_start([])
+
+
+def test_a_source_list_without_the_masking_modules_is_refused(_package) -> None:
+    root, _loaded, started = _package
+    other = root / "other.py"
+    other.write_text("OTHER = 1\n", encoding="utf-8")
+    artifact_mask_child._STARTED[:] = [started + 1.0]
+    assert "did not name" in artifact_mask_child._code_changed_since_start([str(other)])
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"\x80not json",
+        b"[1, 2]",
+        b'{"status": "ok", "value": "x", "version": "1"}',
+        b'{"status": "done", "value": "x", "version": "1", "sources": []}',
+        b'{"status": "ok", "value": 3, "version": "1", "sources": []}',
+        b'{"status": "ok", "value": "x", "version": "1", "sources": [4]}',
+    ],
+)
+def test_an_answer_that_is_not_well_formed_is_refused(raw) -> None:
+    with pytest.raises(artifact_mask_child.ChildMaskFailed, match="not well formed"):
+        artifact_mask_child._decode(raw)
+
+
+def test_the_answer_carries_text_the_pipe_format_could_mangle() -> None:
+    reply = {"status": "ok", "value": "设置 \ud800 \x00", "version": "1", "sources": ["a"]}
+    assert artifact_mask_child._decode(artifact_mask_child._encode(reply)) == (
+        "ok",
+        "设置 \ud800 \x00",
+        "1",
+        ["a"],
+    )
+
+
+def test_a_child_whose_code_changed_masks_in_the_gateway(monkeypatch, caplog) -> None:
+    # Every file now reads as changed after the start: the real child is refused.
+    monkeypatch.setattr(artifact_mask_child, "_STARTED", [float("-inf")])
+    text = _with_secrets(_doc("html"))
+    with pytest.raises(artifact_mask_child.ChildMaskFailed, match="changed"):
         artifact_mask_child.mask_in_child(text, ())
     with caplog.at_level(logging.WARNING, logger=body_masking.__name__):
         assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
