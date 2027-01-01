@@ -70,9 +70,6 @@ _NOTHING_KEPT = (None, None, None)
 def row_builder(state: DashboardState, ctx: RowMemoContext | None) -> Callable[..., dict]:
     """What builds the rows of the pass that runs with *ctx*: ``state.serialize_slot``, and
     around it, in a pass that shows text as written, that pass's own memos on the slot."""
-    if not redaction_seams.published_off():
-        for kept in _as_written.values():
-            kept.clear()
     if ctx is None or ctx.redaction[0] != _AS_WRITTEN:
         return state.serialize_slot
     stamp = ctx.redaction

@@ -371,7 +371,6 @@ def test_turning_redaction_on_masks_the_next_pass(
     assert SECRET in _frames(state) and _hits(state) == (3, 3, 3)
     redaction_seams.publish(False)
     assert SECRET not in _frames(state)
-    assert not any(slot_row_memo_fabric._as_written.values())  # and nothing as written is left
 
 
 def test_turning_redaction_off_shows_the_next_pass_as_written(state: DashboardState) -> None:

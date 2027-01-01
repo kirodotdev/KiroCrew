@@ -4428,17 +4428,14 @@ The owners, lowest layer first:
   whatever the setting. Every change of the setting, an organisation's rule included, or
   of that policy ends them, in the middle of a pass too: each row asks for the stamp
   again before it is built. They are kept apart from the slot's own attributes, which
-  hold the masked ones, and the first pass after redaction is on drops them. A
-  teammate's or an app's pass runs under `always_scan` and has no such stamp. The
-  source-link chips hold nothing that redaction touches, so their memo stays the slot's
-  own. What the walks over all rows of a chat give (that no cut turn waits below a
-  wake-up, how many rows are not transient, when a chat in a turn was last asked
-  something) is kept per chat for every reader until `_dirty_gen`, the number of rows or
-  the newest row changes. The place of a cut turn that does wait, and whether a turn was
-  cut short at all, are read at each pass: a reorder of the queued rows and the quiet
-  end of a turn decide them and change none of the three. `test_slot_row_memo_fabric.py`
-  pins that each row equals one built from nothing after every kind of change, and each
-  way a memo ends.
+  hold the masked ones. A teammate's or an app's pass runs under `always_scan` and has
+  no such stamp. The source-link chips hold nothing that redaction touches, so their
+  memo stays the slot's own. What the walks over all rows of a chat give (that no cut
+  turn waits below a wake-up, how many rows are not transient, when a chat in a turn was
+  last asked something) is kept per chat for every reader until `_dirty_gen`, the number
+  of rows or the newest row changes. The place of a cut turn that does wait, and whether
+  a turn was cut short at all, are read at each pass: a reorder of the queued rows and
+  the quiet end of a turn decide them and change none of the three.
 - `state_parts/chat_slot.py` — the `_ChatSlot` class itself (see above).
 - `state_parts/dashboard_services.py` — the services `DashboardState` hosts: the lazy
   coordinator accessors, the background-turn budget, approvals and questions,
