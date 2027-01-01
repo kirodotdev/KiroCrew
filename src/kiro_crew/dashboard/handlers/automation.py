@@ -139,7 +139,9 @@ async def _answer(
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
     call was checked. *lends* says whether the turn that calls still has the right *follows*."""
+    from kiro_crew.scheduling.api import listed
     from kiro_crew.scheduling.chat_wakes import TEXT_MAX, utc
+    from kiro_crew.scheduling.local_port import LocalScheduling
 
     body = args
     if op == "schedule":
@@ -181,13 +183,14 @@ async def _answer(
                 "it and use in_seconds."
             )
         return f"Set. This chat wakes next at {nxt}. id: {made['id']}.{_after_set(when, made)}"
+    port = LocalScheduling(wakes)
     if op == "list":
-        rows = await wakes.list(chat) if chat is not None else []
+        rows = await listed(port, to=chat.inbox) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."
     if op == "cancel":
         job_id = str(body.get("id") or "")
         quiet = wakes.idle_every(job_id) is not None
-        if chat is not None and await wakes.cancel(chat, job_id):
+        if chat is not None and await port.delete(to=chat.inbox, id=job_id):
             if quiet:
                 return "Cancelled. A wake-up it already sent is dropped."
             return "Cancelled. A wake-up it already sent still comes once."

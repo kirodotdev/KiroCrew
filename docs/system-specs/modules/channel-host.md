@@ -2241,7 +2241,49 @@ Known limits: a fire that waits when the gateway stops is filed `cancelled` by t
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
+**The Scheduling port (`scheduling/api.py`).** Part of #59689 (step 5, #63837). What a caller
+may ask of Scheduling is written down as `SchedulingPort`: `put`, `delete`, `page`, `ended`,
+`forget`, `version`. Its one form is `scheduling/local_port.py`'s `LocalScheduling` over
+`ChatWakes`, which holds nothing of its own. An address (`to`) is a chat's inbox name. Errors
+are `api.Refused(code)`, a `ValueError` whose text is the words a model reads, with a code
+from `api.CODES`; `ChatWakes.schedule` raises it with the words it always had.
+
+- The chat tool's `list` and `cancel` (`dashboard/handlers/automation.py`) and the chat
+  schedules routes' rows and delete (`dashboard/handlers/chat_schedules.py`) go through it.
+  `page` answers what `ChatWakes.list` answers, next time first; `api.listed` reads every page
+  and sorts again with the same stable sort, so the order people see is the same. `delete`
+  reaches only a schedule of its own address and passes `actor` and `source` to the store's
+  audit; unnamed, the audit names the agent and the schedule tool, as `cancel` does.
+- `put` takes an id the caller chose, in the engine's form (8 lowercase hex characters, which
+  run ids, live keys and `sch_<job>_<occurrence>` event ids read). A schedule that has that id
+  answers the retry, and nothing is signed or stored, only when it is the same one: the same
+  chat, text after redaction, time rule, agents, kept pause and rights. The rights are read
+  back from its stored grant (`wake_rights.grant_follows`, which signs nothing); a turn that
+  lost its right meanwhile asks for none. Any difference is `conflict`, and so are rights no
+  key can tell. The check runs before the 20-a-chat count, so a retry of the twentieth
+  schedule is not `too_many` (`scheduling/retried_puts.py`). A random cron field is picked
+  for the caller's id as for a drawn one. No gateway caller passes an id yet.
+- `schedule` itself stays off the port: its `lends` is a callable asked inside the call, and
+  it reads the chat's session key, policy and whether the chat was deleted, and signs the
+  grant with the gateway's key, inside the call. A form in another process needs the grant
+  from the caller first (PR 12 step 7).
+- Nothing changes on disk: ids keep the engine's form and no field is added, so an older
+  build reads every schedule.
+- Known limit: a retry is checked only against schedules still stored, so one after a
+  one-shot fired makes a new one; `page` after an id pages by today's order, which a changed
+  next time can move, and no chat holds more than one page.
+
+**The Event port (`events/api.py`).** The same step writes down `EventPort`: `put`, `delete`,
+`get`, `page` (`PAGE_ROWS` a page, by id), `set_health` and `version`, each with the shape of
+`events.local.LocalEvents`, its one form. A row's id is its caller's already, so a `put` again
+replaces the row. The port's `delete` takes the address: with `to`, `LocalEvents.delete`
+removes the row and its owed sends only when the row sends to `to`, and says whether it did.
+The Event side's own code (the sources' end of a row) still deletes by id alone, with an
+owner check before it. `publish`, `cursor` and a store-level `forget` are not on the port:
+the sources hand rows over in memory and end a gone chat's rows themselves
+(`McpEvents.forget`), because each row holds a live poll.
+
+Tests: `test/test_schedule_wakes.py`, `test/test_scheduling_port.py`, `test/test_event_port.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
 `test/test_service_boundaries.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
