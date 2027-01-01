@@ -308,11 +308,9 @@ def _install_seed_spawned_locked(
         if spawn.sid not in self._forgotten_while_seeding
     }
     if _fabric_on():
-        # A create that failed while the scan ran: the scan may have read its spawn and
-        # not the withdrawal behind it. One made again since is held, and kept below.
-        for key in self._withdrawn_while_seeding:
-            merged.pop(key, None)
-        self._withdrawn_while_seeding.clear()
+        from kiro_crew.crew_log.spawn_eviction_fabric import drop_withdrawn
+
+        drop_withdrawn(self, merged)  # one made again since is held, and kept below
     for key, held in self._spawned.items():
         if held.sid not in self._forgotten_while_seeding:
             merged[key] = held
@@ -333,6 +331,7 @@ def _seed(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> None:
         with self._lock:
             self._seeding = False
             self._forgotten_while_seeding.clear()
+            self._withdrawn_while_seeding.clear()
 
 
 def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> None:

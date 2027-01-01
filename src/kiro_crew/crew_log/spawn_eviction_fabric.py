@@ -42,17 +42,34 @@ def withdraw_spawned(creator_sid: str, child_slot: str) -> None:
     keeps: the memory never runs ahead of the disk, whose next read drops it too
     (``store_retention.SpawnWindow``). A read already running may have passed the spawn
     and not the withdrawal, so it is noted for both reads that install what they found:
-    the seed, and a re-read of one unit's spawns (``_reconcile_spawned``).
+    the seed (:func:`drop_withdrawn`), and a re-read of one unit's spawns
+    (``_reconcile_spawned``).
     """
-    from kiro_crew.crew_log.session_tree_projection import projection
+    from kiro_crew.crew_log import session_tree_projection
 
-    proj = projection()
+    proj = session_tree_projection.projection()
+    noted = proj._withdrawn_while_seeding
     with proj._lock:
         proj._withdrawals += 1
-        if proj._seeding:
-            proj._withdrawn_while_seeding.add((child_slot, creator_sid))
+        if proj._seeding and len(noted) < session_tree_projection.TREE_UNIT_CAP:
+            noted.add((child_slot, creator_sid))
         if proj._spawned.pop((child_slot, creator_sid), None) is None:
             return
         proj._nodes = None
         proj._dirty = True
     proj._changed()
+
+
+def drop_withdrawn(proj: Any, scanned: "dict[tuple[str, str], Any]") -> None:
+    """Take out of *scanned* each spawn withdrawn while the seed's scan ran: the scan may
+    have read the spawn and not the withdrawal behind it. Caller holds the lock.
+
+    The note holds ``TREE_UNIT_CAP`` of them. Behind a full one the scan can keep a child
+    whose create failed, so the reading says it is not whole, as a cut one does.
+    """
+    from kiro_crew.crew_log.session_tree_projection import TREE_UNIT_CAP
+
+    for key in proj._withdrawn_while_seeding:
+        scanned.pop(key, None)
+    if len(proj._withdrawn_while_seeding) >= TREE_UNIT_CAP:
+        proj._spawns_cut = proj._over_cap = True

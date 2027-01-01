@@ -527,6 +527,7 @@ NAMERS = {
         (_SP, "SessionTreeProjection.reading"),
         (_SEED, "_seed_inner"),
         (_SEED, "ensure_seeded"),
+        ("kiro_crew.crew_log.spawn_eviction_fabric", "drop_withdrawn"),
         ("kiro_crew.crew_log.spawn_eviction_fabric", "evict_spawned"),
     },
     "_spawns_hidden": {

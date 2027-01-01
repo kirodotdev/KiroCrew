@@ -1487,6 +1487,62 @@ def test_a_create_that_fails_while_the_tree_is_seeded_leaves_no_child(
     assert tree._withdrawn_while_seeding == set()
 
 
+def _seed_while_creates_fail(monkeypatch, failing: int, then=None) -> SessionTreeProjection:
+    """A tree seeded from the log, with *failing* creates taken back once the scan has read."""
+    from kiro_crew.crew_log import session_tree
+    from kiro_crew.crew_log.spawn_eviction_fabric import withdraw_spawned
+
+    _open_creator("s-creator", "chat-mom")
+    emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot="chat-kept")
+    emit.flush()
+    stp.reset_for_tests()
+    emit.reset_caches()
+    tree = SessionTreeProjection()
+    scan = session_tree.SessionTree.reading
+
+    def scan_then_fail(*args, **kwargs):
+        answer = scan(*args, **kwargs)
+        for n in range(failing):
+            withdraw_spawned("s-creator", f"never-{n}")
+        if then is not None:
+            raise then
+        return answer
+
+    monkeypatch.setattr(stp, "projection", lambda: tree)
+    monkeypatch.setattr(session_tree.SessionTree, "reading", scan_then_fail)
+    tree.ensure_seeded()
+    return tree
+
+
+@pytest.mark.parametrize("failing, whole", [(2, True), (3, False), (9, False)])
+def test_a_seed_notes_a_capped_number_of_failed_creates(
+    runtime_fabric_on, monkeypatch, failing, whole
+):
+    """MUTATION-SENSITIVE: note every one and the set grows with the creates that fail during
+    the scan; note the cap and say nothing and a child nobody made reads as a whole tree."""
+    monkeypatch.setattr(stp, "TREE_UNIT_CAP", 3)
+    sizes: list[int] = []
+    install = SessionTreeProjection._install_seed_spawned_locked
+
+    def sized(self, scanned):
+        sizes.append(len(self._withdrawn_while_seeding))
+        install(self, scanned)
+
+    monkeypatch.setattr(SessionTreeProjection, "_install_seed_spawned_locked", sized)
+    tree = _seed_while_creates_fail(monkeypatch, failing)
+
+    assert sizes == [min(failing, 3)]
+    assert set(tree.created()) == {"chat-kept"}
+    assert (not tree.reading().incomplete, not tree.over_cap) == (whole, whole)
+    assert tree._withdrawn_while_seeding == set()
+
+
+def test_a_seed_that_fails_keeps_no_note_of_the_creates_that_failed(runtime_fabric_on, monkeypatch):
+    """Left set, it would take a child made since out of the next seed's scan."""
+    tree = _seed_while_creates_fail(monkeypatch, 2, then=OSError("the scan broke"))
+    assert not tree._seeding and tree._withdrawn_while_seeding == set()
+
+
 def test_a_child_made_again_while_the_tree_is_seeded_is_held(runtime_fabric_on, monkeypatch):
     from kiro_crew.crew_log import session_tree
 
