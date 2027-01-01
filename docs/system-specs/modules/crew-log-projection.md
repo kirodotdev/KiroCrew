@@ -1273,6 +1273,12 @@ parked entry. A row cost cannot bound those, so each one present is charged
 counting, not serializing. A board holding the full parked set (256 x 64 entries) is
 charged about 1 GiB, over the ceiling, so it is skipped on wake.
 
+With the runtime fabric on, a `work` board's slot cell runs the same fold on a state that
+shares every item an entry leaves alone with the state before it
+(`crew_log/work_board_fabric.py`): an entry copies the one item it names. Each whole-kept
+value is charged by its own serialized size, and the state carries both totals its charge
+is made of, so a report on a board of thousands costs what it costs on a board of ten.
+
 One figure per fold covers its widest row kind, so a `work` event row is charged as a
 whole item. That over-charges every cell but one made of full items, which is the safe
 direction: the table then holds fewer cells than its bytes allow, never more.

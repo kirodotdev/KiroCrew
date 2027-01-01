@@ -676,6 +676,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.crew_log.projection_otel_session_tree", "_otel_session_tree_step"),
         ("kiro_crew.crew_log.projection_workers", "_workers_step"),
         ("kiro_crew.crew_log.projection_budget", "slot_fold_cell_bytes"),
+        ("kiro_crew.crew_log.projection_registry", "_slot_row"),
         ("kiro_crew.crew_log.store_units", "session_units_by_slot"),
         ("kiro_crew.crew_log.emit_surfaces", "on_work_recorded"),
         ("kiro_crew.crew_log.writer", "CrewLogWriter._drain_once"),

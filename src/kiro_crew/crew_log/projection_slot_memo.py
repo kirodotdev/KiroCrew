@@ -20,7 +20,7 @@ from kiro_crew.crew_log.projection_budget import (
 )
 from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES, _Fold, logger
 from kiro_crew.crew_log.projection_kernel import Checkpoint, carried_state, require_name
-from kiro_crew.crew_log.projection_registry import _FOLDS
+from kiro_crew.crew_log.projection_registry import _FOLDS, _slot_row
 from kiro_crew.crew_log.projection_session import _HeldCheckpoints
 from kiro_crew.crew_log.projection_session_log import _log_identity, open_session_log
 from kiro_crew.crew_log.projection_unit_mark_cache import (
@@ -1369,7 +1369,7 @@ def _save_during_fold(
                 or mark.origin is None
                 or mark.cuts is None
                 or base != sum(held.last_seq for held in marks[:index])
-                or slot_fold_cell_bytes(name, state, fold) > slot_fold_cache_bytes()
+                or slot_fold_cell_bytes(name, state) > slot_fold_cache_bytes()
             ):
                 return
             handle = open_session_log(unit_id)
@@ -1556,7 +1556,7 @@ def _slot_registry(
 ) -> "tuple[ProjectionRegistry, dict[str, _SlotFold]]":
     """A kernel registry of *slot*'s folds *names*, holding *held* if given, and the folds."""
     registry = ProjectionRegistry(seq_of=_ordinal_seq)
-    folds = {name: _SlotFold(_FOLDS[name], slot) for name in names}
+    folds = {name: _SlotFold(_slot_row(name), slot) for name in names}
     for fold in folds.values():
         registry.register(fold)
     if held:
@@ -1881,7 +1881,7 @@ def _cell_weight(name: str, registry: ProjectionRegistry, store: str) -> int:
         state, _watermark = registry.cells(store)[name]
     except Exception:  # pragma: no cover - a cell the registry did not build
         return slot_fold_cell_bytes(name)
-    return slot_fold_cell_bytes(name, state, registry)
+    return slot_fold_cell_bytes(name, state)
 
 
 def _digest_to_carry(

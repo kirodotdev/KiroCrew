@@ -348,6 +348,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mistakes_copy,
         _panel_copy,
         _panel_rows,
+        _slot_row,
         _subagents_copy,
         _timeline_copy,
         _tools_copy,
