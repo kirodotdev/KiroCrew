@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from acp_frame_replay_harness import CORPUS, read_fixture
 from chat_runner_coverage_helpers import _drive
+from clock_tick_helpers import assert_elapsed_at_least
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 from test_kas_spec_hooks_turn_loop import _kas_turn, _write_spec
 
@@ -57,6 +58,7 @@ from kiro_crew.hooks import (
     ScriptHook,
     ScriptHookStore,
 )
+from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.providers.acp_turns import _to_llm_event
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.sel import SecurityEventLog
@@ -358,9 +360,36 @@ async def test_a_stuck_data_home_still_skips_records_past_the_bound(
     assert _waiting() == 3
     append.go.set()
     await await_until(asyncio.gather(*waiting))
-    (after,) = await await_until(_fire(store, _audit_hook(), command="e"))
-    assert after.exit_code == 0
-    assert sorted(_logged(crew)) == ["a", "b", "c", "e"]
+    # Written, they hold nobody back: records that fill the queue again all join again.
+    append = _hold_append(monkeypatch)
+    after = [_fire(store, hook, command=name) for name in "efg"]
+    await async_wait_until(lambda: _waiting() + sum(fire.done() for fire in after) == 3)
+    append.go.set()
+    results = await await_until(asyncio.gather(*after))
+    assert [result.error for (result,) in results] == ["", "", ""]
+    assert sorted(_logged(crew)) == list("abcefg")
+
+
+@pytest.mark.asyncio
+async def test_one_stuck_append_skips_no_other_commands_record(
+    crew: Path, store: ScriptHookStore, runtime_fabric_on, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import hook_audit_fabric
+
+    now = [1000.0]
+    monkeypatch.setattr(hook_audit_fabric, "_monotonic", lambda: now[0])
+    hook = _audit_hook(timeout=FALLBACK_TIMEOUT_SECS)
+    with monkeypatch.context() as patch:
+        append = _hold_append(patch)
+        stuck = _fire(store, hook, command="stuck")
+        await async_wait_until(append.reached.is_set)
+    now[0] += FALLBACK_TIMEOUT_SECS  # past its limit, with the second worker free
+    (result,) = await await_until(_fire(store, hook, command="next"))
+    assert (result.exit_code, result.error) == (0, "")
+    assert _logged(crew) == ["next"]
+    append.go.set()
+    await await_until(stuck)
+    assert _logged(crew) == ["next", "stuck"]
 
 
 @pytest.mark.asyncio
@@ -394,37 +423,47 @@ async def test_checks_that_outlast_the_hooks_limit_are_waited_for(
 
     monkeypatch.setattr(hook_audit_fabric, "_monotonic", stopped_clock)
     checks = _hold_checks(monkeypatch)
-    hook = _audit_hook(timeout=0.01)  # flake-ok: the append's clock is stopped
+    hook = _audit_hook(timeout=0.05)  # flake-ok: the append's clock is stopped
     fire = _fire(store, hook)
     await async_wait_until(lambda: len(waits) > 2)
     checks.go.set()
     (result,) = await await_until(fire)
     assert (result.exit_code, result.error) == (0, "")
+    assert_elapsed_at_least(result.duration_ms / 1000, hook.timeout)
     assert _logged(crew) == ["ls"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("occasion", ["exit", "restart"])
-async def test_the_gateways_stop_waits_for_a_line_on_its_way(
+async def test_the_gateways_stop_waits_for_every_line_on_its_way(
     crew: Path,
     store: ScriptHookStore,
     runtime_fabric_on,
     monkeypatch: pytest.MonkeyPatch,
     occasion: str,
 ) -> None:
-    checks = _hold_checks(monkeypatch)
-    fire = _fire(store, _audit_hook())
-    await async_wait_until(checks.reached.is_set)
-    await _cut(fire)
+    from kiro_crew import hook_audit_fabric
+
+    real = hooks_mod._script_hooks_capability_denied
+    checks = {key: _Held(real) for key in ("one", "two")}
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda key, *rest: checks[key](key, *rest)
+    )
+    for key, held in checks.items():
+        fire = _fire(store, _audit_hook(), command=key, session_key=key)
+        await async_wait_until(held.reached.is_set)
+        await _cut(fire)
 
     stop = _stop(occasion)
-    for _ in range(5):
-        await asyncio.sleep(0)
-    assert not stop.done()
-    checks.go.set()
+    for trip in tuple(hook_audit_fabric._trips):  # in the order the stop comes to them
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not stop.done()
+        checks[trip._event["tool_input"]["command"]].go.set()
+        await asyncio.wait_for(asyncio.wrap_future(trip.done), default_timeout())
     await await_until(stop)
-    # What follows the stop is the exec or the exit: the line has to be there now.
-    assert _logged(crew) == ["ls"]
+    # What follows the stop is the exec or the exit: the lines have to be there now.
+    assert sorted(_logged(crew)) == ["one", "two"]
 
 
 @pytest.mark.asyncio
@@ -810,13 +849,18 @@ def _fails_with(exc: BaseException) -> Callable[[_Patch, Path], None]:
     return arrange
 
 
-def _checks_raise(patch: _Patch, _crew: Path) -> None:
-    from kiro_crew.platform.context import PlatformCompositionError
+class _NoException(BaseException):
+    """What an ``except Exception`` lets by."""
 
-    def fail(*_args: Any) -> None:
-        raise PlatformCompositionError("no edition")
 
-    patch.setattr(hooks_mod, "_script_hooks_capability_denied", fail)
+def _checks_raise(exc: BaseException) -> Callable[[_Patch, Path], None]:
+    def arrange(patch: _Patch, _crew: Path) -> None:
+        def fail(*_args: Any) -> None:
+            raise exc
+
+        patch.setattr(hooks_mod, "_script_hooks_capability_denied", fail)
+
+    return arrange
 
 
 def _a_folder_there(_patch: _Patch, crew: Path) -> None:
@@ -867,7 +911,8 @@ _CASES: dict[str, Callable[[], _Case]] = {
         arrange=_profile(**_scope("commands", "allow", _audit_hook().command))
     ),
     "the operator's own deny rule": lambda: _unlogged(_operators_rule, spec_origin="project"),
-    "checks that raise": lambda: _unlogged(_checks_raise),
+    "checks that raise": lambda: _unlogged(_checks_raise(PlatformCompositionError("no edition"))),
+    "checks that raise no Exception": lambda: _unlogged(_checks_raise(_NoException())),
     "a payload JSON cannot hold": lambda: _Case(
         call={"tool_input": {"command": object()}}, line=False
     ),
@@ -876,6 +921,7 @@ _CASES: dict[str, Callable[[], _Case]] = {
         _fails_with(OSError(13, f"Permission denied: {SAMPLE_SLACK_BOT_TOKEN}"))
     ),
     "an append that breaks": lambda: _unlogged(_fails_with(RuntimeError("broken"))),
+    "an append that raises no Exception": lambda: _unlogged(_fails_with(_NoException())),
     "a folder at the name": lambda: _unlogged(_a_folder_there),
 }
 if not platform_compat.IS_WINDOWS:
@@ -912,7 +958,7 @@ async def _left_behind(case: _Case, on: bool, base: Path) -> dict[str, Any]:
         try:
             results = await await_until(_fire(ScriptHookStore(base / "h"), hook, **case.call))
             ended: Any = [dataclasses.asdict(result) for result in results]
-        except Exception as exc:
+        except (Exception, _NoException) as exc:
             ended = repr(exc)
     for result in ended if isinstance(ended, list) else ():
         del result["duration_ms"]
