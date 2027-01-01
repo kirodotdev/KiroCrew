@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from kiro_crew import _facade_mirror
-from kiro_crew.events import bot_rows, watch_identity
+from kiro_crew.events import bot_bindings, bot_rows, watch_identity
 from kiro_crew.events.api import (
     HEALTH_DENIED,
     HEALTH_GONE,
@@ -44,6 +44,7 @@ from kiro_crew.events.api import (
     KeyUnreadable,
     Refused,
 )
+from kiro_crew.events.bot_binding_rows import BoundRows
 from kiro_crew.events.local import LocalEvents, match_event, revision_of
 from kiro_crew.events.mcp_row_changes import RowChanges
 from kiro_crew.events.mcp_server_reads import SourceReads
@@ -349,7 +350,7 @@ class _RowLock:
             self._locks.pop(self._id, None)
 
 
-class McpSource(WatchRows, RowChanges, SourceReads):
+class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
     """The event rows of one data home, and the listener of their holders."""
 
     def __init__(
@@ -371,10 +372,13 @@ class McpSource(WatchRows, RowChanges, SourceReads):
         turn_running: Optional[Callable[[str, str], bool]] = None,
         on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         owner_now: bot_rows.OwnerNow = bot_rows.unknown_owner,
+        bindings: Optional[bot_bindings.BotBindings] = None,
     ) -> None:
         from kiro_crew.events import pr_watch_gated
 
         self._events = events
+        #: The owner's pins of a Bot's sources (``bot_bindings``); None: none are kept.
+        self._bindings = bindings
         self._owner_now = owner_now
         #: Rows whose wait for an unreadable ``bot_id`` was already logged.
         self._owner_waits: set[str] = set()
@@ -541,6 +545,8 @@ class McpSource(WatchRows, RowChanges, SourceReads):
                     else:
                         wait = None
                         row, refused = await self._unsent_wake(row, body)
+                        if not refused and "event" in body:
+                            refused = await self._remote_unsent(row)
                         if not refused:
                             try:
                                 refused = await self._send_one(row, seq, body)
@@ -839,6 +845,7 @@ class McpSource(WatchRows, RowChanges, SourceReads):
             logger.warning("events: the Register of %s could not be saved", row_id)
             raise Refused("unavailable", "the subscription could not be saved; try again") from exc
         waits = False
+        pinning = bool(owner) and kind == SOURCE_MCP and self._binds()
         async with self._lock(row_id):
             kept = await asyncio.to_thread(self._events.get, row_id)
             if admit is not None and not admit():
@@ -850,15 +857,49 @@ class McpSource(WatchRows, RowChanges, SourceReads):
             if took_legacy and (kept is None or _terminal(kept) or bot_rows.owner_of(kept)):
                 # Cancelled or ended since it was found: the next call makes the Bot's own.
                 raise Refused("unavailable", "the subscription changed meanwhile; try again")
+            live = kept is not None and not _terminal(kept)
+            # A row made again from another of the Bot's sessions polls on through the one
+            # that made it: that call changes only its text, and its pin and pause stay.
+            pinning = pinning and not (live and kept and kept["made_by"] != session_key)
+            if owner and kind == SOURCE_MCP and live and kept:
+                await self._refuse_remote(kept)  # From any of the Bot's sessions.
+            pin: Optional[dict[str, str]] = None
+            if pinning:
+                # The owner's own call is the approval: the pin of the source as this
+                # session's holder serves it, read before anything is written.
+                pin = await self._pin_now(session_key, server, entry)
+            # Asked again at the change itself, after the last read: the turn may have
+            # ended or taken in someone else's words since.
             bot_rows.may_change(owner or (bot_rows.owner_of(kept) if kept else ""), owner_turn)
+            kept_pin = bot_bindings.pin_of(kept) if live and kept else None
+            if pin is not None and kept_pin is not None:
+                part = bot_bindings.differs(kept_pin, pin)
+                if part:
+                    # Never approved again in silence: the row pauses, and stays paused.
+                    assert kept is not None
+                    await self._pause(kept, part)
+                    raise Refused("source_changed", bot_bindings.refusal(part, server))
+            # A live row keeps its pin through a save with the switch off.
+            pin = pin or kept_pin
+            resumes = bool(pinning and live and kept and kept["state"].get(bot_bindings.PAUSED))
             if kept is not None and not _terminal(kept) and kept["made_by"] != session_key:
                 # A Bot's live row made again from another of its sessions: only its text
                 # and grant change, and it polls on through the session that made it.
                 again = await bot_rows.made_again(
-                    self._events, kept, redacted(instruction), grant, push
+                    self._events,
+                    {**kept, "source": {**kept["source"], "pin": pin}} if pin else kept,
+                    redacted(instruction),
+                    grant,
+                    push,
                 )
                 if kept["health"] == HEALTH_PAUSED:
                     again["paused"] = self._paused_until(kept["reason"])
+                stays = kept["state"].get(bot_bindings.PAUSED) if pin else None
+                if stays:
+                    # Its pause stays (this call resumes nothing): said, with
+                    # why and what the owner does next, never as if wakes start now.
+                    again["started"] = False
+                    again["pin_paused"] = bot_bindings.pause_text(str(stays), server)
                 return again
             if kind == SOURCE_WATCH and kept is not None and not _terminal(kept):
                 from kiro_crew.events import pr_watch
@@ -890,6 +931,7 @@ class McpSource(WatchRows, RowChanges, SourceReads):
                                 "instruction": redacted(instruction),
                                 "binding": list(binding) if binding is not None else None,
                                 **({"owner": owner} if owner else {}),
+                                **({"pin": pin} if pin else {}),
                             },
                         ),
                     },
@@ -958,6 +1000,10 @@ class McpSource(WatchRows, RowChanges, SourceReads):
                         ) from exc
                 if kind == SOURCE_WATCH:  # Shown from the arm on, under its lock.
                     await self._watch_changed(row_id)
+                if resumes:
+                    # Only once nothing of this call can be taken back: the pause ends.
+                    await self._unpause(row_id)
+                    self._checked.pop(row_id, None)
             except BaseException:
                 if marked:
                     self._awaiting.discard(row_id)
@@ -1004,9 +1050,22 @@ class McpSource(WatchRows, RowChanges, SourceReads):
         }
         if paused is not None:
             answer["paused"] = self._paused_until(paused)
+        if pinning:
+            answer["approved"] = True
         if not started and now_row is not None and now_row["reason"]:
             answer["server_said"] = now_row["reason"]
         return answer
+
+    async def _unpause(self, row_id: str) -> None:
+        """End *row_id*'s pin pause: its source matches its pin again. The caller holds the
+        row lock."""
+        current = await asyncio.to_thread(self._events.get, row_id)
+        if current is None:
+            return
+        state = {k: v for k, v in current["state"].items() if k != bot_bindings.PAUSED}
+        await asyncio.to_thread(
+            functools.partial(self._events.take, row_id, state=state, health=HEALTH_OK)
+        )
 
     def _paused_until(self, reason: str) -> str:
         until = datetime.fromtimestamp(_next_day_starts(utc_day(self._now())), timezone.utc)
@@ -1142,8 +1201,11 @@ class McpSource(WatchRows, RowChanges, SourceReads):
     async def _may(self, row_id: str, *, fresh: bool, room: bool) -> bool:
         checked = self._checked.get(row_id)
         if not fresh and checked is not None and self._clock() - checked[0] < CHECK_SECS:
-            # Only the policy answer is cached: the outbox is asked every time.
-            return checked[1] is True and not (room and await self._owes(row_id))
+            # Only the policy answer is cached: the outbox and a pin are asked every time.
+            if checked[1] is not True or (room and await self._owes(row_id)):
+                return False
+            cached = await asyncio.to_thread(self._events.get, row_id)
+            return cached is not None and await self._pin_gate(cached, fresh=False)
         row = await asyncio.to_thread(self._events.get, row_id)
         if row is None or _terminal(row):
             if self.holders is not None:
@@ -1180,7 +1242,7 @@ class McpSource(WatchRows, RowChanges, SourceReads):
                 await self._stop(row, HEALTH_DENIED, f"the policy no longer lets it use {server!r}")
             return False
         self._checked[row_id] = (self._clock(), allowed)
-        return allowed is True
+        return allowed is True and await self._pin_gate(row, fresh=fresh)
 
     async def _owes(self, row_id: str) -> bool:
         return bool(await asyncio.to_thread(self._events.outbox_size, row_id))
@@ -1198,6 +1260,8 @@ class McpSource(WatchRows, RowChanges, SourceReads):
             row = await asyncio.to_thread(self._events.get, row_id)
             if row is None or _terminal(row):
                 return STOP
+            if self._binds() and bot_bindings.pin_of(row) and row["state"].get(bot_bindings.PAUSED):
+                return AGAIN  # Paused while this page was read: none of it is stored.
             state = dict(row["state"])
             if source_kind(row) == SOURCE_WATCH:
                 return await self._watch_page(row, events, cursor)
