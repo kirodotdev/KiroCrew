@@ -41,6 +41,7 @@ from kiro_crew.dashboard.state import (
     DENY_CAUSE_APPROVAL_UNDELIVERABLE,
     DENY_CAUSE_BATCH_CASCADE,
 )
+from kiro_crew.dashboard.steer_supersedes_approval import SUPERSEDED_REJECTION_REASON
 from kiro_crew.dashboard.turn_dispatch import (
     APPROVAL_EXPIRED_NOTE_TITLE,
     format_approval_expired_note,
@@ -1269,7 +1270,18 @@ async def _on_permission_prompt(
         # call is refused as the policy refusal it was, never as a person's
         # "User denied", and it starts no batch cascade, as before the card.
         await _refuse_overridden_call(
-            turn, event, _override_offer.reason, why="deny_override_declined"
+            turn,
+            event,
+            _override_offer.reason,
+            why="deny_override_declined",
+            card_rejected=(
+                outcome in ("rejected", "rejected_once")
+                and not _host_deny_cause
+                and not _host_cancelled
+                and not _host_stopped
+                and not _swept_by_mode
+                and _rejection_reason != SUPERSEDED_REJECTION_REASON
+            ),
         )
         return _Flow.CONTINUE
     if outcome == "approved_trust_reads":

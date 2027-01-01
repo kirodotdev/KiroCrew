@@ -328,6 +328,7 @@ def build_refusal_steer_notice(
     credential_tool_hint: str = "",
     hook_name: str = "",
     reason_sent: bool = False,
+    card_rejected: bool = False,
 ) -> str:
     """Body of the in-band deny notice steered into the RUNNING turn.
 
@@ -407,13 +408,29 @@ def build_refusal_steer_notice(
         else "The tool result you were handed for it is generic and wrong about who "
         'denied it — on kiro-cli it reads "User denied tool execution".'
     )
+    if card_rejected and cause == DENY_CAUSE_POLICY:
+        card_note = RESULT_CARRIES_REASON_NOTE
+        if not reason_sent:
+            card_note = (
+                "The tool result you were handed for it reads "
+                '"User denied tool execution" on kiro-cli.'
+            )
+        actor_line = f"An override card was shown for this rule and was rejected. {card_note}"
+        closing = f"Decide and continue in this same turn: {guidance}{tail}"
+    else:
+        actor_line = (
+            "This was NOT a user action — the user did not "
+            f"cancel, reject, or interrupt anything. {result_note}"
+        )
+        closing = (
+            "Do not apologise for a cancellation and do not ask the user whether to "
+            f"retry. Decide and continue in this same turn: {guidance}{tail}"
+        )
     return (
         f"[Kiro Crew host notice] The tool call you just made {clause}. "
-        "This was NOT a user action — the user did not "
-        f"cancel, reject, or interrupt anything. {result_note}\n\n"
+        f"{actor_line}\n\n"
         f"Blocked: {what}\n\n"
-        "Do not apologise for a cancellation and do not ask the user whether to "
-        f"retry. Decide and continue in this same turn: {guidance}{tail}"
+        f"{closing}"
     )
 
 
@@ -514,6 +531,7 @@ async def steer_refusal_notice(
     cause: str,
     bound_secs: float = STEER_NOTICE_BOUND_SECS,
     reason_sent: bool = False,
+    card_rejected: bool = False,
 ) -> str:
     """Steer a deny notice into the RUNNING turn, best-effort and bounded.
 
@@ -543,7 +561,11 @@ async def steer_refusal_notice(
         title_safe, _ = redact_exfiltration_urls(title or "")
         title_safe, _ = redact_credentials(title_safe)
         notice = build_refusal_steer_notice(
-            title_safe, reason, cause=cause, reason_sent=reason_sent
+            title_safe,
+            reason,
+            cause=cause,
+            reason_sent=reason_sent,
+            card_rejected=card_rejected,
         )
     except Exception:
         logger.debug("deny-cause steer notice failed; the reject still runs", exc_info=True)
