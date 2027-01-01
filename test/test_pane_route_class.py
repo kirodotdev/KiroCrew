@@ -150,6 +150,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/agents/b64/{name_b64}/worker-kit/preview"),
         # A Bot's goal check-in schedule, another members write.
         ("PUT", "/api/members/{slug}/goals/schedules"),
+        # An answer to a Bot's recommendation, another members write: Accept sends
+        # the Bot work, so a relayed pane never presses it.
+        ("POST", "/api/members/{slug}/recommendations/{rec_id}"),
         # A per-tool grant widens what the remote's agents may run.
         ("POST", "/api/security/tool-grants"),
         ("POST", "/api/security/tool-grants/remove"),

@@ -24,6 +24,10 @@ tiers that follow who owns the field:
   ``[CURRENT ASSIGNMENT]`` section it keeps for itself
   (:mod:`kiro_crew.member_notes`). Its chat runs on the conductor, which has no
   file tool, so this is how it keeps them. Admitted like the goal tools.
+* **Recommendations** -- ``recommendation_propose`` offers the owner up to five
+  next steps during a Heartbeat wake's ask; the gateway keeps at most three that pass its
+  checks (:mod:`kiro_crew.dashboard.handlers.member_recommendations`). Listed only
+  while the ``bot_recommendations`` Feature Preview is on.
 * **Memory** -- ``memory_list`` reads one page of the crewmate's own facts,
   experiences or lessons (:mod:`kiro_crew.dashboard.handlers.member_memory_self`), admitted
   like the goal tools; ``propose_memory_changes`` is card-backed, below.
@@ -316,6 +320,12 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         if refused:
             return refused
         return _render({**d, "next": "Saved; they open your next turn."})
+
+    if name == "recommendation_propose":
+        # Loaded only for a call: with the preview off the tool is not even listed.
+        from kiro_crew import mcp_mate_recommendations
+
+        return mcp_mate_recommendations.call(args, sk, _post, _write_refused, _render)
 
     if name == "memory_list":
         wanted = ("kind", "query", "sort", "offset", "limit")

@@ -500,6 +500,7 @@ POST /api/member/self/goals/report
 POST /api/member/self/memory/list
 POST /api/member/self/notes
 POST /api/member/self/propose
+POST /api/member/self/recommendations/propose
 POST /api/member/self/update
 POST /api/members/{slug}/channels/restart
 POST /api/members/{slug}/dashboard/page-offer
@@ -507,6 +508,7 @@ POST /api/members/{slug}/dashboard/template
 POST /api/members/{slug}/goals/items/{goal_id}/restore
 POST /api/members/{slug}/goals/key-results/{kr_id}/restore
 POST /api/members/{slug}/import-files
+POST /api/members/{slug}/recommendations/{rec_id}
 POST /api/members/{slug}/wake
 POST /api/memory/migrate
 POST /api/memory/promote

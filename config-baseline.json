@@ -13223,6 +13223,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.bot_recommendations",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: bot_recommendations",
+      "help": "Turn on the 'bot_recommendations' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bridge_approvals",
       "kind": "core",
       "type": "boolean",

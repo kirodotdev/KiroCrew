@@ -306,6 +306,18 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
     ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
+    # A Bot's recommendations (handlers/member_recommendations.py), behind the
+    # bot_recommendations preview: the profile tab reads under the goals GET's gate and
+    # answers one as the owner; the Bot's recommendation_propose is MCP-only.
+    ("GET", "/api/members/{slug}/recommendations"): RouteAccess(
+        "members.recommendations.read", UNSTABLE
+    ),
+    ("POST", "/api/members/{slug}/recommendations/{rec_id}"): RouteAccess(
+        "members.recommendations.write", UNSTABLE
+    ),
+    ("POST", "/api/member/self/recommendations/propose"): RouteAccess(
+        "member.recommendation_propose", UNSTABLE
+    ),
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),

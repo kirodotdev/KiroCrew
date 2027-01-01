@@ -136,6 +136,7 @@ const SYSTEM_NOTE_TITLE_KEY = {
   crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_title',
   crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_title',
   heartbeat_result: 'components.notifications.systemNote.heartbeat_result_title',
+  bot_recommendations: 'components.notifications.systemNote.bot_recommendations_title',
   knowledge_reset: 'components.notifications.systemNote.knowledge_reset_title',
   skill_set_aside: 'components.notifications.systemNote.skill_set_aside_title',
   kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_title',
@@ -188,7 +189,7 @@ const SYSTEM_NOTE_TITLE_KEY = {
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
  *  its title is copy and its body shows as stored. */
-const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, string> = {
+const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result' | 'bot_recommendations'>, string> = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_body',
   bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_body',
   turn_limit: 'components.notifications.systemNote.turn_limit_body',
@@ -286,7 +287,7 @@ export function noteText(n: Notification): { title: string; body: string } {
   // An epoch in seconds: the reader's own time zone and language write it.
   if (typeof params?.due === 'number') params.due = fmtDateTime(params.due * 1000)
   const title = i18nT(SYSTEM_NOTE_TITLE_KEY[copy], params)
-  if (copy === 'heartbeat_result') return { title, body: n.body }
+  if (copy === 'heartbeat_result' || copy === 'bot_recommendations') return { title, body: n.body }
   // A refusal note that says what its rule guards against reads that line too.
   const aboutKey = Object.hasOwn(DENY_ABOUT_BODY_KEY, copy) ? DENY_ABOUT_BODY_KEY[copy as keyof typeof DENY_ABOUT_BODY_KEY] : undefined
   if (aboutKey && typeof params?.about === 'string' && params.about) return { title, body: i18nT(aboutKey, params) }

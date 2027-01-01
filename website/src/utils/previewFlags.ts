@@ -394,6 +394,16 @@ export const PREVIEW_LINK_PEEKS = `${PREVIEW_FLAG_PREFIX}link-peeks`
 export const PREVIEW_DECISION_CARDS = `${PREVIEW_FLAG_PREFIX}decision-cards`
 
 /**
+ * Bot recommendations: a Bot whose Heartbeat is on may offer its owner a few next
+ * steps during a wake, and the ones the gateway keeps wait in the Recommendations
+ * tab of its profile. Has SERVER behavior: off, every recommendations route answers
+ * 404 `recommendations_preview_off` and the Bot is not offered the
+ * `recommendation_propose` tool; kept records stay on disk
+ * (`kiro_crew/dashboard/handlers/member_recommendations.py`). Default OFF.
+ */
+export const PREVIEW_BOT_RECOMMENDATIONS = `${PREVIEW_FLAG_PREFIX}bot-recommendations`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -431,6 +441,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_ASK_KIRO_CREW,
   PREVIEW_LINK_PEEKS,
   PREVIEW_DECISION_CARDS,
+  PREVIEW_BOT_RECOMMENDATIONS,
 ]
 
 /**

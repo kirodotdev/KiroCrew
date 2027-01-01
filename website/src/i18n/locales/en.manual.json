@@ -2715,6 +2715,7 @@
         "kind_webhook": "Webhook"
       },
       "systemNote": {
+        "bot_recommendations_title": "New recommendations from {{name}}: {{count}}",
         "bot_limits_held_title": "A Bot now asks before some actions",
         "bot_limits_held_body": "Some limits set for {{name}} could not be applied as written. It now asks you before each action they cover, and it keeps asking. Approve or decline each one when it asks.",
         "bot_turn_limit_paused_title": "Posts from unlisted bots paused in a thread",

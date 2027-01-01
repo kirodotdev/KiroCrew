@@ -39,6 +39,9 @@ import CrewBotPauseControl, { CrewBotPausedLine } from './CrewBotPauseControl'
 import { useCrewWorkerSummary } from '../chat/command-center/CrewWorkerList'
 import CrewGoalsPane, { CrewSpendSections, spendSummary, useMemberGoals } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
+import CrewRecommendationsPane from './CrewRecommendations'
+import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { PREVIEW_BOT_RECOMMENDATIONS } from '../../utils/previewFlags'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
 import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import { createPortal } from 'react-dom'
@@ -760,6 +763,7 @@ export function MembersPageProfileCard({
     announceSentIn(confirmedSlot, message)
     return (await sendTurn({ slot: confirmedSlot, message })).status
   }
+  const recommendationsOn = usePreviewFlag(PREVIEW_BOT_RECOMMENDATIONS)
   const onSent = () => {
     // CrewGoals closes its modal and clears its busy flag before this exit.
     if (!profileDocked) requestCloseProfile()
@@ -809,6 +813,14 @@ export function MembersPageProfileCard({
           onRequestLeave={requestProfileBack}
         />
       ) : null}
+      recommendationsBody={recommendationsOn && activeSlug && activeMemberName ? (
+        <CrewRecommendationsPane
+          slug={activeSlug}
+          member={activeMemberName}
+          onSendToChat={confirmedSlot ? sendToChat : undefined}
+          onSent={onSent}
+        />
+      ) : undefined}
       faceRef={cardFaceRef}
       faceHidden={!!faceFlight}
       settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
