@@ -1,5 +1,6 @@
 ---
 title: A Dashboard card can send its reply in one click
+summary: "Shipped in [#33203](https://github.com/kirodotdev/KiroCrew/pull/33203), merged 2026-11-09, whose approving review by maintainer bolichen97 signed the direction; the first attempt, [#22379](https://github.com/kirodotdev/KiroCrew/pull/22379), closed unmerged. Verified at `cdb601611f`: a page's `kirocrew-dashboard:send` is handled by `src/kiro_crew/dashboard/card_send.py`, which lets the reply through as a turn in the crewmate's own idle thread, with no open decision, only while that crewmate's `dashboard_card_send` setting is on; a refusal falls back to filling the composer."
 status: implemented
 author: chenmingwei23
 created: 2026-10-20

@@ -1,5 +1,6 @@
 ---
 title: i18n — closing the measurement gap
+summary: "Overflow gate shipped, `localeCompare` migration partial. All three *measurement* proposals unstarted"
 status: partial
 author: zezhexu
 created: 2026-08-01

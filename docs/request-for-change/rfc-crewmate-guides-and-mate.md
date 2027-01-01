@@ -1,5 +1,6 @@
 ---
 title: Crewmate guides, change cards and Mate, a first crewmate
+summary: "Shipped in [#18301](https://github.com/kirodotdev/KiroCrew/pull/18301) (`kirocrew-guide`, `src/kiro_crew/mcp_guide.py`) and [#18317](https://github.com/kirodotdev/KiroCrew/pull/18317) (Mate, `agent_materialization/first_crewmate.py`). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: buluoray
 created: 2026-10-08

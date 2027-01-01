@@ -1,5 +1,6 @@
 ---
 title: A moved base is a reason to re-test locally, not to push -- the prepare-pr loop pushes a green-age re-sync only when the re-check conflicts or goes red
+summary: "Decided 2026-11-20 by a maintainer (bolichen97) in the approving review of [#38682](https://github.com/kirodotdev/KiroCrew/pull/38682); built by [#38192](https://github.com/kirodotdev/KiroCrew/pull/38192) (merged 2026-11-20). On `green_age.py` exit 30 the `kirocrew-prepare-pr` loop rebases in a throwaway worktree, runs the gates and related tests, and pushes only on a conflict or a red this PR causes. Verified at `c28a04d44e`: `SKILL.md` step 5, `references/monitor-loop.md`, the `scripts/green_age.py` docstring, and `test_a_clean_re_check_keeps_the_rebase_local`. Tracking issue [#38153](https://github.com/kirodotdev/KiroCrew/issues/38153)."
 status: implemented
 author: rnoack1, with a kirocrew agent session
 created: 2026-11-17

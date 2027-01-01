@@ -1,5 +1,6 @@
 ---
 title: Readable approval card — let a person check the command before pressing Allow
+summary: "Nothing built; it changes no code. An approval card that answers why the run, whose things, what is lost and why the person is asked, shows the command in a code-editor view with a system-written heading outside the code saying what each step will do, draws every known piece as a button that shows its meaning from a product rule table (never model text), keeps the command as sent in a Raw tab, and names an irreversible action on the confirm button. Covers the listed tool-approval surfaces, web and desktop first, then chat apps and the CLI."
 status: draft
 author: buluoray (drafted with an agent session)
 created: 2026-12-27

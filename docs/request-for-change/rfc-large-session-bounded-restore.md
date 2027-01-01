@@ -1,5 +1,6 @@
 ---
 title: Bounded-time restore for large sessions - tail window for fully read tabs, focus-first order, one walk for a slot's folds, and a CI fixture at the threshold
+summary: "All four parts are on main: 1.1 [#36259](https://github.com/kirodotdev/KiroCrew/pull/36259), 1.2 [#36141](https://github.com/kirodotdev/KiroCrew/pull/36141), 1.3 [#36035](https://github.com/kirodotdev/KiroCrew/pull/36035) and the 1.4 CI fixture [#35960](https://github.com/kirodotdev/KiroCrew/pull/35960). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session, directed by chenmingwei23
 created: 2026-11-12

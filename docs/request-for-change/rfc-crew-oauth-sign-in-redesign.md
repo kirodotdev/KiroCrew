@@ -1,5 +1,6 @@
 ---
 title: Crew-owned MCP sign-in, redesigned for first use, remote gateways and chat
+summary: "Accepted 2026-12-09 by the repository owner, with section 1 (turn MCP sign-in by Kiro Crew on from the card) widened to every card the switch serves (the rows `connections/status.py` marks `crewSignInOffered`, which the feature PR extends to the Slack `sign_in_off` row) and the chat card. Phase 3 (the Slack manifest buttons) and Phase 7's gateway-raised Connect card are on main; Phase 7's expiry warning is dropped; the other phases are open. Open questions 2, 4 and 6 were settled as recommended on 2026-12-20, so no open question blocks Phases 7 and 8. Verified against main `e894e08989`."
 status: partial
 author: buluoray, with kirocrew agent session
 created: 2026-11-16
