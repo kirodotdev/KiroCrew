@@ -136,6 +136,14 @@ class TestARealCommandTree:
         assert tool_tree.end(engine_pid, [(pid, "another start") for pid in trees["sess-a"]]) == []
         assert all(map(_running, trees["sess-a"]))
 
+    def test_an_id_the_whole_engine_inherited_names_no_command(self, engine, monkeypatch) -> None:
+        """A gateway started from the session's own shell hands the id to all it starts."""
+        engine_pid, _trees = engine
+        monkeypatch.setenv("KIRO_SESSION_ID", "sess-a")
+        with pytest.raises(OSError, match="every process of this engine"):
+            tool_tree.capture(_calls(engine_pid, "sess-a"))
+        assert tool_tree.capture(_calls(engine_pid, "sess-b"))
+
     def test_rf_row_113_a_command_from_before_the_call_is_left_alone(self, engine) -> None:
         """A process the session's earlier call left running is no part of this call."""
         engine_pid, _trees = engine

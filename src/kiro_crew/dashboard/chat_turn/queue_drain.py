@@ -984,6 +984,9 @@ async def _start_next_queued_turn(
     if started_consumption is not None:
         _STARTED_TURN_CONSUMPTION.set(None)
     _record_queued_crew_steers(state, consumed)
+    from kiro_crew.dashboard import pause_cut_note
+
+    pause_cut_note.tell(slot, consumed)
 
     # A successor turn is now certain to dispatch (every no-successor path above
     # already returned False), so the predecessor turn's assistant bubble must be

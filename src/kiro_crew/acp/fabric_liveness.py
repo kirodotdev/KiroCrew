@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 import time
 from copy import copy
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew.acp import liveness as _lv
 from kiro_crew.acp.fabric_liveness_owner import own_candidates, read_shell_session_id
@@ -53,17 +53,10 @@ class SharingLivenessOracle(LivenessOracle):
 
     shares_readings = False  # takes others' shell scans; on only where acts are marked
 
-    def __init__(
-        self, *args: Any, session_id: Callable[[], str | None] | None = None, **kwargs: Any
-    ) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Whether this check found the tracked child's subtree free of input readers.
         self._input_reader_free = False
-        # The ACP id of the session this oracle judges, which its shell tool writes
-        # into every command's environment (:mod:`fabric_liveness_owner`). It lets a scan
-        # skip another session's same-text child. ``None`` reads no environment and
-        # matches by cmdline alone.
-        self._session_id = session_id
 
     def fresh(self) -> "LivenessOracle":
         """Main's :meth:`LivenessOracle.fresh`, of this class and with its session id."""
@@ -76,11 +69,11 @@ class SharingLivenessOracle(LivenessOracle):
             steady_now_fn=self._steady_now,
             tenancy=self._tenancy,
             cleanup_tenancy=self._cleanup_tenancy,
+            cleanup_session_id=self._cleanup_session_id,
             sandbox_wrapped_by_crew=self._sandbox_wrapped_by_crew,
             engine_is_child=self._engine_is_child,
             server_launches=self._server_launches,
             attribution_launches=self._attribution_launches,
-            session_id=self._session_id,
         )
 
     def _check_tool(self, runtime_pid: int | None, tool: ToolCallState) -> tuple[str, str]:
@@ -210,7 +203,7 @@ class SharingLivenessOracle(LivenessOracle):
         # rows win over rows whose owner cannot be read. Cleanup still judges the
         # whole matched set, so excluding a row never grants authority.
         candidates, saw_other = own_candidates(
-            matched_rows, self._own_session_id() if matched_rows else None, self._shell_owner_id
+            matched_rows, self._cleanup_session() if matched_rows else None, self._shell_owner_id
         )
         topmost = self._unique_topmost_shell_match(candidates)
         if topmost is not None:
@@ -229,13 +222,6 @@ class SharingLivenessOracle(LivenessOracle):
         # Only other sessions' lookalikes: not this call's, but a live one still
         # vetoes the absence claim.
         return None, live_descendants, started_since_dispatch or matched_but_older or saw_other
-
-    def _own_session_id(self) -> str | None:
-        try:
-            value = self._session_id() if self._session_id is not None else None
-        except Exception:
-            return None
-        return value if isinstance(value, str) and value else None
 
     def _shell_owner_id(self, pid: int) -> str | None:
         return WalkDone.owner(pid, lambda: read_shell_session_id(pid, self._proc, self._darwin))
@@ -393,9 +379,9 @@ def dispatch_loop_oracle(handle: AcpSessionHandle) -> DispatchLoopOracle:
     return DispatchLoopOracle(
         sample_min_secs=handle._watchdog.wellness_sample_secs,
         cleanup_tenancy=lambda: handle._runtime.session_tenancy(handle._session_id),
+        cleanup_session_id=lambda: handle._session_id,
         sandbox_wrapped_by_crew=lambda: handle._runtime.sandbox_wrapped_by_crew,
         engine_is_child=lambda: handle._runtime.engine_is_child,
         server_launches=handle._remote_flat_launches,
         attribution_launches=handle._mcp_attribution_launches,
-        session_id=lambda: handle._session_id,
     )

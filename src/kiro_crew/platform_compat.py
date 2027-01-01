@@ -808,7 +808,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         darwin_uid_for_pid,
         flock_owner_pid,
         linux_pgroup_members,
-        linux_process_environ,
         linux_session_members,
         linux_session_snapshot,
         parent_pid,

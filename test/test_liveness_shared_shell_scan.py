@@ -18,7 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.acp import fabric_liveness, fabric_liveness_proc, liveness
+from kiro_crew.acp import (
+    fabric_liveness,
+    fabric_liveness_owner,
+    fabric_liveness_proc,
+    liveness,
+)
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import LivenessOracle, ToolCallState, consult_offloaded
 from kiro_crew.executors_fabric import LIVENESS_THREAD_PREFIX
@@ -652,20 +657,20 @@ def test_a_shared_reading_is_judged_once(tmp_path, monkeypatch):
     for pid in lookalikes:
         (root / str(pid) / "environ").write_bytes(b"KIRO_SESSION_ID=sess-elsewhere\0")
     reads: list[int] = []
-    real = liveness.platform_compat.linux_process_environ
+    real = fabric_liveness_owner.linux_session_id
 
-    def counted(pid: int, proc_root: str = "/proc"):
+    def counted(pid: int, proc: str = "/proc"):
         reads.append(pid)
-        return real(pid, proc_root)
+        return real(pid, proc)
 
-    monkeypatch.setattr(liveness.platform_compat, "linux_process_environ", counted)
+    monkeypatch.setattr(fabric_liveness_owner, "linux_session_id", counted)
     clock = _Clock(_DISPATCHED)
     tools = [_tool("make all", clock) for _ in range(2)]
     verdicts = []
     for at, (sid, tool) in zip((_ASKED, _ASKED + 1.0), zip(("sess-a", "sess-b"), tools)):
         clock.t = at
         reads.clear()
-        oracle = DispatchLoopOracle(str(root), now=clock, session_id=lambda sid=sid: sid)
+        oracle = DispatchLoopOracle(str(root), now=clock, cleanup_session_id=lambda sid=sid: sid)
         verdicts.append(oracle.check_tool(_RUNTIME, tool))
 
     assert verdicts == [(liveness.VERDICT_UNKNOWN, liveness.EVIDENCE_SHELL_CHILD_UNMATCHED)] * 2
@@ -688,13 +693,13 @@ def _lookalike_tree(root: Path, owner: bytes = b"sess-elsewhere") -> tuple[Path,
 @pytest.fixture
 def environ_reads(monkeypatch) -> list[int]:
     reads: list[int] = []
-    real = liveness.platform_compat.linux_process_environ
+    real = fabric_liveness_owner.linux_session_id
 
-    def counted(pid: int, proc_root: str = "/proc"):
+    def counted(pid: int, proc: str = "/proc"):
         reads.append(pid)
-        return real(pid, proc_root)
+        return real(pid, proc)
 
-    monkeypatch.setattr(liveness.platform_compat, "linux_process_environ", counted)
+    monkeypatch.setattr(fabric_liveness_owner, "linux_session_id", counted)
     return reads
 
 
@@ -702,7 +707,7 @@ def _check(root: Path, clock: _Clock, sid: str, asked: float, dispatched: float 
     clock.t = dispatched
     tool = _tool("make all", clock)
     clock.t = asked
-    oracle = DispatchLoopOracle(str(root), now=clock, session_id=lambda: sid)
+    oracle = DispatchLoopOracle(str(root), now=clock, cleanup_session_id=lambda: sid)
     return oracle.check_tool(_RUNTIME, tool)
 
 
@@ -801,7 +806,10 @@ def test_a_lookalike_that_exits_is_seen_as_absent_at_most_one_pace_later(tmp_pat
     )
     clock = _Clock(_DISPATCHED)
     a_tool, b_tool = _tool("make all", clock), _tool("make all", clock)
-    a, b = (DispatchLoopOracle(str(root), now=clock, session_id=lambda s=s: s) for s in ("a", "b"))
+    a, b = (
+        DispatchLoopOracle(str(root), now=clock, cleanup_session_id=lambda s=s: s)
+        for s in ("a", "b")
+    )
     exit_at, seen = 1186.0, None
     for at in (1070.0, 1130.0, 1190.0, 1250.0, 1310.0):
         for t, oracle, tool in ((at - lead, a, a_tool), (at, b, b_tool)):
@@ -868,7 +876,7 @@ async def test_the_sub_agent_stall_sweep_reads_for_itself(tmp_path, close_subage
     info._inflight_tool.dispatch_boot_ts = 0.0
     parent_tool = _tool("make all", _Clock(0.0))
     parent_tool.dispatch_ts = info._inflight_tool.dispatch_ts
-    DispatchLoopOracle(str(root), session_id=lambda: "sess-parent").check_tool(
+    DispatchLoopOracle(str(root), cleanup_session_id=lambda: "sess-parent").check_tool(
         _RUNTIME, parent_tool
     )
     tree[_RUNTIME]["children"] = [210, 220]

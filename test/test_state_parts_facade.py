@@ -855,6 +855,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_unsent_resends": ("value", "None"),
     "_unstarted_generation": ("value", "-1"),
     "_stopped_generation": ("value", "-1"),
+    "_pause_cut_owed": ("value", "False"),
     "_stopped_turn_ended": ("value", "True"),
     "_stop_check": ("value", "None"),
     "_stopped_on": ("value", "None"),

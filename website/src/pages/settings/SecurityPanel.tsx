@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { SettingsSubNav } from '../../components/SettingsSubNav'
-import { SettingsSection, SettingsCard } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsLearnMore } from '../../components/settings'
 import { api, type DeniedCommandsData, type TailnetStatusData } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
@@ -321,12 +321,12 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'apps' && (
-              <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} hint={i18nT('pages.settings.securityPanel.trustedApps.description')}>
+              <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} description={i18nT('pages.settings.securityPanel.trustedApps.description')}>
                 <OwnerOnly action="security_policy.write" askAgent><ThirdPartyAppsCard /></OwnerOnly>
               </SettingsSection>
             )}
             {key === 'registries' && (
-              <SettingsSection title={i18nT('pages.settings.securityPanel.trustedRegistries.section_title')} hint={i18nT('pages.settings.securityPanel.trustedRegistries.description')}>
+              <SettingsSection title={i18nT('pages.settings.securityPanel.trustedRegistries.section_title')} description={i18nT('pages.settings.securityPanel.trustedRegistries.description')}>
                 <TrustedRegistriesCard />
               </SettingsSection>
             )}
@@ -344,6 +344,13 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
             {key === 'layers' && <LayersSection />}
             {key === 'governance' && <GovernancePolicyViewer />}
             {key === 'docs' && <DocsSection />}
+            {/* One guide link per section, except under the list of guides. */}
+            {(key === 'approvalFlow' || key === 'safety') && <SettingsLearnMore doc="tool-approvals.md" />}
+            {(key === 'rules' || key === 'soft_confirm') && <SettingsLearnMore doc="blocked-commands.md" />}
+            {(key === 'posture' || key === 'layers') && <SettingsLearnMore doc="security-model.md#the-layers" />}
+            {key !== null && !['approvalFlow', 'safety', 'rules', 'soft_confirm', 'posture', 'layers', 'docs'].includes(key) && (
+              <SettingsLearnMore doc="dashboard.md#security" label={i18nT('pages.settings.securityPanel.security_guide')} />
+            )}
           </>
         )
       }}

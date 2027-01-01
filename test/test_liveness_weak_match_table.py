@@ -260,7 +260,7 @@ def run_scenario(tmp_path, name: str) -> tuple[str, ...]:
             (fake.root / str(pid) / "environ").write_bytes(f"KIRO_SESSION_ID={sid}\0".encode())
     oracle = LivenessOracle(str(fake.root), now=clock)
     # Set as an attribute so the same table also runs where the keyword is absent.
-    oracle._session_id = (lambda: OWN) if with_sid else None
+    oracle._cleanup_session_id = (lambda: OWN) if with_sid else None
     tool = ToolCallState(
         title="shell",
         command=json.dumps({"command": text}) if as_json else text,

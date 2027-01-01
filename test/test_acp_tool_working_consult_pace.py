@@ -871,7 +871,7 @@ async def test_a_consult_that_may_act_never_takes_a_sibling_reading(clock, proc)
     settings = WatchdogSettings(tool_stall_suspect_secs=100.0, tool_stall_hard_cap_secs=100.0)
     _add_unmatched_child(proc)
     sibling_tool = _shell_tool(clock)
-    sibling = DispatchLoopOracle(str(proc.root), now=clock, session_id=lambda: "sess-b")
+    sibling = DispatchLoopOracle(str(proc.root), now=clock, cleanup_session_id=lambda: "sess-b")
 
     def sibling_reads_then_the_command_starts() -> None:
         sibling.check_tool(_RUNTIME, sibling_tool)
@@ -906,7 +906,7 @@ async def test_the_blind_window_a_shared_reading_adds_is_at_most_its_age(
     base; a window that reaches that reading's age is a regression."""
     _add_unmatched_child(proc)
     sibling_tool = _shell_tool(clock)
-    sibling = DispatchLoopOracle(str(proc.root), now=clock, session_id=lambda: "sess-b")
+    sibling = DispatchLoopOracle(str(proc.root), now=clock, cleanup_session_id=lambda: "sess-b")
     alive = {"started": False, "gone": False}
 
     def starts() -> None:

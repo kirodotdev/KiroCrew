@@ -122,7 +122,7 @@ class ProcessView:
     #: an MCP server whose configured command is ``bash -c ...`` has the same shape
     #: and parent as the shell tool, but not its environment.
     is_shell_tool: Callable[[int], bool] = lambda _pid: False
-    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
+    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), empty or None.
     #: On a runtime several sessions share it names which of them started the tree.
     session_id: Callable[[int], str | None] = lambda _pid: None
     #: Whether runtime *pid*'s own cgroup scope uses more than its ``memory.high``.
@@ -157,7 +157,7 @@ class Candidate:
     #: ``(pid, start_id)`` leaf first, as ``terminate_pids_pinned`` takes them.
     targets: tuple[tuple[int, str], ...]
     members: tuple[Member, ...] = ()
-    #: The root's ``KIRO_SESSION_ID``, or None.
+    #: The root's ``KIRO_SESSION_ID``, empty or None.
     acp_session: str | None = None
     #: The runtime's scope was over its own ``memory.high`` when the tree was read.
     over_high: bool = False
@@ -229,29 +229,20 @@ def _linux_pss_mb(pid: int) -> float:
     return kb / 1024 if kb >= 0 else _rss_mb(pid)
 
 
-#: The variable kiro-cli and KAS set on the commands their shell tool runs, to the ACP
-#: id of the session that ran it, and on no MCP server they start. shortcut: those two
-#: harnesses only; another harness's shell trees stay out of tier 2 (its test runners
-#: stay in tier 1) until its own marker is listed here.
-SHELL_TOOL_SESSION_MARKER = b"KIRO_SESSION_ID="
-SHELL_TOOL_MARKERS = (SHELL_TOOL_SESSION_MARKER,)
+#: The variable kiro-cli sets on the commands its shell tool runs and on no MCP server
+#: it starts. shortcut: kiro-cli only; another harness's shell trees stay out of tier 2
+#: (its test runners stay in tier 1) until its own marker is listed here.
+SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
 
 
-def shell_tool_session_id(env: list[bytes] | None) -> str | None:
-    """The ACP session id *env* names as its shell tool's, or None.
-
-    None both when the variable is unset or empty and when *env* could not be
-    read: a caller treats either as "no id", never as a different session's.
-    """
-    for item in env or ():
-        if item.startswith(SHELL_TOOL_SESSION_MARKER):
-            value = item[len(SHELL_TOOL_SESSION_MARKER) :]
-            return value.decode("utf-8", errors="replace") or None
-    return None
-
-
-def _linux_environ(pid: int) -> list[bytes] | None:
-    return platform_compat.linux_process_environ(pid)
+def _linux_environ(pid: int, proc: str = "/proc") -> list[bytes] | None:
+    try:
+        with open(f"{proc}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return None
+    # An exiting process has no memory left: its environment and argv both read as empty.
+    return raw.split(b"\x00") if raw or _pid_cmdline(pid, Path(proc)) else None
 
 
 def _linux_is_shell_tool(pid: int) -> bool:
@@ -259,12 +250,18 @@ def _linux_is_shell_tool(pid: int) -> bool:
     return any(item.startswith(SHELL_TOOL_MARKERS) for item in env)
 
 
-def _linux_session_id(pid: int) -> str | None:
-    for item in _linux_environ(pid) or []:
-        if item.startswith(SHELL_TOOL_MARKERS[0]):
-            value = item[len(SHELL_TOOL_MARKERS[0]) :].decode("ascii", errors="ignore")
-            return value or None
-    return None
+def linux_session_id(pid: int, proc: str = "/proc") -> str | None:
+    """The ``KIRO_SESSION_ID`` *pid* was exec'd with; None when its environment cannot be read.
+
+    Empty when it carries none. A second entry, or a value that is not ASCII, reads as a
+    text that is no session's id: a signal follows from it, so a doubt names no chat.
+    """
+    env = _linux_environ(pid, proc)
+    if env is None:
+        return None
+    marker = SHELL_TOOL_MARKERS[0]
+    ids = [item[len(marker) :] for item in env if item.startswith(marker)]
+    return b"\x00".join(ids).decode("ascii", errors="backslashreplace")
 
 
 def _darwin_is_shell_tool(pid: int) -> bool:
@@ -408,7 +405,7 @@ def host_view() -> ProcessView | None:
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
-            session_id=_linux_session_id,
+            session_id=linux_session_id,
             over_high=_linux_over_high,
         )
     if platform_compat.IS_MACOS:

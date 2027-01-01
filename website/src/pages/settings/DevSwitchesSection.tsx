@@ -338,7 +338,6 @@ export function DevSwitchesSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.event_subscriptions')}
-              hint={i18nT('pages.settings.devSwitchesSection.event_subscriptions_hint')}
               description={!inboxMissing && !lts ? i18nT('pages.settings.devSwitchesSection.event_subscriptions_effect') : undefined}
               descriptionBadge={badge(eventSubscriptionsKey)}
               describedBy={describedBy(eventSubscriptionsKey)}
@@ -352,7 +351,6 @@ export function DevSwitchesSection() {
           </div>
           <SettingsToggle
             label={i18nT('pages.settings.devSwitchesSection.resource_subscriptions')}
-            hint={i18nT('pages.settings.devSwitchesSection.resource_subscriptions_hint')}
             description={i18nT('pages.settings.devSwitchesSection.resource_subscriptions_effect')}
             descriptionBadge={badge(resourceSubscriptionsKey)}
             checked={saved[resourceSubscriptionsKey]}
@@ -366,7 +364,6 @@ export function DevSwitchesSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.event_service')}
-              hint={i18nT('pages.settings.devSwitchesSection.event_service_hint')}
               description={!lts && resourceOn && !inboxMissing ? i18nT('pages.settings.devSwitchesSection.event_service_effect') : undefined}
               descriptionBadge={badge(eventServiceKey)}
               describedBy={describedBy(eventServiceKey)}
@@ -381,7 +378,6 @@ export function DevSwitchesSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.webhook_inbox')}
-              hint={i18nT('pages.settings.devSwitchesSection.webhook_inbox_hint')}
               description={!lts ? i18nT('pages.settings.devSwitchesSection.webhook_inbox_effect') : undefined}
               descriptionBadge={badge(webhookInboxKey)}
               describedBy={describedBy(webhookInboxKey)}
@@ -399,7 +395,6 @@ export function DevSwitchesSection() {
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.devSwitchesSection.loops_on_schedule')}
-                hint={i18nT('pages.settings.devSwitchesSection.loops_on_schedule_hint')}
                 description={!lts ? i18nT('pages.settings.devSwitchesSection.loops_on_schedule_effect') : undefined}
                 descriptionBadge={badge(loopsKey)}
                 describedBy={describedBy(loopsKey)}
@@ -418,7 +413,6 @@ export function DevSwitchesSection() {
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim')}
-                hint={i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim_hint')}
                 description={!lts ? i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim_effect') : undefined}
                 descriptionBadge={badge(claimPolicyKey)}
                 describedBy={describedBy(claimPolicyKey)}

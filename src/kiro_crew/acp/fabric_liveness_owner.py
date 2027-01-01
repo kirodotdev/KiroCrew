@@ -3,9 +3,8 @@
 Several sessions share one runtime, so two of them can run the same command text at
 once, and a cmdline match alone cannot tell their children apart. The shell tool of
 kiro-cli and KAS writes the running session's ACP id into each command's environment
-(:data:`~kiro_crew.session_memory_guard.SHELL_TOOL_SESSION_MARKER`), and the
-kernel's exec-time copy of it is what is read here: one variable, kept only to
-compare, never stored or logged.
+(``KIRO_SESSION_ID``), and the kernel's exec-time copy of it is what is read here: one
+variable, kept only to compare, never stored or logged.
 
 Read only for a process whose cmdline already matched, so a scan pays one read per
 lookalike and nothing for the rest of the tree.
@@ -17,7 +16,7 @@ from typing import Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.liveness import DarwinProcessBackend, LibprocBackend, ProcessRow
-from kiro_crew.session_memory_guard import shell_tool_session_id
+from kiro_crew.session_memory_guard import SHELL_TOOL_MARKERS, linux_session_id
 
 
 def read_shell_session_id(
@@ -25,21 +24,27 @@ def read_shell_session_id(
 ) -> str | None:
     """The session id *pid*'s environment names, or None when unset or unreadable.
 
+    Two entries name nobody for certain, so they answer None too.
+
     Main's libproc backend has no ``environ``, so it reads the kernel record here.
     Another darwin backend without ``environ`` (a test double) answers None, as an
     unreadable record does.
     """
     try:
-        if isinstance(darwin, LibprocBackend):
-            env = platform_compat.darwin_process_environ(pid)
-        elif darwin is not None:
-            probe = getattr(darwin, "environ", None)
-            env = probe(pid) if probe is not None else None
+        if darwin is None:
+            named = linux_session_id(pid, proc_root) or ""
         else:
-            env = platform_compat.linux_process_environ(pid, proc_root)
+            if isinstance(darwin, LibprocBackend):
+                env = platform_compat.darwin_process_environ(pid)
+            else:
+                probe = getattr(darwin, "environ", None)
+                env = probe(pid) if probe is not None else None
+            marker = SHELL_TOOL_MARKERS[0]
+            ids = [item[len(marker) :] for item in env or () if item.startswith(marker)]
+            named = b"\x00".join(ids).decode("ascii", errors="backslashreplace")
     except Exception:
         return None
-    return shell_tool_session_id(env)
+    return named if named and "\0" not in named else None
 
 
 def own_candidates(

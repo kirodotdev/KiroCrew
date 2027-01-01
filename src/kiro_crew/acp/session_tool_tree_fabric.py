@@ -28,6 +28,8 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.acp import liveness
 from kiro_crew.acp.fabric_liveness_owner import read_shell_session_id
+from kiro_crew.session_memory_guard import linux_session_id
+from kiro_crew.session_own_commands import id_is_inherited
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +85,10 @@ def capture(calls: ShellCalls) -> list[Identity]:
     if not os.path.isdir(_PROC):
         raise OSError("this host has no /proc to read the engine's children from")
     try:
-        children = _children(_engine_of(calls))
+        engine = _engine_of(calls)
+        if id_is_inherited(calls.session_id, linux_session_id(engine, _PROC) or ""):
+            raise OSError("every process of this engine names the session")
+        children = _children(engine)
     except OSError:
         if liveness.read_pid_stat(_PROC, calls.runtime_pid) is None:
             return []  # it ended, and its commands with it

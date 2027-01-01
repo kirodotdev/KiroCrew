@@ -13,8 +13,7 @@ from pathlib import Path
 import pytest
 from test_acp_liveness import FakeProc, _Clock, _needs_tick_rate
 
-from kiro_crew import platform_compat
-from kiro_crew.acp import fabric_liveness_proc
+from kiro_crew.acp import fabric_liveness_owner, fabric_liveness_proc
 from kiro_crew.acp.liveness import (
     CHILD_EXIT_GRACE_SECS,
     VERDICT_DEAD,
@@ -24,7 +23,6 @@ from kiro_crew.acp.liveness import (
     ToolCallState,
 )
 from kiro_crew.acp.liveness_proc import ProcessRow
-from kiro_crew.session_memory_guard import shell_tool_session_id
 
 #: Shared readings exist only with the runtime fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -52,7 +50,7 @@ def _env(fake: FakeProc, pid: int, sid: str | None) -> None:
 
 def _oracle(fake: FakeProc, clock: _Clock, sid: str | None) -> LivenessOracle:
     oracle = LivenessOracle(str(fake.root), now=clock)
-    oracle._session_id = (lambda: sid) if sid is not None else None
+    oracle._cleanup_session_id = (lambda: sid) if sid is not None else None
     return oracle
 
 
@@ -255,14 +253,14 @@ def test_an_environ_read_that_fails_mid_scan_is_unknown(tmp_path, monkeypatch):
         fake.add_pid(pid, cmdline=SHELL)
     _env(fake, 300, "sess-b")
     _env(fake, 400, "sess-c")
-    real = platform_compat.linux_process_environ
+    real = fabric_liveness_owner.linux_session_id
 
-    def flaky(pid, proc_root="/proc"):
+    def flaky(pid, proc="/proc"):
         if pid == 400:
             raise OSError("gone mid-read")
-        return real(pid, proc_root)
+        return real(pid, proc)
 
-    monkeypatch.setattr(platform_compat, "linux_process_environ", flaky)
+    monkeypatch.setattr(fabric_liveness_owner, "linux_session_id", flaky)
     a = _oracle(fake, clock, "sess-a")
     tool = _tool(clock)
 
@@ -310,7 +308,7 @@ def test_the_darwin_backend_names_the_owner_through_its_environ(tmp_path):
         wall_now=clock,
         steady_now_fn=clock,
     )
-    oracle._session_id = lambda: "sess-a"
+    oracle._cleanup_session_id = lambda: "sess-a"
 
     assert oracle.check_tool(100, _tool(clock))[0] == VERDICT_WORKING
 
@@ -318,10 +316,11 @@ def test_the_darwin_backend_names_the_owner_through_its_environ(tmp_path):
 
 
 def test_fresh_keeps_the_session_id():
-    oracle = LivenessOracle(session_id=lambda: "sess-a")
-    assert oracle.fresh()._own_session_id() == "sess-a"
+    oracle = LivenessOracle(cleanup_session_id=lambda: "sess-a")
+    assert oracle.fresh()._cleanup_session() == "sess-a"
 
 
+@pytest.mark.parametrize("darwin", [False, True], ids=["proc", "darwin"])
 @pytest.mark.parametrize(
     ("env", "expected"),
     [
@@ -329,18 +328,16 @@ def test_fresh_keeps_the_session_id():
         ([b"KIRO_SESSION_ID="], None),
         ([b"A=1"], None),
         ([b"XKIRO_SESSION_ID=sess-1"], None),
+        ([b"KIRO_SESSION_ID=a", b"KIRO_SESSION_ID=b"], None),
         (None, None),
     ],
 )
-def test_shell_tool_session_id(env, expected):
-    assert shell_tool_session_id(env) == expected
-
-
-def test_linux_process_environ_reads_entries_and_none_when_gone(tmp_path: Path):
-    (tmp_path / "7").mkdir()
-    (tmp_path / "7" / "environ").write_bytes(b"A=1\0KIRO_SESSION_ID=s\0")
-    assert platform_compat.linux_process_environ(7, str(tmp_path)) == [
-        b"A=1",
-        b"KIRO_SESSION_ID=s",
-    ]
-    assert platform_compat.linux_process_environ(8, str(tmp_path)) is None
+def test_the_id_read_from_an_environment(tmp_path: Path, darwin, env, expected):
+    """Both readers say the same, and two entries name nobody."""
+    backend = _Backend() if darwin else None
+    if backend is not None:
+        backend.env = {7: env}
+    elif env is not None:
+        (tmp_path / "7").mkdir()
+        (tmp_path / "7" / "environ").write_bytes(b"\0".join(env) + b"\0")
+    assert fabric_liveness_owner.read_shell_session_id(7, str(tmp_path), backend) == expected
