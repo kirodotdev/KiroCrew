@@ -103,12 +103,15 @@ def hit(
             if not texts:
                 return None
             element, role, _subrole = content[0]
+        title = snapshot_macos._title(element, role, secure=False)
         return PointHit(
             role=role,
-            title=snapshot_macos._title(element, role, secure=False),
+            title=title,
             frame=snapshot_macos._local_frame(element, origin),
             enabled=macos_ffi.ax_bool(element, AX_ENABLED),
             texts=tuple(texts),
+            itself=macos_ffi.element_number(element),
+            text="" if title.strip() else snapshot_macos._first_text(element, role, title)[0],
         )
 
 
@@ -121,15 +124,21 @@ def _texts(element: object, role: str) -> "list[str]":
 
 
 def confirm(
-    app: AppRef, point: "tuple[float, float]", element: object, rec: ElementRec
+    app: AppRef,
+    point: "tuple[float, float]",
+    element: object,
+    rec: ElementRec,
+    itself: "int | tuple[int, ...] | None" = None,
 ) -> "str | None":
     """``None`` when the control at *point* is *element* now, else the refusal.
 
-    *element* is the live element looked up for *rec*, about to be pressed.
+    *element* is the live element looked up for *rec*, about to be pressed. It also has to be
+    *itself*, the :class:`PointHit`'s own: one just like it can have taken its place and number.
     """
     with _control_at(app, point) as (top, role):
         if macos_ffi.same_element(top, element):
-            return None
+            if itself is None or macos_ffi.element_number(element) == itself:
+                return None
     return point_click.ERR_POINT_NOW_ANOTHER.format(
         x=int(point[0]),
         y=int(point[1]),

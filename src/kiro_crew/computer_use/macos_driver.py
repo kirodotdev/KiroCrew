@@ -538,7 +538,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         def run() -> DriverResult:
             if req.method == CLICK_METHOD_ACCESSIBILITY:
-                at = req.resolved_from
+                at, itself = req.resolved_from, req.resolved_to
                 result = self._click_accessibility(
                     app,
                     rec,
@@ -546,6 +546,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     count=req.count,
                     budget=budget,
                     at=at,
+                    itself=itself,
                     alone=req.for_it_alone,
                 )
                 if rec is None or at is None:
@@ -776,13 +777,14 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         budget: "SnapshotRequest | None",
         press_only: bool = False,
         at: "tuple[float, float] | None" = None,
+        itself: "int | tuple[int, ...] | None" = None,
         alone: bool = False,
     ) -> DriverResult:
         """Activate the addressed element through accessibility — no pointer at all.
 
         *press_only*: one ``AXPress`` of this very element and nothing in its place.
-        *at*: the point the element was found at. Nothing is sent when another control is
-        there by now. *alone*: nothing is pressed in its place.
+        *at*: the point the element, *itself*, was found at. Nothing is sent when another
+        control is there by now. *alone*: nothing is pressed in its place.
 
         Tries a LADDER of actions rather than ``AXPress`` alone. A single press was
         the biggest avoidable refusal in the driver: ``AXPress`` returns
@@ -863,7 +865,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             first = _first_ladder_action(ladder, advertised)
             if _refuses_while_disabled(element, first):
                 return disabled_target.refusal(app, rec, first)
-            if at is not None and (another := point_hit_macos.confirm(app, at, element, rec)):
+            if at is not None and (
+                another := point_hit_macos.confirm(app, at, element, rec, itself)
+            ):
                 return DriverResult(ok=False, text=another)
             last_action, last_err = ladder[0], macos_ffi.AX_ERR_ACTION_UNSUPPORTED
             for action in ladder:
@@ -910,7 +914,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # from the page, and pressing the page would activate something the
             # model never addressed. See :func:`_ancestor_press`.
             #
-            # Not for a control that was judged alone: what is around it was not.
+            # Not for a control that was judged or allowed alone: what is around it was not.
             unsupported = last_err in (
                 macos_ffi.AX_ERR_ACTION_UNSUPPORTED,
                 macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,

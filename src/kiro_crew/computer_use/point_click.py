@@ -46,6 +46,7 @@ Nothing here yields a pointer-moving method: a resolved request is always
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -120,12 +121,22 @@ ERR_POINT_NOW_ANOTHER = (
     "again, or address the control by element_index"
 )
 
+#: How long an app gets before it is asked a second time. Measured on a Mac with a copy of Chrome
+#: 159.0.8154.113 whose accessibility tree was forced on, with another button at the point since the
+#: click before: the card of this lookup asked once named it in 0 of 9 tries, and the click found it
+#: right after each time. Asked twice, the card named the right one in 9 of 9.
+LOOK_AGAIN_SECS = 0.05
+
 #: What a result says of the control a point was resolved to.
 POINT_RESULT = "{text}, the control under ({x}, {y})"
 
 
 class NoControlThere(ComputerUseError):
     """The point names no one control that may be pressed. Nothing was sent."""
+
+
+class DisabledThere(ComputerUseError):
+    """The control at the point is disabled now. Nothing was sent."""
 
 
 class AnotherControlThere(NoControlThere):
@@ -141,6 +152,9 @@ class PointHit:
     an ``ElementRec`` field as it is. ``frame`` is ``None`` when the control reported
     no usable rectangle. ``enabled`` is the control's state now. ``texts`` is all that is
     written at the point in it, its value and its description too, and is never shown.
+    ``itself`` is equal for two hits on one control and for no other, also one that is just like
+    it and took its place; ``None`` when the app does not say. No snapshot has it. ``text`` is
+    what a control without a title shows in its place, where the backend reads it.
     """
 
     role: str
@@ -148,6 +162,8 @@ class PointHit:
     frame: "tuple[float, float, float, float] | None"
     enabled: bool
     texts: "tuple[str, ...]" = ()
+    itself: "int | tuple[int, ...] | None" = None
+    text: str = ""
 
 
 def describe(role: str, title: str) -> str:
@@ -210,10 +226,12 @@ def resolve(
     *,
     session_key: str,
     snap: "Snapshot | None" = None,
+    again: bool = False,
 ) -> "tuple[ElementRec | None, ClickRequest] | None":
     """The control a coordinate ``auto`` click presses, and the request that presses it.
 
-    It is looked for in *snap*, by default in the session's snapshot at this moment.
+    It is looked for in *snap*, by default in the session's snapshot at this moment, and with
+    *again* a second time when the first finds no one control there.
     ``None`` when *req* is not such a click on this backend, so the caller keeps
     its own path: only the caller's own ``auto`` (``requested_method``) qualifies, so a
     named method keeps its route, and only a left single or double click, so any other
@@ -238,19 +256,32 @@ def resolve(
         return None  # A press is one click, and the event can carry two.
     try:
         snap = snap or svc.cached(app, session_key=session_key)
-        rec = _control_at(svc, app, point, snap)
+        try:
+            rec, hit = _control_at(svc, app, point, snap)
+        except NoControlThere:
+            if not again:
+                raise
+            time.sleep(LOOK_AGAIN_SECS)
+            rec, hit = _control_at(svc, app, point, snap)
     except NoControlThere as miss:
         if not posts:
             raise
         another = isinstance(miss, AnotherControlThere)
         return (None, replace(req, another_there=True)) if another else None
-    return rec, replace(req, method=CLICK_METHOD_ACCESSIBILITY, point=None, resolved_from=point)
+    return rec, replace(
+        req,
+        method=CLICK_METHOD_ACCESSIBILITY,
+        point=None,
+        resolved_from=point,
+        resolved_to=hit.itself,
+        resolved_text=hit.text,
+    )
 
 
 def _control_at(
     svc: "ComputerUseService", app: AppRef, point: "tuple[float, float]", snap: Snapshot
-) -> ElementRec:
-    """The one record of *snap* that is the control at *point* now."""
+) -> "tuple[ElementRec, PointHit]":
+    """The one record of *snap* that is the control at *point* now, and the app's answer."""
     x, y = point
     label = app.bundle_id or app.name
     live = svc.window_bounds(app)
@@ -270,7 +301,7 @@ def _control_at(
         target = f"the {hit.role} at ({int(x)}, {int(y)})"
         if len(found) == 1:
             target = f"element {found[0].index}"
-        raise ComputerUseError(
+        raise DisabledThere(
             disabled_target.ERR_TARGET_DISABLED.format(action="a click", target=target, app=label)
         )
     if not found:
@@ -292,11 +323,12 @@ def _control_at(
     rec = found[0]
     if rec.secure:
         raise NoControlThere(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
-    return rec
+    return rec, hit
 
 
 __all__ = [
     "AnotherControlThere",
+    "DisabledThere",
     "ERR_NO_CONTROL_AT_POINT",
     "ERR_POINT_AMBIGUOUS",
     "ERR_POINT_BOUNDS_UNKNOWN",
