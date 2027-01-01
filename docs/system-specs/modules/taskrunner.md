@@ -1529,7 +1529,10 @@ still there and must not be done twice. When the commit was undone, it says that
 changes in it are gone and the whole task must be done, starting from what is there: the re-run goes on in the same chat,
 which still says the files were written, and an agent that is told only the issue corrects
 that and leaves the rest of the step out. A verbatim retry would run its tools again, and the death keeps the attempt
-number, so the hint cannot ride on the attempt > 1 guard. It is cleared ONLY
+number, so the hint cannot ride on the attempt > 1 guard. With Runtime Fabric on, a death
+with a shell command open adds once, to a review's hint too, that any command of the earlier
+attempt may still be running, may have been stopped or may have finished
+([runtime-ownership](runtime-ownership.md#what-a-turn-is-told-of-its-commands)). It is cleared ONLY
 when the step passes, and a death does not replace a review's hint. It survives an
 `[OPTIONS:]` question, a failed test, every give-up, a Resume or
 retry of the failed run (which restarts the step at attempt 1 in the same work

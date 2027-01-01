@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.agent_sdk.cut_commands_fabric import at_death
+from kiro_crew.agent_sdk.cut_commands_fabric import END_UNKNOWN, ONCE_ONLY, at_death
 from kiro_crew.context_assembly.replay import opens_turn
 from kiro_crew.cron import cron_job_id_from_session_key
 from kiro_crew.cut_answer_fabric import already_shown
@@ -38,22 +38,14 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import _ChatTurn
     from kiro_crew.dashboard.state import _ChatSlot
 
-_ONCE_ONLY = (
-    "If the user asked for it to run only once, or a second run could do harm (a deploy, a "
-    "message, a payment), do not run it again: say what happened and ask."
-)
 #: "May": its processes are ended one at a time, so a shell can reach its next step first.
 CUT_TEXT = (
     " A command without a result above was ended with the agent process that ran it: it was "
     "stopped partway and its later steps may never have run, so do not report it as finished. "
-    f"Before you run it again, find out which of its steps took effect. {_ONCE_ONLY}"
+    f"Before you run it again, find out which of its steps took effect. {ONCE_ONLY}"
 )
 #: Also what holds after a gateway restart, and off Linux, where no command is recorded.
-UNSURE_TEXT = (
-    " A command without a result above may still be running, may have been stopped before its "
-    "last step, or may have finished. Find out which, and which of its steps took effect, "
-    f"before you report on it or run it again. {_ONCE_ONLY}"
-)
+UNSURE_TEXT = f" A command without a result above {END_UNKNOWN}"
 
 #: Chat -> id of a call an engine's death cut -> the processes of the commands it cut then.
 #: A call leaves at the chat's next death once it has a result; a chat takes its own along.

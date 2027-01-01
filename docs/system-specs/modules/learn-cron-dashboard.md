@@ -2150,7 +2150,9 @@ channel-first ladder above and keep Slack as the fallback:
   With the runtime fabric on, an engine whose process died while the turn's context was built is
   such a process death before the prompt (`claims_fabric.require_live_engine`, asked right
   before the prompt is sent), so the run is made once more on a new engine
-  (`test/test_cron_engine_died_before_prompt.py`).
+  (`test/test_cron_engine_died_before_prompt.py`). A single-agent run made once more after
+  its process died with a shell command open is told of that command in front of its request
+  ([runtime-ownership](runtime-ownership.md#what-a-turn-is-told-of-its-commands)).
   Neither re-runs a run that the reaper or a Schedule-page cancel took
   (`CronService.run_teardown`): their kill is what made the turn raise, so the
   run, or the sequence step, ends as theirs and the failure handler records it so

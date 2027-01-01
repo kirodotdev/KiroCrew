@@ -2,8 +2,9 @@
 
 Pins runtime-ownership.md, "What a turn is told of its commands": a command Crew knows to
 have ended with the engine was stopped partway, any other may still be running, and a turn
-with none open is told nothing of them. The commands are real processes; the engine is a double
-that dies as a runtime does, through ``runtime_death.announce``.
+with none open is told nothing of them. A task step starts again in a new session, and is told
+of the attempt before. The commands are real processes; the engine is a double that dies as a
+runtime does, through ``runtime_death.announce``.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,6 +27,7 @@ import pytest
 from chat_test_helpers import _make_state
 from dashboard_approval_helpers import _context_builder
 from dashboard_chat_helpers import drain_background, run_chat_client, wire_run_chat_sessions
+from taskrunner_helpers import _make_mock_sessions
 from test_acp_runtime_tool_commands import (  # noqa: F401  (fixture)
     _kill_group,
     _make_runtime,
@@ -39,7 +42,7 @@ from test_acp_runtime_tool_commands import (  # noqa: F401  (fixture)
 from turn_harness import APPROVED, REJECTED, Raise, TurnScript, run_turn
 
 import kiro_crew.dashboard
-from kiro_crew import platform_compat, runtime_death
+from kiro_crew import platform_compat, runtime_death, task_executor
 from kiro_crew.acp.liveness import InFlightToolTracker, ToolCallState
 from kiro_crew.acp.transport_errors import AcpProcessDied
 from kiro_crew.acp.types import (
@@ -50,7 +53,7 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     AcpEvent,
 )
-from kiro_crew.agent_sdk.cut_commands_fabric import at_death, note_death
+from kiro_crew.agent_sdk.cut_commands_fabric import CUT_ATTEMPT_TEXT, at_death, note_death
 from kiro_crew.cut_answer_fabric import ALREADY_SHOWN
 from kiro_crew.dashboard import cut_commands_fabric, transient_resume, worker_recovery
 from kiro_crew.dashboard.chat import _run_chat
@@ -58,6 +61,7 @@ from kiro_crew.dashboard.chat_turn.regenerate_swap import RegenerateTarget
 from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG, _MANUAL_RESUME_MSG
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.prompt_segments import SOURCE_USER, segments_of
+from kiro_crew.task_models import RESUME_HINT, Project, Task
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 from kiro_crew.timed_out_call import build_timed_out_continuation
@@ -92,16 +96,18 @@ class _Engine:
         handle = SimpleNamespace(_runtime=self, _session_id=_SID, _tool_tracker=self._calls)
         self.session = SimpleNamespace(_handle=handle, _runtime=self)
 
-    def call(self, call_id: str, *, dispatched: float | None = None) -> AcpEvent:
+    def call(
+        self, call_id: str, *, dispatched: float | None = None, is_shell: bool = True
+    ) -> AcpEvent:
         at = platform_compat.boottime_now() if dispatched is None else dispatched
-        self._calls.dispatch(call_id, ToolCallState(is_shell=True, dispatch_boot_ts=at))
+        self._calls.dispatch(call_id, ToolCallState(is_shell=is_shell, dispatch_boot_ts=at))
         return AcpEvent(
             kind=EVENT_TOOL_CALL,
             tool_call_id=call_id,
             title="make deploy",
             tool_kind="execute",
             tool_input='{"command": "make deploy"}',
-            is_shell=True,
+            is_shell=is_shell,
         )
 
     def die(self) -> AcpProcessDied:
@@ -563,12 +569,60 @@ async def test_a_card_that_waits_hides_no_command_beside_it(chat, run_command):
     assert retried.endswith(_retry(cut_commands_fabric.CUT_TEXT))
 
 
+async def _task_step(work_dir: Path, *script: Act) -> list[str]:
+    """The "Resume" section in the prompt of each attempt at a task step, which run *script*."""
+    prompts: list[str] = []
+    acts = list(script)
+    provider = MagicMock(context_usage_pct=MagicMock(return_value=0.0), approve_tool=AsyncMock())
+
+    async def stream(prompt: str) -> AsyncIterator[AcpEvent]:
+        prompts.append(prompt)
+        engine = _Engine()
+        provider._client = engine.session
+        async for event in (acts.pop(0) if acts else _answers)(engine):
+            yield event
+
+    provider.stream = stream
+    sessions = _make_mock_sessions()
+    sessions.get_or_create.return_value = (provider, True, False)
+    task = Task(index=1, title="Deploy", description=_REQUEST)
+    run = Project(spec_path=str(work_dir / "t.md"), spec_content="s", status="running")
+    run.tasks = [task]
+    assert await task_executor.execute_task(
+        run=run,
+        task=task,
+        sessions=sessions,
+        ctx=None,
+        agent="",
+        on_tool_approval=None,
+        auto_test=False,
+        test_cmd=[],
+        work_dir=work_dir,
+        on_notify=AsyncMock(),
+        session_key="taskrunner:t:1",
+    )
+    heading = "\n## Resume (do not restart)\n"
+    return [one.partition(heading)[2].partition("\n\n")[0] for one in prompts]
+
+
 @pytest.mark.asyncio
-async def test_off_the_retry_reads_mains_words(runtime_fabric_off, chat, monkeypatch):
+async def test_a_task_step_that_starts_again_is_told_of_the_attempt_before(tmp_path, monkeypatch):
+    """Once, however many of its engines die, and its session shows it none of them."""
+    monkeypatch.setattr(platform_compat, "boottime_now", lambda: None)  # as on Windows
+    dies = _cut(None, "unknown")
+    told = f"{RESUME_HINT} {CUT_ATTEMPT_TEXT}"
+    assert await _task_step(tmp_path, dies, dies) == ["", told, told]
+    for no_command in (_dies_with_no_command, _cut(None, "unknown", is_shell=False)):
+        assert await _task_step(tmp_path, no_command) == ["", RESUME_HINT]
+
+
+@pytest.mark.asyncio
+async def test_off_the_retry_reads_mains_words(runtime_fabric_off, chat, tmp_path, monkeypatch):
     monkeypatch.delattr(kiro_crew.dashboard, "cut_commands_fabric")
     monkeypatch.setitem(sys.modules, "kiro_crew.dashboard.cut_commands_fabric", None)
     _first, retried = await chat(_cut(None, "unknown"))
     assert retried.endswith(_CONN_RECOVER_MSG)
+    assert await _task_step(tmp_path, _cut(None, "unknown")) == ["", RESUME_HINT]
 
 
 @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])

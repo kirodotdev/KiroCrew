@@ -7,7 +7,10 @@ death is announced (:func:`note_death`), and a command that runs then is one the
 cuts. Each names its chat in its environment (``KIRO_SESSION_ID``).
 
 Commands are recorded on Linux alone, so elsewhere no command is known to be cut.
-Fabric-only.
+
+A task step and a scheduled run start again in a new session, which shows the model no call
+of the attempt before. What they are told holds for every command of that attempt
+(:func:`cut_attempt`), on every platform. Fabric-only.
 """
 
 from __future__ import annotations
@@ -18,6 +21,20 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.acp.session_tool_tree_fabric import Identity, shell_calls
 from kiro_crew.session_memory_guard import linux_session_id
+
+ONCE_ONLY = (
+    "If the user asked for it to run only once, or a second run could do harm (a deploy, a "
+    "message, a payment), do not run it again: say what happened and ask."
+)
+#: Said of a command when nobody knows what became of it.
+END_UNKNOWN = (
+    "may still be running, may have been stopped before its last step, or may have finished. "
+    "Find out which, and which of its steps took effect, before you report on it or run it "
+    f"again. {ONCE_ONLY}"
+)
+CUT_ATTEMPT_TEXT = (
+    f"An earlier attempt at this work was cut off. Any command it had started {END_UNKNOWN}"
+)
 
 #: Dead runtime -> session id -> its commands that ran then. Gone with the runtime.
 _running: "weakref.WeakKeyDictionary[Any, dict[str, list[Identity]]]" = weakref.WeakKeyDictionary()
@@ -45,3 +62,11 @@ def at_death(provider: Any) -> tuple[list[str], list[int]]:
         # One from before the oldest open call is a job of a call that ended.
         if (platform_compat.process_start_boot_secs(int(start)) or 0.0) >= calls.since
     ]
+
+
+def cut_attempt(provider: Any) -> str:
+    """What the next attempt at the work of *provider*'s session is told: nothing when its
+    engine died with no shell call open."""
+    handle = getattr(getattr(provider, "_client", provider), "_handle", None)
+    calls = handle._tool_tracker.states() if handle else ()
+    return CUT_ATTEMPT_TEXT if any(call.is_shell for _id, call in calls) else ""

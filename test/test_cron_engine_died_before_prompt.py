@@ -3,6 +3,9 @@
 With hundreds of chats busy a minute or more passes between a cron's session claim and
 its prompt. An engine killed in between got nothing of the turn, so the run is made
 once more instead of being recorded as a failure.
+
+A run is also made once more when its process exits later in the turn. That one is told of a
+command the exit cut.
 """
 
 from __future__ import annotations
@@ -13,8 +16,10 @@ from typing import Any
 import pytest
 from cron_gateway_integration_helpers import _make_llm_job
 from test_cron_agent_arm_parity import _RESULT, _SEQUENCE, _SINGLE, _Arm
+from test_cut_commands_fabric import _Engine
 
 from kiro_crew.acp.client import AcpProcessDied
+from kiro_crew.agent_sdk.cut_commands_fabric import CUT_ATTEMPT_TEXT
 
 
 def _run(
@@ -95,3 +100,27 @@ def test_a_turn_whose_prompt_went_out_is_never_sent_again(
 
     assert job.last_status == "error"
     assert len(prompted) == len(arm.claimed) == 1
+
+
+@pytest.mark.parametrize("open_", [True, False], ids=["under-a-command", "under-no-command"])
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_run_made_again_is_told_of_a_command_the_death_cut(tmp_path: Path, open_: bool) -> None:
+    """Its session is a new one, which shows it nothing of the attempt before."""
+    arm = _Arm(tmp_path, _SINGLE, [], _RESULT, 2, None, None)
+    answer = arm._stream
+
+    async def stream(client: Any, *args: Any, **kwargs: Any) -> Any:
+        if len(arm.claimed) > 1:
+            return await answer(client, *args, **kwargs)
+        engine = _Engine()
+        client._client = engine.session
+        if open_:
+            engine.call("call-1")
+        raise engine.die()
+
+    arm._stream = stream  # type: ignore[method-assign]
+    job = _make_llm_job()
+    arm.run(job, 2)  # the second run is no attempt at the work of the first
+    assert job.last_status == "ok" and len(arm.claimed) == 3
+    before = [call.kwargs["request_prefix_context"] or "" for call in arm.build.await_args_list]
+    assert [CUT_ATTEMPT_TEXT in one for one in before] == [False, open_, False]

@@ -1483,11 +1483,14 @@ ruled out or that could do harm: told only to check the current state, the model
 record above as the death is announced, before it is emptied
 (`agent_sdk.cut_commands_fabric.note_death`), and the chat keeps them until a later death
 finds the call with a result, so the last of several deaths still tells of the first one's
-command. Not seen: a process that left the command's session (`setsid`, a daemon, a
+command. A Task Runner step and a scheduled run start their work again in a new session,
+which shows no call of the attempt before, so they are told the second text of any command
+of that attempt (`cut_attempt`), except on the direct client, which keeps no record of its
+open calls. Not seen: a process that left the command's session (`setsid`, a daemon, a
 container, another host); and a command that finished by itself is told as stopped partway
 when it did so between the announcement and its signal, or when its result was not delivered
 and a background process that another call started is counted for it. Pinned by
-`test_cut_commands_fabric.py`.
+`test_cut_commands_fabric.py` and `test_cron_engine_died_before_prompt.py`.
 
 ## Reconciliation: the kernel against the registry
 
