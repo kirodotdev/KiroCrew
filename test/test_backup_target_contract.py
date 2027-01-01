@@ -66,6 +66,32 @@ def test_renew_never_passes_max_until() -> None:
     assert renewed["leaseUntil"] == begun["maxUntil"]
 
 
+def test_a_run_past_max_until_cannot_be_renewed_filled_or_made_head() -> None:
+    clock = FixedClock()
+    fake = FakeFiles(clock=clock)
+    set_id = fake.create_set("i", "l")["setId"]
+    run_id = fake.begin_run(set_id, install_id="i")["runId"]
+    upload_id = fake.create_manifest_upload(set_id, run_id, sha(b"m"), 1)["uploadId"]
+    fake.put_upload(upload_id, b"m")
+    clock.advance(days=30)
+    for call in (
+        lambda: fake.renew_run(set_id, run_id, install_id="i"),
+        lambda: fake.check_packs(set_id, run_id, []),
+        lambda: fake.create_manifest_upload(set_id, run_id, sha(b"m"), 1),
+        lambda: fake.commit_run(
+            set_id,
+            run_id,
+            manifest_sha256=sha(b"m"),
+            manifest_upload_id=upload_id,
+            if_head=None,
+        ),
+    ):
+        with pytest.raises(BackupTargetError) as refused:
+            call()
+        assert (refused.value.status, refused.value.code) == (404, "not_found")
+    assert fake.list_sets()["sets"][0]["headRunId"] is None
+
+
 def test_a_set_of_another_install_needs_takeover() -> None:
     fake = FakeFiles()
     set_id = fake.create_set("a", "one")["setId"]

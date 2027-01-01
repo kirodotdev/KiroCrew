@@ -196,7 +196,9 @@ class FakeFiles:
     ) -> tuple[_Set, _Run]:
         bset = self._set(set_id)
         run = bset.runs.get(run_id)
-        if run is None or run.state != "open":
+        # The deadline begin_run applies when it admits a replacement: a run past its
+        # max_until is not open, so it cannot be renewed, filled or committed as head.
+        if run is None or run.state != "open" or run.max_until <= self.clock.now():
             raise BackupTargetError(404, "not_found", "no such open run")
         if install_id is not None and install_id != run.install_id:
             raise BackupTargetError(409, "install_mismatch", "another install owns this run")
