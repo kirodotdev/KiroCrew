@@ -2099,7 +2099,9 @@ it keeps; the time lives in cron instead of the inbox store.
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
 (`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and what
 that turn may pass on (`setter_follows`, and the running turn has the
-call open, `agent_sdk/open_calls.py`, as #59436 does): the chat's mode when it followed it,
+call open, `agent_sdk/open_calls.py`, as #59436 does; a claude chat with its own client and no
+session handle keeps that record in `acp/chat_open_calls.py`, and another backend's keeps none; on both, a claude call counts only
+once its own update names the session and only for the request that names its own call id (`claudecode/toolUseId`), and no call counts once its turn ended): the chat's mode when it followed it,
 `LISTED` when it was a listed sender's own turn (Whose message, above;
 `deny_override.turn_is_listed_senders`), else nothing. The answer is read again once the grant
 is signed, for a schedule and for a resource subscription: text of someone else that entered

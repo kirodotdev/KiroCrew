@@ -1490,6 +1490,9 @@ async def _run_turn(
             )
         raise
     finally:
+        # An ended turn's late call may reach the gateway while the next turn runs:
+        # it vouches for nothing (``agent_sdk.open_calls``) until the next clear.
+        self._tool_tracker.spend_all()
         # A consumer that stopped reading leaves the dispatch chain paused; close it
         # now, as a clean end would have, so what it holds is settled before the
         # turn's end is noted (``hold_read_receipts``).
