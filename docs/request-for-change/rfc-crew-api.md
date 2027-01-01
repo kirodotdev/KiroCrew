@@ -1323,6 +1323,12 @@ sign-off, and can be withdrawn.
 7. Checks in front of the route (`Host`, cross-site, compressed body, relay) still answer in the
    gateway's older shapes, not the contract's error body. The route's description lists each one.
 
+Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; not built yet: a
+[remote owner credential](#remote-owner-credential) with `bots:wake` may call the Owner route too,
+through the entry port, for the Bots it made. "Waking and restarting its own Bots" there says what
+differs. Every other forwarded request stays 403 `owner_only`.
+
 **What a wake used** (amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as
 recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549). This
 replaces "The event does not say what the turn used" in item 4 above.
@@ -1782,6 +1788,132 @@ then the tool is declined, the approval reads `expired` and the turn goes on wit
 the turn has too little time left to wait at all, the tool is declined at once and no approval is
 listed.
 
+**Waking and restarting its own Bots** (amendment, 2027-01-01, accepted by maintainer buluoray on
+2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525). Nothing of it
+is built: today every route in item 1 answers this credential 403 `owner_only`. A program of the
+owner's in another container or on another machine can make a Bot, but it cannot wake it, see whether
+it is stuck or restart it.
+
+1. **Two more scopes.**
+   - `bots:wake`: `POST /v1/crew/owner/bots/{slug}/wake`, `GET /v1/crew/owner/bots/{slug}/health`, and
+     `GET /v1/crew/events` for its own instance stream.
+   - `bots:restart`: `POST /v1/crew/owner/bots/{slug}/restart` and
+     `GET /v1/crew/owner/bots/{slug}/health`.
+
+   Each is given only together with `bots:manage`; a create that names one without it is 400
+   `invalid_request`. A credential made before does not gain them, and a renewal does not add them:
+   the host owner makes a new credential. They open no route under `mcp-servers`.
+2. **Only the Bots it made.** On these routes any other Bot is 403 `insufficient_scope`. A new
+   credential has a new id, so it does not reach the Bots an older one made.
+3. **A wake** is the one that "Waking a Bot in its own chat" describes, with these differences:
+   - Its refs wait under a name of their own. They never share a turn with the owner's refs, an App's
+     or another credential's. The limits of 20 wakes in any 5 minutes and 10 waiting refs are counted
+     for each credential and Bot.
+   - Whether the credential works, holds the scope and made the Bot is checked again before the turn
+     starts. A ref that fails the check ends `cancelled` and runs nothing.
+   - The `bot.turn.completed` of a ref goes to the credential's instance stream, not to the owner's.
+   - A turn that has started does not always run to its end: item 6 stops it.
+4. **Its events.** The credential reads its own instance stream alone. A `chat` or `conversation`
+   parameter is 403 `owner_only`. An open stream ends when the access token it was opened with ends, and
+   when the credential stops working or is renewed. The program then connects again with a new token.
+   After the gateway starts again, an old position is answered 410 `resync_required` when the stop lost
+   a ref that waited or ran, or when the gateway stopped without its shutdown step. After any other stop
+   the position goes on working.
+   The stream is deleted after a revoke, so the program does not read the end of a ref that the revoke
+   cancelled.
+5. **What the woken Bot may do.** The turn follows the Bot's approval mode and the owner's Trust and
+   YOLO, as above. It can open workers and give them work, and its workers can start Crew sub-agents.
+   So can a Bot whose own chat may start them today. The start of a sub-agent asks for the approval it
+   asks for today. A turn of `POST /v1/responses` can do neither. Item 6 stops all of them.
+   - Except for a background job of the engine (below), what item 6 does not stop, they cannot start.
+     They are refused the same tools as a turn of `POST /v1/responses` (`LEAVES_WORK` in
+     `src/kiro_crew/remote_turn.py`), such as the ones for a workflow, a task, a schedule, a monitor, a
+     resource subscription, a hook, a webhook or a pod. The only exceptions are the tools for Crew
+     sub-agents and for the Bot's own workers. They cannot release a worker or hand it to another
+     session. Such a call is refused, and the refusal names the remote credential as the reason. As
+     today, they cannot control a session outside the Bot and its workers.
+   - They can start a background job of the engine, such as a shell command. Item 6 stops it too when
+     the engine lets the gateway stop one: the default engine does, Claude Code and Codex do not today.
+     With those two, the job can go on until it ends. Its end starts no turn.
+   - This limit covers the turns of the Bot's chat, all the Bot's workers and every sub-agent of that
+     chat and of those workers. It starts with the credential's first wake of the Bot and ends
+     when item 6 has been applied. It is not for the woken turn alone, because a worker's report starts
+     a new turn.
+   - It does not cover a turn that the owner starts by sending a message in the Bot's chat, until text
+     from anyone else enters that turn. A worker or a sub-agent that such a turn started is covered: a
+     limited turn could give it work too.
+   - A schedule that the owner made for the Bot runs as before. While the Bot is paused, a schedule
+     that runs as this Bot alone is skipped, as with every Pause.
+6. **When the credential ends.** A revoke, a pause or the credential's own end cancels its waiting
+   refs, which run nothing, and pauses each Bot that it woke. This is the Pause of the Bot's profile,
+   and it stops more than that Pause does:
+   - It stops the turns of the Bot and of its workers, one that the owner started included. The
+     approvals that a turn waits for are declined and its questions withdrawn; a turn that is
+     compacting its context is stopped after that. A Pause on the profile lets a turn go on that waits
+     for an approval or an answer, or is compacting.
+   - It stops every sub-agent of the Bot and of its workers, one that waits to start and one that
+     another sub-agent started included.
+
+   Only what the owner typed stays, with one exception, described below. In the chats of the Bot and of
+   its workers, these are void: every other queued message, every worker report that the Bot has
+   not read, every other stopped turn, and what an earlier Pause had stopped. Resume runs none of it.
+   - What the owner typed is known by a mark that the gateway itself puts on the message, never by its
+     text. A message without that mark is void, whoever sent it.
+   - Before it stops anything, the gateway writes to disk that the credential ended and which queued
+     messages the owner typed. A restart in the middle changes nothing: what is void does not run after
+     it. A message that the owner typed before an earlier start of the gateway has lost its mark. When
+     the end finds it still queued, it is void too.
+   - Resume continues a stopped turn that the owner's message had started. There are exceptions, and for
+     these the owner sends the message again: a turn that was waiting for an approval or an answer, one
+     that was compacting its context, one that text from anyone else had entered, one that Resume or a
+     restart had itself continued, and one that was cut when the gateway stopped.
+   - The owner's answer to a decision card has no such mark today. So an answer that waits in the queue is
+     void, and its card opens again. A turn that an answer started is void too.
+   - The exception: a wake of the owner's own program on the gateway's machine or of an App that still
+     waits stays, and runs after Resume. It is a request of its own sender. The gateway knows the sender
+     by the name under which it keeps the wake, and asks again before the turn starts whether that
+     sender may wake the Bot. A wake whose sender it cannot tell is void. So is one that was running.
+     The gateway's own notices to the Bot, such as the one after an upgrade, also stay. They carry no
+     work of the credential.
+   - What arrives while the Bot is paused, and the owner did not type, is dropped at Resume and counted
+     in a further row. When the gateway started again meanwhile, a message from that time, the owner's
+     included, is not dropped and not sent: it waits in the chat until the owner sends it.
+   - The cost: work that the owner had the Bot give to a worker, and that is not finished, is void too.
+     The gateway cannot tell it from the credential's work.
+
+   The Bot shows as paused. When something was dropped, a row in the Bot's own chat says that the
+   credential ended and how many messages, reports and turns were dropped, so that the owner can ask for
+   the work again. It does not count the cancelled refs or the sub-agents. The Sessions page shows that
+   row too, and one more that says why the Bot was paused. Neither row starts a turn. A closed chat gets
+   none.
+
+   The Bot's work goes on only when the owner resumes the Bot: with Resume in the dashboard or, on a
+   gateway without one, with a new command on the gateway's own machine,
+   `kirocrew grants resume-bot`. An agent's shell is refused that command, as it is refused
+   `kirocrew grants create-remote`. The credential cannot resume the Bot, and resuming or renewing the
+   credential does not. The owner can also press Continue in one worker's own chat, which continues that
+   worker alone. This can continue a void turn too, because the owner asks for it.
+
+   Until everything above has stopped, Resume is answered 503 `still_stopping`, and the owner tries
+   again. The gateway goes on trying to stop what is left. If something never stops, the owner restarts
+   the gateway.
+
+   An end that passed while the gateway was down is applied when the gateway starts. A renewal before
+   the end stops nothing. As item 7 of the accepted list above says, a shell command that was allowed
+   can do what the owner's shell can, so a process it left running can go on.
+7. **A restart** means what it means for the owner, so it stops a turn that the owner started in that
+   Bot too.
+8. **The risk the owner takes.** `bots:wake` alone is enough to have tools used without asking: nearly
+   every tool while YOLO is on, and every ordinary tool on a Bot in `trust`. That can include running
+   commands and reading files. A credential that also holds `approvals:answer` can wake a Bot and then
+   allow the tools it asks for. The command that makes a credential says both before the owner
+   confirms.
+9. **What its wakes used.** When "What the workers of a wake used" above is built, a wake of this
+   credential gets a row there too. The row names the credential in `grant_id`; a row of the owner's own
+   wake has no such field. As item 1 there says, the two never share a row: an equal ref of the owner
+   and of a credential gives two rows.
+
 #### 8.1 A Bot that is stuck (amendment, 2026-12-23)
 
 Accepted by maintainer rayrayxu on 2026-12-24, as recorded in
@@ -1830,6 +1962,11 @@ turn ran.
 
 It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
 as `false`.
+
+Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; not built yet: a
+[remote owner credential](#remote-owner-credential) with `bots:wake` or `bots:restart` may read it
+for the Bots it made.
 
 #### 8.2 Restarting a stuck Bot (amendment, 2026-12-24)
 
@@ -1885,6 +2022,11 @@ what was said.
    paused the Bot.
 
 It is the machine owner's alone.
+
+Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; not built yet: a
+[remote owner credential](#remote-owner-credential) with `bots:restart` may call it for the Bots it
+made.
 
 ### 9. Versioning and compatibility
 
