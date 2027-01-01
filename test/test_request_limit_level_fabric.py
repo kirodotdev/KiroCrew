@@ -42,9 +42,15 @@ from kiro_crew import agent_budget, claims_fabric, crew_mode, crew_pause, turn_c
 from kiro_crew import work_ledger as wl
 from kiro_crew.acp import request_limit_gate as rlg
 from kiro_crew.agent_budget import PRIORITY_CONDUCTOR, AgentBudget
+from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard.chat_turn import request_limit_notice as notice
 from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
 from kiro_crew.dashboard.handlers import crew_pause as crew_pause_handler
+from kiro_crew.dashboard.slot_queue_repository import (
+    RESTORED_SEND_CHOSEN_KEY,
+    durable_queue_entries,
+    sanitize_restored_queue,
+)
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY, HUMAN_TURN_META_KEY
 from kiro_crew.start_priority import StartPriority
@@ -298,6 +304,7 @@ async def test_a_dashboard_turn_has_the_level_of_the_message_it_belongs_to(
     slot = _slot(key.partition(":")[2])
     slot.messages.extend(rows)
     turn: Any = SimpleNamespace(
+        state=MagicMock(),
         slot=slot,
         _prompt_depth=0,
         _turn_emitted=False,
@@ -470,16 +477,24 @@ async def test_resume_all_on_the_board_puts_the_workers_last(
     desk, fabric_off_and_on, tmp_path, monkeypatch
 ):
     """One press sends the whole crew on. Nobody waits for any one worker's turn, so each
-    starts as background work and waits at the gate behind the people and the jobs."""
+    starts as background work and waits at the gate behind the people and the jobs. A member
+    that no item names, and one that drives workers of its own, wait behind the people too."""
     isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
     monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {})
     monkeypatch.setattr(crew_pause_handler, "_gate", AsyncMock(return_value=None))
     asked, typed = [f"chat-{n}-w" for n in range(20, 24)], "chat-30-w"
     for name in (*asked, typed):
         _bind(name)
-    slots = [_chat(desk, name, [FROM_CONDUCTOR, STARTED]) for name in asked]
+    opened, reopened, leads = "chat-31-m", "chat-32-m", "chat-33-c"
+    _bind(leads)
+    wl.ensure_conductor(leads, goal="drive a part")
+    turn_class.forget()
+    members = (*asked, opened, reopened, leads)
+    slots = [_chat(desk, name, [FROM_CONDUCTOR, STARTED]) for name in members]
+    for slot, stamp in zip(slots[-3:], ("_created_by", "_saved_created_by", "_created_by")):
+        setattr(slot, stamp, CONDUCTOR)
     slots += [_chat(desk, name, [TYPED, STARTED]) for name in (typed, CONDUCTOR)]
-    crew_pause.pause(CONDUCTOR, [*asked, typed], [*asked, typed, CONDUCTOR])
+    crew_pause.pause(CONDUCTOR, [*members, typed], [*members, typed, CONDUCTOR])
 
     app = web.Application()
     app["state"] = desk.state
@@ -488,10 +503,29 @@ async def test_resume_all_on_the_board_puts_the_workers_last(
     await async_wait_until(lambda: len(desk.levels) == len(slots))
     await _ended(*slots)
 
-    worker = LAST if fabric_off_and_on else FIRST
-    assert desk.levels == {**dict.fromkeys(asked, {worker}), typed: {FIRST}, CONDUCTOR: {FIRST}}
+    worker, other = (LAST, MIDDLE) if fabric_off_and_on else (FIRST, FIRST)
+    assert desk.levels == {
+        **dict.fromkeys(asked, {worker}),
+        **dict.fromkeys((opened, reopened, leads), {other}),
+        **dict.fromkeys((typed, CONDUCTOR), {FIRST}),
+    }
     start = AUTOMATION if fabric_off_and_on else PERSON
-    assert desk.starts == dict.fromkeys((*asked, typed, CONDUCTOR), {start})
+    assert desk.starts == dict.fromkeys((*members, typed, CONDUCTOR), {start})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat", [PLAIN, WORKER])
+async def test_words_a_restart_restored_wait_with_the_jobs(desk, fabric_off_and_on, chat):
+    """A restored entry does not say that a person wrote it, so the button that sends it does
+    not make it a person's turn, and a worker's chat does not send it behind the workers."""
+    slot = _chat(desk, chat, [FROM_CONDUCTOR, STARTED])
+    slot.queue_append("please also do this", directive_user_origin=True)
+    slot._queue[:] = sanitize_restored_queue(durable_queue_entries(slot._queue))
+    slot._queue[0][RESTORED_SEND_CHOSEN_KEY] = True  # as the card's own button does
+    assert await chat_handlers._start_next_queued_turn(desk.state, slot)
+    await async_wait_until(lambda: chat in desk.levels)
+    await _ended(slot)
+    assert desk.levels == {chat: {MIDDLE}}
 
 
 # ── A sub-agent: the chat it works for ────────────────────────────────────

@@ -7052,8 +7052,11 @@ flight. The rules below apply while it is on.
   pressed Resume, or wrote in the turn that was cut: the message that opened it, or one that
   joined it while it ran. Two buttons send many chats on with one press and mark their turns
   (`START_BACKGROUND_META_KEY`): "Resume N sessions" in the sidebar, at most four at a time,
-  and "Resume all" on the Board, a whole crew at once; a worker's turn among them is
-  interactive only when the loaded rows show that a person wrote in it. A sub-agent's run
+  and "Resume all" on the Board, a whole crew at once; a worker's turn among them, and the
+  turn of any other chat that an agent opened, is interactive only when the loaded rows show
+  that a person wrote in it, else background or normal. A person's queued words that a gateway
+  restart restored do not say whose they are, so they are normal in every chat, as with the
+  switch off. A sub-agent's run
   has the priority of the chat it works for: background under a worker, unless a person
   asked for it there, and normal anywhere else. The level holds for the turn's own task,
   until that task claims a session for its next turn.

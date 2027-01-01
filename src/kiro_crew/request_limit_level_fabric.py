@@ -69,18 +69,23 @@ def turn_level(turn: Any) -> int:
     """The level of a dashboard *turn*, asked right before its prompt.
 
     A person who typed it or pressed Resume waits for it. One press that sends many chats
-    on (``START_BACKGROUND_META_KEY``) does not say that of a worker's. Any other turn goes
-    by its own message, and one that goes on after an interruption by what a person wrote
-    in the turn that was cut.
+    on (``START_BACKGROUND_META_KEY``) does not say that of a worker's, nor of a chat that an
+    agent opened and no item names. Any other turn goes by its own message, and one that goes
+    on after an interruption by what a person wrote in the turn that was cut.
     """
     from kiro_crew.claims_fabric import _current_task
 
     normal = request_limit.PRIORITY_NORMAL
     task = _current_task()
     claim = _LEVELS.get(task, normal) if task else normal
-    fleet = claim == request_limit.PRIORITY_BACKGROUND and turn._turn_start_background
+    # A chat reopened from history has only the saved stamp of the agent that opened it.
+    opened = turn.slot._created_by or turn.slot._saved_created_by
+    worker = claim == request_limit.PRIORITY_BACKGROUND
+    fleet = turn._turn_start_background and (worker or opened)
     if turn._directive_user_origin and not fleet:
         return level_for(True)
+    if getattr(turn, "_turn_provenance_restored", False):
+        return min(claim, normal)  # a restart dropped whose words they are: main's level
     own = getattr(turn, "_current_replay_message", None)
     if own is None:  # no row says whose words this turn answers
         return claim
