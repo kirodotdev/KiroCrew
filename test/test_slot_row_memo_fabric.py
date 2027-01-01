@@ -1,17 +1,18 @@
 """What a slot-list pass keeps of each chat with Runtime Fabric on (``slot_row_memo_fabric``).
 
 The owner's redaction setting is off by default, and the owner's list then shows every
-text as written. Held here: the rows equal rows built from nothing, for every kind of
-chat, change and reader; each thing that ends a memo ends it at the next row, so what the
-owner may see reaches nobody else; and the default state is the one the gateway's own start
-leaves. The last part is what a walk over all rows of a chat gives, which is kept whoever
-reads.
+text as written. Held here: the rows equal the ones main builds with nothing kept, for
+every kind of chat, change and reader; each thing that ends a memo ends it at the next row,
+so what the owner may see reaches nobody else; and the default state is the one the
+gateway's own start leaves. The last part is what a walk over all rows of a chat gives,
+which is kept whoever reads.
 """
 
 from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import gc
 import json
 import random
@@ -41,7 +42,10 @@ from kiro_crew.dashboard.chat_utils_injected_rows import _reorder_queued_rows
 from kiro_crew.dashboard.handlers import credential_redaction
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, DashboardState
 from kiro_crew.dashboard.state_parts import slots_frame
+from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.platform.context import current_context, set_context
+from kiro_crew.platform.defaults import DefaultCredentialPolicy
 from kiro_crew.security import redaction_switch
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -69,10 +73,10 @@ def redaction_off() -> None:
 
 
 def _from_nothing(state: DashboardState) -> str:
-    """The same frames with nothing kept of any chat."""
+    """The same frames as main builds them, with nothing kept of any chat."""
     with pytest.MonkeyPatch.context() as patched:
+        patched.setenv(RUNTIME_FABRIC_ENV, "0")
         patched.setattr(slots_frame, "_row_memo_context", lambda _self: None)
-        patched.setattr(slot_row_memo_fabric, "_walked", lambda _slot, _rows: {})
         return _frames(state)
 
 
@@ -392,6 +396,43 @@ def test_an_organisations_rule_that_keeps_redaction_on_ends_every_memo(
     _host_policy(monkeypatch, _GOVERNED)
     credential_redaction.push_switch_moved_by_policy({"state": MagicMock()}, MagicMock())
     assert SECRET not in _frames(state)
+
+
+#: An address whose ``?token=`` a platform calls public, and the target of a channel there.
+ROOM = "https://chat.example.com/room"
+ROOM_LINK = f"{ROOM}?token=abcdefgh12345678ZYXWvut"
+
+
+class _Policy(DefaultCredentialPolicy):
+    """A platform's policy: the addresses whose token is public, and a read that can fail."""
+
+    addresses = frozenset({ROOM})
+    fails = False
+
+    def token_param_exempt_url_prefixes(self) -> frozenset[str]:
+        if self.fails:
+            raise RuntimeError("the policy cannot be read")
+        return self.addresses
+
+
+def test_another_answer_of_the_platforms_policy_ends_every_memo(
+    state: DashboardState, redaction_off: None
+) -> None:
+    """The owner's page masks the target of a channel link whatever the setting, unless the
+    policy calls its token public."""
+    policy = _Policy()
+    set_context(dataclasses.replace(current_context(), credentials=policy))
+    _three_chats(state)
+    state.sessions.set_mirror_link("dashboard:chat-a", ChannelLink("discord", ROOM_LINK, None))
+    policy.fails = True
+    _assert_same_for_every_reader(state, "the policy cannot be read")
+    assert ROOM_LINK[-6:] not in _frames(state)
+    policy.fails = False
+    _assert_same_for_every_reader(state, "it is read")
+    assert ROOM_LINK[-6:] in _frames(state)
+    policy.addresses = frozenset()
+    _assert_same_for_every_reader(state, "it names no address")
+    assert ROOM_LINK[-6:] not in _frames(state)
 
 
 def test_an_owners_pass_and_a_teammates_run_in_turn(

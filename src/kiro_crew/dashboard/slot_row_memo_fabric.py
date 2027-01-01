@@ -9,9 +9,9 @@ Two things are kept here, each for as long as its chat lives:
   for a pass that shows every text as written: the owner's own list while redaction is off,
   which is the default. ``display_redaction_stamp`` is ``None`` for such a pass, since
   nothing in it says that redaction stood down; :func:`as_written_stamp` says just that.
-  Any change of the setting, whoever makes it, ends them, and no other reader has a stamp
-  that finds them. The fourth memo of a row, its source-link chips, holds nothing that
-  redaction touches and stays the slot's own.
+  Any change of the setting, whoever makes it, or of the platform's policy ends them, and
+  no other reader has a stamp that finds them. The fourth memo of a row, its source-link
+  chips, holds nothing that redaction touches and stays the slot's own.
 * What the walks over all rows of a chat give (:func:`cut_turn_end`, :func:`durable_rows`),
   for every pass. A row added, edited or removed ends it.
 """
@@ -24,6 +24,7 @@ from weakref import WeakKeyDictionary
 
 from kiro_crew import redaction_seams
 from kiro_crew.dashboard import cut_turn
+from kiro_crew.security.redaction import _token_param_exempt_prefixes
 from kiro_crew.security.redaction_switch import bypassed_in, credential_pass_bypassed
 
 if TYPE_CHECKING:
@@ -41,11 +42,17 @@ def as_written_stamp() -> tuple[object, ...] | None:
     ``None`` for every other reader: a teammate, an app and whatever their requests start
     (``always_scan``), and the owner's Files view while redaction is on. The second part
     moves with each change of the setting, so a memo made before one is never read after
-    it. The third tells the owner's running turn from the rest of the gateway: a channel id
-    that reads as a credential is drawn with its tail in the one and without it in the other.
+    it. The third tells the owner's running turn from the rest of the gateway: outside that
+    turn a credential in the target of a channel link is masked whatever the setting. The
+    fourth is what the platform's policy takes out of that: addresses whose token is public.
     """
     if redaction_seams.published_off() and bypassed_in(redaction_seams.CHAT):
-        return (_AS_WRITTEN, redaction_seams.generation(), credential_pass_bypassed())
+        return (
+            _AS_WRITTEN,
+            redaction_seams.generation(),
+            credential_pass_bypassed(),
+            _token_param_exempt_prefixes(),
+        )
     return None
 
 
@@ -73,8 +80,8 @@ def row_builder(state: DashboardState, ctx: RowMemoContext | None) -> Callable[.
 
     def build(slot: Any, **audience: bool) -> dict:
         if as_written_stamp() != stamp:
-            # The setting changed since the pass began. Its stamp finds no memo in the slot's
-            # own fields, and what it leaves there nothing finds.
+            # The setting or the policy changed since the pass began. Its stamp finds no memo
+            # in the slot's own fields, and what it leaves there nothing finds.
             return state.serialize_slot(slot, **audience)
         masked = slot._row_summary_memo, slot._row_redacted_memo, slot._slot_links_memo
         slot._row_summary_memo, slot._row_redacted_memo, slot._slot_links_memo = memos.get(
