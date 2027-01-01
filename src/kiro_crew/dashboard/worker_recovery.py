@@ -246,11 +246,12 @@ def _runner() -> Any:
 async def item_hears_error(turn: Any) -> bool:
     """Whether *turn*'s error note goes out though a person stopped the turn meanwhile.
 
-    A bound worker's item hears of that death too: its conductor waits on it. Reads the
-    binding first (:func:`read_bound`), so a cancel is held for the turn to raise at its end.
+    A bound worker's item hears of such a death too, whichever note a resume would have
+    answered (``_NOTE_REASON``): its conductor waits on it. Reads the binding first
+    (:func:`read_bound`), so a cancel is held for the turn to raise at its end.
     """
     await read_bound(turn)
-    return turn.died_notice == "chat_stopped_error" and bool(
+    return turn.died_notice in _NOTE_REASON and bool(
         getattr(turn, "worker_bound", False) or getattr(turn, "bound_unread", False)
     )
 
