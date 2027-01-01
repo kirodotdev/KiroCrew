@@ -244,6 +244,9 @@ SCRUB_GATE = (
 )
 
 
+# Both tests that start a Python child share the server tests' group, so their
+# interpreters never cold-start side by side on one shard.
+@pytest.mark.xdist_group("bot_messaging_server")
 def test_the_posture_gate_scrubs_history_and_fails_closed(tmp_path: Path) -> None:
     # read_history hands a Bot what people wrote; a pasted credential must not
     # reach it unscrubbed, as it does not in the delivered turn.
@@ -326,6 +329,21 @@ def test_a_mentions_only_bot_hears_reactions_on_its_own_messages_only(store: Sto
     assert len([e for e in evs if e["name"] == REACTION_ADDED]) == 2
 
 
+def _sqlite_keeps_the_wal_on_close() -> bool:
+    """Whether this SQLite accepts the option the store sets; without it the default close runs."""
+    option = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+    if option is None:
+        return False
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.setconfig(option, True)
+    except (sqlite3.Error, SystemError):
+        return False
+    finally:
+        probe.close()
+    return True
+
+
 _OPEN_AND_CLOSE = (
     "import sys\n"
     "from pathlib import Path\n"
@@ -334,9 +352,12 @@ _OPEN_AND_CLOSE = (
 )
 
 
+@pytest.mark.xdist_group("bot_messaging_server")
 def test_another_process_close_keeps_the_wal_a_lockless_store_writes_through(
     tmp_path: Path,
 ) -> None:
+    if not _sqlite_keeps_the_wal_on_close():
+        pytest.skip("this SQLite refuses the option, so the store keeps the default close")
     # Closing any descriptor of a file drops this process's POSIX locks on it, so
     # a second process's close sees no lock. It must not delete the -wal this
     # store still writes through.
