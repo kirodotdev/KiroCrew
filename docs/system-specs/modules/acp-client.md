@@ -5788,6 +5788,12 @@ with background jobs on read such a turn. Design record:
   background turns (`turn_follows_chat_mode`). What each mode asks is the same table as
   on any other turn ([security](security.md), "What Trust and YOLO ask, in every kind of
   session"), deny-rule overrides included; keystone and ceiling refusals stay.
+  A script cron's send leaves the wake mark clean in a chat the same job opened.
+  On both open and send, the gateway checks the attested job key against the live
+  per-run token it issued to the scheduled script. Another session with the same
+  key does not qualify. The chat keeps its opener in memory (`_cron_opener`), never
+  from saved `created_by`. This spares only the wake mark, not the other checks
+  that distinguish a cron's turn from the owner's (`note_turn_opener(own_cron=...)`).
 - **A held wake's card says why the mode did not answer.** Where a wake takes no
   grant and the chat's Trust or YOLO is on anyway (`answering_mode.chat_mode`,
   *granted*), `tool_approval._note_wake_hold` writes an `auto_approve_declined` audit

@@ -882,6 +882,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
             slot._created_by = cron_creator_stamp(state, cron_creator)
+            if not reopening_persisted_cron:
+                from kiro_crew.dashboard.handlers._shared import script_run_creator
+
+                slot._cron_opener = script_run_creator(request, cron_creator)
             # A reopen takes the mute its saved line holds, so a person's unmute stays.
             if open_muted and not reopening_persisted_cron:
                 slot.muted = True

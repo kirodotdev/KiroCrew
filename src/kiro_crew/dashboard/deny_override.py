@@ -454,6 +454,7 @@ def note_turn_opener(
     creator_sent: bool = False,
     teammate_sent: bool = False,
     outside_text: bool = False,
+    own_cron: bool = False,
 ) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
@@ -470,6 +471,8 @@ def note_turn_opener(
     ``_wake_foreign_wrote`` that only a job's wake reads
     (``background_tasks.wake_withholds_grants``), unless *creator_sent*: the turn runs a
     send from the chat's verified creator (``background_tasks.creator_vouches``).
+    *own_cron*: the turn runs a send from the script cron that minted the chat
+    (``_cron_opener``). It spares that wake mark only; everything else is as for any cron.
 
     *teammate_sent*: a Shared Crew teammate opened the turn in a session
     (``_turn_teammate_sent``). It follows the chat's mode as the owner's does
@@ -488,7 +491,7 @@ def note_turn_opener(
         return
     if not slot._turn_mode_opener:
         mark_others_wrote(slot)
-    if not creator_sent:
+    if not (creator_sent or own_cron):
         mark_wake_foreign(slot)
 
 

@@ -218,6 +218,7 @@ class TestLauncherPublishesAVerifiableToken:
             yield tmp_path
 
     def _capture_verified_env(self, signing_root, job_id):
+        from kiro_crew.cron_script_child_env import live_script_key
         from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
         from kiro_crew.session_token_sig import verify_session_token
 
@@ -225,11 +226,14 @@ class TestLauncherPublishesAVerifiableToken:
             token = env[STUB_SESSION_TOKEN_ENV]
             assert token
             assert verify_session_token(token) == f"cron:{job_id}"
+            assert live_script_key(token, f"cron:{job_id}") == f"cron:{job_id}"
+            assert live_script_key(token, "cron:another-job") == ""
             assert len(list((signing_root / "session-tokens").glob("session_token_*.sig"))) == 1
 
         env = _capture_launcher_env(job_id, during_spawn=verify_during_run)
         assert not list((signing_root / "session-tokens").glob("session_token_*.sig"))
         assert verify_session_token(env[STUB_SESSION_TOKEN_ENV]) == ""
+        assert live_script_key(env[STUB_SESSION_TOKEN_ENV], f"cron:{job_id}") == ""
         return env
 
     def test_child_env_carries_a_token_that_maps_to_the_jobs_key(self, signing_root):
