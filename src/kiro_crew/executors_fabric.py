@@ -38,6 +38,7 @@ from kiro_crew.executors import (
     _loop_admission,
     _memory_admission,
 )
+from kiro_crew.start_priority import StartPriority
 
 _T = TypeVar("_T")
 
@@ -168,6 +169,22 @@ class AdmissionSlot(_AdmissionSlot):
             self._end_unheld()
 
 
+def _free_slot(sem: Admission, holder: str) -> object | None:
+    """Take a slot that is free and that nobody waits for, and return its token; ``None``
+    when the caller has to wait.
+
+    No task and no ``await``: each return to the event loop costs a person 10 to 30 ms while
+    the gateway is busy. ``waiting`` counts a caller from the step it starts to wait in,
+    before either queue holds it, so nobody takes a slot ahead of it.
+    """
+    if sem._value <= 0 or sem.waiting:
+        return None
+    sem._value -= 1
+    token = object()
+    sem.holders[token] = (time.monotonic(), holder)
+    return token
+
+
 async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
     """Reserve one memory embed-pool slot within *timeout* seconds, else raise.
 
@@ -187,9 +204,15 @@ async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
     """
 
     sem = _memory_admission(asyncio.get_running_loop())
-    # The background place first, then the slot (see _run_admitted): a background
-    # build waiting for a person to finish holds nothing that person's build needs.
-    leave = await _background_place_task()
+    leave = _no_place
+    if cpu_lane.PRIORITY.get() is StartPriority.FOREGROUND:
+        token = _free_slot(sem, "a reserved prompt build")
+        if token is not None:
+            return AdmissionSlot(sem, token)
+    else:
+        # The background place first, then the slot (see _run_admitted): a background
+        # build waiting for a person to finish holds nothing that person's build needs.
+        leave = await _background_place_task()
     # The deadline is for a pool that serves no one, not for a long queue: each
     # window in which some slot was released starts the next one. A burst of 512
     # chats queued long enough behind each other's builds that 54 turns failed with
@@ -225,7 +248,7 @@ async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
 
 
 def _no_place() -> None:
-    """The release of a background place nobody took."""
+    """The release of a background place nobody took: a person's build takes none."""
 
 
 def _background_place_task() -> "asyncio.Task[Callable[[], None]]":
@@ -262,24 +285,29 @@ async def run_admitted_on(
     loop = asyncio.get_running_loop()
     # A timed turn's build is timed in its thread (queued, running); else unchanged.
     timed = turn_timing.pool_call(call) if admission_key in _EMBED_ADMISSIONS else call
+    leave_background = _no_place
     if held is None:
-        # The background place first, then the slot: a person's build takes the same
-        # slots, so a background build must never hold one while it waits for a
-        # person to finish (cpu_lane). Read from *context*, the caller's own: that is
-        # the priority it runs at.
-        leave_background = await context.run(_background_place_task)
         admission = _loop_admission(loop, admission_key, workers)
         holder = getattr(call, "func", call)
-        try:
+        name = getattr(holder, "__qualname__", type(holder).__name__)
+        token: object | None = None
+        # Read from *context*, the caller's own: that is the priority it runs at.
+        if context.get(cpu_lane.PRIORITY) is StartPriority.FOREGROUND:
+            token = _free_slot(admission, name)
+        else:
+            # The background place first, then the slot: a person's build takes the same
+            # slots, so a background build must never hold one while it waits for a
+            # person to finish (cpu_lane).
+            leave_background = await context.run(_background_place_task)
+        if token is None:
             try:
-                token = await acquire(
-                    admission, getattr(holder, "__qualname__", type(holder).__name__), timeout
-                )
-            except asyncio.TimeoutError as exc:
-                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
-        except BaseException:
-            leave_background()
-            raise
+                try:
+                    token = await acquire(admission, name, timeout)
+                except asyncio.TimeoutError as exc:
+                    raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+            except BaseException:
+                leave_background()
+                raise
         # An unreserved call releases the per-loop semaphore it just acquired.
         release: Callable[[], None] = functools.partial(admission.give_back, token)
     else:
@@ -287,7 +315,6 @@ async def run_admitted_on(
         # before it (acquire_embed_admission); both are released once through the
         # slot's guard, handed to the build future below.
         release = held.release
-        leave_background = _no_place
     admission_release = release
 
     def release_all() -> None:
