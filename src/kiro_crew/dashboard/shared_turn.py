@@ -73,7 +73,14 @@ _Shape = tuple[str | None, ...]
 
 #: Every route whose first segment is one of these belongs to the listed tools alone.
 _OWNER_DATA_AREAS = frozenset(
-    {"artifacts", "artifact-folders", "workflows", "desktop-agent-sessions", "desktop-agent-screen"}
+    {
+        "artifacts",
+        "artifact-folders",
+        "workflows",
+        "desktop-agent-sessions",
+        "desktop-agent-screen",
+        "knowledge",
+    }
 )
 
 #: The other routes the listed tools call, by method (``"*"`` = any method). Each shape
