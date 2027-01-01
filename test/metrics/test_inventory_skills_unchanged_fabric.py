@@ -4,13 +4,16 @@ It reads every five minutes for as long as the gateway lives. A walk of every fo
 rewrite of the stored list each time is work nobody asked for while nothing changed, and a
 change the person makes by hand, which no counter of Crew's tells of, still has to show as
 soon as it does with a walk at every reading: in the reading after the one that meets it.
+So does a skill that one walk missed because its folder could not be listed for a moment.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -29,6 +32,9 @@ from kiro_crew.testing.wait import default_timeout, wait_until
 _LATER = 4e9
 
 links = pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege")
+
+#: A folder a walk could not list, and what the gauge counts after it: of four skills.
+_MISSED = pytest.mark.parametrize("folder, count", [(".", 0), ("delta", 3)])
 
 
 def _skill(folder: Path, line: str = "description: d") -> None:
@@ -75,8 +81,7 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return log
 
 
-def _reading() -> int | None:
-    """What the gauge reads five minutes after the last time; a walk it started has ended."""
+def _five_minutes_pass() -> None:
     loader = ig._skills_loader
     if loader is not None:
         with loader._catalog_lock:
@@ -85,6 +90,11 @@ def _reading() -> int | None:
     shared_walk._SHARED_WALKS.clear()  # no other loader walked within the last minute
     with ig._lock:
         ig._cache.clear()
+
+
+def _reading() -> int | None:
+    """What the gauge reads five minutes after the last time; a walk it started has ended."""
+    _five_minutes_pass()
     count = ig.read_installed_skills()
     wait_until(lambda: not ig._skills_loader._catalog_refreshes)
     return count
@@ -157,7 +167,7 @@ def test_a_copy_that_puts_the_folders_old_time_back_is_found(root: Path) -> None
 def test_only_what_a_walk_enters_is_listed(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _skill(root / "alpha" / "node_modules" / "vendored")
     monkeypatch.setattr(fabric, "is_sensitive_resolved_path", lambda real: real.endswith("beta"))
-    marked = {Path(path).relative_to(root).as_posix() for path in fabric._marks([root])}
+    marked = {Path(path).relative_to(root).as_posix() for path in fabric._marks([root])[0]}
     assert marked == {".", "alpha", "alpha/SKILL.md", "beta", "gamma", "gamma/SKILL.md", "none"}
 
 
@@ -165,20 +175,56 @@ def test_only_what_a_walk_enters_is_listed(root: Path, monkeypatch: pytest.Monke
 def test_a_link_out_of_the_allowed_folders_is_not_listed(root: Path, tmp_path: Path) -> None:
     _skill(tmp_path / "repository" / "deep" / "one")
     (root / "linked").symlink_to(tmp_path / "repository", target_is_directory=True)
-    marked = fabric._marks([root])
+    marked, _files = fabric._marks([root])
     assert str(root / "linked") in marked
     assert not [path for path in marked if path.startswith(str(root / "linked") + os.sep)]
 
 
+@pytest.mark.parametrize(
+    "make, count",
+    [
+        pytest.param(lambda odd, _out: (odd / "SKILL.md").mkdir(), 3, id="a folder"),
+        pytest.param(
+            lambda odd, out: (odd / "SKILL.md").symlink_to(out), 3, id="a link out", marks=links
+        ),
+        pytest.param(
+            lambda odd, _out: (odd / "SKILL.md").symlink_to("gone"),
+            4,
+            id="a dead link",
+            marks=links,
+        ),
+        pytest.param(
+            lambda odd, _out: (odd / "notes").symlink_to("../notes.md"), 3, id="notes", marks=links
+        ),
+    ],
+)
+def test_an_odd_file_is_no_reason_to_walk_again(
+    root: Path,
+    walks: list[str],
+    tmp_path: Path,
+    make: Callable[[Path, Path], None],
+    count: int,
+) -> None:
+    """Each walk leaves it out, or lists it though nothing is there: so do the marks."""
+    _skill(tmp_path / "repository")
+    (root / "notes.md").write_text("no skill\n", encoding="utf-8")
+    (root / "odd").mkdir()
+    make(root / "odd", tmp_path / "repository" / "SKILL.md")
+    assert [_reading() for _ in range(3)] == [count] * 3
+    assert walks == ["walk", "store"]
+
+
 def test_a_change_in_an_edition_folder_that_replaced_another(
-    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, walks: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     edition = (tmp_path / "edition").resolve()
     _skill(edition / "delta")
     assert _reading() == 3
+    walks.clear()
     monkeypatch.setattr(skills_discovery, "_read_edition_paths", lambda configured: [edition])
     _reading()
     assert _reading() == 4
+    assert walks == ["walk", "store"]
     _skill(edition / "epsilon")
     _reading()
     assert _reading() == 5
@@ -220,6 +266,97 @@ def test_a_walk_that_was_thrown_away_vouches_for_no_older_list(
     _skill(root / "delta")
     assert [_reading(), _reading()] == [3, 3]
     assert _reading() == 4
+
+
+@pytest.fixture
+def closed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """Folders that cannot be listed, as all of them while no descriptor is free."""
+    paths: set[str] = set()
+    scandir = os.scandir
+
+    def listed(path: str = ".") -> object:
+        if str(path) in paths:
+            raise OSError(errno.EMFILE, "Too many open files", str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", listed)
+    return paths
+
+
+@_MISSED
+def test_a_folder_that_could_not_be_listed_for_a_moment_is_walked_again(
+    root: Path, walks: list[str], closed: set[str], folder: str, count: int
+) -> None:
+    assert _reading() == 3
+    _skill(root / "delta")
+    closed.add(str(root / folder))
+    assert _reading() == 3
+    closed.clear()
+    assert [_reading(), _reading()] == [count, 4]
+    walks.clear()
+    assert _reading() == 4
+    assert walks == []
+
+
+@_MISSED
+def test_a_folder_that_only_the_walk_could_not_list_is_walked_again(
+    root: Path, closed: set[str], monkeypatch: pytest.MonkeyPatch, folder: str, count: int
+) -> None:
+    """Every mark was taken, and by the marks alone that walk's list would be kept."""
+    walk, once = sk._iter_skill_files, [str(root / folder)]
+
+    def walked(base: Path, **kwargs: object) -> list[tuple[str, Path]]:
+        closed.update(once)
+        once.clear()
+        rows = walk(base, **kwargs)  # type: ignore[arg-type]
+        closed.clear()
+        return rows
+
+    assert _reading() == 3
+    _skill(root / "delta")
+    monkeypatch.setattr(sk, "_iter_skill_files", walked)
+    assert [_reading(), _reading(), _reading()] == [3, count, 4]
+
+
+def test_an_app_line_that_could_not_be_read_for_a_moment_is_read_again(
+    root: Path, walks: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skill(root / "owned", "app: maker")
+    assert _reading() == 4
+    walks.clear()
+    loader = ig._skills_loader
+    read, failing = loader._cached_frontmatter, [root / "owned" / "SKILL.md"]
+
+    def cached(path: Path, **kwargs: object) -> dict[str, str]:
+        if path in failing:
+            failing.clear()
+            raise OSError(errno.EMFILE, "Too many open files", str(path))
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(loader, "_cached_frontmatter", cached)
+    monkeypatch.setattr(loader, "_get_disabled_app_names", lambda: frozenset({"maker"}))
+    assert [_reading(), _reading()] == [4, 3]
+    assert walks == []
+
+
+def test_a_folder_that_hangs_holds_up_no_reading(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network mount can hang. The look waits for it where main's walk does."""
+    assert _reading() == 3
+    mark, answers = fabric._mark, threading.Event()
+
+    def hangs(path: str) -> tuple[int, ...] | None:
+        assert answers.wait(default_timeout())
+        return mark(path)
+
+    monkeypatch.setattr(fabric, "_mark", hangs)
+    _five_minutes_pass()
+    assert ig.read_installed_skills() == 3
+    ((ended, _generation),) = ig._skills_loader._catalog_refreshes.values()
+    answers.set()
+    assert ended.wait(default_timeout())
+    assert not ig._skills_loader._catalog_refreshes
 
 
 def test_a_folder_changed_a_moment_before_the_walk_is_walked_once_more(

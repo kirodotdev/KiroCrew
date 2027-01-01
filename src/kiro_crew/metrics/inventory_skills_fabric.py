@@ -4,6 +4,9 @@ The gauge reads every five minutes for as long as the gateway lives. Its list st
 as a walk would find the same files: each folder the last walk could enter, each link and
 each ``SKILL.md`` still carries the mark it had just before that walk. The files are asked
 and not the index's epoch: a skill copied in by hand moves no counter of Crew's.
+
+Nothing that could not be read for a moment is kept. The marks and the walk each list every
+folder, and a walk is kept only when both found the same files.
 """
 
 from __future__ import annotations
@@ -34,30 +37,46 @@ class WalkOnChangeSkillsLoader(SkillsLoader):
 
     def _iter_uncached(self, project_key: str | None = None) -> _Rows:
         newest = (wall_clock() - _CLOCK_STEP_SECS) * 1e9
-        marks = _marks((self._dir, *self._extra_paths))
+        marks, files = _marks((self._dir, *self._extra_paths))
         rows = super()._iter_uncached(project_key)
         settled = all(mark is None or max(mark[:2]) < newest for mark in marks.values())
-        self._walked = (rows, marks) if settled else None
+        found = {os.path.realpath(path) for _name, path, _within in rows}
+        self._walked = (rows, marks) if settled and files == found else None
         return rows
 
     def _request_catalog_refresh(self, project_key: str) -> threading.Event | None:
+        # Which skills an app hides is kept per list: read anew, as it is for a new walk's list.
+        self._visible_memo = {}
+        return super()._request_catalog_refresh(project_key)
+
+    def _run_catalog_build(self, project_key: str, generation: int) -> None:
+        """The base loader's build, left out while a walk would find what the held list names.
+
+        On the loader's worker like the walk, so a folder on a mount that hangs holds up no
+        reading.
+        """
         walked = self._walked
         with self._catalog_lock:
             held = self._iter_cache.get(project_key)
-        if (
-            walked is not None
-            and held is not None
-            and held[1] is walked[0]  # a walk whose rows were thrown away vouches for no other list
-            and not self._refresh_edition_paths()
-            and all(_mark(path) == mark for path, mark in walked[1].items())
+        if self._refresh_edition_paths():  # as in the base loader: the new folders' walk is next
+            self._request_catalog_refresh(project_key)
+        elif (
+            walked is None
+            or held is None
+            or held[1] is not walked[0]  # the rows of that walk were thrown away
+            or any(_mark(path) != mark for path, mark in walked[1].items())
         ):
-            return None
-        return super()._request_catalog_refresh(project_key)
+            return super()._run_catalog_build(project_key, generation)
+        with self._catalog_lock:
+            entry = self._catalog_refreshes.pop(project_key, None)
+        if entry is not None:
+            entry[0].set()
 
 
-def _marks(roots: Iterable[Path]) -> dict[str, _Mark]:
-    """The mark of every path a walk of *roots* looks at, entering the folders it enters."""
+def _marks(roots: Iterable[Path]) -> tuple[dict[str, _Mark], set[str]]:
+    """The mark of every path a walk of *roots* looks at, and the skill files it lists."""
     marks: dict[str, _Mark] = {}
+    files: set[str] = set()
     for root in roots:
         allowed = (os.path.realpath(root), *_trusted_skill_roots())
         entered: set[str] = set()
@@ -81,9 +100,12 @@ def _marks(roots: Iterable[Path]) -> dict[str, _Mark]:
                             entry.is_file(follow_symlinks=False) or _skippable_skill_dir(entry.name)
                         )
                     ]
-            except OSError:  # a file, or a folder the walk cannot read either
-                continue
-    return marks
+            except (NotADirectoryError, FileNotFoundError):
+                if os.path.basename(path) == "SKILL.md":
+                    files.add(real)
+            except OSError:  # as if nothing were there: the next reading sees that there is
+                marks[path] = None
+    return marks, files
 
 
 def _mark(path: str) -> _Mark:
