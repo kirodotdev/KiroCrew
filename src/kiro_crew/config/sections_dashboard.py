@@ -169,6 +169,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
     "bot_messaging",
+    # Has server behavior: kiro_crew.dashboard.handlers.member_recommendations answers
+    # 404 on every recommendations route while it is off, and kirocrew-mate lists
+    # recommendation_propose only while it is on.
+    "bot_recommendations",
     "bridge_approvals",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,

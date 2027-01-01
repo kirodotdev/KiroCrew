@@ -3212,10 +3212,17 @@ before changing the mate. Without that clear the card popped open by itself
 over the next Bot, on the previous Bot's tab (the card is keyed on
 name + requested tab + accepted-open nonce).
 
-Profile uses the shared `Tablist` component with `labels="active"`: all four tabs
-carry Lucide icons and accessible labels, while only the selected tab paints its
-word. The tabs are, in strip order, **Sessions**, **Schedules**, **Goals**, and
-**Profile** (the work first, the identity card last). The card opens on Sessions
+Profile uses the shared `Tablist` component with `labels="active"`: every tab
+carries a Lucide icon and an accessible label, while only the selected tab paints its
+word. The tabs are, in strip order, **Sessions**, **Schedules**, **Goals**,
+**Recommendations** and **Profile** (the work first, the identity card last).
+Recommendations shows only while the `bot_recommendations` Feature Preview is on
+(`CrewRecommendations.tsx`): the next steps the Bot's Heartbeat offered through
+`recommendation_propose` that the gateway kept (`member_recommendations.py`),
+Open and All views, with Accept (the prompt goes to this chat as the person's own
+message), Later, Dismiss with a reason, and Did this help on an accepted one; with
+the Heartbeat off it says so and links to Schedules, whose Proactive section keeps
+its layout. The card opens on Sessions
 unless the opener names a tab (`openProfile(tab)`: the quiet-chat link and a mate
 session's breadcrumb ask for Sessions; the side panel's send badge and the sidebar
 bot row menu ask for Profile). No

@@ -1722,7 +1722,10 @@ briefing; `memory_list`, which reads one page of its own facts, experiences or l
 them; `decision_card`, `decision_card_withdraw` and `decision_card_list`, which open,
 take back and list the Bot's own decision cards, listed only while the
 `decision_cards` Feature Preview is on: a card asks the person nothing by itself and
-spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
+spends nothing, and its answer arrives later as a message in the Bot's chat;
+`recommendation_propose`, which adds to the Bot's own recommendations list only
+during an ask its Heartbeat opened, listed only while the `bot_recommendations`
+Feature Preview is on: nothing runs until the owner presses Accept). An existing spec gains
 the ref and those grants once
 (`mate_platform_granted.json`). Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template

@@ -2106,6 +2106,14 @@
       "guidable": true
     },
     {
+      "id": "developer.bot-recommendations",
+      "label": "Bot recommendations",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.bot-recommendations",
+      "searchWords": "bot recommendations, suggested next steps, heartbeat suggestions, recommendations tab",
+      "guidable": true
+    },
+    {
       "id": "developer.chat-on-a-crew",
       "label": "Chat on a crew",
       "tab": "developer",

@@ -564,6 +564,24 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/member/self/notes", "api_member_self_notes"),
     ):
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
+    # A Bot's recommendations (``member_recommendations``), behind the
+    # ``bot_recommendations`` Feature Preview: the profile tab's half under the goals
+    # routes' own gate, and ``recommendation_propose``'s half MCP-only under the
+    # strict "/api/member/self" prefix.
+    for _method, _path, _name in (
+        ("GET", "/api/members/{slug}/recommendations", "api_member_recommendations_get"),
+        (
+            "POST",
+            "/api/members/{slug}/recommendations/{rec_id}",
+            "api_member_recommendation_act",
+        ),
+        (
+            "POST",
+            "/api/member/self/recommendations/propose",
+            "api_member_self_recommendation_propose",
+        ),
+    ):
+        app.router.add_route(_method, _path, _deferred("member_recommendations", _name))
     # The Bot's Usage card, under the goals GET's own gate.
     app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``

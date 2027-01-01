@@ -65,6 +65,7 @@
     "@kirocrew-mate/save_notes",
     "@kirocrew-mate/memory_list",
     "@kirocrew-mate/propose_memory_changes",
+    "@kirocrew-mate/recommendation_propose",
     "@kirocrew-mate/decision_card",
     "@kirocrew-mate/decision_card_withdraw",
     "@kirocrew-mate/decision_card_list"

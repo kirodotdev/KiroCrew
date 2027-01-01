@@ -22,6 +22,9 @@ SERVER_NAME = "kirocrew-mate"
 SERVER_VERSION = "1.0.0"
 #: The Feature Preview the decision card tools sit behind (``decision_cards.PREVIEW``).
 DECISION_CARDS_PREVIEW = "decision_cards"
+#: The Feature Preview ``recommendation_propose`` sits behind
+#: (``member_recommendations.PREVIEW``), spelled out so a tool list loads nothing of it.
+RECOMMENDATIONS_PREVIEW = "bot_recommendations"
 
 
 #: The trait axes of the ghost face and the values the shipped renderer draws.
@@ -537,23 +540,29 @@ def _bare_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional but for the decision card tools: reaching this process means a spec
-    granted the set.
+    """Unconditional but for the Feature Preview tools: reaching this process means a
+    spec granted the set.
 
-    The decision card tools are listed only while their gateway-wide Feature Preview
-    is on, and the gateway refuses a call while it is off.
-    Their module loads only then, so a list with the preview off loads nothing of them.
+    The decision card tools and ``recommendation_propose`` are listed only while their
+    gateway-wide Feature Preview is on, and the gateway refuses a call while it is off.
+    Their modules load only then, so a list with the preview off loads nothing of them.
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.edition_locks import preview_on
 
     # The config file, not the live snapshot: this process has no watcher, and
     # ``config.live`` is a module the listing would otherwise load for nothing.
-    if not preview_on(DECISION_CARDS_PREVIEW, KiroCrewConfig.load()):
-        return _tool_definitions()
+    cfg = KiroCrewConfig.load()
+    tools = _tool_definitions()
+    if preview_on(RECOMMENDATIONS_PREVIEW, cfg):
+        from kiro_crew import mcp_mate_recommendations
+
+        tools.append(mcp_mate_recommendations.definition())
+    if not preview_on(DECISION_CARDS_PREVIEW, cfg):
+        return tools
     from kiro_crew import mcp_mate_decision_cards as cards
 
-    return _tool_definitions() + cards.definitions()
+    return tools + cards.definitions()
 
 
 #: The server as ``initialize`` describes it. ``kiro_crew.mcp_mate.run_mcp_server``

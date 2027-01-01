@@ -119,10 +119,23 @@ describe('CrewProfilePanel rail (Tablist labels="active")', () => {
     const rail = screen.getByRole('tablist', { name: 'Profile' })
     expect(within(rail).getAllByRole('tab').map((t) => t.getAttribute('title')))
       .toEqual(['Sessions', 'Schedules', 'Goals', 'Profile'])
-    expect(PROFILE_TABS).toEqual(['sessions', 'schedule', 'goals', 'profile'])
+    expect(PROFILE_TABS).toEqual(['sessions', 'schedule', 'goals', 'recommendations', 'profile'])
     for (const name of ['Profile', 'Schedules', 'Sessions', 'Goals']) {
       expect(tab(name)).toBeInTheDocument()
     }
+  })
+
+  it('adds Recommendations after Goals only while the host passes its body', () => {
+    setup({ recommendationsBody: <div data-testid="host-recommendations">host recommendations</div>, initialTab: 'recommendations' })
+    const rail = screen.getByRole('tablist', { name: 'Profile' })
+    expect(within(rail).getAllByRole('tab').map((t) => t.getAttribute('title')))
+      .toEqual(['Sessions', 'Schedules', 'Goals', 'Recommendations', 'Profile'])
+    expect(screen.getByTestId('host-recommendations')).toBeInTheDocument()
+  })
+
+  it('opens on the first tab when asked for Recommendations without its body', () => {
+    setup({ initialTab: 'recommendations' })
+    expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'sessions')
   })
 
   it('shows the word on the SELECTED tab only; the others are icon-only with a hidden name', () => {

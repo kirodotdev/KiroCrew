@@ -23,6 +23,7 @@ const NESTED: Record<string, string[]> = {
   teams: ['list', 'create', 'update', 'remove'],
   memberGoals: ['get', 'setGoal', 'removeGoal', 'restoreGoal', 'setKeyResults', 'removeKeyResult', 'restoreKeyResult', 'setSchedules', 'usage'],
   appearances: ['list', 'detail', 'importBundle', 'remove'],
+  memberRecommendations: ['get', 'answer'],
 }
 
 describe('api singleton shape', () => {

@@ -639,6 +639,9 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Decision cards**: A Bot can ask you to choose between up to four answers. The card waits for
   up to 7 days: in a tray at the bottom of the dashboard, or behind a count near the top on a
   phone.
+- **Bot recommendations**: A Bot whose Heartbeat is on may suggest a few next steps. The ones Kiro
+  Crew checks and keeps wait in the Recommendations tab of the Bot's profile, where you accept,
+  put off or dismiss each one. Accept sends its prompt to the Bot as your own message.
 - **Kiro Managed Environments**: Adds Kiro-managed remote machines to Add Crew in Settings →
   Remote Crew. While you use their company sign-in, chats on this computer can't use Kiro Agent.
 - **Give each bot its own Slack app and full Slack tools**: Slack under Messaging Channels is one

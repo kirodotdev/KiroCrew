@@ -54,6 +54,45 @@ export interface CrewmateExportPreview {
   fingerprint: string
 }
 
+/** One stored recommendation (`member_recommendations._PUBLIC_FIELDS`). Times are
+ *  epoch seconds. */
+export interface MemberRecommendation {
+  id: string
+  created_at: number
+  kind: 'task' | 'automate' | 'tidy'
+  title: string
+  why: string
+  evidence: { kind: 'goal' | 'key_result' | 'work_item'; id: string }[]
+  prompt: string
+  done_when: string
+  effort: 'small' | 'medium' | 'large'
+  status: 'open' | 'later' | 'dismissed' | 'expired' | 'accepted' | 'helped' | 'not_helped'
+  status_at: number
+  dismiss_reason: string | null
+  later_until: number | null
+}
+
+/** `GET /api/members/{slug}/recommendations`: newest first. */
+export interface MemberRecommendations {
+  records: MemberRecommendation[]
+  open: number
+  /** Whether the Bot's Heartbeat is on: only then does it make recommendations. */
+  heartbeat: boolean
+  /** How many were kept today, against the daily cap. */
+  kept_today: number
+  daily_cap: number
+  /** The newest ask a Heartbeat wake opened, or null before the first. */
+  last_ask: { ask_id: string; opened_at: number; result: string } | null
+}
+
+export type RecommendationDismissReason = 'not_useful' | 'already_done' | 'wrong' | 'not_this_kind'
+
+export interface RecommendationAnswer {
+  action: 'accept' | 'later' | 'dismiss' | 'helped' | 'not_helped' | 'reopen'
+  reason?: RecommendationDismissReason
+  note?: string
+}
+
 /** One held limit of a Bot, as `GET /api/members/{slug}/held-limits` answers it.
  *  `text` is stored text; `capability` names what it covers (`*`: every action,
  *  `none`: a hook that does not run on its worker). */
@@ -929,6 +968,15 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           fetch('/api/members/' + encodeURIComponent(slug) + '/usage' + q(member) + '&days=' + days).then(j) as Promise<MemberUsageAnswer>,
       }
     })(),
+    // A Bot's recommendations (the profile's Recommendations tab), behind the
+    // bot_recommendations preview. `answer` is the owner's: Accept only records it,
+    // and the tab then sends the prompt through the Bot chat's ordinary send path.
+    memberRecommendations: {
+      get: (slug: string, member: string) =>
+        fetch('/api/members/' + encodeURIComponent(slug) + '/recommendations?member=' + encodeURIComponent(member)).then(j) as Promise<MemberRecommendations>,
+      answer: (slug: string, member: string, id: string, body: RecommendationAnswer) =>
+        post('/api/members/' + encodeURIComponent(slug) + '/recommendations/' + encodeURIComponent(id), { member, ...body }).then(j) as Promise<{ ok: boolean; record: MemberRecommendation }>,
+    },
     // Crewmate teams: a name plus an ordered member list, stored by the gateway
     // in the data home's crew-teams directory. Dashboard-only like the members routes; the three
     // writes are owner actions. `remove` rather than `delete`: a reserved word

@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { AlarmClock, Brain, ChevronLeft, ChevronRight, Coins, Copy, Download, FolderOpen, Goal, IdCard, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
+import { AlarmClock, Brain, ChevronLeft, ChevronRight, Coins, Copy, Download, FolderOpen, Goal, IdCard, Lightbulb, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
@@ -22,8 +22,9 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
 
-/** The card's four tabs, in strip order (crewmate-panel IA sketch). */
-export const PROFILE_TABS = ['sessions', 'schedule', 'goals', 'profile'] as const
+/** The card's tabs, in strip order (crewmate-panel IA sketch). Recommendations
+ *  shows only while the host passes its body (the `bot_recommendations` preview). */
+export const PROFILE_TABS = ['sessions', 'schedule', 'goals', 'recommendations', 'profile'] as const
 export type ProfileTab = (typeof PROFILE_TABS)[number]
 /** The head face's side. Exported so the page's face flight can render its
  *  copy at this size (the larger of the two faces, so the pill-sized end is a
@@ -137,6 +138,8 @@ export interface CrewProfilePanelProps {
   /** The Goals tab: the goals, the milestones and the reports
    *  (CrewGoalsPane). */
   goalsBody?: ReactNode
+  /** The Recommendations tab (CrewRecommendationsPane). Absent: no such tab. */
+  recommendationsBody?: ReactNode
   /** The crewmate's own settings group (CrewProfileSettings): permission, model,
    *  effort, the worker pair and the dashboard lock. They are set here, never in
    *  the chat composer. Its pickers are pages it pushes over the card through
@@ -219,7 +222,11 @@ function Tile({ icon, tone, label, value, title, onClick, testId }: {
 export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   const { t } = useTranslation()
   const reduce = useReducedMotion()
-  const [tab, setTab] = useState<ProfileTab>(p.initialTab ?? PROFILE_TABS[0])
+  const hasRecommendations = p.recommendationsBody != null
+  const [chosenTab, setTab] = useState<ProfileTab>(p.initialTab ?? PROFILE_TABS[0])
+  // Recommendations leaves the rail when its preview turns off (in any tab of the
+  // browser): the card then shows the first tab instead of an empty one.
+  const tab: ProfileTab = chosenTab === 'recommendations' && !hasRecommendations ? PROFILE_TABS[0] : chosenTab
   // The guide's reveal scope for the Profile tab: a `ui.show` step that
   // selects it completes the moment the tab is current.
   useGuideRevealScope('members.profile-tab', tab === 'profile')
@@ -325,6 +332,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
     { key: 'sessions', label: t('pages.membersPage.profile_sessions_tab'), icon: <Route size={15} aria-hidden="true" /> },
     { key: 'schedule', label: t('pages.membersPage.schedules_tab'), icon: <AlarmClock size={15} aria-hidden="true" /> },
     { key: 'goals', label: t('pages.membersPage.profile_goals_tab'), icon: <Goal size={15} aria-hidden="true" /> },
+    ...(hasRecommendations ? [{ key: 'recommendations' as const, label: t('pages.membersPage.profile_recommendations_tab'), icon: <Lightbulb size={15} aria-hidden="true" /> }] : []),
     { key: 'profile', label: t('pages.membersPage.profile_tab'), icon: <IdCard size={15} aria-hidden="true" /> },
   ]
   const openTabPage = useCallback((title: string, onPop: () => void, at = 0) => {
@@ -542,6 +550,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 { key: 'sessions', label: t('pages.membersPage.profile_sessions_tab'), ...uiLocation('members.sessions-tab') },
                 { key: 'schedule', label: t('pages.membersPage.schedules_tab'), ...uiLocation('members.schedule-tab') },
                 { key: 'goals', label: t('pages.membersPage.profile_goals_tab'), ...uiLocation('members.goals-tab') },
+                ...(hasRecommendations ? [{ key: 'recommendations' as const, label: t('pages.membersPage.profile_recommendations_tab') }] : []),
                 { key: 'profile', label: t('pages.membersPage.profile_tab'), ...uiLocation('members.profile-tab') },
               ]}
             />
@@ -642,6 +651,9 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
               <ProfileTabSwitchContext.Provider value={selectTab}>
                 <ProfilePagePushContext.Provider value={pagePush}>{p.goalsBody}</ProfilePagePushContext.Provider>
               </ProfileTabSwitchContext.Provider>
+            )}
+            {tab === 'recommendations' && hasRecommendations && (
+              <ProfileTabSwitchContext.Provider value={selectTab}>{p.recommendationsBody}</ProfileTabSwitchContext.Provider>
             )}
           </div>
         </motion.div>

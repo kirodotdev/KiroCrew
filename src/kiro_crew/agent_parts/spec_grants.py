@@ -55,7 +55,9 @@ _MATE_SERVER = "kirocrew-mate"
 #: ``save_notes`` writes only the calling crewmate's own briefing, the file it
 #: has always kept for itself, admitted only in its own thread. ``memory_list``
 #: only reads the crewmate's own memory store, and ``propose_memory_changes``
-#: only offers a card whose rows the user ticks. A tool
+#: only offers a card whose rows the user ticks. ``recommendation_propose`` only adds
+#: to the calling crewmate's own list, which nothing runs until the user presses
+#: Accept, and the gateway bounds it to three per Heartbeat wake. A tool
 #: added to the server is not in this tuple, so it asks first until it is
 #: reviewed here.
 _MATE_AUTO_GRANTS = (
@@ -74,6 +76,7 @@ _MATE_AUTO_GRANTS = (
     f"@{_MATE_SERVER}/save_notes",
     f"@{_MATE_SERVER}/memory_list",
     f"@{_MATE_SERVER}/propose_memory_changes",
+    f"@{_MATE_SERVER}/recommendation_propose",
     # A decision card asks the person nothing by itself and spends nothing: the card is
     # the question, and its answer only arrives later as a message in this chat.
     f"@{_MATE_SERVER}/decision_card",
