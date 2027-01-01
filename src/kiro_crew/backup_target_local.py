@@ -161,8 +161,8 @@ class LocalDirectoryBackupTarget:
         tmp_tar = self._tarball_path.with_suffix(".tar.gz.tmp")
         raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
-            raw.write(tarball_data)
-            raw.close()
+            with raw:
+                raw.write(tarball_data)
             # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
             # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
             platform_compat.restrict_to_owner(str(tmp_tar))

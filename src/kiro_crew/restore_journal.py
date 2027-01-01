@@ -158,11 +158,23 @@ class RestoreJournal:
         if post_rewrite_sha256 is not None:
             entry["postRewriteSha256"] = post_rewrite_sha256
         line = json.dumps(entry, sort_keys=True) + "\n"
-        # Open in append mode, write, fsync
-        with open(self._entries_path, "a", encoding="utf-8") as f:
-            f.write(line)
-            f.flush()
-            os.fsync(f.fileno())
+        # F7 fix: Open with owner-only permissions (O_CREAT uses mode, existing file keeps its mode).
+        # On first write this creates 0600 instead of umask-default 0644.
+        fd = os.open(
+            self._entries_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY_FILE_MODE
+        )
+        try:
+            with os.fdopen(fd, "a", encoding="utf-8", closefd=True) as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            # fdopen did not take ownership, close manually
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
         fsync_dir(self._home)
         # Update in-memory cache
         self._applied_files[rel] = {"sha256": sha256}
@@ -371,14 +383,25 @@ def _write_by_name(target: Path, home: Path, out: bytes, mode: int, on_staged: A
 
     # F9 fix: On Windows, pass restrict_to_owner=True for owner-only ACL
     # The mode parameter alone doesn't set Windows ACLs correctly.
-    atomic_write(
-        target,
-        out,
-        fsync=True,
-        mode=mode,
-        on_staged=on_staged,
-        restrict_to_owner=platform_compat.IS_WINDOWS,
-    )
+    # F8 fix: On Windows, drop the POSIX mode because atomic_write rejects
+    # restrict_to_owner=True with any mode other than 0o600.
+    if platform_compat.IS_WINDOWS:
+        atomic_write(
+            target,
+            out,
+            fsync=True,
+            mode=None,  # Windows ignores POSIX mode anyway
+            on_staged=on_staged,
+            restrict_to_owner=True,
+        )
+    else:
+        atomic_write(
+            target,
+            out,
+            fsync=True,
+            mode=mode,
+            on_staged=on_staged,
+        )
 
     # F8 fix: Sync all created directories in the chain, not just the immediate parent
     for created in created_dirs:

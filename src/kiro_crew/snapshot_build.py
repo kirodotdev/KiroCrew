@@ -618,14 +618,12 @@ def _build_snapshot(
 
         # backup_target is ALWAYS provided by snapshot_main (LocalDirectoryBackupTarget
         # for local writes, or a remote target). The file write happens through the target.
-        if backup_target is None:
-            raise ValueError(
-                "backup_target is required; snapshot_main should provide "
-                "LocalDirectoryBackupTarget for local writes"
-            )
-
-        # For remote targets, check redaction before upload
+        # F3 fix: When backup_target is None, create a LocalDirectoryBackupTarget as
+        # the default so direct callers of _build_snapshot (tests, native staging) work.
         from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
+
+        if backup_target is None:
+            backup_target = LocalDirectoryBackupTarget(out, archive_name=name)
 
         is_local = isinstance(backup_target, LocalDirectoryBackupTarget)
 
@@ -639,18 +637,17 @@ def _build_snapshot(
 
             # Write temp tarball for redaction check into the scratch_tree (already owner-only)
             # rather than out, using owner_only_opener to avoid 0644 under 022 umask.
-            redact_workdir = scratch_tree(out, "redact")
-            tmp_for_redact = redact_workdir / "archive-for-redact.tar.gz"
-            try:
-                # Create with xb + owner_only_opener so no other account can read it
-                raw = open(tmp_for_redact, "xb", opener=owner_only_opener)
+            with scratch_tree(out, "redact") as redact_workdir:
+                tmp_for_redact = redact_workdir / "archive-for-redact.tar.gz"
                 try:
-                    raw.write(tarball_data)
-                finally:
-                    raw.close()
-                # Belt and suspenders: restrict again before external code touches it
-                platform_compat.restrict_to_owner(str(tmp_for_redact))
-                try:
+                    # Create with xb + owner_only_opener so no other account can read it
+                    raw = open(tmp_for_redact, "xb", opener=owner_only_opener)
+                    try:
+                        raw.write(tarball_data)
+                    finally:
+                        raw.close()
+                    # Belt and suspenders: restrict again before external code touches it
+                    platform_compat.restrict_to_owner(str(tmp_for_redact))
                     redacted = prepare_redacted_copy(tmp_for_redact, redact_workdir, list(selected))
                     if redacted is not None:
                         # Use redacted data for upload
@@ -658,8 +655,8 @@ def _build_snapshot(
                         tarball_sha = hashlib.sha256(tarball_data).hexdigest()
                 except RedactionFailed:
                     raise
-            finally:
-                tmp_for_redact.unlink(missing_ok=True)
+                finally:
+                    tmp_for_redact.unlink(missing_ok=True)
 
         # Use a synthetic install_id for local targets (they don't need a real one)
         effective_install_id = install_id or "local"
