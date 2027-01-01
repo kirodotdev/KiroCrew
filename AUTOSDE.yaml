@@ -2770,6 +2770,13 @@ custom-rules:
         does not give its fake every field the condition reads.
       - FLAG a new or edited test of such a path that reads the platform value
         from the host, so that each host checks only one branch.
+      - FLAG a new or edited test that sets one platform flag (`IS_WINDOWS` to
+        True) and leaves another that the path reads (`IS_MACOS`) to the host,
+        above all when it also replaces `subprocess.Popen` or `subprocess.run`
+        for the whole process. On a Mac the real macOS branch runs and its
+        spawn lands in the fake (`launchctl getenv` after #63587, four
+        `test_pod_self_contained.py` tests). Set every flag, and replace the
+        name in the module under test only.
 
       Allowed (do NOT flag): a test parametrized or looped over the platform
       values; a test that needs the real host and is skipped elsewhere with a

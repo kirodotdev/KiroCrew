@@ -1261,6 +1261,20 @@ platform from the host. The macOS shards were skipped on that pull request. Afte
 the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
 was red on macOS shard 12 of unrelated pull requests (#61051).
 
+One flag is not the whole platform. A test that sets `IS_WINDOWS` to True on a Mac
+still has `IS_MACOS` True, so code that asks for macOS first runs the real macOS
+branch. If the test also replaced `subprocess.Popen` itself, that branch's own spawn
+lands in the fake. Set every platform flag the path reads, and replace the spawn in
+the module under test only (D11). For pod tests, `_systemd_backend` in
+`test/pod_helpers.py` sets both flags and keeps the host's service manager out.
+
+MEASURED: #63587 made `pod_context` ask the service manager for engine pins. The
+`test_exec_in_pod_on_windows_*` tests in `test/test_pod_self_contained.py` set only
+`IS_WINDOWS` and replaced `subprocess.Popen` with a fake that takes `(args, env)`. On
+macOS, `launchctl getenv` reached that fake: `_popen() got an unexpected keyword
+argument 'text'`, four tests red on three pull requests (run 53109720689), while
+Linux stayed green.
+
 AutoSDE rule: `a-platform-branch-pins-the-tests-that-reach-it` in `AUTOSDE.yaml`.
 
 ### A status test pins the cached runtime result it does not test
