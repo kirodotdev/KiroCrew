@@ -44,7 +44,7 @@ import logging
 import os
 import re
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Mapping
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -234,7 +234,7 @@ def _looks_secret(url: str, secrets: list[str]) -> bool:
 def _keylike_segment(path: str) -> bool:
     """Whether a segment of *path*, raw or percent-decoded, may be a key (see the module doc)."""
     for form in (path, unquote(path)):
-        for segment in form.split("/"):
+        for segment in PurePosixPath(form).parts:
             if _UUID_LIKE.fullmatch(segment):
                 return True
             digits = sum(ch in "0123456789" for ch in segment)
