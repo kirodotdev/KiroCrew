@@ -6,13 +6,16 @@ the server package directly, as ``test/channel_slack/`` does the Slack server's.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import default_timeout
 from kirocrew_channel_bot_messaging import store as store_module
 from kirocrew_channel_bot_messaging.feed import (
     LEGACY_NAME,
@@ -321,3 +324,63 @@ def test_a_mentions_only_bot_hears_reactions_on_its_own_messages_only(store: Sto
     # A Bot that hears everything still gets both.
     evs, _ = Feed(s, "a").visible("momo", 0, TYPED_NAMES, False)
     assert len([e for e in evs if e["name"] == REACTION_ADDED]) == 2
+
+
+_OPEN_AND_CLOSE = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from kirocrew_channel_bot_messaging.store import Store\n"
+    "Store(Path(sys.argv[1])).close()\n"
+)
+
+
+def test_another_process_close_keeps_the_wal_a_lockless_store_writes_through(
+    tmp_path: Path,
+) -> None:
+    # Closing any descriptor of a file drops this process's POSIX locks on it, so
+    # a second process's close sees no lock. It must not delete the -wal this
+    # store still writes through.
+    path = tmp_path / "bot-messaging.db"
+    store = Store(path)
+    try:
+        store.append("c1", "channel.created", "bot-a", {"title": "one", "private": False})
+        held = os.stat(f"{path}-wal").st_ino
+        for name in (path, f"{path}-shm"):
+            with open(name, "rb"):
+                pass
+        subprocess.run(
+            [sys.executable, "-c", _OPEN_AND_CLOSE, str(path)],
+            check=True,
+            cwd=tmp_path,
+            timeout=default_timeout(),
+        )
+        assert os.path.exists(f"{path}-wal"), "the other process deleted the live -wal"
+        assert os.stat(f"{path}-wal").st_ino == held
+        store.append("c2", "channel.created", "bot-a", {"title": "two", "private": False})
+    finally:
+        store.close()
+    reopened = sqlite3.connect(str(path))
+    try:
+        rows = reopened.execute("SELECT channel FROM events WHERE type = 'channel.created'")
+        assert {row[0] for row in rows} == {"c1", "c2"}
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("refusal", [SystemError, sqlite3.OperationalError])
+def test_a_sqlite_that_refuses_keeping_the_wal_still_opens_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: type[Exception]
+) -> None:
+    class Refusing(sqlite3.Connection):
+        def setconfig(self, *args: object) -> bool:
+            raise refusal("the option is not known to this SQLite")
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        store_module.sqlite3, "connect", lambda *a, **k: real_connect(*a, factory=Refusing, **k)
+    )
+    store = Store(tmp_path / "bot-messaging.db")
+    try:
+        store.append("c1", "channel.created", "bot-a", {"title": "one", "private": False})
+    finally:
+        store.close()
