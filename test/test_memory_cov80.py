@@ -63,10 +63,11 @@ class TestLegacyMemoryPresent:
         (md / "projects.md").write_text("# Active Projects\n\n- wxyv project\n")
         assert legacy_memory_present() is True
 
-    def test_true_for_a_lone_bullet_behind_a_utf8_byte_order_mark(self, fake_config_dir):
+    @pytest.mark.parametrize("marks", [1, 2])
+    def test_true_for_a_lone_bullet_behind_a_utf8_byte_order_mark(self, fake_config_dir, marks):
         md = fake_config_dir / "workspace" / "memory"
         md.mkdir(parents=True)
-        (md / "preferences.md").write_bytes(codecs.BOM_UTF8 + b"- zzqqx mode\r\n")
+        (md / "preferences.md").write_bytes(codecs.BOM_UTF8 * marks + b"- zzqqx mode\r\n")
         assert legacy_memory_present() is True
 
     def test_true_for_a_lone_utf16_file_so_the_migration_names_it(self, fake_config_dir):
