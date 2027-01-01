@@ -5,11 +5,11 @@ gateway runs, :func:`watch` looks at it once a minute and stops it :data:`IDLE_S
 after its last use; the next use starts it again (``HarnessSupervisor.ensure``).
 
 A browser is in use (:func:`_in_use`) while a call or a tab is on its way, while a window has
-a page in it, and while a person is at a page. The 30 minutes start at the latest of its own
-start, the last look that found it in use, the last helper call and the last word of a
-download. So a chat's window stays for as long as its chat, and what a person signed in to is
-on disk before the browser goes. One with a window on a screen, the person's own browser first
-of all, is not ours to stop.
+a page in it, while a person is at a page, and while a sign-in may be in it that is not on
+disk. The 30 minutes start at the latest of its own start, the last look that found it in use,
+the last helper call and the last word of a download. So a chat's window stays for as long as
+its chat. One with a window on a screen, the person's own browser first of all, is not ours to
+stop.
 
 The window of a sub-agent or cron run that ended does not count: after a stop, the run's
 continuation, the job's next run and a person who types in the job's tab begin on a blank
@@ -27,10 +27,14 @@ import weakref
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.browser_harness import windows
+from kiro_crew.browser_harness import chromium, windows
 from kiro_crew.browser_harness.live_hub import LiveHub, get_live_hub
-from kiro_crew.browser_harness.relay import CdpRelay
-from kiro_crew.browser_harness.supervisor import DISCONNECTED, HarnessSupervisor, get_supervisor
+from kiro_crew.browser_harness.supervisor import (
+    DISCONNECTED,
+    HarnessHandle,
+    HarnessSupervisor,
+    get_supervisor,
+)
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.pre_exec_stops import PRE_EXEC_STOP_TIMEOUT_SECS
@@ -45,7 +49,8 @@ IDLE_STOP_S = 30 * 60.0
 #: How often the browser is looked at.
 LOOK_S = 60.0
 
-#: Browser (its relay) -> when it last told of a download; ``inf`` while it cannot tell.
+#: Browser (its relay) -> when it last told of a download, from its first tab on; ``inf`` while
+#: it cannot tell.
 _DOWNLOADS: "weakref.WeakKeyDictionary[Any, float]" = weakref.WeakKeyDictionary()
 
 
@@ -74,6 +79,21 @@ async def hear_downloads(relay: Any) -> None:
     _DOWNLOADS[relay] = time.monotonic()
 
 
+def _holds_sign_ins(handle: HarnessHandle) -> bool:
+    """Whether a sign-in may be in *handle*'s browser that is not on disk.
+
+    Chromium's full build keeps a session-only cookie on disk and reads it at its next start.
+    The headless shell, which runs where the full build cannot, never writes one, so it may hold
+    one from its first tab on.
+    """
+    program = handle.choice.executable
+    return (
+        program is not None
+        and program.name == chromium.BUILD_HEADLESS_SHELL
+        and handle.relay in _DOWNLOADS
+    )
+
+
 def _person_at(hub: LiveHub, key: str) -> bool:
     """Whether a person watches *key*'s page or has taken it over, seen in the last two hours."""
     sess = hub.get(key)
@@ -83,17 +103,20 @@ def _person_at(hub: LiveHub, key: str) -> bool:
 
 
 def _in_use(
-    state: Any, sup: HarnessSupervisor, relay: CdpRelay, running_cron: frozenset[str]
+    state: Any, sup: HarnessSupervisor, handle: HarnessHandle, running_cron: frozenset[str]
 ) -> bool:
-    """Whether a call, a page or a person needs *relay*'s browser now.
+    """Whether a call, a page, a person or a sign-in needs *handle*'s browser now.
 
     The window of a run that ended (``browser_windows._ended_run``) counts only while a person
     is at it.
     """
+    relay = handle.relay
     if windows._LOCKS or sup._owner_locks or sup._call_lock.locked() or relay.opening():
         return True
     if relay.closed:
         return False  # the browser went away, and its pages with it
+    if _holds_sign_ins(handle):
+        return True
     hub = get_live_hub()
     pages = {*relay.agent_targets(), *relay.session_context_ids()}
     for key in windows.open_keys(relay):
@@ -112,7 +135,7 @@ async def _stop_unused(
         if not handle.relay.headless:
             return in_use_at
         now = time.monotonic()
-        if _in_use(state, sup, handle.relay, running_cron):
+        if _in_use(state, sup, handle, running_cron):
             return now
         told = _DOWNLOADS.get(handle.relay, 0.0)
         if now - max(in_use_at, handle.started_at, handle.last_ok_at or 0.0, told) < IDLE_STOP_S:

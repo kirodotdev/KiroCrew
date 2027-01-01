@@ -8,6 +8,7 @@ looks at the browser itself, except the ones about the watch.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import math
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -21,7 +22,7 @@ from aiohttp import web
 from test_browser_harness_relay import FakeBrowser, browser, relay  # noqa: F401
 from test_browser_harness_supervisor_cov import _handle, _Proc, stopped  # noqa: F401
 
-from kiro_crew.browser_harness import live_hub, supervisor, windows
+from kiro_crew.browser_harness import chromium, live_hub, supervisor, windows
 from kiro_crew.browser_harness.relay import CdpRelay
 from kiro_crew.browser_harness.retiring_lock import lock_for
 from kiro_crew.browser_harness.supervisor import HarnessHandle, HarnessSupervisor
@@ -183,7 +184,7 @@ async def test_a_use_holds_it_and_its_end_starts_the_thirty_minutes(
     gateway: _Gateway, use: Callable[[_Gateway, CdpRelay], Any]
 ) -> None:
     """The clock starts at the use's end, not at the last call: a person can sign in on a page
-    long after the agent's last call, and Chromium writes a sign-in to disk within a minute."""
+    long after the agent's last call, and Chromium writes it to disk up to 30 seconds later."""
     handle = gateway.start_browser()
     end = await use(gateway, handle.relay)
     assert await gateway.up_after(31)
@@ -392,6 +393,33 @@ async def test_with_the_switch_off_a_tab_opens_as_main_opens_it(
     before = len(browser.seen)
     assert await _open_tab(relay)
     assert browser.seen[before]["method"] == "Target.createTarget"
+
+
+# ── the headless shell ──
+
+
+@pytest.mark.parametrize("a_page_was_opened", [False, True])
+@pytest.mark.parametrize("build", [chromium.BUILD_FULL, chromium.BUILD_HEADLESS_SHELL])
+@pytest.mark.asyncio
+async def test_the_headless_shell_stays_once_a_page_was_opened_in_it(
+    gateway: _Gateway,
+    browser: FakeBrowser,  # noqa: F811
+    relay: CdpRelay,  # noqa: F811
+    runtime_fabric_on,
+    build: str,
+    a_page_was_opened: bool,
+) -> None:
+    """It never writes a session-only cookie to disk, so its stop would sign the person out."""
+    _names_itself(browser)
+    handle = gateway.start_browser(relay)
+    program = chromium.executable_path(gateway.sup.home, "linux64", build=build)
+    handle.choice = dataclasses.replace(handle.choice, executable=program)
+    if a_page_was_opened:
+        relay.forget_target(await _open_tab(relay))
+    stays = a_page_was_opened and build == chromium.BUILD_HEADLESS_SHELL
+    assert await gateway.up_after(600) == stays
+    relay._closed = True  # it died, and a sign-in only it held with it
+    assert not await gateway.up_after(31)
 
 
 # ── a stop that hangs, a use during the stop ──
