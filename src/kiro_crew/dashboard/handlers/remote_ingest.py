@@ -837,8 +837,6 @@ async def _apply_pull(
             if record.error is None and isinstance(peer_stamp, str) and _later(peer_stamp, floor):
                 record.report_floor, record.report_floor_known = peer_stamp, True
         record.ingested_at = record.attempted_at = _now()
-        if listed is not None:
-            record.roster_read_at = record.ingested_at
         await asyncio.to_thread(_store, board, item.item_id, record)
     # A conductor that left Trust ends the grant its worker still holds (RFC §4).
     # Asked only when the peer says it holds one, so an older peer gets no new field.

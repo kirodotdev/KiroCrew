@@ -669,8 +669,7 @@ async def test_each_row_says_where_its_worker_runs(_open_gate, monkeypatch):
         },
     )
     # "running" counts only from a crew pulled recently, so the working row is one.
-    pulled = datetime.now(timezone.utc).isoformat()
-    fresh = {"crew_state": "connected", "ingested_at": pulled, "roster_read_at": pulled}
+    fresh = {"crew_state": "connected", "ingested_at": datetime.now(timezone.utc).isoformat()}
     stored = {
         "it_r": work_ledger.RemoteState(running=True, **fresh),
         "it_a": work_ledger.RemoteState(running=True, pending_approval=True),
