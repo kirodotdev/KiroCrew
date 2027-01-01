@@ -1,6 +1,7 @@
 /**
- * The organization (external IdP) sign-in's form: an optional work e-mail
- * domain or Kiro start URL, and an optional region. KasLoginGate imports it
+ * The organization (external IdP) sign-in's form: a work e-mail
+ * domain or Kiro start URL (required for a sign-in with a code, *byCode*),
+ * and an optional region. KasLoginGate imports it
  * lazily, because the chooser is on the dashboard's first load and this form
  * only renders after the organization choice is clicked. The field values stay
  * in the chooser, so closing and reopening the form keeps what was typed.
@@ -31,6 +32,7 @@ export function organizationLookupExtra(lookup: string, region: string): KasLogi
 export default function KasOrganizationForm({
   lookup,
   region,
+  byCode,
   busy,
   onLookup,
   onRegion,
@@ -39,12 +41,16 @@ export default function KasOrganizationForm({
 }: {
   lookup: string
   region: string
+  /** Kiro Crew runs on another computer: the sign-in is with a code. */
+  byCode: boolean
   busy: boolean
   onLookup: (value: string) => void
   onRegion: (value: string) => void
   onSubmit: (extra: KasLoginExtra) => void
   onCancel: () => void
 }) {
+  const label = i18nT(byCode ? 'components.kasLogin.org_code_lookup_label' : 'components.kasLogin.org_lookup_label')
+  const ready = !byCode || lookup.trim().length > 0
   return (
     <form
       className="rounded-lg border border-border bg-bg-elevated p-3 sm:col-span-full"
@@ -52,7 +58,7 @@ export default function KasOrganizationForm({
       aria-labelledby="kas-org-form-title"
       onSubmit={(e) => {
         e.preventDefault()
-        if (busy) return
+        if (busy || !ready) return
         onSubmit(organizationLookupExtra(lookup, region))
       }}
     >
@@ -66,22 +72,21 @@ export default function KasOrganizationForm({
         className="block text-[12px] font-medium text-text-strong"
         htmlFor="kas-org-lookup"
       >
-        {i18nT('components.kasLogin.org_lookup_label')}
+        {label}
         <input
           id="kas-org-lookup"
           type="text"
-          aria-label={i18nT('components.kasLogin.org_lookup_label')}
+          aria-label={label}
+          aria-describedby="kas-org-lookup-hint"
+          required={byCode}
           autoFocus
           value={lookup}
           onChange={(e) => onLookup(e.target.value)}
           className="focus-ring mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[13px] font-normal text-text-strong placeholder:text-muted"
         />
       </label>
-      <p className="mt-1 text-[12px] leading-relaxed text-muted">
-        {i18nT('components.kasLogin.org_helper')}
-      </p>
-      <p className="mt-1 text-[12px] leading-relaxed text-muted">
-        {i18nT('components.kasLogin.org_browser_note')}
+      <p id="kas-org-lookup-hint" className="mt-1 text-[12px] leading-relaxed text-muted">
+        {i18nT(byCode ? 'components.kasLogin.org_code_helper' : 'components.kasLogin.org_helper')}
       </p>
       <label
         className="mt-3 block text-[12px] font-medium text-text-strong"
@@ -102,7 +107,7 @@ export default function KasOrganizationForm({
         {i18nT('components.kasLogin.org_region_hint')}
       </p>
       <div className="mt-3 flex items-center gap-2">
-        <Btn type="submit" primary disabled={busy}>
+        <Btn type="submit" primary disabled={busy || !ready}>
           {i18nT('components.kasLogin.sso_continue')}
         </Btn>
         <Btn type="button" disabled={busy} onClick={onCancel}>

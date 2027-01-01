@@ -23,14 +23,14 @@ An entry also holds the tree lines its session was last shown of that window
 They live and go with the snapshot: TTL, ``end_turn``, a drift drop and a backend
 reset drop both, and a new walk of the window starts without them.
 
-**The shared index sweeps itself.** An expired entry is dropped when its session reads
-the window again, so a session that stopped without ``computer_end_turn`` would hold its
+**The shared index sweeps itself.** An expired entry is emptied when its session asks for
+it, so a session that stopped without ``computer_end_turn`` would hold its
 trees and screenshots for the life of the process. Every :data:`SWEEP_INTERVAL_SECS` the
 shared index's own thread (never a dispatch pool worker) frees what each expired entry
-holds and keeps only its age and walk budget, so an action on that window is still told
-how old its state is and gets the window read again at that budget; after
-:data:`EXPIRED_KEEP_SECS` more it drops the entry. The thread runs while the index holds
-an entry and ends when it is empty.
+holds and keeps only its age, walk and walk budget, so an action on that window is still
+told how old its state is and gets the window read again at that budget, and a yes for that
+walk is still known to be for it; after :data:`EXPIRED_KEEP_SECS` more it drops the entry.
+The thread runs while the index holds an entry and ends when it is empty.
 
 **Entries are keyed by ``(session_key, window_key)``** — session, then the specific
 WINDOW.
@@ -106,8 +106,9 @@ CALL_AGAIN = "Call {tool} again."
 #: How often the shared index frees what its sessions' expired entries hold.
 SWEEP_INTERVAL_SECS = 30.0
 #: How long past its TTL an expired entry keeps its age and walk budget for the
-#: stale refusal before the sweep drops it.
-EXPIRED_KEEP_SECS = 900.0
+#: stale refusal, and its walk for a yes that was for it (``card_control.same_reading``),
+#: before the sweep drops it. No card waits longer (``TOOL_APPROVAL_TIMEOUT_MAX``).
+EXPIRED_KEEP_SECS = 7200.0
 #: The sweep thread's name, so a stack dump names it.
 SWEEP_THREAD_NAME = "computer-use-index-sweep"
 
@@ -132,8 +133,8 @@ class ReadAgain(StaleIndex):
 class _Entry:
     """One cached walk, and the lines its session was shown of it once a render keeps them.
 
-    ``swept`` marks an expired entry the sweep has emptied: its snapshot keeps only
-    what the stale refusal reads (:func:`_expired_shell`).
+    ``swept`` marks an expired entry that was emptied: its snapshot keeps only
+    what :func:`_expired_shell` leaves.
     """
 
     snap: Snapshot
@@ -142,7 +143,7 @@ class _Entry:
 
 
 def _expired_shell(snap: Snapshot) -> Snapshot:
-    """*snap* without its tree, screenshot and selection: its age, window and budget only."""
+    """*snap* without its tree, screenshot and selection: its age, window, walk and budget only."""
     return replace(snap, elements=(), walked=(), image_jpeg=b"", selected_text="")
 
 
@@ -233,8 +234,8 @@ class SnapshotIndex:
     def sweep(self, *, now: float | None = None) -> None:
         """Empty every session's expired entries, and drop those long expired.
 
-        An entry past the TTL keeps only its age, window and walk budget, which is all
-        :meth:`require` reads of it; one :data:`EXPIRED_KEEP_SECS` past that is gone.
+        An entry past the TTL keeps only its age, window, walk and walk budget, which is all
+        that is read of it then; one :data:`EXPIRED_KEEP_SECS` past that is gone.
         A live entry is untouched, whichever session holds it.
         """
         stamp = time.monotonic() if now is None else now
@@ -256,7 +257,7 @@ class SnapshotIndex:
         try:
             thread.start()
         except RuntimeError:
-            # The sweep only frees memory sooner; a lookup still drops what it finds expired.
+            # The sweep only frees memory sooner; a lookup still empties what it finds expired.
             logger.debug("computer-use index sweep thread did not start", exc_info=True)
             return
         self._sweeper = thread
@@ -360,9 +361,9 @@ class SnapshotIndex:
     ) -> Snapshot | None:
         """This session's cached snapshot for *app_key*, or ``None`` if absent/expired.
 
-        An expired entry is DROPPED here rather than left to rot, so a later
-        call cannot resurrect it and the cap is not consumed by dead entries. A call of
-        *turn* finds none once a later turn was here: the entry may be that one's.
+        An expired entry is emptied here as by the :meth:`sweep`, so no later call can act on
+        it. It is not dropped: that would pass for the work of another call. A call of *turn*
+        finds none once a later turn was here: the entry may be that one's.
         """
         stamp = time.monotonic() if now is None else now
         composite = (session_key, app_key)
@@ -371,20 +372,56 @@ class SnapshotIndex:
             if entry is None or self._fence.late(session_key, turn):
                 return None
             if stamp - entry.snap.captured_at > self._ttl:
-                self._snapshots.pop(composite, None)
+                self._sweep_locked(stamp)
                 return None
             return entry.snap
 
     def held(self, app_key: str, *, session_key: str, turn: int | None = None) -> Snapshot | None:
         """This session's cached snapshot for *app_key*, expired or not, or ``None``.
 
-        Read WITHOUT the TTL drop, so an expiry refusal can quote the real age and
+        Read whatever its age, so an expiry refusal can quote that and
         carry the budget the expired walk used. *turn* as in :meth:`get`.
         """
         with self._lock:
             late = self._fence.late(session_key, turn)
             entry = None if late else self._snapshots.get((session_key, app_key))
         return None if entry is None else entry.snap
+
+    def windows_named(self, query: str, *, session_key: str) -> tuple[Snapshot, ...]:
+        """This session's snapshots, expired or not, of the windows *query* may name: those of
+        the app with that very name or the window with it (``TextEdit#4312``), else those with
+        it in their app's or their own name. All of them for an empty one.
+
+        A driver looks a name up among all that is open, by rules of its own platform, so
+        *query* can still resolve to a window that is not here.
+        """
+        needle = query.strip().casefold()
+        owner, _, number = needle.rpartition("#")
+        owner = " ".join(owner.split())
+        with self._lock:
+            held = [e.snap for (session, _), e in self._snapshots.items() if session == session_key]
+
+        def names(snap: Snapshot) -> tuple[str, ...]:
+            app = snap.app
+            return tuple(name.casefold() for name in (app.bundle_id, app.name, app.named))
+
+        def title(snap: Snapshot) -> str:
+            # The walk's own: the window can have had another one when it was looked up.
+            return (snap.window_title or snap.app.window_title).casefold()
+
+        def numbered(snap: Snapshot) -> bool:
+            app = snap.app
+            spelled = (" ".join(name.split()).casefold() for name in (app.bundle_id, app.name))
+            return bool(owner) and owner in spelled and number.lstrip("0") == str(app.window_id)
+
+        whole = tuple(snap for snap in held if needle in names(snap) or numbered(snap))
+        return (whole if needle else ()) or tuple(
+            snap for snap in held if any(needle in text for text in (*names(snap), title(snap)))
+        )
+
+    def live(self, snap: Snapshot) -> bool:
+        """Whether *snap* has not expired."""
+        return time.monotonic() - snap.captured_at <= self._ttl
 
     def last_read(self, app: AppRef, *, session_key: str) -> str | None:
         """The key of the window of *app* that this session read last, also once that window's

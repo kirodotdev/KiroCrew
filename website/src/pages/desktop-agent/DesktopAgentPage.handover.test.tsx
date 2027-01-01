@@ -6,8 +6,7 @@
  * shows it after a failed voice too. A key held through a move of the keys
  * presses nothing on the control that took them. Under a card and beside an
  * ending the voice keeps its stop, and a second request
- * shows its own words, never a step of the run before. The level bars follow one
- * plain capture as they follow a session, and nothing in a face scrolls the
+ * shows its own words, never a step of the run before. Nothing in a face scrolls the
  * surface. What only a browser lays out or scrolls is the harness's
  * (`scripts/lib/desktop-agent-voice-scenes.mjs`).
  */
@@ -338,8 +337,19 @@ describe('desktop agent panel: a draft in a field that other words stand over', 
     expect(fx.stopVoice).toHaveBeenLastCalledWith('send')
     hears('read the first one')
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    expect(sent()).toBe('read the first one')
+    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'read the first one', typed: 'read the first one' }))
     expect(draft()).toBe('open my mail and')
+  })
+
+  it('words that a model rewrote are sent, and not as the person\'s own', async () => {
+    fx.polished = true
+    const view = await draftThenSession()
+    act(() => { view.store.dispatch(setVoicePlaying(true)) })
+    act(() => shortcut())
+    hears('open localhost:5173')
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(sent()).toBe('open localhost:5173')
+    expect((fx.sendTurn.mock.calls[0][0] as { typed?: string }).typed).toBeUndefined()
   })
 
   it('the shortcut over a hidden draft that changed since the words were heard brings the field into view, with both, and sends nothing', async () => {

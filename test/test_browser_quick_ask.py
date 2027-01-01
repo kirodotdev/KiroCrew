@@ -1043,6 +1043,128 @@ async def test_human_check_done_esc_and_timeout() -> None:
     assert not hub.in_control(KEY)
 
 
+@pytest.mark.parametrize("args", [CREDS, HUMAN, {"kind": "credentials", "reason": "Sign in"}])
+async def test_every_ask_waits_ten_minutes_and_ten_more_from_a_takeover_for_it(
+    args: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = FakePage()
+    page.add("e9", tag="iframe", rect=[0, 0, 50, 50])
+    _login(page)
+    _hub, _rec, ask = await _asked(page, dict(args))
+    now = asyncio.get_running_loop().time()
+    assert ask.deadline - now == pytest.approx(600, abs=30)
+    if ask.spec.takes_over:
+        ask.deadline = now + 300  # half of it has passed
+        assert (await _answer({"ask_id": ask.id, "action": "take_over"}))[0] == 200
+        assert ask.deadline - now == pytest.approx(600, abs=30)
+
+
+CONFIRM = {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
+
+
+@pytest.mark.parametrize(("args", "again"), [(CREDS, True), (HUMAN, True), (CONFIRM, False)])
+async def test_taking_over_on_the_cards_bar_starts_the_time_of_a_waiting_ask_again(
+    args: dict[str, Any], again: bool
+) -> None:
+    page = FakePage()
+    page.add("e2", tag="button", text="Buy")
+    page.add("e9", tag="iframe", rect=[0, 0, 50, 50])
+    _login(page)
+    hub, _rec, ask = await _asked(page, dict(args))
+    now = asyncio.get_running_loop().time()
+    ask.deadline = now + 60
+    await _take_the_browser()
+    assert hub.in_control(KEY)
+    assert ask.deadline - now == pytest.approx(600 if again else 60, abs=30)
+    ask.deadline = now + 60
+    await _take_the_browser()  # they hold it already: no second time
+    assert ask.deadline == now + 60
+
+
+async def test_the_offer_stands_before_the_browser_is_handed_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The settling wakes the agent's poll, which reads the offer; the hand-back can wait."""
+    page = FakePage()
+    page.add("e9", tag="iframe")
+    hub, _rec, ask = await _asked(page, dict(HUMAN))
+    hub.get(KEY).goes_on = lambda: True  # type: ignore[union-attr]
+    await _answer({"ask_id": ask.id, "action": "take_over"})
+    ask.deadline = 0.0
+    offered: list[Any] = []
+    release = hub.release
+
+    async def _release(key: str, **said: str) -> str:
+        offered.append(hub.get(key).ask_lapsed)  # type: ignore[union-attr]
+        return await release(key, **said)
+
+    monkeypatch.setattr(hub, "release", _release)
+    assert (await _poll(ask.id))["again"] is True
+    assert offered == [{"id": ask.id, "kind": "human_check"}]
+
+
+async def test_an_ask_that_ran_out_can_be_opened_again_from_the_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.dashboard import browser_continue
+
+    owed: list[tuple[str, str]] = []
+    refused = ["usage_limit"]
+    monkeypatch.setattr(
+        browser_continue,
+        "ask_again",
+        lambda _state, key, kind: owed.append((key, kind)) or refused[0],
+    )
+    page = FakePage()
+    _login(page)
+    hub, _rec, ask = await _asked(page, dict(CREDS))
+    assert "ask_lapsed" not in lh.live_event(hub.get(KEY))  # type: ignore[arg-type]
+    hub.get(KEY).goes_on = lambda: True  # type: ignore[union-attr]
+    ask.deadline = 0.0
+    assert (await _poll(ask.id))["outcome"] == "timed_out"
+    hub.turn_ended(KEY)
+    wire = lh.live_event(hub.get(KEY))  # type: ignore[arg-type]
+    assert wire["ask"] is None and wire["ask_lapsed"] == {"id": ask.id, "kind": "credentials"}
+    assert (await _answer({"ask_id": "another", "action": "reopen"}))[0] == 409
+    assert (await _answer({"ask_id": ask.id, "action": "reopen"}))[0] == 409
+    refused[0] = ""
+    status, out, _ = await _answer({"ask_id": ask.id, "action": "reopen"})
+    assert (status, out) == (200, {"ok": True}) and owed == [(KEY, "credentials")] * 2
+    # The turn that starts takes it from the card (``test_browser_continue``).
+    assert "ask_lapsed" in lh.live_event(hub.get(KEY))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("goes_on", [True, False])
+async def test_the_agent_the_card_and_the_press_agree_on_the_offer(goes_on: bool) -> None:
+    """A turn that takes less than its chat's own mode makes none (``browser_continue``)."""
+    page = FakePage()
+    _login(page)
+    hub, _rec, ask = await _asked(page, dict(CREDS))
+    hub.get(KEY).goes_on = lambda: goes_on  # type: ignore[union-attr]
+    ask.deadline = 0.0
+    answer = await _poll(ask.id)
+    assert answer["outcome"] == "timed_out" and answer.get("again", False) is goes_on
+    assert ("ask_lapsed" in lh.live_event(hub.get(KEY))) is goes_on  # type: ignore[arg-type]
+    if not goes_on:
+        assert (await _answer({"ask_id": ask.id, "action": "reopen"}))[0] == 409
+
+
+@pytest.mark.parametrize("ends", ["next_turn", "next_ask"])
+async def test_what_the_agent_does_next_drops_the_offer(ends: str) -> None:
+    page = FakePage()
+    _login(page)
+    hub, _rec, ask = await _asked(page, dict(CREDS))
+    hub.get(KEY).goes_on = lambda: True  # type: ignore[union-attr]
+    ask.deadline = 0.0
+    await _poll(ask.id)
+    assert hub.get(KEY).ask_lapsed is not None  # type: ignore[union-attr]
+    if ends == "next_turn":
+        hub.turn_started(KEY, "t9")
+    else:
+        assert (await browser_ask.run_ask(hub, KEY, dict(CREDS)))["ok"] is True
+    assert hub.get(KEY).ask_lapsed is None  # type: ignore[union-attr]
+
+
 async def _asked_again(hub: lh.LiveHub, page: FakePage) -> tuple[None, None, Any]:
     out = await browser_ask.run_ask(hub, KEY, dict(HUMAN))
     assert out["ok"] is True and "ask_id" in out, out
@@ -1050,12 +1172,20 @@ async def _asked_again(hub: lh.LiveHub, page: FakePage) -> tuple[None, None, Any
 
 
 async def _hand_back() -> None:
+    await _input("release")
+
+
+async def _take_the_browser() -> None:
+    await _input("claim")
+
+
+async def _input(what: str) -> None:
     hub = lh.get_live_hub()
     rec = hub.recorder
     app, _wire = _app()
     hub.attach_recorder(rec)
     async with TestClient(TestServer(app)) as client:
-        status, _out = await _post(client, "/api/browser/input/release", {"session_key": KEY})
+        status, _out = await _post(client, f"/api/browser/input/{what}", {"session_key": KEY})
     assert status == 200
 
 
@@ -1110,9 +1240,7 @@ async def test_a_hand_back_never_answers_a_confirm(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(browser_ask, "ASK_WAIT_S", 0.0)
     page = FakePage()
     page.add("e2", tag="button", text="Buy")
-    hub, _rec, ask = await _asked(
-        page, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
-    )
+    hub, _rec, ask = await _asked(page, dict(CONFIRM))
     assert await hub.claim(KEY) is True
     await _hand_back()
     assert not hub.in_control(KEY)

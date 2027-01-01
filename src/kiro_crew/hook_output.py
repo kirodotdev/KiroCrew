@@ -18,13 +18,31 @@ KAS_SKILL_TOOL = "disclose_context"
 _SKILL_RESOURCE_PREFIX = "skill::"
 
 
-def bounded_hook_output(text: str) -> dict[str, object]:
-    """``text`` cut to the cap, with ``truncated`` and the uncut ``output_length``."""
+def bounded_hook_output(text: str, cut: bool = False, notice: str = "") -> dict[str, object]:
+    """``text`` cut to the cap, with ``truncated`` and the uncut ``output_length``.
+
+    *cut* says *text* already holds only part of the result, or none of it, as does
+    *notice*: a dropped result's notice, kept whole after the cut earlier output.
+    """
+    output = join_dropped_output(text, notice, HOOK_OUTPUT_CHAR_CAP) if notice else text
     return {
-        "output": text[:HOOK_OUTPUT_CHAR_CAP],
-        "truncated": len(text) > HOOK_OUTPUT_CHAR_CAP,
+        "output": output[:HOOK_OUTPUT_CHAR_CAP],
+        "truncated": cut or bool(notice) or len(text) > HOOK_OUTPUT_CHAR_CAP,
         "output_length": len(text),
     }
+
+
+def join_dropped_output(earlier: str, notice: str, cap: int | None = None) -> str:
+    """What a call shows once its result was dropped as oversize: the output it printed
+    before, then *notice* (once), or *notice* alone when it printed nothing. Within
+    *cap* characters, the earlier output is cut so the whole notice still fits."""
+    if not notice:
+        return earlier
+    if earlier.endswith(notice):
+        earlier = earlier.removesuffix(notice).removesuffix("\n\n")
+    if cap is not None:
+        earlier = earlier[: max(0, cap - len(notice) - 2)]
+    return f"{earlier}\n\n{notice}" if earlier else notice
 
 
 def spec_hook_output(text: str, cut: bool) -> dict[str, object]:

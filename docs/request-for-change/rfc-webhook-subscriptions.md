@@ -1,5 +1,6 @@
 ---
 title: Webhook subscriptions — extend the inbound webhook to wake sessions on signal, not on a timer
+summary: "Nothing. Verified at `6163d9a9ca`: the inbound webhook is `POST /api/hooks/agent` alone (`dashboard/handlers/hooks.py` `api_hooks_agent`), which runs one turn in a `hook:*`-keyed session from a caller-shaped `{message, sessionKey}` body and refuses a second call on a busy key (`_hook_inflight_sessions`); `webhooks.py` token entries carry no scheme, slug or payload mapping; no subscription store or event buffer exists; `dashboard/state_parts/injected_turns.py` carries no `[Webhook wake]` prefix; `dashboard/tailnet_serve.py` runs `tailscale serve` (tailnet-only, no Funnel); and `irq.py` and `monitoring/` wake only from cron-tick probes"
 status: draft
 author: pepmach
 created: 2026-09-15

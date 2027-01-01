@@ -461,6 +461,42 @@ async def test_a_yes_waiting_on_the_next_card_ends_when_its_call_is_approved_ano
     late.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_turn", [True, False])
+@pytest.mark.parametrize("expired", [False, True])
+async def test_a_no_ends_every_yes_kept_for_its_call_and_an_expiry_ends_none(
+    in_turn, expired, monkeypatch
+):
+    late, _ = _late()
+    person = _Person()
+    for command in ("make deploy", "make docs"):
+        with pytest.raises(ApprovalDeferred):
+            await _ask(late, person, _request(command), kind="card|a")
+        person.answers[-1].set_result(Answer(approved=True))
+        await async_wait_until(lambda: not late._cards)
+    said = Answer(approved=False, expired=expired)
+    if in_turn:
+        _wait_for_a_card(monkeypatch, 30)
+        assert not (await _ask(late, AsyncMock(return_value=said), kind="card|b")).approved
+        _wait_for_a_card(monkeypatch, 0.01)
+    else:
+        with pytest.raises(ApprovalDeferred):
+            await _ask(late, person, kind="card|b")
+        person.answers[-1].set_result(said)
+        await async_wait_until(lambda: not late._cards)
+    asked = person.asked
+    told = await late.next_prompt() or ""
+    assert told.count("approved the call") == 1 + expired, "a yes that ended is told no more"
+    if expired:
+        assert (await _ask(late, person, kind="card|a")).approved
+    else:
+        with pytest.raises(ApprovalDeferred):
+            await _ask(late, person, kind="card|a")
+    assert person.asked == asked + (not expired)
+    assert (await _ask(late, person, _request("make docs"), kind="card|a")).approved
+    late.close()
+
+
 # ── The ladder ───────────────────────────────────────────────────────────────
 
 

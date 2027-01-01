@@ -41,7 +41,11 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
 from kiro_crew.dashboard.approval_opener import OpenerMarks, opened_key, opener_in, opener_of
 from kiro_crew.dashboard.deny_override import call_is_agents_own
-from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX, _mark_permission_resolved
+from kiro_crew.dashboard.state import (
+    APPROVAL_ANSWERED_RECOVERY_PREFIX,
+    _mark_permission_resolved,
+    parse_cls_meta,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -532,14 +536,9 @@ def outlives_wait(slot: Any, turn: Any, event: Any, key: str = "") -> bool:
     Only the chat agent's own call, as the engine marks it (an engine that does not mark a
     sub-agent's call gets no key: the answer would go to the wrong agent), on a turn whose
     authority can be named (``approval_opener.opener_of``, which the key starts with). Not
-    in the chat of one API request, which is gone once its turn returned, nor in a
-    routine's run, which ends at a card nobody answers.
+    in the chat of one API request, which is gone once its turn returned.
     """
-    from kiro_crew.cron_service import run_mode
-
     if not call_is_agents_own(event) or getattr(slot, "_dashboard_card_exempt", False) is True:
-        return False
-    if run_mode.routine_runs(getattr(slot, "key", "")):
         return False
     opener = opener_of(slot, turn)
     return opener is not None and (not key or opener == opener_in(key))
@@ -656,6 +655,20 @@ def work_waits_on_card(slot: Any) -> bool:
     answer already given reaches the agent. A yes the agent was told of and has not used
     does not count: it may never use it."""
     return bool(slot._deferred_approvals or slot._card_answers_out)
+
+
+def has_open_card(slot: Any) -> bool:
+    """Whether a card that *slot*'s turn went on from still waits for its answer."""
+    return any(not entry.future.done() for entry in slot._deferred_approvals.values())
+
+
+def let_go(slot: Any, entry: DeferredApproval) -> None:
+    """*entry*'s card is closed: it is no open one any more, and the chat counts one that got a
+    no or was closed with no answer (``_cards_refused``), for who looks only now and then."""
+    if slot._deferred_approvals.get(entry.request_id) is entry:
+        del slot._deferred_approvals[entry.request_id]
+    mark = (parse_cls_meta(entry.row.get("cls") or "") or {}).get("resolved")
+    slot._cards_refused += mark in ("rejected", "rejected_once", "stale")
 
 
 def retire(slot: Any, request_id: str) -> None:

@@ -1,5 +1,6 @@
 # A turn a background job's end starts takes the chat's Trust and YOLO
 
+Summary: A turn a background job's end starts takes the chat's Trust and YOLO as any other turn does (owner chats, conductor workers, Bot threads and Bot workers, the browser's script actions included); only a wake in a chat someone else wrote in under the Shared Crew preview takes neither, and asks that are no Trust or YOLO grant stay (supersedes the 2026-12-20 worker-wake entry, and the 2026-12-17 Bot job-turn and 2026-12-22 wake-mark entries in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-12-20-a-workers-job-wake-keeps-trust-when-only-its-creator-wrote.md; 2026-12-17-a-bots-job-turn-asks-nobody.md (in part: Trust and YOLO); 2026-12-22-the-owners-own-trust-clears-a-chats-job-wake-mark.md (in part: the mark is read only while the Shared Crew preview is on, and a Bot's wake follows its chat's mode; the presses and picks that clear it stand)

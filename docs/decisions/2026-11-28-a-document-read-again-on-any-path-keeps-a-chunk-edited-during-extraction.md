@@ -1,5 +1,6 @@
 # A document read again on any path keeps a chunk the user edited or archived while its new version was extracted
 
+Summary: The folder rule covers every read that replaces a document's group (single local file, web page, agent text, re-upload, remote sync, artifact, an agent's own document): an item edited or archived during the read keeps the old group, and the document's next read replaces it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

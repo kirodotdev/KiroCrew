@@ -1,5 +1,6 @@
 # On a Bot connected to WeCom through a channel server, a live message in a group the Bot lists, from a listed sender or from anyone there under `*`, follows the chat's approval settings as a listed Slack channel's does
 
+Summary: On a Bot connected to WeCom through a channel server, a message in a WeCom group the Bot lists by chat id goes into the Bot's own chat, and a live one its server received in its current run, from a sender whose id is written in `allow_senders` or from anyone in that group when the list holds `*`, starts a turn that follows the chat's Trust, a live YOLO and the saved always-allow patterns, as a listed Slack channel's does; a group not listed is dropped, and a message from WeCom's AI assistant or a WeCom channel is dropped.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-30
 

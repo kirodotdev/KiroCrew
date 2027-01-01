@@ -36,6 +36,9 @@ _SPECULATIVE_CALLERS: dict[str, frozenset[str]] = {
     "src/kiro_crew/llm_helpers_parts/tool_approval.py": frozenset(
         {"_resolve_permission._regex_deny_mechanism"}
     ),
+    # Keeps the card of a sub-agent's call that a row names. It refuses nothing and allows
+    # nothing: the gate's ``is_denied`` decides and audits every call before this is asked.
+    "src/kiro_crew/subagent_manager/calls_that_ask.py": frozenset({"command_asks"}),
 }
 
 

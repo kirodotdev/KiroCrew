@@ -1,5 +1,6 @@
 # A save of the slice reclaim trigger takes only 0 or 50 to 99
 
+Summary: A save of `resource_limits.slice_reclaim_trigger_pct` takes only `0` (off) or 50 to 99, the values the page-cache reclaim runs as written; any other value is refused with `must be between 50 and 99, or 0`, and a value written into the file by hand reads back as unset (the reclaim runs it as 95).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

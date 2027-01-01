@@ -493,6 +493,7 @@ stale window.
 | that query holds its rows across that key part, and the selection follows its row, in either direction (`CommandBarOverlay.folders.test.tsx`) | a session entering or leaving the list blanks the view, or moves the reader's selection onto another folder |
 | Ask the agent and an app's command leave Split View, as New Session does (`CommandBarOverlay.test.tsx`, `CommandBarOverlay.contributedCommands.test.tsx`; the page: `ChatPage.reopenLeavesSplit.test.tsx`) | the text waits, or is already at work, in a new chat that is not on the screen |
 | in split view the caret goes only to the pane whose `data-pane-slot` is the opened key (`paletteOpenSessionFocusesPaneComposer.test.tsx`) | keystrokes land in a pane bound to a session the gesture did not open |
+| in a window of its own that shows no chat (an artifact, a file, the terminal, a Remote Crew), Ask the agent and an app's command keep their text as the new session's stored draft and have the main window open that session, out of Split View, or a new tab when there is none. The text is never in the tab's address, and when the browser stores no draft the bar stays open with it and an error, and the new session is discarded, or the error says that it is still open (`handTextToMain`; `createdChatView.test.tsx`, `paletteOpenSessionFocusesComposer.test.tsx`). Nothing is sent | the text is gone, and an empty session stays |
 | every `['apps']` reader goes through the one api call | a divergent shape silently poisons the shared cache |
 | no builtin declares both `ui.overlays` and `ui.entry` | origin downgrade on restart refuses its own slot |
 | a rejected lazy chunk falls back to the legacy palette | the gesture dead-ends after a bad deploy |
@@ -506,6 +507,7 @@ stale window.
 | `autoSend` is honoured only for the JSON boolean `true` | `"autoSend": "false"` coerces truthy and enables the send |
 | an argument carrying `pattern` or an unknown `kind` is refused | a stale-contract app would silently fall back to accepting anything |
 | a command that needs an argument never leads an empty query | the alphabet makes a bulk write the default Cmd+K offer |
+| in a file's own window a page or a chat picked in the bar goes to the main window: `App.tsx` keeps the file's frame mounted at every address, and `FilePopoutFrame` hands the jump over (`App.navLeaveGuard.test.tsx`) | the frame is mounted anew, and an unsaved edit is gone without a question |
 
 ## Contributed commands
 

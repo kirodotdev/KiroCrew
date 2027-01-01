@@ -54,11 +54,9 @@ function feishuSpec(): BotChannelSpec {
     },
     secondCredential: {
       label: i18nT('pages.settings.feishuPanel.app_id_label'),
-      description: i18nT('pages.settings.feishuPanel.app_id_description'),
       placeholder: 'cli_a1b2c3d4e5f6g7h8',
     },
     tokenLabel: i18nT('pages.settings.feishuPanel.app_secret_label'),
-    tokenDescription: i18nT('pages.settings.feishuPanel.app_secret_description'),
     tokenPlaceholder: i18nT('pages.settings.feishuPanel.app_secret_placeholder'),
     allowlistDescription: i18nT('pages.settings.feishuPanel.allowlist_description'),
     allowlistPlaceholder: 'ou_c99cbd8a1b2c3d4e5f6a7b8c9d0e1f2a',

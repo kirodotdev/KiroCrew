@@ -92,6 +92,7 @@ def register_external_app(
     hosts_consent: list[str] | tuple[str, ...] = (),
     owner_actions_consent: list[str] | tuple[str, ...] = (),
     crew_api_consent: list[str] | tuple[str, ...] = (),
+    shown_grants: dict[str, Any] | None = None,
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -141,6 +142,9 @@ def register_external_app(
             (``crew_api_grant.card_consent``). A fresh registration approves an entry
             for the app's own Bots only where it is listed; the rest waits on the app's
             page. The app's own chats' entries are approved as declared.
+        shown_grants: What a change card listed (``card_install_grants``): a manifest
+            whose permissions ask for more is refused before any write, and a fresh
+            registration approves only what the card showed. ``None`` compares nothing.
 
     Returns:
         AppResult indicating success or failure. Its ``record_written`` says whether the
@@ -200,6 +204,12 @@ def register_external_app(
         setup_errors = admission_manifest.setup.validate()
         if setup_errors:
             return AppResult(ok=False, name=name, error="; ".join(setup_errors))
+    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+    from kiro_crew.apps import card_install_grants
+
+    asked = admission_manifest.permissions if admission_manifest else Permissions()
+    if refused := card_install_grants.refusal(name, shown_grants, asked):
+        return AppResult(ok=False, name=name, error=refused, error_code=card_install_grants.CODE)
     denied = app_admission_denied(
         name,
         manifest=admission_manifest,
@@ -411,8 +421,10 @@ def register_external_app(
             new_permissions=new_permissions,
         )
     else:
-        approved_grants = _consented_grant_entries(
-            new_permissions, {"crewApi": list(crew_api_consent)}
+        approved_grants = card_install_grants.within_shown(
+            name,
+            shown_grants,
+            _consented_grant_entries(new_permissions, {"crewApi": list(crew_api_consent)}),
         )
         approved_grants["agentTools"] = _card_approved_agent_tools(
             name, new_permissions, agent_tools_consent, tools=tools

@@ -16,6 +16,7 @@ import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { ssoStartUrlRefusalText } from '../../components/ssoStartUrlRefusal'
+import { ContainerHostProfile } from '../../components/agentHarness/ContainerHostProfile'
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
@@ -71,6 +72,8 @@ export function PrereqCard({
   const preflightFixCommand = preflightSandboxRemedy === 'apparmor_userns' && preflightQuery.error instanceof ApiError
     ? parseErrorField(preflightQuery.error.body, 'fix_command')
     : undefined
+  // In a container the fix is on its host, so the alert carries the setup screen's steps.
+  const preflightHostProfile = preflightSandboxRemedy === 'container_apparmor_userns'
   // Found but refused is not "not installed": the install command would put the
   // same refused file back, so the plugin row says why it was refused instead.
   const pluginRefusal = preflight ? pluginRefusalCopy(preflight) : null
@@ -197,9 +200,13 @@ export function PrereqCard({
                   ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
                   : preflightFixCommand
                     ? i18nT('pages.settings.remoteCrewPanel.aws_check_apparmor_userns')
-                    : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
+                    : preflightHostProfile
+                      ? i18nT('pages.settings.remoteCrewPanel.aws_check_container_apparmor_userns')
+                      : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
             : errMsg(preflightQuery.error, i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
-          footer={preflightFixCommand ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand> : undefined}
+          footer={preflightFixCommand
+            ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand>
+            : preflightHostProfile ? <ContainerHostProfile /> : undefined}
           report={preflightNoSandbox ? reportForError(preflightQuery.error) : undefined}
           askAgent
         />
@@ -294,6 +301,9 @@ const IDENTITY_START_URL_ERROR_ID = 'remote-crew-identity-start-url-error'
  *  typed URL breaks, or 'empty' while the field holds nothing. */
 export type StartUrlProblem = 'empty' | 'characters' | 'not_https' | 'credentials' | 'port' | 'not_a_url'
 
+/** Why the server suggests no Kiro identity for the crew. */
+export type IdentityUnknownCause = 'no_answer' | 'no_portal' | 'work_account'
+
 /** The launch form: size (a tier or a custom instance type), subnet, the Kiro identity the
  *  crew signs in as, billing note and Launch. */
 export function LaunchFormCard({
@@ -321,7 +331,7 @@ export function LaunchFormCard({
   subnetErr: string | null
   identityQuery: UseQueryResult<CloudIdentity>
   identityChosen: boolean
-  identityUnknownCause: 'no_answer' | 'no_portal' | null
+  identityUnknownCause: IdentityUnknownCause | null
   identityRadioShown: boolean
   identityMode: 'builder_id' | 'identity_center'
   identityStartUrl: string
@@ -461,13 +471,14 @@ export function LaunchFormCard({
                 askAgent
               />
             </>
-          ) : identityUnknownCause !== null ? (
+          ) : identityUnknownCause !== null && !(identityChosen && identityUnknownCause === 'work_account') ? (
             <>
               {/* askAgent ON, as above. The server suggests nothing, so no radio
                   is checked until the user picks, and Launch waits for that pick.
                   The notice names the cause the server reported: whoami did not
                   answer, or an Identity Center sign-in was read without its
-                  portal address; after a pick it says the choice is theirs.
+                  portal address; after a pick it says the choice is theirs. A
+                  Work account was read, so after a pick nothing is left to say.
                   `partial`, not red: the form still works, only the preselect
                   is missing. A signed-out kiro-cli no longer lands here. */}
               <ErrorNotice
@@ -477,9 +488,11 @@ export function LaunchFormCard({
                 message={i18nT(
                   identityChosen
                     ? 'pages.settings.remoteCrewPanel.identity_unknown_chosen'
-                    : identityUnknownCause === 'no_portal'
-                      ? 'pages.settings.remoteCrewPanel.identity_unknown_no_portal'
-                      : 'pages.settings.remoteCrewPanel.identity_unknown_no_answer',
+                    : identityUnknownCause === 'work_account'
+                      ? 'pages.settings.remoteCrewPanel.identity_work_account'
+                      : identityUnknownCause === 'no_portal'
+                        ? 'pages.settings.remoteCrewPanel.identity_unknown_no_portal'
+                        : 'pages.settings.remoteCrewPanel.identity_unknown_no_answer',
                 )}
                 askAgent
               />

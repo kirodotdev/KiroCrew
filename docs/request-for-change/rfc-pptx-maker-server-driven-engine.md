@@ -1,5 +1,6 @@
 ---
 title: "PPTX Maker: follow SDPM v0.10"
+summary: "Nothing; the document lands first because following SDPM v0.10 replaces the app's four agents with one, and the First Principles lane reads that decision off the base branch. Where \"Start a deck\" opens the chat is deferred to a separate change. Verified at `ad5b1e670` and re-read at `557c8f8e64` and `fe535ad137`, then on the app repository `KiroCrewCaptain/kirocrew-app-pptx-maker` at `1c47c5099d` (pinned by core's `adoption-pins.json` since #30149): `backend/engine_source.py` pins `ENGINE_TAG = \"v0.3.8\"`, `agents/` ships `pptx-maker-{spec,vibe,style,composer}.json` loading prompts by `file://` from `mcp-local/acp-agent-prompts/`, `prompts/spec-studio.md` overrides the engine prompt, and `ui/src/PptxMakerPage.tsx` `startChat` opens a chat page through the host's `openChat` launcher. The implementation lands in the app repository, then a pin bump in core; no app PR is open yet, and core [#15394](https://github.com/kirodotdev/KiroCrew/pull/15394) changes the built-in copy an adopted host no longer runs"
 status: draft
 author: sktok
 created: 2026-09-30

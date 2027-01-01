@@ -29,7 +29,7 @@ WeCom console.
 1. **Create an AI bot** — in the WeCom admin console, open **应用管理 → AI 智能体**
    and create a bot. Its settings page shows a **Bot ID** and a **Secret**.
 2. **Note the userids** — every WeCom member has a `userid` (账号). Collect the
-   ones you want to let in.
+   ones you want to let in, from each member's page in the admin console.
 3. **Save the credentials** to `~/.kiro/crew/.env`:
    ```
    WECOM_BOT_ID=your-bot-id
@@ -139,7 +139,7 @@ Everything lives in the `wecom` section of `config.json`:
 | `enabled` | `false` | Turns the channel on |
 | `allowed_users` | `[]` | `{ "userid", "name" }` entries allowed to chat (empty = owner only) |
 | `allow_all_users` | `false` | Allow every organization member to DM the bot |
-| `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
+| `soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact |
 | `hard_threshold_pct` | `95` | Context % hard cutoff |
 | `ws_url` | `wss://openws.work.weixin.qq.com` | WeCom AI-bot endpoint |
 | `session_folder` | `""` | Folder that WeCom sessions are filed under |
@@ -220,8 +220,10 @@ How it behaves:
   mode. On harnesses such as pi, which do not report their connected tools to the
   approval check, text replies follow the approval setting too. A file, or a message to
   someone else, follows the approval setting.
-- **On macOS and Windows** every WeCom message still asks for each tool, the text
-  reply included, whatever the setting.
+- **On macOS and Windows** the approval setting works the same. The check that a message
+  really came from WeCom is weaker there than on Linux: a program on that computer that
+  tampers with the connection's memory could fake a message from someone on the list. On
+  Windows chats run without a sandbox, so that includes a program a chat runs.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the

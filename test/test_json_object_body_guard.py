@@ -496,6 +496,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "<default>",
         _BOUNDED_CONTROL_FIELDS,
     ),
+    # One value id of at most 64 characters.
+    "handlers/chat_workflow_launch.py::api_chat_slot_workflow_launch": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
+    ),
     # chat_folders_routes.py: the reorder endpoint carries a bounded list of folder
     # ids and integer orders, capped at the folder ceiling, so it takes a
     # per-route byte ceiling sized from that entry budget rather than the
@@ -525,6 +530,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # the cap; the sites that carry a chat message, queued-edit text, follow-up
     # prompts, or injected context/note content stay uncapped.
     "chat_api/chat_send.py::_api_chat_send": ("None", _UNBOUNDED_USER_CONTENT),
+    # The same body once more, after the chat refused it: read once already.
+    "desktop_run.py::settle": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_create.py::api_chat_slot_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A hub's decision on a remote work item: one string, capped by the store.
     "handlers/remote_work_item.py::api_chat_slot_work_item_patch": (

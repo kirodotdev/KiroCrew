@@ -338,7 +338,14 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     ),
     "_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_channel_reply": ("function", False, "(self, channel_id: 'str') -> \"'ReplyFn'\""),
-    "_channel_turns": ("function", False, "(self, images: 'Sequence[str]' = ()) -> 'ChannelTurns'"),
+    "_channel_turns": (
+        "function",
+        False,
+        (
+            "(self, images: 'Sequence[str]' = (), question: '_ledger.Question | None' = None) "
+            "-> 'ChannelTurns'"
+        ),
+    ),
     "_configured_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_drain_queue": ("function", True, "(self, session_key: 'str') -> 'None'"),
     "_enqueue_with_receipt": (
@@ -487,7 +494,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_record_turn": (
         "function",
         True,
-        "(self, record: 'TurnRecord', images: 'Sequence[str]' = ()) -> 'None'",
+        (
+            "(self, record: 'TurnRecord', images: 'Sequence[str]' = (), question: 'Question | "
+            "None' = None) -> 'None'"
+        ),
     ),
     "_render_config": ("function", False, "(self) -> 'tuple[bool, bool, bool]'"),
     "_resolve_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),

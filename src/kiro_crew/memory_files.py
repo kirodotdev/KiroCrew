@@ -103,6 +103,17 @@ def memory_files_for(roots: MemoryRoots) -> "Any":
     return provider.files_for(roots)
 
 
+def without_leading_marks(text: str) -> str:
+    """*text* without the byte-order marks it starts with (a "UTF-8 with BOM" save).
+
+    Takes text already decoded as strict ``utf-8``: a ``utf-8-sig`` text read answers
+    ``""`` for a file cut inside the mark, and the next append would replace that
+    file. Every leading mark goes, because a write puts none back: one left at the
+    start would be taken for the file's own mark by the read after it.
+    """
+    return text.lstrip("\ufeff")
+
+
 class LocalMemoryFiles:
     """``MemoryFiles`` over the local filesystem -- the public default.
 
@@ -176,7 +187,7 @@ class LocalMemoryFiles:
                 "memory read target is not a lone regular inode (hardlink/special)",
             )
             raise OSError(f"memory read refused (leaf is not a lone regular file): {path}")
-        return path.read_text(encoding="utf-8")
+        return without_leading_marks(path.read_text(encoding="utf-8"))
 
     def read_text_for_rewrite(self, path: Path) -> str:
         """See ``MemoryFiles.read_text_for_rewrite``.
@@ -204,7 +215,7 @@ class LocalMemoryFiles:
             raise OSError(f"memory write refused (rewrite leaf is not a lone regular file): {path}")
         # Strict decode on this read-modify-write path: the caller rewrites the
         # whole file, so a lossy read would persist U+FFFD over the original bytes.
-        return path.read_text(encoding="utf-8")
+        return without_leading_marks(path.read_text(encoding="utf-8"))
 
     def write(self, path: Path, content: str, *, newline: Optional[str] = None) -> None:
         """See ``MemoryFiles.write`` -- an UNCONDITIONAL publish."""
@@ -489,7 +500,7 @@ class LocalMemoryFiles:
         # setups like a symlinked /home, those components are not
         # agent-writable, and stat-ing through a symlink is harmless there --
         # the same Windows-only rationale as the themes wiring
-        # (dashboard/handlers/themes.py::_resolve_local_source). The walk
+        # (dashboard/handlers/themes_install.py::_resolve_local_source). The walk
         # assumes the operator-configured workspace is absolute (every
         # in-tree constructor passes one); a relative workspace would walk
         # only the components the path itself names.
@@ -682,7 +693,7 @@ class LocalMemoryFiles:
             ):
                 continue  # rewritten mid-read: retry for a stable version
             try:
-                content = data.decode("utf-8")
+                content = without_leading_marks(data.decode("utf-8"))
             except UnicodeDecodeError:
                 logger.warning("memory file is not valid UTF-8: %s", path)
                 return refused("file is not valid UTF-8")

@@ -1,5 +1,6 @@
 # Under the strict check, the aws and Session Manager plugin rows name that check's own rules
 
+Summary: With the strict provider-binary check on, a refused `aws` or Session Manager plugin, and a plugin whose folder is left off its children's PATH, are reported with that check's own rules (a `/usr/local/bin` path through no symbolic link, only root able to change it and every folder above it), set up by the administrator; what is accepted is unchanged (supersedes, in part, the 2026-12-10 left-off entry's next step under the strict check).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-11
 Supersedes: 2026-12-10-an-accepted-session-manager-plugin-whose-folder-is-left-off-is-reported-with-that-folder.md (in part: "so the next step asks the computer's administrator to stop other accounts from changing that folder, and gives no command", under the strict provider-binary check only)

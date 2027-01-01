@@ -170,13 +170,17 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
-                # A routine is skipped while a desktop chat has a turn, or a send that
-                # reserved one.
-                ("desktop_routine.py", "_in_use"),
+                # A routine waits while a desktop chat has a turn, or a send that reserved one.
+                ("desktop_routine.py", "in_use"),
+                # Its run is open for a card alone once no turn of its chat works or is to.
+                ("desktop_run_end.py", "waits_at_card"),
                 # The live voice steers a turn or a send that reserved one, and closes a chat it
                 # made only while nothing holds it.
                 ("live_voice_tasks.py", "Desk._message"),
                 ("live_voice_tasks.py", "Desk._unused_closes"),
+                # A request that waits for the desktop agent starts once no desktop chat
+                # has a turn, or a send that reserved one.
+                ("desktop_queue.py", "Line.in_use"),
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
@@ -350,7 +354,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_control_parts/session_create.py", "create_session"),
                 # A ready worker is handed to a dispatch only while nothing has
                 # reserved it: a send that has begun makes it a used session.
-                ("ready_worker.py", "_fresh"),
+                ("ready_worker.py", "is_unused"),
                 # The queue verb reports liveness beside the listing, for the
                 # same reason.
                 ("session_control_queue.py", "queue_target"),

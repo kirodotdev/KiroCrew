@@ -823,6 +823,7 @@ async def test_an_owner_run_maps_its_approval_slot_to_its_response(client) -> No
     await _settled(client, created["id"], headers=AS_OWNER)
     slot = client.turn.entered[0]["slot"]
     assert _turn_of({"slot": slot.key, "origin": "native"}) == started["response"]
+    assert slot._workspace_from_bot is True
 
 
 @pytest.mark.asyncio

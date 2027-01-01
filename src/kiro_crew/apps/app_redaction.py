@@ -318,6 +318,7 @@ _CARRIED = frozenset(
         "credential_reload",
         "signed_in_refused",
         "kiro_profile_gone",
+        "no_answer_secs",
         "session_unknown",
         "harness_failure_text",
         "auth_error_code",

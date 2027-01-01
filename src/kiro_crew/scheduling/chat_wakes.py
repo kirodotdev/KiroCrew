@@ -167,16 +167,29 @@ async def session_key_of(state: Any, chat: Conversation) -> str | None:
     return closed
 
 
-def governance_refusal(session_key: str, job: CronJob | None = None) -> str | None:
+def governance_refusal(
+    session_key: str,
+    job: CronJob | None = None,
+    *,
+    fire: bool = False,
+    job_id: str = "",
+    agents: tuple[str, ...] = (),
+) -> str | None:
     """Why policy or a profile forbids the chat on *session_key* to schedule, by the
     ``capabilities.cron`` gate ``cron_add`` runs; at a fire (*job*) also the gate a cron job's
-    fire runs. None when allowed. Both outcomes are audited. Blocking: it reads the profiles."""
-    from kiro_crew.mcp_cron import _vet_cron_capability_governance, vet_job_at_fire_time
+    fire runs. *fire* names a fire whose job is gone: then the cron job's own capability gate,
+    keyed ``cron:<job_id>``, still judges it. None when allowed. Both outcomes are audited.
+    Blocking: it reads the profiles."""
+    from kiro_crew.mcp_cron import (
+        _audit_fire_time_decision,
+        _vet_cron_capability_governance,
+        vet_job_at_fire_time,
+    )
     from kiro_crew.sel import sel
 
     # One tool name for the refusal and the permit.
-    tool = "schedule" if job is None else "schedule_fire"
-    refused = _vet_cron_capability_governance(session_key, tool_name=tool)
+    tool = "schedule_fire" if job is not None or fire else "schedule"
+    refused = _vet_cron_capability_governance(session_key, tool_name=tool, agents=agents)
     if refused:
         return refused
     try:
@@ -188,7 +201,29 @@ def governance_refusal(session_key: str, job: CronJob | None = None) -> str | No
         )
     except Exception:  # noqa: BLE001 - an audit must not stop the call it records
         logger.debug("schedule governance audit failed", exc_info=True)
-    return vet_job_at_fire_time(job) if job is not None else None
+    if job is not None:
+        return vet_job_at_fire_time(job)
+    if fire and job_id:
+        # The capability gate of the cron job's own surface, as vet_job_at_fire_time asks it.
+        refused = _vet_cron_capability_governance(session_key=f"cron:{job_id}")
+        outcome = "denied" if refused else "allowed"
+        _audit_fire_time_decision(job_id, "capabilities.cron", outcome, refused or "")
+        return refused
+    return None
+
+
+def creator_refusal(job: CronJob) -> str | None:
+    """Why a ``task`` profile of an agent that made *job* refuses it, or None. Blocking."""
+    from kiro_crew.mcp_cron import _vet_cron_capability_governance
+
+    if not getattr(job, "creator_agents", None):
+        return None
+    return _vet_cron_capability_governance(
+        f"cron:{job.id}",
+        tool_name="schedule_fire",
+        agents=tuple(job.creator_agents),
+        surface=False,
+    )
 
 
 def utc(at: float) -> str:
@@ -358,6 +393,12 @@ class ChatWakes:
         self.loops = loop_jobs.Loops(self)
         #: Held quiet-time wakes a person's Run now released (:meth:`released`).
         self._run_now: set[str] = set()
+        #: The events a fire waits for the end of now (:meth:`_end_of`), by count.
+        self._waiting: dict[str, int] = {}
+        #: ``channel_servers.wake_policy_at_claim`` as this gateway started: a fire sends its
+        #: wake unjudged, and the Receiver judges it when it takes it.
+        channels = getattr(getattr(orch, "_cfg", None), "channel_servers", None)
+        self.policy_at_claim = getattr(channels, "wake_policy_at_claim", False) is True
 
     def idle_every(self, job_id: str | None) -> int | None:
         """The quiet time of the stored job *job_id* (:func:`quiet_every`), else None, also
@@ -465,10 +506,11 @@ class ChatWakes:
             if row.ended == f"{prefix}{job.id}_{occurrence(job, time.time())}":
                 # This occurrence ran already, its end came after its fire's wait: the run
                 # takes that end's outcome, with no policy check and no send.
-                if row.outcome.get("error"):
-                    job.last_status, job.last_error = "error", str(row.outcome["error"])
+                take_outcome(job, row.outcome)
                 return None
         loop_stop_at = 0.0
+        #: Whether this fire judged its event against policy: else the Receiver does.
+        checked = False
         if loop is not None:
             # Its own rules instead of a schedule's policy check and fixed limits.
             loop_stop_at = time.monotonic() + max(
@@ -487,12 +529,19 @@ class ChatWakes:
                     "the chat's transcript cannot be read now",
                 )
                 return None
-            refused = await asyncio.to_thread(governance_refusal, key, job)
+            # With no signing key the wake goes unsigned, and the claim judges only a signed
+            # one: then the fire judges it, as before.
+            at_claim = self.policy_at_claim and await asyncio.to_thread(wake_rights.key_readable)
+            # A one-shot is gone by the claim, so its makers are asked here too.
+            refused = await asyncio.to_thread(
+                creator_refusal if at_claim else functools.partial(governance_refusal, key), job
+            )
             if refused:
-                # A cron job's fire-time denial: a repeating one waits for its next time, a one-shot parks.
-                job.clear_carried_result()
-                job.last_status, job.last_error, job.fire_time_denied = "error", refused, True
+                # A cron job's fire-time denial: a repeating one waits for its next
+                # time, a one-shot parks.
+                take_outcome(job, denial(refused))
                 return None
+            checked = not at_claim
         if (
             loop is None
             and every is not None
@@ -516,9 +565,15 @@ class ChatWakes:
         budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
         # A loop's own waits before the send came out of the same time limit.
         stop_at = loop_stop_at or time.monotonic() + budget
+        # This occurrence was sent already and still waits for its end: a fire again of it.
+        again = self.pending is not None and self.pending.row(job.id).pending == (
+            f"{prefix}{job.id}_{at}"
+        )
         try:
             # On disk before the send: a restart in between sends this id again.
-            event_id, ran = await self._claim_pending(job.id, f"{prefix}{job.id}_{at}")
+            event_id, ran = await self._claim_pending(
+                job.id, f"{prefix}{job.id}_{at}", checked=checked
+            )
         except OSError as exc:
             logger.warning("chat wakes: pending wake not saved (%s)", exc.strerror)
             job.run_never_started = True
@@ -540,8 +595,7 @@ class ChatWakes:
             # This occurrence ran already: the chat holds its row, and its end's outcome
             # is this run's.
             stored = self.pending.row(job.id).outcome if self.pending is not None else {}
-            if stored.get("error"):
-                job.last_status, job.last_error = "error", str(stored["error"])
+            take_outcome(job, stored)
             return None
         try:
             await self._send_pending(chat, job, event_id, every, stop_at)
@@ -563,9 +617,17 @@ class ChatWakes:
             # The chat did not take it in time: the event stays and still comes. The run is
             # skipped, so the job's previous outcome stands, as for any skipped run.
             job.run_skipped = True
+            # The row's mark, not this fire's: an earlier send of it may have gone unjudged.
+            judged = self.pending is not None and self.pending.row(job.id).checked
+            if loop is None and not judged and job.schedule.kind == "at" and not manual:
+                # The claim judges it later: the one-shot stays due, so the fire after this
+                # one takes that end and parks it on a refusal, as a refused fire does.
+                job.run_never_started = True
+                # Only its first wait leaves a run row, as with the switch off: a chat
+                # that stays closed would add one more each time it is tried again.
+                job.quiet_run = again
             return None
-        if outcome.get("error"):
-            job.last_status, job.last_error = "error", str(outcome["error"])
+        take_outcome(job, outcome)
         return None
 
     async def _send_pending(
@@ -824,7 +886,8 @@ class ChatWakes:
         ``not_found`` for an id that names no job, ``unavailable`` while the store is not
         loaded or could not be read, and for a delivery id while a send's answer is not kept
         yet, which that id may name. Raises ``OSError`` when the end cannot be written:
-        nothing changed then.
+        nothing changed then; or when a late refusal cannot be written on its job: the end
+        is kept, and the same report again writes the refusal.
         """
         held, cron = self.pending, self.cron
         if held is None or cron is None or cron._load_failed:
@@ -868,10 +931,43 @@ class ChatWakes:
                 await self._after_end(
                     job_id, ended_id, signed=ended_id == event_id, outcome=outcome
                 )
+            else:
+                # Reported already: a refusal whose write on the job failed is written now.
+                job_id = next((j for j, row in held.rows.items() if row.ended == event_id), "")
+                ended_id = event_id
+            if job_id:
+                await self._late_denial(job_id, ended_id, outcome)
         finally:
             # Also after a refused one: a fire that waits asks again whether its own ended.
             async with self._ended_news:
                 self._ended_news.notify_all()
+
+    async def _late_denial(self, job_id: str, event_id: str, outcome: dict[str, Any]) -> None:
+        """A refusal the claim made after its fire stopped waiting, for a repeating job:
+        written on the job as its run's denial, as the fire would have (a one-shot stays due
+        for that, and its next fire takes it). Nothing while a fire waits for that occurrence
+        *event_id*: it takes it; a fire waiting for a later one does not.
+        Raises ``OSError`` when the job cannot be written, and ``Fault("unavailable")`` when
+        the job store cannot be read, so the end stays owed and its report again writes it."""
+        cron = self.cron
+        job = cron.get_job(job_id) if cron is not None else None
+        if cron is None or job is None or outcome.get("denied") is not True:
+            return
+        if event_id in self._waiting:
+            return  # The fire that waits for this occurrence takes it.
+        if job.schedule.kind == "at" or self.loops.job(job_id) is not None:
+            return
+        from kiro_crew.cron_service.store import CronStoreUnreadable
+
+        try:
+            # The engine's own write of a denial outside a run.
+            await asyncio.to_thread(
+                cron._deny_changed_script_locked, [job_id], str(outcome.get("error", ""))
+            )
+        except CronStoreUnreadable as exc:
+            # The job store went unreadable since the check in ``ended``: as there, the end
+            # stays owed, and the other owed ends are still reported.
+            raise Fault("unavailable") from exc
 
     async def _after_end(
         self, job_id: str, event_id: str, *, signed: bool, outcome: dict[str, Any]
@@ -909,6 +1005,18 @@ class ChatWakes:
         left the inbox with no end owed (:meth:`_finished`), at most once per
         :data:`_ASK_GAP_SECS`: sent again, a finished event is answered by the store with no
         new row, and what waited before it may have run meanwhile."""
+        self._waiting[event_id] = self._waiting.get(event_id, 0) + 1
+        try:
+            return await self._wait_end(chat, job_id, event_id, budget)
+        finally:
+            self._waiting[event_id] -= 1
+            if not self._waiting[event_id]:
+                del self._waiting[event_id]
+
+    async def _wait_end(
+        self, chat: Conversation, job_id: str, event_id: str, budget: float
+    ) -> dict[str, Any] | None:
+        """:meth:`_end_of`'s wait."""
 
         def came() -> bool:
             row = self.pending.row(job_id) if self.pending is not None else None
@@ -955,18 +1063,27 @@ class ChatWakes:
             return False
         return True
 
-    async def _claim_pending(self, job_id: str, event_id: str) -> tuple[str, bool]:
+    async def _claim_pending(
+        self, job_id: str, event_id: str, *, checked: bool = False
+    ) -> tuple[str, bool]:
         """The event *job_id*'s fire sends: the pending one on disk, else *event_id*,
         written as pending now unless it is the one that ended last. With whether it ended
-        already. Raises ``OSError``."""
+        already. *checked*: whether this fire judged it against policy. The row keeps it for
+        the Receiver (:meth:`checked_at_fire`) only while every fire that sent the occurrence
+        judged it. Raises ``OSError``."""
 
         def claim(rows: dict[str, pending_rows.Row]) -> tuple[str, bool]:
             row = rows.get(job_id) or pending_rows.Row()
             if row.pending:
+                # Judged at fire only while every fire that sent it judged it: any send that
+                # was not may be the one waiting in the inbox, so a resend can clear the mark
+                # and never set it.
+                if row.checked and not checked:
+                    rows[job_id] = replace(row, checked=False)
                 return row.pending, False
             if row.ended == event_id:
                 return event_id, True
-            rows[job_id] = replace(row, pending=event_id, sent=0.0, delivery="")
+            rows[job_id] = replace(row, pending=event_id, sent=0.0, delivery="", checked=checked)
             return event_id, False
 
         return await self._write_pending(claim)
@@ -980,6 +1097,23 @@ class ChatWakes:
         if rows is None:
             raise OSError("the pending wakes are not loaded")
         return await self.loops.locked(lambda: rows.update(change))
+
+    async def checked_at_fire(self, event_id: str) -> bool:
+        """Whether the fire that sent the pending event *event_id* judged it against policy.
+        No: the Receiver judges it when it takes it, whatever this gateway's switch says now,
+        also for an event no row names (another build's, or one whose row went). A no from
+        the rows in memory is asked of the file again, which another gateway on this data
+        home may have written since."""
+        held = self.pending
+        if held is None:
+            return False
+        if any(row.pending == event_id and row.checked for row in held.rows.values()):
+            return True
+        try:
+            rows = await asyncio.to_thread(held.read)
+        except OSError:
+            return False
+        return any(row.pending == event_id and row.checked for row in rows.values())
 
     # ── What the tool calls ──
 
@@ -1058,12 +1192,13 @@ class ChatWakes:
         follows: wake_rights.Follows,
         lends: Callable[[], bool] = lambda: True,
         pause_began: float | None = None,
+        agents_of: Callable[[str], tuple[str, ...]] | None = None,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
         the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
-        kept pause (``dashboard.kept_pause``), one that began then. Raises ``ValueError``
+        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. Raises ``ValueError``
         with words for the model when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
@@ -1076,7 +1211,8 @@ class ChatWakes:
         key = await session_key_of(self._orch.dashboard_state, chat)
         if key is None:
             raise ValueError("this chat's transcript cannot be read now. Nothing was set.")
-        refused = await asyncio.to_thread(governance_refusal, key)
+        agents = agents_of(key) if agents_of is not None else ()
+        refused = await asyncio.to_thread(governance_refusal, key, agents=agents)
         if refused:
             raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
@@ -1119,6 +1255,7 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
+            job.creator_agents = list(agents)
             if when.get("every_secs"):
                 # A quiet time keeps today's 15 s floor (NU-A31), not cron_add's 60 s one,
                 # which the builder applies. Only this store holds such a job.
@@ -1229,6 +1366,24 @@ class ChatWakes:
         for task in self._ends:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def denial(refused: str) -> dict[str, Any]:
+    """The outcome of a wake that policy or a profile refused: the refusal's words, a
+    fire-time denial (:func:`take_outcome`), and no turn, so a quiet-time job counts no wake."""
+    return {"error": refused, "denied": True, "no_turn": True}
+
+
+def take_outcome(job: CronJob, outcome: dict[str, Any]) -> None:
+    """Set *job*'s run fields from its wake's *outcome*: an error as the run's error, and a
+    refusal (:func:`denial`) as a fire-time denial, so a one-shot parks and a repeating job
+    waits for its next time, as when the fire itself refused it."""
+    if not outcome.get("error"):
+        return
+    if outcome.get("denied") is True:
+        job.clear_carried_result()
+        job.fire_time_denied = True
+    job.last_status, job.last_error = "error", str(outcome["error"])
 
 
 def _job_in(event_id: object) -> str | None:

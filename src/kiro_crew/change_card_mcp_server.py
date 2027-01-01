@@ -33,6 +33,7 @@ import re
 import shlex
 import string
 import urllib.parse
+from collections.abc import Iterable
 from typing import Any
 
 # The catalog's helpers are imported where they are used: ``change_card_catalog_kinds``
@@ -357,13 +358,8 @@ def params_schema() -> dict[str, Any]:
 
 def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     """Normalize the card's parameters. Raises ``CardCatalogError``."""
-    from kiro_crew.change_card_catalog_kinds import (
-        _check_mcp_spec_shapes,
-        _clean_bool,
-        _fail,
-        _only,
-        valid_mcp_name,
-    )
+    from kiro_crew.change_card_catalog_kinds import _clean_bool, _fail, _only
+    from kiro_crew.change_card_catalog_params import _check_mcp_spec_shapes, valid_mcp_name
 
     _only(
         p,
@@ -562,6 +558,29 @@ def _env_changed(before: dict[str, Any] | None, after: dict[str, Any] | None) ->
     return (old if isinstance(old, dict) else {}) != (new if isinstance(new, dict) else {})
 
 
+#: An env or headers row's key naming each entry it touches and how: ``added``,
+#: ``changed`` or ``removed``. The row's ``add`` and ``remove`` keep the values for the
+#: owner's dashboard; a channel card, which everyone in the conversation reads, draws
+#: the names alone (``change_card_channel_rows``).
+PAIR_NAMES_KEY = "pair_names"
+
+
+def pair_names(added: Iterable[Any], removed: Iterable[Any]) -> list[dict[str, str]]:
+    """The ``PAIR_NAMES_KEY`` value for entries *added* and *removed*, sorted by name.
+
+    A name on both sides changed its value. Every env and headers row of every card
+    that lists entries builds it here, so a channel never needs a value to say one.
+    """
+    new, old = {str(k) for k in added}, {str(k) for k in removed}
+    return [
+        {
+            "name": k,
+            "change": "changed" if k in new and k in old else "added" if k in new else "removed",
+        }
+        for k in sorted(new | old)
+    ]
+
+
 def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The rows that show how one server entry changes, field by field.
 
@@ -597,7 +616,7 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
         added = [k for k in new if k not in old or new[k] != old[k]]
         if not removed and not added:
             continue
-        diff: dict[str, Any] = {"label": label}
+        diff: dict[str, Any] = {"label": label, PAIR_NAMES_KEY: pair_names(added, removed)}
         if added:
             diff["add"] = [_display(f"{k}{sep}{_plain(new[k])}") for k in sorted(added)]
         if removed:

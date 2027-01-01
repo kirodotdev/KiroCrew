@@ -16,6 +16,19 @@ when it is off. Text is split into overlapping chunks so a match can be quoted
 in context, and entities and relations found in each chunk are linked into a
 graph that connects passages across different files.
 
+You can also ask the agent to find web sources on a topic. The built-in
+`find-sources` skill lists at most ten pages and adds only the ones you pick,
+each after reading it in full. Adding to the Global library needs
+`knowledge.auto_add_documents`; a bot with its own library adds the pages there
+whether the switch is on or off.
+
+A very long document can be cut: only its start is stored, and its end is not
+searchable. The Knowledge page marks such a source "Partly indexed" and, when it
+can, names the last searchable line. A cut inside the first line reads "only the start
+is searchable". A source with several documents shows how many are partly indexed; a
+folder source lists the line on each file's row. To cover the end, add it as separate
+smaller documents.
+
 A single web page can be added too: Add Source, then Web Page, then paste an
 `https://` link. Kiro Crew fetches it once itself, with no agent involved, and stores
 the text, with the link and the fetch time on the source row; Sync fetches it

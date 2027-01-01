@@ -74,6 +74,10 @@ def card_only(op: str, op_args: dict[str, Any]) -> bool:
 _OPEN_OPS = frozenset({"navigate", "scroll", "set_appearance", "resize"})
 
 
+#: Ops that put nothing into a page (:func:`puts_in`), beside the ones that only read it.
+_PUTS_NOTHING_IN = READ_ONLY_OPS | _OPEN_OPS | {"back", "hover", "tabs", "http_get"}
+
+
 #: Ops that act on the page: a host "act" grant covers them.
 _ACT_OPS = frozenset(
     {
@@ -103,6 +107,12 @@ def reads_only(op: str, op_args: dict[str, Any]) -> bool:
     if op == "tabs":
         return str(op_args.get("action") or "list") == "list"
     return op in READ_ONLY_OPS
+
+
+def puts_in(op: str) -> bool:
+    """The op can leave something in a page that is lost with it (``LiveHub.note_input``). One
+    that this module does not name counts."""
+    return op not in _PUTS_NOTHING_IN
 
 
 def host_trust_class(op: str, op_args: dict[str, Any]) -> str:
@@ -168,5 +178,6 @@ __all__ = [
     "READ_ONLY_OPS",
     "args_are_scalar",
     "host_trust_class",
+    "puts_in",
     "reads_only",
 ]

@@ -1,5 +1,6 @@
 ---
 title: MCP resource subscriptions -- wake a session when an MCP resource it subscribed to changes
+summary: "Accepted by @bolichen97 on 2026-12-27 with the §4.11 amendment ([review on #58498](https://github.com/kirodotdev/KiroCrew/pull/58498#pullrequestreview-6522703338)). Phase 1's test (#24713) and Phases 2 to 4 are on main from [#34124](https://github.com/kirodotdev/KiroCrew/pull/34124) (merged 2026-11-20): the holder and its store (`mcp_gateway/resource_subscription_store.py`, `resource_subscriptions.py`) and `resource_subscribe` on `kirocrew-core`. Amended 2026-12-24 with §4.11 (remote Streamable HTTP servers, Phase 5, #58471), not built. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: accepted
 author: unstablebrainiac
 created: 2026-10-13

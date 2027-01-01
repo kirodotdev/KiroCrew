@@ -39,15 +39,20 @@ stay on the holder's own link. No bearer, header value or message body is logged
 from __future__ import annotations
 
 import asyncio
+import email.utils
 import hashlib
 import hmac
 import itertools
 import json
 import logging
+import math
+import random
 import secrets
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -87,6 +92,14 @@ MAX_HELD_BYTES = 256 * 1024 * 1024
 #: sent: well inside the bridge's 600 s read, so a runtime never sees a failure for a
 #: call that is sent later.
 SLOT_WAIT_SECS = 120.0
+#: After the server answers 429, no new request is sent upstream for its full
+#: ``Retry-After``, and for at least this many seconds doubled per 429 in a row (that
+#: backoff, not the server's wait, capped at :data:`LIMIT_BACKOFF_MAX_SECS`), plus up to
+#: a quarter more of random jitter. A new request is answered 429 locally meanwhile, so
+#: runtimes that retry at once do not reach the server; answers to server requests,
+#: cancellations and other notifications still go through. A 2xx starts the count over.
+LIMIT_BACKOFF_FIRST_SECS = 5.0
+LIMIT_BACKOFF_MAX_SECS = 900.0
 #: How long ending one upstream session may take (gateway shutdown waits on it).
 _CLOSE_TIMEOUT_SECS = 5.0
 #: How long reading the provider's account may take before the call is refused.
@@ -175,6 +188,34 @@ class _Pending:
             self._caller.unsent.add(self._id)
 
 
+def _http_date(value: Optional[str]) -> Optional[float]:
+    """An HTTP-date as a POSIX time; ``-0000`` (no zone named) is UTC. Junk is None."""
+    try:
+        when = email.utils.parsedate_to_datetime((value or "").strip())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.timestamp()
+
+
+def _retry_after_secs(value: Optional[str], date: Optional[str] = None) -> float:
+    """A ``Retry-After`` in seconds: delta-seconds, or an HTTP-date (RFC 9110 section
+    10.2.3) as the seconds from the response's own ``Date`` to it, so a gateway clock
+    that runs ahead of the server's does not shorten the wait. With no usable ``Date``
+    the local clock is the reference. A past date or junk is 0."""
+    text = (value or "").strip()
+    try:
+        secs = float(text)
+    except ValueError:
+        until = _http_date(text)
+        if until is None:
+            return 0.0
+        sent = _http_date(date)
+        secs = until - (time.time() if sent is None else sent)
+    return secs if math.isfinite(secs) and secs > 0 else 0.0
+
+
 def _id_key(value: Any) -> str:
     """A JSON-RPC id as a set key that keeps ``1`` and ``"1"`` apart."""
     return json.dumps(value, sort_keys=True)
@@ -227,6 +268,13 @@ class SharedRemoteSession:
         self._slotted: set[int] = set()
         #: Upstream sessions this share started (for tests and the E2E).
         self.sessions_started = 0
+        #: Monotonic clock; a test replaces it.
+        self._clock: Callable[[], float] = time.monotonic
+        #: Nothing is sent upstream before this time (:meth:`_limited`), the 429s in a
+        #: row that set it, and when the last of them was counted.
+        self._not_before = 0.0
+        self._limit_streak = 0
+        self._limit_counted_at = float("-inf")
         #: Closed whole: nothing more is admitted, sent or published.
         self._closed = False
 
@@ -351,7 +399,10 @@ class SharedRemoteSession:
         # After the last wait before the POST: a request that queued for a slot or a
         # client across an account switch is refused here, never sent.
         self._refuse_if_closed()
+        if "method" in frame and "id" in frame:
+            self._refuse_if_limited()
         self._use(client)
+        sent_at = self._clock()
         try:
             resp = await client.post(
                 self.url,
@@ -370,15 +421,67 @@ class SharedRemoteSession:
             self._unuse(client)
             raise
         if 200 <= resp.status < 300:
+            self._limit_streak = 0
             self._leases[id(resp)] = client
             return resp
+        relayed = {k: resp.headers[k] for k in ("Retry-After", "Content-Type") if k in resp.headers}
+        if resp.status == 429:
+            # From the status line and headers: a slow or cut body must not delay the hold.
+            self._limited(relayed.get("Retry-After"), resp.headers.get("Date"), sent_at)
         try:
             body = await _read_all(resp.content, _MAX_REFUSAL_BYTES, cut=True) or b""
         finally:
             resp.release()
             self._unuse(client)
-        relayed = {k: resp.headers[k] for k in ("Retry-After", "Content-Type") if k in resp.headers}
         raise _Refused(resp.status, relayed, body)
+
+    def _limited(
+        self,
+        retry_after: Optional[str],
+        date: Optional[str] = None,
+        sent_at: Optional[float] = None,
+    ) -> None:
+        """Record a 429: hold every upstream send until its ``Retry-After`` and the
+        backoff for this many 429s in a row have both passed (with jitter).
+
+        A 429 to a request sent (*sent_at*) before the last counted 429 arrived is the
+        same limit episode: it is not another 429 in a row and adds no backoff, so
+        requests in flight together set one backoff step; it can still lengthen the hold
+        by its own ``Retry-After``. After a success (a streak of 0) any 429 counts."""
+        counted = sent_at is None or self._limit_streak == 0 or sent_at >= self._limit_counted_at
+        backoff = 0.0
+        if counted:
+            self._limit_streak += 1
+            self._limit_counted_at = self._clock()
+            backoff = min(
+                LIMIT_BACKOFF_FIRST_SECS * 2 ** min(self._limit_streak - 1, 20),
+                LIMIT_BACKOFF_MAX_SECS,
+            )
+        # The server's own wait is never shortened; only the local backoff is capped.
+        wait = max(_retry_after_secs(retry_after, date), backoff)
+        if wait <= 0:
+            return
+        wait += random.uniform(0, wait / 4)
+        self._not_before = max(self._not_before, self._clock() + wait)
+        logger.info(
+            "remote share %r: the server is limiting this sign-in (429 #%d); holding sends"
+            " for %.0f s",
+            self.server,
+            self._limit_streak,
+            wait,
+        )
+
+    def _refuse_if_limited(self) -> None:
+        """Answer a new request 429 locally, without sending, while a server limit is
+        being waited out."""
+        left = self._not_before - self._clock()
+        if left > 0:
+            raise _Refused(
+                429,
+                {"Retry-After": str(math.ceil(left)), "Content-Type": "application/json"},
+                b'{"error":"rate_limited","reason":"waiting out the server\'s Retry-After"}',
+                local=True,
+            )
 
     async def _start(self, params: dict[str, Any]) -> dict[str, Any]:
         """Initialize a new upstream session with *params* and publish it; its ``result``.
@@ -543,6 +646,7 @@ class SharedRemoteSession:
         finds no slot within :data:`SLOT_WAIT_SECS` is not sent (:class:`_Busy`)."""
         self._live(session)
         if "method" in frame and "id" in frame:
+            self._refuse_if_limited()
             # A request may hold its stream open until it is answered: it takes a slot,
             # held until its response is released, so answers and cancellations always
             # find a connection.
@@ -998,11 +1102,17 @@ def _client_factory(url: str) -> ClientFactory:
     async def make() -> Any:
         import aiohttp
 
-        from kiro_crew.mcp_gateway.resource_holder_http import vetted_connector
+        from kiro_crew.mcp_gateway.resource_holder_http import (
+            _bounded_cookie_jar,
+            vetted_connector,
+        )
 
         connector = (await vetted_connector(url, limit=_CONNECTIONS))()
         return aiohttp.ClientSession(
             connector=connector,
+            # One client serves every chat on the share: what the server sets is kept
+            # within the same bound as the resource holder's own link.
+            cookie_jar=_bounded_cookie_jar(aiohttp),
             timeout=aiohttp.ClientTimeout(total=None, sock_read=READ_TIMEOUT_SECS),
         )
 

@@ -577,14 +577,34 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
     expected_id, id_err = _expected_id(request.query.get("expected_id"))
     if id_err is not None:
         return id_err
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+    from kiro_crew.workflows.guarded_remove import remove_if_unchanged
+
+    # A card's Undo removes the workflow only at the revision its save made.
+    expected = undo_guard.expected_fingerprint(request)
     try:
-        out = await asyncio.to_thread(svc.remove_definition, workflow_ref, expected_id=expected_id)
+        if expected is None:
+            out = await asyncio.to_thread(
+                svc.remove_definition, workflow_ref, expected_id=expected_id
+            )
+        else:
+            out = await asyncio.to_thread(
+                lambda: remove_if_unchanged(
+                    svc,
+                    workflow_ref,
+                    expected_id=expected_id,
+                    still=lambda d: undo_guard.workflow_fingerprint(d) == expected,
+                )
+            )
     except Exception:
         logger.exception("workflow definition remove failed")
         _audit_authorization(
             request, _OP_DEFINITION_REMOVE, "failed", error="workflow definition remove failed"
         )
         return _error("could not remove workflow", "workflow_definition_write_failed", 500)
+    if out.get("changed"):
+        _audit_authorization(request, _OP_DEFINITION_REMOVE, "denied", error="changed_since_apply")
+        return undo_guard.changed_since_apply()
     if out.get("conflict"):
         return _error(
             _redact_obj(out.get("error") or "workflow revision conflict"),

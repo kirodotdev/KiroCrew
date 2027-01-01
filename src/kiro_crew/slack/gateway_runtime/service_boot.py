@@ -22,7 +22,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import asyncio
@@ -709,6 +709,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         approval_mode=self._approval_mode,
         headless=self._headless,
         gateway_approval_mode=self._approval_mode or "",
+        builtin_skills_sync_task=self._skills_sync_task,
         agent_specs_ready=self._agent_specs_ready,
         # Not when headless: there is no page to open.
         on_page_ready=None if self._headless else self._announce_open_page,
@@ -725,6 +726,13 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         # service is created finds no state on a first start. Without a callback a
         # store another process wrote reloads with no refresh for an open page.
         self.cron_svc.set_refresh_callback(self.dashboard_state.push_refresh)
+
+        async def _routine_gate(job: Any, claim: Any) -> None:
+            from kiro_crew.dashboard import desktop_routine  # with the first routine, not at boot
+
+            await desktop_routine.wait_to_start(self.dashboard_state, job, claim)
+
+        self.cron_svc.set_routine_gate(_routine_gate)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.
@@ -800,6 +808,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
         gateway_approval_mode=self._approval_mode or "",
+        builtin_skills_sync_task=self._skills_sync_task,
         on_serving=self._hold_starting_server,
     )
     if self.dashboard_state:

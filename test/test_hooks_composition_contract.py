@@ -207,9 +207,10 @@ _MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in nam
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
 #: one-module file; these are the tool gate's tiers (``gate_tiers``, ``gate_spec_tiers``), the table's own
-#: checks (``gate_table``) and its typed input (``ToolCall``, beside the extraction it
-#: absorbed).
+#: checks (``gate_table``), its typed input (``ToolCall``, beside the extraction it
+#: absorbed) and a script-hook fire's gate checks (``fire_gates``).
 _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
+    "fire_gates": ("_fire_gates", "_shell_deny_reason"),
     "gate_tiers": tuple("""
         GateFacts _tier_unverifiable_shell _tier_targets _rule_sensitive_path
         _rule_sensitive_bash _rule_exfil _tier_param_paths _tier_write_protected

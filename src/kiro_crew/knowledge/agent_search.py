@@ -16,6 +16,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.embeddings import EmbeddingQueueBusy, watch_queue_refusal
 from kiro_crew.executors import EmbedAdmissionTimeout, run_in_embed_pool
 from kiro_crew.knowledge.audience import Scope
 from kiro_crew.knowledge.embedder import embedder_signature
@@ -31,6 +32,15 @@ MIN_CONFIDENCE_SCORE = 0.012
 #: (with the tool's "keyword results only" note) and no embed runs for a caller
 #: that has given up; the rest of the 60 s is the embed's own.
 EMBED_ADMISSION_SECS = 30.0
+
+#: How long, in all, a search waits for a place in the model's queue when the
+#: queue refused its embed for being full (``EmbeddingQueueBusy``). Twenty searches
+#: at once take about 20 x 110 ms on a 4-core host; a search still without a place
+#: after this answers from keyword and graph matches, with the tool's note.
+QUEUE_WAIT_SECS = 5.0
+
+#: The pause between tries while the queue stays full: about one short embed.
+QUEUE_RETRY_SECS = 0.1
 
 
 async def answer(
@@ -72,17 +82,7 @@ async def answer(
     if embedder is None:
         available = False
     elif plan.get("embed"):
-        try:
-            available, query_vec = await run_in_embed_pool(
-                embed_in_space,
-                embedder,
-                query,
-                embed_sig,
-                _admission_timeout=EMBED_ADMISSION_SECS,
-            )
-        except EmbedAdmissionTimeout:
-            # The model stayed busy past the wait: answer without the vector leg.
-            available = False
+        available, query_vec = await _embed_query(embedder, query, embed_sig)
     else:
         # Nothing to score: the model is not asked, so it is not loaded either.
         available = await asyncio.to_thread(known_availability, embedder)
@@ -100,17 +100,49 @@ async def answer(
     return {"results": results, "available": available}
 
 
+async def _embed_query(embedder: Any, query: str, embed_sig: str | None) -> tuple[bool, Any]:
+    """``(available, vector)``: :func:`embed_in_space` in one embed-pool slot, tried
+    again while the model's queue is full, for :data:`QUEUE_WAIT_SECS` in all.
+
+    Between tries the search holds no pool slot and no thread: it sleeps on the
+    event loop, so the embeds ahead of it can run, and a cancelled search stops
+    here. A pool still busy past its admission wait, and a model that is missing,
+    failed or switched, answer at once without the vector leg, as before.
+    """
+    loop = asyncio.get_running_loop()
+    give_up = loop.time() + QUEUE_WAIT_SECS
+    admission = EMBED_ADMISSION_SECS
+    while True:
+        try:
+            return await run_in_embed_pool(
+                embed_in_space, embedder, query, embed_sig, _admission_timeout=admission
+            )
+        except EmbedAdmissionTimeout:
+            return False, None
+        except EmbeddingQueueBusy:
+            left = give_up - loop.time()
+            if left <= 0:
+                return False, None
+        await asyncio.sleep(min(QUEUE_RETRY_SECS, left))
+        # A retry's admission wait stays inside the queue wait's bound.
+        admission = max(give_up - loop.time(), QUEUE_RETRY_SECS)
+
+
 def embed_in_space(embedder: Any, query: str, embed_sig: str) -> tuple[bool, Any]:
     """``(available, vector)`` for *query*, in the space *embed_sig* names.
 
     Runs inside one embed-pool slot. A model that cannot embed, an embed that
     returns nothing, or a model switched to another space while the search waited
     all give ``(False, None)``: the search then answers from keyword and graph
-    matches and the tool says so.
+    matches and the tool says so. An embed the model's queue refused for being full
+    raises :class:`EmbeddingQueueBusy` instead, so :func:`_embed_query` can try again.
     """
     if not embedder.is_available():
         return False, None
-    vec = embedder.embed(query)
+    with watch_queue_refusal() as refused:
+        vec = embedder.embed(query)
+        if vec is None and refused():
+            raise EmbeddingQueueBusy("embedding queue is busy")
     if vec is None or embedder_signature(embedder) != embed_sig:
         return False, None
     return True, vec

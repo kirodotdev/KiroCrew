@@ -110,6 +110,7 @@ async def start_api_server(
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
     gateway_approval_mode: str = "",  # --approval; empty follows agent.approval_mode live
+    builtin_skills_sync_task: "asyncio.Future[Any] | None" = None,
     on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
@@ -146,7 +147,8 @@ async def start_api_server(
         # Off-loop: a file no trim has reached can be far past its cap.
         notifications=await asyncio.to_thread(_load_notifications),
     )
-    # Before the runner serves a request: a workflow start the model asks for reads it.
+    # Before the runner serves a request: portability and workflow starts read these.
+    state.builtin_skills_sync_task = builtin_skills_sync_task
     state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)

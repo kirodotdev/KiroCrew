@@ -522,10 +522,10 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "581242f236115790fd22d6549ce49b3f72a7fb57",
-        "version": "1.0.23",
-        "treeSha256": "0170a00a1decab2100e462050ee074c755d784ce903b46604acbcf84a75f6653",
-        "archiveSha256": "a99cbb8dd48191c77a928a7f895298a69e012bdf90e08581ae54398c3a731588",
+        "commit": "d3b98b434624142079ad706c9d0c300978040d14",
+        "version": "1.0.25",
+        "treeSha256": "089e8d7ce4858c2c96dab1e4819f1e112c1be9b0fb4f6f99171770d761b64727",
+        "archiveSha256": "cc68d175801a72a9e7bd94956d4950b54434c61711bedb3f131f7071872a6272",
         "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
         # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the

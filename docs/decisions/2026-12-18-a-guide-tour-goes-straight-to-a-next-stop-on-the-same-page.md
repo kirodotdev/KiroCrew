@@ -1,5 +1,6 @@
 # A guide tour goes straight to a next stop on the same page
 
+Summary: A guide tour whose next stop is on the page the person is on goes straight to it on Next or a press of the highlighted place, with no Continue card; a next stop on another page, a press that moved the page and a confirm on a destructive stop keep Continue, and a reload works as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

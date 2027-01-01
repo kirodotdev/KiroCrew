@@ -72,7 +72,7 @@ ROUTE_UNKNOWN_EXIT = 1
 #: both issuers' ``slow_down`` thresholds.
 POLL_INTERVAL_SECS = 5.0
 
-_PROVIDERS = ("builder_id", "idc", "google", "github")
+_PROVIDERS = ("builder_id", "idc", "google", "github", "external_idp")
 
 #: The plain name of each sign-in method, keyed by the provider class a finished
 #: login reports, so the confirmation never shows a stored code like ``Enterprise``.
@@ -82,6 +82,7 @@ _PROVIDER_LABELS = {
     "Enterprise": "IAM Identity Center",
     "Google": "Google",
     "Github": "GitHub",
+    "ExternalIdp": "a Work account",
 }
 
 #: Plain text for the coded poll failures a person can act on; the dashboard's
@@ -92,7 +93,44 @@ _FAILURE_TEXT = {
         "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
+    "work_account_code_not_offered": (
+        "Your company's sign-in service doesn't offer sign-in with a code. If Kiro Crew runs on a "
+        "computer with a browser, open its dashboard there and sign in. Otherwise, choose another "
+        "way to sign in."
+    ),
+    "work_account_code_not_enabled": (
+        "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin "
+        "to turn on device code sign-in for the Kiro app. "
+        'In Microsoft Entra, this setting is called "Allow public client flows".'
+    ),
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. If Kiro Crew runs on a computer with "
+        "a browser, open its dashboard there and sign in. Otherwise, ask your admin to turn it on."
+    ),
 }
+
+#: The same where Kiro Crew takes only codes (a container, an SSH or Session Manager shell):
+#: a browser on that computer would not help. Read from this shell; the gateway may have been
+#: started in another one.
+_CODE_ONLY_FAILURE_TEXT = {
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. Ask your admin to turn it on."
+    ),
+    "work_account_code_not_offered": (
+        "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to "
+        "sign in."
+    ),
+}
+
+
+def _failure_text(code: str) -> str | None:
+    """The words for a coded sign-in failure on this computer, or None for a code with none."""
+    from kiro_crew.auth.shape import Transport, select_transport
+
+    if code in _CODE_ONLY_FAILURE_TEXT and select_transport() is Transport.DEVICE:
+        return _CODE_ONLY_FAILURE_TEXT[code]
+    return _FAILURE_TEXT.get(code)
+
 
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
 #: around it: the browser approval worked and only a later step was refused.
@@ -120,6 +158,15 @@ _REFUSAL_LINE = {
         "could not be read ({detail})."
     ),
 }
+
+
+def _say_hidden(result: dict[str, Any]) -> None:
+    """Say how many Kiro profiles the answer *result* left out, and why."""
+    if hidden := result.get("hidden_profiles"):
+        print(
+            f"Kiro profiles that don't allow sign-in with a code are hidden ({hidden}).",
+            flush=True,
+        )
 
 
 def _refusal_detail(refusal: object) -> str:
@@ -156,17 +203,25 @@ def add_kas_login_parsers(sub: Any) -> None:
         "--provider",
         default="builder_id",
         choices=_PROVIDERS,
-        help="Which identity to sign in with (default: builder_id)",
+        help="Which identity to sign in with (default: builder_id); external_idp is a Work "
+        "account: your company's own sign-in, such as Okta or Microsoft",
     )
     login.add_argument(
         "--start-url",
         default="",
-        help="IAM Identity Center start URL (required with --provider idc)",
+        help="IAM Identity Center start URL (required with --provider idc), or your Kiro start "
+        "URL with --provider external_idp",
+    )
+    login.add_argument(
+        "--email",
+        default="",
+        help="Work email or its domain, with --provider external_idp; only the domain is sent",
     )
     login.add_argument(
         "--region",
         default="",
-        help="IAM Identity Center region (default: the Builder ID region)",
+        help="IAM Identity Center region (default: the Builder ID region), or your company's "
+        "Kiro Region with --provider external_idp (default: looked up)",
     )
     from kiro_crew.cli_kas_api_key import add_api_key_flags
 
@@ -350,21 +405,31 @@ def _login(args: argparse.Namespace) -> int:
     if args.provider == "idc" and not (args.start_url or "").strip():
         print("❌ --provider idc requires --start-url", file=sys.stderr)
         return 2
-    # Only IdC consumes a start URL, and only the AWS providers (builder_id, idc)
+    email = (getattr(args, "email", "") or "").strip()
+    if args.provider == "external_idp" and not (email or (args.start_url or "").strip()):
+        print("❌ --provider external_idp requires --email or --start-url", file=sys.stderr)
+        return 2
+    if email and args.provider != "external_idp":
+        print(
+            "⚠  ignoring --email: it is only used with --provider external_idp; "
+            f"signing in with {args.provider}",
+            file=sys.stderr,
+        )
+    # Only IdC and a Work account consume a start URL, and only they and builder_id
     # consume a region: begin_device hardcodes the Builder ID URL for builder_id
     # and threads no region for a social provider. A flag the chosen provider
     # drops is reported ignored, and the sign-in proceeds as before, rather than
     # silently dropping it or refusing a line that works today.
-    if (args.start_url or "").strip() and args.provider != "idc":
+    if (args.start_url or "").strip() and args.provider not in ("idc", "external_idp"):
         print(
-            f"⚠️  ignoring --start-url: it is only used with --provider idc; "
+            f"⚠️  ignoring --start-url: it is only used with --provider idc or external_idp; "
             f"signing in with {args.provider}",
             file=sys.stderr,
         )
-    if (args.region or "").strip() and args.provider not in ("builder_id", "idc"):
+    if (args.region or "").strip() and args.provider in ("google", "github"):
         print(
-            f"⚠️  ignoring --region: it is only used with --provider builder_id "
-            f"or idc; signing in with {args.provider}",
+            f"⚠️  ignoring --region: it is only used with --provider builder_id, "
+            f"idc or external_idp; signing in with {args.provider}",
             file=sys.stderr,
         )
     # A lapsed entry in another slot would outrank a fresh lower-priority sign-in
@@ -379,6 +444,7 @@ def _login(args: argparse.Namespace) -> int:
                 provider=args.provider,
                 start_url=args.start_url,
                 region=args.region,
+                email=email,
                 replaces=stale.identity if stale is not None else "",
             )
         )
@@ -419,7 +485,13 @@ def _unreachable(lead: str, exc: BaseException) -> str:
 
 
 async def _run_device_login(
-    store: Any, *, provider: str, start_url: str, region: str, replaces: str = ""
+    store: Any,
+    *,
+    provider: str,
+    start_url: str,
+    region: str,
+    replaces: str = "",
+    email: str = "",
 ) -> int:
     """Begin a device-code login, print its prompt, poll until it ends."""
     # Imported here, not at module scope: ``kirocrew``'s argument parser imports
@@ -433,11 +505,14 @@ async def _run_device_login(
         StartUrlRejectedError,
     )
     from kiro_crew.auth.login.device import DeviceAuthError
+    from kiro_crew.auth.login.external_idp import ExternalIdpAuthError
+    from kiro_crew.auth.login.external_idp_device import CodeSignInError
     from kiro_crew.auth.organization_block import (
         ORGANIZATION_BLOCKED_CODE,
         ORGANIZATION_BLOCKED_TEXT,
     )
     from kiro_crew.auth.service import (
+        InvalidExternalIdpInputError,
         InvalidRegionError,
         InvalidStartUrlError,
         KasLoginService,
@@ -450,12 +525,28 @@ async def _run_device_login(
     service = KasLoginService(store)
     try:
         try:
+            work_account = (
+                {"external_idp_domain": email, "external_idp_start_url": start_url}
+                if provider == "external_idp"
+                else {}
+            )
             begun = await service.begin_device(
                 provider,
-                start_url=start_url,
+                start_url="" if work_account else start_url,
                 region=region,
                 replaces=replaces,
+                **work_account,
             )
+        except InvalidExternalIdpInputError:
+            print(
+                "❌ enter a work email with --email, or your Kiro start URL "
+                "(https://kiro.dev/start/...) with --start-url",
+                file=sys.stderr,
+            )
+            return 2
+        except CodeSignInError as exc:
+            print(f"❌ {_failure_text(exc.code) or exc}", file=sys.stderr)
+            return 1
         except MissingStartUrlError:
             print("❌ --provider idc requires --start-url", file=sys.stderr)
             return 2
@@ -465,7 +556,7 @@ async def _run_device_login(
         except OrganizationBlockedError as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 1
-        except (BuilderIdAuthError, DeviceAuthError) as exc:
+        except (BuilderIdAuthError, DeviceAuthError, ExternalIdpAuthError) as exc:
             print(f"❌ the sign-in service refused to start a sign-in: {exc}", file=sys.stderr)
             return 1
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
@@ -503,6 +594,7 @@ async def _run_device_login(
             if status == "choose_profile":
                 # Never a prompt: the profile signed in with now when offered, else the first.
                 pick = result["selected"]
+                _say_hidden(result)
                 name = next(p["name"] for p in result["profiles"] if p["arn"] == pick)
                 print(
                     f"Using Kiro profile {name!r}. To choose another profile, sign out "
@@ -511,6 +603,7 @@ async def _run_device_login(
                 )
                 continue
             if status == "authorized":
+                _say_hidden(result)
                 stored = result.get("provider") or provider
                 method = _PROVIDER_LABELS.get(stored, stored)
                 if provider == "idc":
@@ -536,7 +629,7 @@ async def _run_device_login(
                 line = _throttled_line(result.get("refusal"))
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
-            plain = _FAILURE_TEXT.get(code)
+            plain = _failure_text(code)
             if code == ORGANIZATION_BLOCKED_CODE:
                 plain = ORGANIZATION_BLOCKED_TEXT
             if line:

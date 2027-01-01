@@ -54,6 +54,7 @@ from kiro_crew.dashboard.guide_observe import (
     observation_hub_for,
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
+from kiro_crew.dashboard.handlers import guide_channel_origin
 from kiro_crew.dashboard.handlers.guide_link import api_guide_open
 from kiro_crew.dashboard.handlers.guide_turn_origin import (
     CARD_RAISING_OPERATIONS,
@@ -241,7 +242,10 @@ async def _resolve_agent_caller(
     proves nothing about who is asking; the turn's own opener provenance
     (``_turn_channel_origin``) and any channel steer admitted into it
     (``_turn_channel_narrowed``) are what the gateway recorded when the turn
-    started. An operation that puts a change card in front of the person, asks
+    started; one exception is :mod:`guide_channel_origin`'s, the change-card
+    operations of a turn the owner's own channel message opened (in the slot, or
+    on the Slack or Discord conversation's own session the slot mirrors). An operation
+    that puts a change card in front of the person, asks
     the person's tab what it shows (an observation, which a timeout turns into a
     change to their running guide) or changes the calling crewmate's own record
     (:data:`_USER_TURN_OPERATIONS`) also needs the turn to be one the person sent (``_turn_user_sent``): a loop wake, a cron or app
@@ -302,6 +306,12 @@ async def _resolve_agent_caller(
     state = request.app["state"]
     slot_key = caller_slot_key(state, sk)
     slot = state.get_slot(slot_key) if slot_key else None
+    if (not slot_key or slot is None) and await guide_channel_origin.surface_for_lease_turn(
+        state, sk, operation
+    ):
+        # The owner's own channel turn on a conversation with no slot yet.
+        slot_key = caller_slot_key(state, sk)
+        slot = state.get_slot(slot_key) if slot_key else None
     if not slot_key or slot is None:
         _audit(sk, operation, "denied", "no live slot")
         raise GuideError(
@@ -326,22 +336,22 @@ async def _resolve_agent_caller(
         raise GuideError(403, "unattended_caller", "scheduled runs cannot start guides")
     if not slot.turn_running:
         # The call came from a turn that is not this slot's: a channel's own
-        # session answering a message the dashboard merely mirrors.
-        _audit(sk, operation, "denied", "no dashboard turn")
-        raise GuideError(
-            409,
-            "no_dashboard_turn",
-            "this request did not come from a message sent in the dashboard",
-        )
+        # session answering a message the dashboard merely mirrors. The owner's own
+        # Slack or Discord message may still raise a change card there.
+        refused_lease = await guide_channel_origin.lease_refusal(slot, operation)
+        if refused_lease is None:
+            return slot_key, sk
+        _audit(sk, operation, "denied", refused_lease[2])
+        raise GuideError(refused_lease[0], refused_lease[1], refused_lease[3])
     if getattr(slot, "_turn_channel_origin", False) or getattr(
         slot, "_turn_channel_narrowed", False
     ):
-        _audit(sk, operation, "denied", "channel turn")
-        raise GuideError(
-            403,
-            "channel_caller",
-            "this message came from a messaging channel, not the dashboard",
-        )
+        # The owner's own channel message may raise a change card there.
+        refused = await guide_channel_origin.refusal(slot, operation)
+        if refused is None:
+            return slot_key, sk
+        _audit(sk, operation, "denied", refused[1])
+        raise GuideError(403, refused[0], refused[2])
     if operation in _USER_TURN_OPERATIONS and getattr(slot, "_turn_user_sent", False) is not True:
         if operation in CARD_RAISING_OPERATIONS and await turn_carries_a_persons_request(
             state, slot

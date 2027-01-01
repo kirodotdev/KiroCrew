@@ -795,6 +795,11 @@ STEER_POSSIBLY_DELIVERED_NOTE = (
 #: message behind them would leave the person unable to talk to their session.
 COMPOSER_SEND_META = "composer_send"
 
+#: Row meta key, written by the composer: every character of this message is the person's
+#: own typing (``website/src/chat-core/composer/ownDraft.ts``). A send that does not say
+#: so, whatever its source, is not taken as typed (``turn_own_words.asked_words``).
+TYPED_ONLY_META_KEY = "typedOnly"
+
 #: Queue-entry and row meta key: the text is not the person's (a gateway prompt),
 #: so the drain runs it with ``_text_injected`` and a picture it names stays a
 #: path. A recovery requeue carries it on, and so does the record Resume resends a
@@ -1008,7 +1013,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     (see :func:`carries_attachments`), at a possibly-delivered steer
     (``STEER_POSSIBLY_DELIVERED_META``), at a requeued automation steer
     (:data:`AUTOMATION_STEER_META`), at a turn read from its whole text
-    (:data:`DRAINS_ALONE_META`), at an entry a decision steered
+    (:data:`DRAINS_ALONE_META`), at a request of the desktop panel
+    (``desktop_run.is_panel_request``), which starts a run of its own, at an entry a decision steered
     (``meta.decisions_strip``), at a decision card's answer
     (:data:`DECISION_CARD_ID_META_KEY`) and where the stamped turn actor
     changes, so an app's queued send never folds into the user's own words, and
@@ -1028,6 +1034,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
+        from kiro_crew.dashboard.desktop_run import is_panel_request
         from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         to_merge: list[dict] = []
@@ -1042,6 +1049,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
                 or (item.get("meta") or {}).get(AUTOMATION_STEER_META)
                 # A marker the chat's turn matches whole; merged, no run starts.
                 or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
+                or is_panel_request(item)
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
                 # A decision card's answer names its one card, which its own row settles.

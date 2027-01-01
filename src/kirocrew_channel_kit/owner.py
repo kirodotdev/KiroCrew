@@ -64,19 +64,37 @@ def hold_state_dir(state_dir: Path) -> IO[bytes]:
     return fh
 
 
-#: The environment name of the descriptor the host passed for the secret.
+#: The environment name of the descriptor the host passed for the secret (on Windows a
+#: handle).
 PROOF_FD_ENV = "CHANNEL_PROOF_FD"
 #: The secret's length, as the host reads it (``channel_host.shim.SECRET_BYTES``).
 #: Spelled here too so this module, which runs first, imports nothing of the host's.
 SECRET_BYTES = 32
 
 
+def _proof_fd() -> int | None:
+    """The host's descriptor, forgotten by the environment; None when it passed none."""
+    raw = os.environ.pop(PROOF_FD_ENV, "")
+    if not raw.isdigit():
+        return None
+    if sys.platform != "win32":
+        return int(raw)
+    import msvcrt
+
+    try:
+        # Nothing this process starts inherits it, not even before it is closed.
+        os.set_handle_inheritable(int(raw), False)
+        return msvcrt.open_osfhandle(int(raw), os.O_WRONLY)
+    except OSError:
+        return None
+
+
 def close_proof_fd() -> None:
     """Close the host's descriptor unused: this process hands over no secret."""
-    raw = os.environ.pop(PROOF_FD_ENV, "")
-    if raw.isdigit():
+    fd = _proof_fd()
+    if fd is not None:
         try:
-            os.close(int(raw))
+            os.close(fd)
         except OSError:
             pass
 
@@ -84,27 +102,28 @@ def close_proof_fd() -> None:
 def host_secret() -> bytes:
     """Make this process's secret and hand it to the host; empty when it may hold none.
 
-    The host passes one end of a socket pair (``CHANNEL_PROOF_FD``). This process
-    first closes its memory and descriptors to other processes of its own user (a
-    sandboxed chat shares the process table): on Linux, a non-dumpable process.
-    Only when the kernel confirms that does it make a secret, write it once and
-    close the descriptor, so nothing it starts later inherits it. The secret stays
+    The host passes one end of a private channel (``CHANNEL_PROOF_FD``,
+    ``kiro_crew.channel_host.proof_channel``). On Linux this process first closes its
+    memory and descriptors to other processes of its own user (a sandboxed chat shares
+    the process table), and makes a secret only when the kernel confirms that. macOS and
+    Windows give a process no such switch, so there a program that reads this process's
+    memory is not kept out (``docs/system-specs/modules/channel-host.md`` says what each
+    system's proof covers). The secret is written once and the descriptor closed, so
+    nothing this process starts later inherits it. The secret stays
     in memory: never logged, saved or put in an answer. Under it the server
     vouches for each events answer the host asks it to (``kirocrew_channel_kit.events``).
     """
-    raw = os.environ.pop(PROOF_FD_ENV, "")
-    if not raw.isdigit():
+    fd = _proof_fd()
+    if fd is None:
         return b""
-    fd = int(raw)
     try:
-        if sys.platform != "linux":
-            return b""
-        import ctypes
+        if sys.platform == "linux":
+            import ctypes
 
-        prctl = ctypes.CDLL(None, use_errno=True).prctl
-        # PR_SET_DUMPABLE off, then PR_GET_DUMPABLE read back: both must answer 0.
-        if prctl(4, 0, 0, 0, 0) != 0 or prctl(3, 0, 0, 0, 0) != 0:
-            return b""
+            prctl = ctypes.CDLL(None, use_errno=True).prctl
+            # PR_SET_DUMPABLE off, then PR_GET_DUMPABLE read back: both must answer 0.
+            if prctl(4, 0, 0, 0, 0) != 0 or prctl(3, 0, 0, 0, 0) != 0:
+                return b""
         secret = secrets.token_bytes(SECRET_BYTES)
         if os.write(fd, secret) != SECRET_BYTES:
             return b""

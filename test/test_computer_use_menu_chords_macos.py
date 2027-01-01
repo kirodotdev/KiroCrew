@@ -417,7 +417,8 @@ class TestTheItem:
             ("cmd+shift+s", "", "WHY_UNNAMED"),
             ("cmd+alt+m", "oui_performOfficeSpaceMenuAction:", None),
             ("cmd+k", "insertLink:", None),
-            *((f"cmd+{key}", "_NS:1", None) for key in "szacxvfbiu"),
+            *((f"cmd+{key}", "_NS:1", None) for key in "nszacxvfbiu"),
+            ("cmd+shift+n", "_NS:1", "WHY_UNNAMED"),
             ("cmd+shift+z", "", None),
             ("fn+cmd+s", "", None),
         ],
@@ -562,6 +563,18 @@ class TestThroughTheDriver:
         with served_call.serving(call):
             result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+z")
         assert (result.ok, result.text, _posted(fakes)) == (False, "stopped", [])
+
+    def test_new_goes_into_the_window_of_an_app_that_numbers_its_items(
+        self, fakes: _Fakes, monkeypatch
+    ) -> None:
+        """TextEdit: a document that is open is left alone, and the new one gets the text."""
+        rec = _staged_field(fakes)
+        _stage_bar(fakes, _APPLE, ("File", [{"title": "New", "char": "N", "id": "_NS:27"}]))
+        _active(fakes, False)
+        borrow = _Borrow(fakes, monkeypatch, works=True)
+        result = macos_driver.MacOSBackend().press_key(_APP, rec, "cmd+n")
+        assert result.ok and 'the shortcut for "File > New"' in result.text
+        assert len(_posted(fakes)) == 2 and borrow.windows == [(_APP.pid, _APP.window_id)]
 
     @pytest.mark.parametrize("identifier", ["performClose:", "_NS:430"])
     def test_a_close_on_another_chord_is_refused(

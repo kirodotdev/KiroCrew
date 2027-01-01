@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # The behavioral probes below drive the launcher as a real subprocess with
 # /bin/sh shims on PATH, and assert on POSIX-only semantics (O_NOFOLLOW,
 # process-group signals, symlinks). They cannot run on Windows, and need not:
@@ -83,10 +85,209 @@ class TestLauncherInvariants:
         moment the agent stops talking."""
         assert "start_new_session=True" in launcher
 
-    def test_pins_public_npm_registry(self, launcher: str) -> None:
-        """A local npm config may default to an authenticated internal registry,
-        which 401s on this public package."""
-        assert "--registry=https://registry.npmjs.org" in launcher
+    @staticmethod
+    def _load_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """Import sim_mirror.py in-process under a fresh name, with its data home in tmp."""
+        import importlib.util
+        import uuid
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        name = f"sim_mirror_under_test_{uuid.uuid4().hex}"
+        spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / "sim_mirror.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.npx.cache_clear()
+        return module
+
+    @pytest.mark.parametrize(
+        ("own_registry", "view_rc", "view_out", "serves"),
+        [
+            # No registry of the person's own: no probe, the public pin as before.
+            ("https://registry.npmjs.org/", 0, "0.1.45", False),
+            # Their mirror serves serve-sim: npx reads it from their config.
+            ("http://mirror.example.test/", 0, "0.1.45", True),
+            # json=true in their config quotes the version.
+            ("http://mirror.example.test/", 0, '"0.1.45"', True),
+            # An authenticated registry that 401s on a public package: the public pin.
+            ("http://mirror.example.test/", 1, "", False),
+            # A private feed with a download token in its path: never in any argv.
+            ("https://npm.fury.example.test/AbC123tokenXyZ789/", 0, "0.1.45", True),
+        ],
+    )
+    def test_npx_uses_the_persons_registry_only_when_it_serves_serve_sim(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        own_registry: str,
+        view_rc: int,
+        view_out: str,
+        serves: bool,
+    ) -> None:
+        import subprocess
+        import types
+
+        module = self._load_launcher(tmp_path, monkeypatch)
+        calls: list[tuple[list[str], object]] = []
+
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            calls.append((argv, kwargs.get("cwd")))
+            if argv[1] == "config":
+                return subprocess.CompletedProcess(argv, 0, own_registry + "\n", "")
+            return subprocess.CompletedProcess(argv, view_rc, view_out + "\n", "")
+
+        monkeypatch.setattr(
+            module,
+            "subprocess",
+            types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
+        )
+        argv = module.npx()
+        registry_args = [a for a in argv if a.startswith("--registry")]
+        if serves:
+            assert registry_args == []
+        else:
+            assert registry_args == ["--registry=https://registry.npmjs.org"]
+        assert argv[:2] == ["npx", "--yes"]
+        assert argv[-1] == "serve-sim@0.1.45"
+        assert calls and all(cwd == Path.home() for _argv, cwd in calls)
+        probed = any(call[1] == "view" for call, _cwd in calls)
+        assert probed is (own_registry != "https://registry.npmjs.org/")
+        own = own_registry.rstrip("/")
+        every_argv = [call for call, _cwd in calls] + [argv]
+        if own != "https://registry.npmjs.org":
+            host = own.split("://", 1)[1]
+            assert not any(own in a or host in a for call in every_argv for a in call)
+        assert not any("AbC123tokenXyZ789" in a for call in every_argv for a in call)
+
+    @posix_only
+    def test_start_and_stop_run_npx_in_the_persons_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """serve-sim and its --kill run with cwd=Path.home(), so npm never reads a project's .npmrc."""
+        import argparse
+        import subprocess
+        import types
+
+        module = self._load_launcher(tmp_path, monkeypatch)
+        udid = "12345678-ABCD-ABCD-ABCD-123456789ABC"
+        runs: list[tuple[list[str], object]] = []
+        spawned: list[tuple[list[str], object]] = []
+
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            runs.append((argv, kwargs.get("cwd")))
+            out = "https://registry.npmjs.org/\n" if argv[:2] == ["npm", "config"] else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        class FakeProc:
+            pid = 424242
+            returncode = None
+
+            def poll(self) -> None:
+                return None
+
+        def popen(argv: list[str], **kwargs: object) -> FakeProc:
+            spawned.append((argv, kwargs.get("cwd")))
+            return FakeProc()
+
+        monkeypatch.setattr(
+            module,
+            "subprocess",
+            types.SimpleNamespace(
+                run=run,
+                Popen=popen,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                STDOUT=subprocess.STDOUT,
+                DEVNULL=subprocess.DEVNULL,
+            ),
+        )
+        monkeypatch.setattr(module, "resolve_device", lambda _d: {"udid": udid, "name": "iPhone"})
+        monkeypatch.setattr(module, "ensure_booted", lambda _u: None)
+        monkeypatch.setattr(module, "_live_owned_pid", lambda _u: 424242)
+        monkeypatch.setattr(
+            module, "mirror_url_from_log", lambda _l: ("http://127.0.0.1:3100", None)
+        )
+        monkeypatch.setattr(module.os, "killpg", lambda _pid, _sig: None)
+
+        module.cmd_start(argparse.Namespace(device=None))
+        module.stop_one(udid, shutdown_device=False)
+        capsys.readouterr()
+
+        npx_runs = [(argv, cwd) for argv, cwd in runs if argv[0] == "npx"]
+        assert [argv[-1] for argv, _cwd in npx_runs] == [
+            udid,
+            udid,
+        ]  # start's stale kill, stop's kill
+        assert all(argv[-2] == "--kill" for argv, _cwd in npx_runs)
+        assert [argv[-1] for argv, _cwd in spawned] == [udid]
+        assert all(cwd == Path.home() for _argv, cwd in npx_runs + spawned)
+
+    def test_a_non_loopback_url_in_the_log_is_named_by_host_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib.util
+        import uuid
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        name = f"sim_mirror_under_test_{uuid.uuid4().hex}"
+        spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / "sim_mirror.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        log = tmp_path / "mirror.log"
+        log.write_text(
+            "  - Network: http://lan.example.test:3100/AbC123tokenXyZ789\n",
+            encoding="utf-8",
+        )
+        url, warning = module.mirror_url_from_log(log)
+        assert url is None
+        assert warning and "lan.example.test" in warning
+        assert "AbC123tokenXyZ789" not in warning
+
+    def test_only_serve_sims_start_line_names_the_preview(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A loopback npm fetch line before the start line is not the preview."""
+        module = self._load_launcher(tmp_path, monkeypatch)
+        log = tmp_path / "mirror.log"
+        log.write_text(
+            "npm http fetch GET 200 http://127.0.0.1:4873/serve-sim 12ms\n"
+            "Starting simulator stream...\n"
+            "\n"
+            "  - Local:   http://localhost:3100\n"
+            "  - Network: \x1b[2muse --host 0.0.0.0 to expose on the LAN\x1b[0m\n",
+            encoding="utf-8",
+        )
+        assert module.mirror_url_from_log(log) == ("http://localhost:3100", None)
+        log.write_text("npm http fetch GET 200 http://127.0.0.1:4873/serve-sim\n", encoding="utf-8")
+        assert module.mirror_url_from_log(log) == (None, None)
+
+    def test_the_persons_npm_loglevel_does_not_reach_npx(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """npx is launched with npm's own --loglevel=error, set before the package.
+
+        A loglevel=http in the person's env or config would otherwise put npm's
+        fetch lines in the log; the flag is what overrides it.
+        """
+        import subprocess
+        import types
+
+        module = self._load_launcher(tmp_path, monkeypatch)
+        monkeypatch.setenv("npm_config_loglevel", "http")
+
+        def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+            out = "https://registry.npmjs.org/\n" if argv[1] == "config" else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        monkeypatch.setattr(
+            module,
+            "subprocess",
+            types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
+        )
+        argv = module.npx()
+        package = argv.index("serve-sim@0.1.45")
+        # A flag before the package is npm's own, and it beats the env and config.
+        assert "--loglevel=error" in argv[:package]
 
     def test_selects_device_type_from_runtime_supported_list(self, launcher: str) -> None:
         """The global devicetypes list contains hardware an older runtime
@@ -145,10 +346,10 @@ class TestReviewFindings:
 
         assert udid_re.match("09BE828F-6801-4731-BB13-D4C9747BC358")
         for bad in (
-            "/tmp/service",          # absolute path — the reported traversal
-            "../../etc/passwd",      # relative escape
+            "/tmp/service",  # absolute path — the reported traversal
+            "../../etc/passwd",  # relative escape
             "09be828f-6801-4731-bb13-d4c9747bc358",  # lowercase is not canonical
-            "09BE828F",              # truncated
+            "09BE828F",  # truncated
             "",
         ):
             assert not udid_re.match(bad), bad
@@ -213,7 +414,11 @@ class TestReviewFindings:
             encoding="utf-8",
         )
         p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(probe)], capture_output=True, text=True, encoding="utf-8", timeout=60
+            [sys.executable, "-X", "utf8", str(probe)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
         )
         assert p.returncode == 1
         assert "Traceback" not in p.stderr
@@ -272,16 +477,29 @@ class TestReviewFindings:
             "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
         }
         p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"),
-             "stop", "--device", udid],
-            capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(SKILL_DIR / "scripts" / "sim_mirror.py"),
+                "stop",
+                "--device",
+                udid,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
         )
         assert p.returncode == 0, p.stderr
         result = json.loads(p.stdout)["stopped"][0]
         assert result["tracked"] is True
         assert result["killed"] is False
         assert not (state / f"{udid}.pid").exists(), "stale pidfile should be dropped"
-        assert not calls.exists(), f"stale pidfile must not invoke: {calls.read_text() if calls.exists() else ''}"
+        assert (
+            not calls.exists()
+        ), f"stale pidfile must not invoke: {calls.read_text() if calls.exists() else ''}"
 
     def test_mirror_spawn_survives_a_missing_npx(self, launcher: str) -> None:
         """Popen bypasses sh()'s conversion, so a missing npx (no Node) would
@@ -312,9 +530,9 @@ class TestReviewFindings:
         shim_dir.mkdir()
         xcrun = shim_dir / "xcrun"
         xcrun.write_text(
-            '#!/bin/sh\n'
+            "#!/bin/sh\n"
             'echo "Failed to open a connection to CoreSimulatorService" >&2\n'
-            'exit 164\n'
+            "exit 164\n"
         )
         xcrun.chmod(0o755)
 
@@ -325,7 +543,11 @@ class TestReviewFindings:
         }
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"), "start"],
-            capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
         )
         assert p.returncode == 1
         assert "Traceback" not in p.stderr, p.stderr
@@ -351,7 +573,7 @@ class TestReviewFindings:
         in, so a relative KIROCREW_HOME would resolve per-caller: a `start` from
         one project directory would be invisible to a `stop` from another."""
         assert "def _resolve_home" in launcher
-        assert ".expanduser()" in launcher          # env vars carry ~ unexpanded
+        assert ".expanduser()" in launcher  # env vars carry ~ unexpanded
         assert "is_absolute()" in launcher
         # die() must precede the import-time home resolution, or the error path
         # raises NameError instead of reporting.
@@ -367,7 +589,11 @@ class TestReviewFindings:
         (tmp_path / "relhome").mkdir()
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"), "status"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            cwd=tmp_path,
             env={**os.environ, "KIROCREW_HOME": "relhome"},
         )
         assert p.returncode == 1
@@ -385,7 +611,10 @@ class TestReviewFindings:
         (fake_home / "crewhome" / "workspace" / "sim-mirror").mkdir(parents=True)
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"), "status"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
             env={**os.environ, "HOME": str(fake_home), "KIROCREW_HOME": "~/crewhome"},
         )
         assert p.returncode == 0, p.stderr
@@ -411,14 +640,25 @@ class TestReviewFindings:
         # npx so nothing real is ever launched if the guard were to fail.
         shim_dir = tmp_path / "bin"
         shim_dir.mkdir()
-        devices = json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
-            {"udid": udid, "name": "iPhone Probe", "state": "Booted", "isAvailable": True}
-        ]}})
+        devices = json.dumps(
+            {
+                "devices": {
+                    "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+                        {
+                            "udid": udid,
+                            "name": "iPhone Probe",
+                            "state": "Booted",
+                            "isAvailable": True,
+                        }
+                    ]
+                }
+            }
+        )
         xcrun = shim_dir / "xcrun"
         xcrun.write_text(f"#!/bin/sh\ncat <<'JSON'\n{devices}\nJSON\nexit 0\n")
         xcrun.chmod(0o755)
         npx = shim_dir / "npx"
-        npx.write_text('#!/bin/sh\nexit 0\n')
+        npx.write_text("#!/bin/sh\nexit 0\n")
         npx.chmod(0o755)
 
         env = {
@@ -427,9 +667,20 @@ class TestReviewFindings:
             "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
         }
         p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"),
-             "start", "--device", udid],
-            capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(SKILL_DIR / "scripts" / "sim_mirror.py"),
+                "start",
+                "--device",
+                udid,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
         )
         assert p.returncode == 1
         assert "Traceback" not in p.stderr, p.stderr

@@ -305,7 +305,6 @@ async def _finish_deferred(
     """Wait for *entry*'s answer however long it takes, close its card, and pass it on."""
     from kiro_crew.dashboard import approval_news
 
-    cards = entry.card.slot._deferred_approvals
     try:
         kept = await _keep_deferred(
             turn,
@@ -316,8 +315,7 @@ async def _finish_deferred(
         )
     finally:
         # Not before its yes is kept: until then the same call made again is this card's.
-        if cards.get(entry.request_id) is entry:
-            del cards[entry.request_id]
+        deferred_approvals.let_go(entry.card.slot, entry)
         approval_news.note_open_cards(entry.card.state)
     if kept is not None:
         card = entry.card
@@ -568,6 +566,6 @@ async def _pass_on_answer(
     if slot.is_closing or state._slots.get(slot.key) is not slot:
         return
     if not answer.allowed and not answer.reason:
-        approval_news.tell_rejected(state, slot, entry, text)
+        await approval_news.tell_rejected(state, slot, entry, text)
         return
     approval_news.start_turn(state, slot, text, asked_by, saves_nothing=entry.saves_nothing)

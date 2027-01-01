@@ -117,7 +117,9 @@ SITES: dict[str, str] = {
     "dashboard/handlers/taskrunner.py::api_taskrunner_to_chat::_run_chat": (
         "no person: a task's hand-off"
     ),
-    "dashboard/mate_welcome.py::dispatch_hidden_turn::_run_chat": "no person: a Bot's welcome",
+    "dashboard/mate_welcome.py::dispatch_hidden_turn::_run_chat": (
+        "no person: a Bot's welcome (a turn after a browser hand-back names whose words it rests on)"
+    ),
     "dashboard/server_runtime/workflow_startup.py::_auto_turn::enqueue_or_run_prompt": (
         "no person: a workflow"
     ),

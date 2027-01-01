@@ -33,7 +33,9 @@ sign-in (with no `targets` the user types into Kiro's own sheet and the browser
 fills each screen of the site itself), `otp` for a one-time code, `text` for a
 personal detail you do not know, `human_check` for a CAPTCHA box, and `confirm`
 before a click that cannot be undone. You get only an outcome (`filled`,
-`submitted`, `declined`, ...), never what was typed. The tool's description lists
+`submitted`, `declined`, ...), never what was typed. After `timed_out`, say what you
+need and end your turn: the user can press **Ask me again** on the card, and you are
+then started to ask once more. The tool's description lists
 the args and the roles each kind takes. A passkey prompt or an interactive
 CAPTCHA is takeover-only.
 
@@ -66,8 +68,9 @@ an interactive CAPTCHA:
    WAITS until they hand it back (up to 10 minutes) and then runs; you never
    poll and never ask them to tell you they are done. `user_in_control` comes
    back only when the wait ran out: then say you are still waiting and end
-   your turn. `interrupted` means they took over in the middle of an op that
-   may not have finished.
+   your turn; you are started again by yourself once they hand it back.
+   `interrupted` means they took over in the middle of an op that may not have
+   finished.
 3. When your op runs again, `snapshot` and continue from the page they left
    you on. Do not re-navigate to the login page.
 
@@ -116,8 +119,10 @@ Some sites keep the sign-in in the tab's own storage (`sessionStorage`), not in
 a cookie. Such a site copies it into a new tab only while a signed-in tab of the
 same site is still open. When the last one closes, the sign-in is gone: the
 next page says the user was logged out, even though Kiro's browser profile and
-its cookies are intact. A chat's tabs close when the chat is closed or
-archived, and every tab closes when the browser or the gateway restarts.
+its cookies are intact. A chat's tabs stay open for as long as the chat. They
+close when it is closed or archived, when another chat needs the place or memory is
+short and nobody needs this window, after `browser.windows.idle_minutes` where the
+user set it, and when the browser or the gateway restarts.
 
 - Keep the work in the tab the user signed in on. Open other pages of that site
   from it, or in a new tab while it stays open; do not close it mid-task.

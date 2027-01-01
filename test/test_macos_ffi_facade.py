@@ -75,6 +75,7 @@ _BASE_ALL = frozenset(
         "event_source",
         "executable_path",
         "frameworks",
+        "inputs_so_far",
         "jpeg_dimensions",
         "mouse_button_codes",
         "post_key",

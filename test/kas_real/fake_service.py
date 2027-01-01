@@ -91,12 +91,15 @@ class FakeService:
         turns: list[list[tuple[str, dict[str, Any]]]],
         responder: Responder | None = None,
         watch: bytes = b"",
+        answers: dict[str, dict[str, Any]] | None = None,
     ):
         self.record_file = Path(record_dir) / "calls.jsonl"
         self._turns = list(turns)
         self._responder = responder
         #: Bytes no request may carry; each record keeps only whether its request did.
         self._watch = watch
+        #: A scenario's own JSON answers, over :data:`JSON_ANSWERS`.
+        self._answers = {**JSON_ANSWERS, **(answers or {})}
         self._lock = threading.Lock()
         self.calls: list[dict[str, Any]] = []
         self._server: ThreadingHTTPServer | None = None
@@ -122,7 +125,7 @@ class FakeService:
             # says (it reads the type only on its MCP stream), so a neutral one.
             events = self._next_turn(body)
             return 200, STREAM_CONTENT_TYPE, eventstream.stream(events)
-        known = JSON_ANSWERS.get(operation)
+        known = self._answers.get(operation)
         if known is None:
             body = {"__type": "UnknownOperationException", "message": operation}
             return 404, "application/x-amz-json-1.0", json.dumps(body).encode("utf-8")

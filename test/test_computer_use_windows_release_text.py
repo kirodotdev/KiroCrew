@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Callable, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -69,6 +70,8 @@ def reachable(_floor_monkeypatch: pytest.MonkeyPatch) -> "list[bool | None]":
 @pytest.fixture
 def screen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+    a_minute = SimpleNamespace(GetDoubleClickTime=lambda: 60_000)  # no slow test run is too late
+    monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": a_minute})
 
 
 def _flags(batches: "list[list[Any]]") -> "list[list[int]]":
@@ -221,18 +224,20 @@ class TestAPartlySentGesture:
         assert len(sent) == 1
 
     @pytest.mark.parametrize(
-        ("accepted", "ups"),
-        [(1, 0), (2, 1), (3, 0), (4, 1)],
-        ids=["move", "first-press", "first-click", "second-press"],
+        ("batches", "ups"),
+        [([1], 0), ([2], 1), ([None, 0], 0), ([None, 1], 0), ([None, 2], 1)],
+        ids=["move", "first-press", "first-click", "second-move", "second-press"],
     )
     def test_a_double_click_releases_only_after_a_press_whose_up_did_not_go_out(
-        self, monkeypatch: pytest.MonkeyPatch, screen: None, accepted: int, ups: int
+        self, monkeypatch: pytest.MonkeyPatch, screen: None, batches: list, ups: int
     ) -> None:
         sent: list = []
-        monkeypatch.setattr(ffi, "_send", _accepting([accepted, None], sent))
+        monkeypatch.setattr(ffi, "_send", _accepting([*batches, None], sent))
         with pytest.raises(PartialPointerGesture) as raised:
             ffi.post_mouse_click(10.0, 20.0, button="left", count=2)
-        assert len(sent) == 1 + ups
+        assert len(sent) == len(batches) + ups
+        assert _flags(sent[len(batches) :]) == [[ffi.MOUSEEVENTF_LEFTUP]] * ups
+        accepted = sum(3 if one is None else one for one in batches)
         if accepted == 1:
             assert str(raised.value).endswith(
                 "the pointer moved to the point, but the left mouse button was not pressed, "
@@ -240,7 +245,7 @@ class TestAPartlySentGesture:
             )
         else:
             assert str(raised.value) == (
-                f"the click was only partly delivered (Windows accepted {accepted} of 5 input "
+                f"the click was only partly delivered (Windows accepted {accepted} of 6 input "
                 f"records, error {_DENIED}): the left mouse button was pressed and released "
                 "at the point, so the click may have landed"
             )

@@ -94,6 +94,7 @@ class TestHandleInteractionGuards:
         slack.fetch_thread_replies = AsyncMock(return_value=[{"user": "U1"}])
         fake_map = MagicMock()
         fake_map.get_session_for_thread.return_value = ""
+        fake_map.bindings_unknown.return_value = False
         monkeypatch.setattr("kiro_crew.session.SessionMap", lambda: fake_map)
         out = await h.handle_interaction(
             "C1", "m1", h._ACTION_TRUST, "U1", "t1", slack=slack, sessions=sessions

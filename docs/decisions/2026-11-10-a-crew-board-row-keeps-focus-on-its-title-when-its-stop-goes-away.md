@@ -1,5 +1,6 @@
 # A Crew board row keeps focus on its title when its Stop goes away
 
+Summary: When an orphaned row's Stop or Take over controls go away on the Crew board while keyboard focus is on them, focus moves to that row's title; no extra announcement is added.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

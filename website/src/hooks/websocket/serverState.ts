@@ -369,6 +369,8 @@ export function invalidateRefreshQueries(
   // Through the queued re-read: an answer whose first read is still out may be the old one.
   if (kinds?.includes('decisions')) for (const target of DECISIONS_READS) refreshDashboardReads(qc, target.queryKey)
   else if (kinds?.includes('decisions_failure')) refreshDashboardReads(qc, ['decisionsConsent'])
+  // The open detail of a run: one that a person allowed later goes on after it was filed.
+  if (!kinds?.length || kinds.includes('cron_history')) refreshDashboardReads(qc, ['cron-trace'])
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)
@@ -441,6 +443,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // A `voice` frame missed while the socket was down: Settings > Voice and the
   // speed control read the voice config through this query.
   refreshDashboardReads(queryClient, VOICE_CONFIG_KEY)
+  // A run's open detail, as on a `cron_history` frame.
+  refreshDashboardReads(queryClient, ['cron-trace'])
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
   // An `artifact_update` frame pushed while the socket was down also missed an

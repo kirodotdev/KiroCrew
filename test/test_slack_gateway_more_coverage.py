@@ -574,6 +574,11 @@ class TestDashboardPortSelection:
                 await orch._init_dashboard()
         assert start.await_args.kwargs["port"] == 0
         assert orch._dashboard_port == 54321
+        # The scheduler was there first: what needs the dashboard is wired now.
+        gate, waits = orch.cron_svc.set_routine_gate.call_args.args[0], AsyncMock()
+        with patch("kiro_crew.dashboard.desktop_routine.wait_to_start", waits):
+            await gate("job", "claim")
+        waits.assert_awaited_once_with(ds, "job", "claim")
         assert ds.no_crons is True
 
     @pytest.mark.asyncio
@@ -600,9 +605,12 @@ class TestDashboardPortSelection:
         noted = asyncio.Event()
         ds.notify.side_effect = lambda *args, **kwargs: noted.set()
         with patch.object(gw, "LessonStore", MagicMock()):
-            with patch.object(gw, "start_dashboard", AsyncMock(return_value=(MagicMock(), ds))):
+            with patch.object(
+                gw, "start_dashboard", AsyncMock(return_value=(MagicMock(), ds))
+            ) as start:
                 await orch._init_dashboard()
-        # The sync can finish after the dashboard binds; the note waits for it.
+        # The same task reaches state before serving; the note also awaits it.
+        assert start.await_args.kwargs["builtin_skills_sync_task"] is sync_done
         assert not ds.notify.called
         sync_done.set_result([("widgets", backup)])
         await await_until(noted, what="the set-aside note")
@@ -625,6 +633,8 @@ class TestDashboardPortSelection:
     async def test_an_ephemeral_api_server_port_is_the_one_the_listener_was_given(self):
         orch = _prepared_orchestrator()
         orch._port_override = "auto"
+        sync_done: asyncio.Future = asyncio.get_running_loop().create_future()
+        orch._skills_sync_task = sync_done
         ds = _mock_dashboard_state()
         with patch.object(gw, "LessonStore", MagicMock()):
             with patch("kiro_crew.dashboard.start_api_server", _bound_to(45454, ds)) as start:
@@ -632,6 +642,8 @@ class TestDashboardPortSelection:
         assert start.await_args.kwargs["port"] == 0
         assert orch._dashboard_port == 45454
         assert ds.no_crons is True
+        assert start.await_args.kwargs["builtin_skills_sync_task"] is sync_done
+        sync_done.set_result([])
 
     @pytest.mark.asyncio
     async def test_api_server_literal_port_override(self):

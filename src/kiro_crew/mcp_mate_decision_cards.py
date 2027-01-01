@@ -93,7 +93,8 @@ def definitions() -> list[dict[str, Any]]:
                 "type": "string",
                 "description": "What the answer looks like, 4:3, on every answer or none: the "
                 "absolute path of a PNG, JPEG, WebP or GIF file, or an <svg> as text, at most "
-                f"{PICTURE_MAX_BYTES // 1024} KiB. Never type out a data: URL.",
+                f"{PICTURE_MAX_BYTES // 1024} KiB. Write its colours out as #rrggbb: the card's "
+                "var() colours do not reach it and turn black. Never type out a data: URL.",
             },
             "recommended": {
                 "type": "boolean",
@@ -157,8 +158,12 @@ def definitions() -> list[dict[str, Any]]:
                     },
                     "look": {
                         "type": "object",
-                        "description": "The card's colours, as #rrggbb, and its backdrop. Taken "
-                        "from your Dashboard page; without a page of your own leave it out. "
+                        "description": "The card's colours, as #rrggbb, and its backdrop. With a "
+                        "Dashboard page of your own leave it out: the card takes that page's "
+                        "colours. Only if its theme tokens do not set --bg, --text and --accent, "
+                        "and --muted if there is one, as #rgb or #rrggbb with the contrast below, "
+                        "give the page's colours here, made to read. Without a page, give it "
+                        "the question's own world. "
                         "surface is the ground; ink, muted (small text) and accent must read on "
                         "it: contrast 7, 4.5 and 3 to 1. art is one <svg> behind the card: "
                         "full in its outer 6px, held to opacity 0.2 behind the words. Shapes with "
@@ -211,7 +216,8 @@ def definitions() -> list[dict[str, Any]]:
                     },
                     "chart": {
                         "type": "object",
-                        "description": "Rows the dashboard draws. checks: 1 to 4 of {name, "
+                        "description": "Plain rows the dashboard draws, when they are the whole "
+                        "story; else draw your own. checks: 1 to 4 of {name, "
                         'state: "ok" or "bad", note}, for what passed and failed. changes: 1 to '
                         "4 of {name, now, to}, for what is set now and after.",
                         "properties": {

@@ -1,5 +1,6 @@
 # An app backend started while its gateway had no central ceiling keeps its first ceiling
 
+Summary: An app backend spawned while its gateway had no central ceiling keeps the ceiling its first SDK call composed until it restarts; restart the app once the gateway's ceiling comes from the central source again.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

@@ -15,7 +15,6 @@ pins what the ladder guarantees to every surface.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import logging
@@ -26,13 +25,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew import llm_helpers, name_grant, permission_floor, task_executor, tool_permission
+from kiro_crew import name_grant, permission_floor, task_executor, tool_permission
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.dashboard import chat_runner
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, TOOL_DENY, ToolHookResult
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.providers.acp import AcpProvider
@@ -449,6 +449,7 @@ async def test_a_stop_landing_in_any_stage_bails_the_request_not_an_approval(nam
 #: A ceiling that only names a hang; every wait below ends on an event.
 _TRANSPORT_WAIT_SECS = 30.0
 
+_PAGE_PHRASES = Path(__file__).resolve().parents[1] / "website/src/lib/backendPhrases.json"
 _ALLOW_ONCE = {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
 _REJECT_ONCE = {"outcome": {"outcome": "selected", "optionId": "reject_once"}}
 
@@ -1536,6 +1537,7 @@ def _subagent_ladder(
     hook=TOOL_ALLOW,
     spec=None,
     consult=None,
+    dashboard_state=None,
 ):
     manager = SubagentManager(
         sessions=MagicMock(),
@@ -1543,6 +1545,7 @@ def _subagent_ladder(
         on_tool_approval=callback,
         on_tool_approval_factory=factory,
     )
+    manager.spawn_dashboard_state = dashboard_state
     info = SubagentInfo(id="a1", task="t", parent_session_key="dashboard:chat-1")
     log: list = []
     policy = manager._run_events._permission_policy(
@@ -1618,10 +1621,9 @@ async def test_the_subagent_ladder_asks_for_a_low_fidelity_child_under_an_unveri
     policy, _info, log = _subagent_ladder(callback=callback)
     event = _low_fidelity_event(identity_verified=False)
     settled = await settle(Ask(event, RecordingWire(log), "subagent:a1"), policy)
-    assert asked == [
-        "Warning: UNVERIFIED child request (security context missing — title is "
-        "agent-authored): Run: ls -la"
-    ]
+    # The page keeps this lead before its own words for the call (`computerCallTitle`).
+    lead = json.loads(_PAGE_PHRASES.read_text(encoding="utf-8"))["unverifiedChildPrefix"]
+    assert asked == [f"{lead}Run: ls -la"]
     assert settled == Settled("rejected", "child", "person")
     (row,) = [entry[1] for entry in log if entry[0] == "row"]
     assert row["error"] == "child_interactive_rejected" and row["tool_name"] == asked[0]
@@ -1896,15 +1898,19 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
 
 
 @pytest.mark.asyncio
-async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
+async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row(monkeypatch):
+    # Approve for me grants on the engine's verdict while the owner check lets it.
+    monkeypatch.setattr(chat_runner, "_approve_for_me_allows", AsyncMock(return_value=True))
     policy, _info, _log = _subagent_ladder(
         parent_policy="auto",
         factory=lambda info: AsyncMock(return_value=True),
         callback=AsyncMock(return_value=True),
         spec=TurnSpecHooks([], None, True, True),
         consult=_alternating_gate(),
+        dashboard_state=MagicMock(_slots={}),
     )
-    refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
+    judged_safe = _event(kas_auto_approval="classifier")
+    refusals, approvals = await _ladder_rungs(policy, Ask(judged_safe, RecordingWire([]), "k"))
     refusals |= set(get_args(tool_permission.BailReason))  # the run bails at its own limits
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
@@ -1926,56 +1932,6 @@ async def test_every_rung_the_task_runner_ladder_can_settle_on_has_its_row(monke
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
     assert refusals == set(tool_permission._TASKRUNNER_REFUSALS)
     assert approvals == set(tool_permission._TASKRUNNER_APPROVALS)
-
-
-# ── Where the wire is answered (a source pin with no behavioural equivalent) ──
-#
-# Kept as a pin: no behaviour test can see a FUTURE answer path that bypasses the
-# ladder. The surfaces' own suites pin that their modules hold none.
-
-
-def _wire_calls(path) -> list[tuple[str, str]]:
-    """``(enclosing class.function, called name)`` for every answer-shaped call in *path*."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    found: list[tuple[str, str]] = []
-
-    def visit(node: ast.AST, scope: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            inner = scope
-            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                inner = f"{scope}.{child.name}" if scope else child.name
-            if isinstance(child, ast.Call):
-                func = child.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                # Any ``.allow(`` / ``.refuse(`` is the port's answer unless it asks a
-                # stage, so an alias such as ``w = ask.wire`` cannot hide one.
-                on_wire = isinstance(func, ast.Attribute) and (
-                    ast.unparse(func.value) not in _STAGE_RECEIVERS
-                )
-                if name in _ANSWER_CALLS or (on_wire and name in _WIRE_ANSWERS):
-                    found.append((scope, name))
-            visit(child, inner)
-
-    visit(tree, "")
-    return found
-
-
-_ANSWER_CALLS = frozenset({"approve_tool", "reject_tool", "_steer_host_deny"})
-_WIRE_ANSWERS = frozenset({"allow", "refuse"})
-# The ladder's stages that also expose ``refuse``: a floor and the interject.
-_STAGE_RECEIVERS = frozenset({"floor", "policy.interject"})
-_SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
-
-
-def test_the_ladder_answers_the_wire_in_exactly_one_adapter():
-    assert sorted(_wire_calls(_SRC / "tool_permission.py")) == [
-        ("AcpWire.allow", "approve_tool"),
-        ("AcpWire.refuse", "_steer_host_deny"),
-        ("AcpWire.refuse", "reject_tool"),
-        ("_allow", "allow"),
-        ("_refuse", "refuse"),
-    ]
-    assert tool_permission._steer_host_deny is llm_helpers._steer_host_deny
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 # A KAS MCP sign-in gets the engine's own sign-in wait, and a Settings sign-in ends only when its attempt does
 
+Summary: On KAS a remote MCP server with no `timeout` is sent 300 s, the engine's own sign-in wait, and a Settings or Connections sign-in keeps its engine until the attempt ends; the sign-in does not move to the Authorize click or to Settings.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-11
 

@@ -13,10 +13,11 @@ import type { TurnItem } from '../pages/chat/types'
 // Draws none of the turn's rows, only the setting it received and the roles it
 // holds, so a row the list puts inside a turn is absent from the DOM.
 vi.mock('../pages/chat/TurnBlock', () => ({
-  default: (props: { collapseAll?: boolean; turn: { items: TurnItem[] } }) => (
+  default: (props: { collapseAll?: boolean; turn: { items: TurnItem[]; sentMidTurn?: string } }) => (
     <div
       data-testid="turn"
       data-collapse-all={String(!!props.collapseAll)}
+      data-sent-mid-turn={props.turn.sentMidTurn ?? ''}
       data-roles={props.turn.items.map(t => (t.kind === 'single' ? t.msg.role : 'group')).join(' ')}
     />
   ),
@@ -47,6 +48,19 @@ const nudgeSession = [
   msg('assistant', secondReply, '2026-01-01T00:01:04Z'),
 ]
 
+// A message sent while the turn above ran, then the work below it: the list
+// tells TurnBlock how that message was sent, so the fold keeps its answer as
+// the Sessions chat does (#55590). Sent while a tool ran, or while the agent was
+// still writing the text right above it.
+const sentWhileWorking = (meta: ChatMessage['meta'], duringTool = true) => [
+  ...rows,
+  ...(duringTool ? [msg('tool', '🔧 Save the page', '2026-01-01T00:00:03.500Z')] : []),
+  { ...msg('user', 'where was the edit button?', '2026-01-01T00:00:04Z'), meta },
+  msg('assistant', 'The Edit button sits in the bar at the bottom right of the panel.', '2026-01-01T00:00:05Z'),
+  msg('tool', '🔧 Apply the page', '2026-01-01T00:00:06Z'),
+  msg('assistant', 'The page is live with both answer buttons on every waiting item.', '2026-01-01T00:00:07Z'),
+]
+
 describe.each([
   ['plain mount', undefined],
   ['virtualized mount', { sessionId: 'test:collapse-all-steps' }],
@@ -71,5 +85,17 @@ describe.each([
     expect(nudge.closest('[data-testid="turn"]')).toBeNull()
     expect(screen.getByText(firstReply)).toBeInTheDocument()
     expect(screen.getByText(secondReply)).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ steer: true, steerState: 'consumed' }, true, 'steer'],
+    [{ steer: true, steerState: 'consumed' }, false, 'steerCutReply'],
+    [{ queuedEntryId: 'q1' }, true, 'queued'],
+    [{ steer: true, steerState: 'requeued' }, true, ''],
+    [undefined, true, ''],
+  ])('marks the turn a message sent while working opens (%j, during a tool: %s)', (meta, duringTool, expected) => {
+    render(<ChatMessageList messages={sentWhileWorking(meta, duringTool)} running={false} transcript={transcript} collapseAllSteps />)
+    const turns = screen.getAllByTestId('turn')
+    expect(turns.map(t => t.getAttribute('data-sent-mid-turn'))).toEqual(['', expected])
   })
 })

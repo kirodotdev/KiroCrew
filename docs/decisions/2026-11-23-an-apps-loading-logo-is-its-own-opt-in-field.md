@@ -1,5 +1,6 @@
 # An app's loading-placeholder logo is its own opt-in field, `ui.loading.logo`, and a side-panel tab shows none
 
+Summary: An app's loading placeholder shows a logo above its label only when the manifest names one in `ui.loading.logo`, a `ui/`-relative image path, dropped when it has `..`, a leading `/`, a `\` or a `:`; `ui.pages[].iconUrl` and the store icon are not reused, and a side-panel tab shows no logo.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-23
 Date: 2026-11-23
 

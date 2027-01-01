@@ -50,7 +50,7 @@ FIELD_CHARS = 200
 #: What of a longer field is read to make that excerpt.
 _FIELD_READ_CHARS = 4096
 #: The roles that take typed text.
-FIELD_ROLES: frozenset[str] = frozenset({"textfield", "textarea", "combobox"})
+FIELD_ROLES: frozenset[str] = frozenset({"textfield", "textarea", "combobox", "edit"})
 #: Why this module refused a call. Nothing was sent for any of them.
 OTHER_WINDOW = "window"
 OTHER_CONTROL = "control"
@@ -90,6 +90,8 @@ class Row:
     #: A press turns it on or off, and whether it is on; ``None`` when it did not say.
     toggles: bool = False
     on: "bool | None" = None
+    #: The app's own focus is on it. No part of what tells two reads of a window apart.
+    focused: bool = field(default=False, compare=False)
 
     @property
     def what(self) -> "tuple[str, str, str]":
@@ -242,8 +244,10 @@ def _collecting(only: "Only | None", leave: "Leave | None") -> "Iterator[_Call]"
 
 
 def name_of(rec: ElementRec) -> str:
-    """What names *rec*: its title, else its value, which for a field is its content instead."""
-    return rec.title or ("" if rec.short_role in FIELD_ROLES else rec.value)
+    """What names *rec*: its title, else its value, which for a field is its content instead. A
+    title that is only a sign is none where the value says more."""
+    title = "" if rec.iconic else rec.title
+    return title or ("" if rec.short_role in FIELD_ROLES else rec.value)
 
 
 def require(target: AppRef) -> None:
@@ -351,6 +355,7 @@ def _what(rec: ElementRec) -> "tuple[str, str, str, bool | None]":
 def _kind(rec: ElementRec) -> "tuple[str, str, str]":
     """*rec*'s role, and a key of the name the app gave it (:func:`name_of`)."""
     title, value = render.known_by(rec)
+    title = "" if rec.iconic else title
     return rec.role, rec.subrole, title or ("" if rec.short_role in FIELD_ROLES else value)
 
 
@@ -464,7 +469,7 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         role=rec.short_role,
         subrole=rec.subrole,
         words=words,
-        label=shown.title or ("" if rec.short_role in FIELD_ROLES else shown.value),
+        label=name_of(replace(rec, title=shown.title, value=shown.value)),
         held="" if rec.described else shown.value,
         # What is left of a redacted name does not say what a press does.
         name=name if len(name) <= FIELD_CHARS and "[REDACTED" not in name else "",
@@ -472,6 +477,7 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         enabled=rec.enabled,
         toggles=rec.toggles,
         on=rec.on,
+        focused=rec.focused,
     )
 
 

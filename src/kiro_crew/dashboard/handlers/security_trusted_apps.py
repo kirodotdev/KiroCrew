@@ -740,6 +740,19 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
     # revoke then does not stop gets its start again.
     start = contextlib.nullcontext() if is_builtin else boot_start.given_up(name)
     async with start, app_lifecycle_lock(name):
+        from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
+        # A card's Undo revokes the grant only while it is bound as its apply bound
+        # it: one bound since to other code (another repository, or local) is
+        # refused untouched, while one revoked and made again with the same binding
+        # reads the same and is revoked. Read under the lock the grant route writes
+        # under, so a grant from the Security page cannot land in between.
+        expected = undo_guard.expected_fingerprint(request)
+        if expected is not None and expected != await _run_off_loop(
+            lambda: undo_guard.trusted_grant_fingerprint(name)
+        ):
+            _audit(request, operation=op, outcome="denied", resources=f"{name}=changed_since_apply")
+            return undo_guard.changed_since_apply()
         # Config mutability is checked BEFORE anything is stopped, for the same
         # reason the blanket falling edge checks it: teardown disables the app,
         # and a mutation destined to fail (corrupt `config.json`, an

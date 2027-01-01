@@ -71,8 +71,7 @@ describe('Feature previews: Kiro Managed Environments', () => {
     renderSection(true)
     const toggle = await screen.findByRole('switch', { name: NAME })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] [title]')?.getAttribute('title')
-    expect(tip).toMatch(/^Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew\./)
+    expect(toggle).toHaveAccessibleDescription("While you use their company sign-in, Kiro Agent can't chat on this computer.")
   })
 
   it('shows on a plain install while the stored switch is on, and turning it off hides it', async () => {

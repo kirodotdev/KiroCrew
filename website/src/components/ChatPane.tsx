@@ -126,7 +126,8 @@ import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './Cha
 import { useChatPaneSend } from './useChatPaneSend'
 import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
-import { useChatPaneRenderers, ChatPaneAboveRows } from './ChatPaneTranscript'
+import { useChatPaneRenderers, useCrewmateMessageJump, ChatPaneAboveRows } from './ChatPaneTranscript'
+import { PinNotices, pinNoticeText } from '../pages/chat/pinNotices'
 import { admissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
 import { useSearchHitWalk } from '../pages/chat/useSearchHitWalk'
@@ -186,6 +187,9 @@ export default function ChatPane({
   hideEmptyHint,
   noSignIn = false,
   openSideChat,
+  onShowPins,
+  hostPinError,
+  backgroundTasks = true,
   leading,
   onFileOpen,
   onFolderOpen,
@@ -1013,7 +1017,7 @@ export default function ChatPane({
     }),
     [paneProjectSwitchOff, anchorProjectBtn, setProjectPickerOpen],
   )
-  const { listMessages, renderers, unfold, liveSessionKey } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows: allMessages, admission: crewmate ? admissionFields(paneSlot) : undefined, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
+  const { listMessages, renderers, unfold, liveSessionKey, pinError, clearPinError } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows: allMessages, admission: crewmate ? admissionFields(paneSlot) : undefined, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker, onShowPins })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
@@ -1041,7 +1045,7 @@ export default function ChatPane({
   // jump above (unfold, glide, ring); one not held yet pages older history in
   // through the pane's own walk until it arrives.
   const { jumpToMessage: landHit, say: sayHitNotice } = quoteJump
-  const { showHit } = useSearchHitWalk({
+  const { showHit, walking: hitWalking } = useSearchHitWalk({
     messages,
     older: {
       hasMore: olderHasMore,
@@ -1063,6 +1067,7 @@ export default function ChatPane({
     setHistoryLoadError(null)
     showHit({ ts: hit.ts, mid: hit.mid })
   }, [showHit])
+  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, hitWalking, allMessages)
   // The search's text, marked in this pane's rows while the search is open.
   const [historyTerm, setHistoryTerm] = useState('')
   const historyHighlight = useMemo(() => ({
@@ -1429,6 +1434,7 @@ export default function ChatPane({
                       statusLabel={paneEnvironmentStart}
                       running={running || !!paneSlot?.running}
                       admissionQueued={!!paneSlot?.admission_queued}
+                      sessionStarting={!!paneSlot?.session_starting}
                       stopping={stopUnderWay}
                       state={streamState}
                       lastRole={messages[messages.length - 1]?.role ?? ''}
@@ -1502,7 +1508,8 @@ export default function ChatPane({
           ? (
             // `dock-inert` too, marked while it overflows, as the chat page's band:
             // the empty strip beside a short bar passes the wheel to the transcript.
-            <div ref={markOverflowing} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
+            // Hidden, not unmounted, while withheld: a Stop in flight keeps its result.
+            <div ref={markOverflowing} hidden={!backgroundTasks} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
               <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
             </div>
           )
@@ -1554,6 +1561,8 @@ export default function ChatPane({
 
         {/* The composer's notices are kept clear like the composer itself. */}
         <div data-testid="chat-pane-composer-notices" {...GUIDE_KEEP_CLEAR}>
+        {/* A Bot's chat: its pins' failures, from a reply's menu or the host's Pins tab. */}
+        <PinNotices opaque {...pinNoticeText(pinError ?? hostPinError?.error ?? null)} onDismiss={() => { clearPinError(); hostPinError?.onDismiss() }} />
         {/* Opaque under the warn tint, as the main chat's jump notice is: it
             floats over the transcript rows passing under the dock. */}
         {quoteJump.notice && (
