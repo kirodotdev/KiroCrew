@@ -647,7 +647,7 @@ pane's frame, and arms its load watchdog, only once its forward has been tried
 (`lib/paneForward.ts`); a forward that is refused or never comes up within
 `PANE_FORWARD_WAIT_MS` (20s) loads anyway, so the watchdog and the port probe explain
 it as before. A browser over a hand-run `ssh -L` gets no such help: the pane's
-unreachable-port panel names the ports to forward.
+unreachable-port panel names the port to forward, its own alone.
 
 **The pane's credential names the page's port.** A crew's CSP admits as frame
 ancestor only the port its token's `embed_parent_port` claim names (§17.3), and the
