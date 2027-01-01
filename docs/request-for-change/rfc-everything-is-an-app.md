@@ -1,5 +1,6 @@
 ---
 title: Everything is an App — the core/app boundary and what makes a surface replaceable
+summary: "Phase 0 landed: [`../architecture/overview.md`](../architecture/overview.md#the-app-boundary) carries the boundary section, and `TENETS.md` carries **Everything is an app** as tenet 8. Verified at `80bd0a81f`. The eleven declared-but-unread manifest fields this document inventories are still declared and still unread, so the design as a whole is not shipped"
 status: partial
 author: zezhexu
 created: 2026-08-18

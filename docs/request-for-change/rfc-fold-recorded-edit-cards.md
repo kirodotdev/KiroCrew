@@ -1,5 +1,6 @@
 ---
 title: Edit cards fold once the turn's changed-files card records them
+summary: "The product owner's decision of 2026-10-16. The snapshot half of §2 shipped in [#25650](https://github.com/kirodotdev/KiroCrew/pull/25650) (`_snapshot_write_target` in `dashboard/chat_turn/file_changes.py`); the fold half followed under [#42036](https://github.com/kirodotdev/KiroCrew/issues/42036): `chat_turn/tool_rows.py` stamps `file_change_recorded` on a recorded write's row and `TurnBlock.tsx` folds it. Re-audited 2026-11-24 against `50fe0f6cf2`."
 status: implemented
 author: iamwhatever
 created: 2026-10-16

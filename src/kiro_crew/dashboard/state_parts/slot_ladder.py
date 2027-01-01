@@ -7,7 +7,7 @@ The chat runner reads and writes these; this module declares their defaults.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_rejected``,
-``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
+``_asked_words``, ``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
 ``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
 ``_compaction_failed_retries``, ``_empty_episode_productive``, ``_empty_episode_refused``,
@@ -631,6 +631,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # behind the turn can own the newest user row). Set at every outermost open;
     # cleared by the outermost exit tail, which a handed-off turn does not run.
     self._turn_row = None
+    self._asked_words = ""
     # The containment that held when an in-flight steer was AUTHORIZED, keyed by
     # the same message text and kept in the same LOCKSTEP. The requeue stamps it
     # on the queue entry instead of reading the slot again: its own moment is the

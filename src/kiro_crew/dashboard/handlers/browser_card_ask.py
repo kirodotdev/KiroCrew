@@ -571,7 +571,8 @@ async def open_card(
     An upload's files are listed first, as the op would send them (*ctx* is the op's
     context), and the card names what goes; an Allow sends
     that list (:func:`approved_upload`). The site the card names and keeps is the one the
-    tab is on now, read through *supervisor* (:func:`_page_url`).
+    tab is on now, read through *supervisor* (:func:`_page_url`), or the site of the frame
+    the files go to (``OpContext.upload_frame``).
     """
     # Off the loop: an upload's entries are probed on disk (a folder, a pattern).
     shown = await asyncio.to_thread(_shown, op, args)
@@ -600,6 +601,7 @@ async def open_card(
             "plain ASCII counts six bytes or more; make it shorter or split it into steps",
         )
     groups: tuple[list[Any], int] | None = None
+    frame = getattr(ctx, "upload_frame", None)
     if op == "upload":
         from kiro_crew.browser_harness import upload
 
@@ -633,7 +635,11 @@ async def open_card(
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     digest = _digest(op, args)
-    page_url = await _page_url(session_key, supervisor) if _acts_on_current_tab(op, args) else ""
+    page_url = frame or ""
+    if frame:
+        shown += f"\nTo {host_of(frame)}, in a frame of the page"
+    elif _acts_on_current_tab(op, args):
+        page_url = await _page_url(session_key, supervisor)
     trust_host = _trust_host(state, session_key, op, args, page_url, request, hidden)
     page_host = host_of(page_url)
     questions = card_questions(op, args, shown, hidden, trust_host)
@@ -926,11 +932,18 @@ def _unattended_answer(state: Any, session_key: str) -> Answer:
 
 
 def site_grant_host(
-    state: Any, session_key: str, op: str, args: dict[str, Any], request: Any = None
+    state: Any,
+    session_key: str,
+    op: str,
+    args: dict[str, Any],
+    request: Any = None,
+    frame: Any = None,
 ) -> str:
     """The host whose live "act" site grant covers this ``upload`` or ``js``, or ``""``.
 
-    The host is the page the live hub last saw the chat on. The op route passes it
+    The host is the page the live hub last saw the chat on, or for an upload into a
+    cross-origin frame the one of *frame* (``OpContext.upload_frame``): a grant on the page
+    around it does not send files to another site. The op route passes it
     down, and re-reads the bound tab's real address before the op runs
     (``browser_host_trust.recheck``), so a page that moved in between gets nothing. A
     ``js`` that names a ``target_id`` is not covered: that tab or frame may be on
@@ -952,8 +965,9 @@ def site_grant_host(
     slot = _person_slot(state, session_key)
     if slot is None:
         return ""
-    sess = get_live_hub().get(trust.browser_session_key(session_key))
-    host = trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+    if frame is None:
+        frame = getattr(get_live_hub().get(trust.browser_session_key(session_key)), "url", "")
+    host = trust.page_host(frame)
     if not host or not trust.site_grant_covers(trust.trust_key(host, CLASS_ACT), slot):
         return ""
     return "" if _card_turn(session_key, slot, request) else host

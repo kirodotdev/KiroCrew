@@ -558,6 +558,8 @@ async def _cron_run_sequence(
                             if effective_job_approval_mode(job.approval_mode) == "auto"
                             else ToolApprovalPolicy.HOOK_BASED
                         ),
+                        # A grant that ends mid-turn leaves the job's own mode: the hook gate.
+                        auto_holds=lambda: _run_mode_now() == "auto",
                         hooks=self.ctx_builder.hooks,
                         # The job names the call it waits on, so its deadline can say so.
                         # The card's requester line ends with the user-authored job

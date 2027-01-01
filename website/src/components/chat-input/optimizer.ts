@@ -100,6 +100,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, ownDraft, past
     try {
       inserted = typeof document.execCommand === 'function' && document.execCommand('insertText', false, text)
     } catch { inserted = false }
+    // The browser reports this insert as typing.
     // A host that locked meanwhile keeps its lock: the rendered readOnly stays
     // true through the optimize, so React will not write it back.
     if (composerDisabled) el.readOnly = true

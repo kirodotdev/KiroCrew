@@ -185,6 +185,15 @@ describe('ChatPane send — folder token serialization', () => {
     // reconciles against the optimistic bubble even when wire text diverges.
     expect(meta).toEqual({ sendId: expect.stringMatching(/^s-/) })
   })
+
+  it('says of a message typed in the pane that it is typing', async () => {
+    renderPane('pane-typed')
+    const box = (await screen.findAllByRole('textbox'))[0]
+    fireEvent.input(box, { target: { value: 'just words' }, inputType: 'insertText' })
+    fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.sendChat).mock.calls[0][4]).toEqual({ sendId: expect.stringMatching(/^s-/), typedOnly: true })
+  })
 })
 
 /* #4131: the pane's optimistic bubble is confirmed by the send's OWN response.

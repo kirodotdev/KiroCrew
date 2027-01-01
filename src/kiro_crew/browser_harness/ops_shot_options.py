@@ -1,10 +1,12 @@
-"""The optional ``screenshot`` arguments: which are valid, and a note for each left out.
+"""The optional ``screenshot`` arguments: which are valid, a note for each left out, and the
+capture they ask for.
 
 ``ops`` reaches this module by a call-time import.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.browser_harness import ops as _ops
@@ -75,3 +77,26 @@ def region_box(region: Any) -> list[float] | None:
     if x < 0 or y < 0 or width <= 0 or height <= 0:
         return None
     return [x, y, width, height]
+
+
+async def capture(
+    ctx: _ops.OpContext, staged: Path, clip: list[float] | None, options: dict[str, Any]
+) -> None:
+    """Have the browser write the image to *staged*: the page, or its *clip*."""
+    if clip is None:
+        # Only what was asked for is passed: no argument leaves today's call as it was.
+        extra = {k: options[k] for k in ("full", "max_dim") if k in options}
+        await ctx.helper("screenshot", path=str(staged), **extra)
+        return
+    x, y, width, height = clip
+    zoomed = "region" in options
+    await ctx.helper(
+        "screenshot_clip",
+        path=str(staged),
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        max_dim=options.get("max_dim", _ops.SHOT_ZOOM_DIM if zoomed else _ops.SHOT_MAX_DIM),
+        magnify=_ops.SHOT_ZOOM_MAGNIFY if zoomed else 1.0,
+    )

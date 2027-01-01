@@ -1,5 +1,6 @@
 ---
 title: MCP Session Trace as the Lifecycle Event Log's First Emitter
+summary: "**Blocked on a base.** The lifecycle-event package this RFC builds on (landed by [#3808](https://github.com/kirodotdev/KiroCrew/pull/3808)) is deleted: it had no emitter, no reader and no on-disk directory, and every one of its kinds names a fact the per-unit crew log owns as a `type`. So this RFC's three precedents — the ordering model, the writer, the failure posture — have no package to be precedents for; adopting them means restating them against `kiro_crew.crew_log`, where ordering is already answered per unit. [#7366](https://github.com/kirodotdev/KiroCrew/pull/7366) merged (`37d2b6b33a`); three `clear_mcp_report()` call sites remain (`chat_handlers.py`, `chat_runner.py`, `state_parts/slots_frame.py`)"
 status: draft
 author: Ray Xu (buluoray)
 created: 2026-09-01

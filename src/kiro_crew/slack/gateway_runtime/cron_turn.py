@@ -571,6 +571,8 @@ async def _cron_run_single(
                 if _single_mode == "auto"
                 else ToolApprovalPolicy.HOOK_BASED
             ),
+            # A grant that ends mid-turn leaves the job's own mode: the hook gate.
+            auto_holds=lambda: _run_mode_now() == "auto",
             hooks=self.ctx_builder.hooks,
             # The job names the call it waits on, so its deadline can say so.
             # The job name ends the requester line, as on the sequence site.

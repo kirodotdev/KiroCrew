@@ -84,6 +84,17 @@ def test_no_baseline_is_a_harness_error_and_the_verdict_is_unknown(summary):
     assert "| unknown |" in text
 
 
+def test_the_table_counts_keyword_only_searches_and_saves_without_a_vector(summary):
+    search, save = _rows("local_knowledge_search", 100, 200), _rows("learn_add", 100, 200)
+    search[-1]["keyword_only"] = 7
+    save[-1]["no_vector"] = 3
+    text, red, _ = summary.table([_result(search, save)], set())
+    assert red == []
+    assert "| keyword-only x20 | no vector x20 |" in text
+    assert "| 0 | 0 | 7 | - |" in text
+    assert "| 0 | 0 | - | 3 |" in text
+
+
 def test_the_repo_list_names_real_bench_tools(summary):
     listed = summary.known_slow()
     assert listed and all(name.isidentifier() for name in listed)

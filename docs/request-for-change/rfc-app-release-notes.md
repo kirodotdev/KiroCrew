@@ -1,5 +1,6 @@
 ---
 title: App release notes in the "What's new" window (contributes.releaseNotes)
+summary: "Nothing built; it changes no code. Requested RFC-first on [#31784](https://github.com/kirodotdev/KiroCrew/issues/31784). It amends `rfc-app-contribution-points` §2.11 (here the point is a single object and is not signed) and §9 (here the point is proposed in its own document) without editing that draft. Re-verified at `6dd5dacf8f`: `Contributes.from_dict` in `src/kiro_crew/apps/manifest_contributes.py` has no `releaseNotes`; the host's What's new flow is `website/src/shell/updates/updateFlow.tsx` (seen version in `localStorage`), and `src/kiro_crew/changelog.py` parses only `## [X.Y.Z]` headings."
 status: draft
 author: lsgonc
 created: 2026-11-09

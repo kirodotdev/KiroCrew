@@ -94,6 +94,7 @@ def add_job(
     works_in_apps: bool = False,
     owner_grant: tuple[str, str] = ("", ""),
     hook: str = "",
+    creator_agents: tuple[str, ...] = (),
 ) -> CronJob:
     """Add a new job. Provide one of ``every_secs``, ``at_ts``, or ``cron_expr``.
 
@@ -160,6 +161,7 @@ def add_job(
     if person_owner:
         job.person_owner_key = job.session_key
     job.works_in_apps = works_in_apps
+    job.creator_agents = list(creator_agents)
     job.owner_member_id, job.owner_approval_mode = owner_grant
     self._persist_add_locked(job)
     self._arm_timer()

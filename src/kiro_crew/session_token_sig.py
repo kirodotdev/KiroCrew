@@ -120,9 +120,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
-from kiro_crew.sel import sel_hmac_key_path
 
 if TYPE_CHECKING:
     import asyncio
@@ -137,7 +135,7 @@ if TYPE_CHECKING:
 # the bad direction here". Sharing them means a fix to the reader fixes both
 # sidecars at once. What is deliberately NOT shared is the subkey derivation —
 # that one exists to differ (see :data:`_SUBKEY_DOMAIN`).
-from kiro_crew.session_pid_sig import _load_hmac_key, _read_regular_nofollow
+from kiro_crew.session_pid_sig import _load_hmac_key, _read_regular_nofollow, sel_hmac_key_path
 
 logger = logging.getLogger(__name__)
 
@@ -329,6 +327,10 @@ def _is_the_gateways_directory(directory: Path) -> bool:
 
 def _write_mapping(path: Path, key: bytes | None, token: str, session_key: str) -> None:
     """Write (or, without a key, invalidate) one mapping. Caller holds the lock."""
+    # Imported here: only the gateway publishes, and every MCP stub and server
+    # imports this module to verify.
+    from kiro_crew.atomic_write import atomic_write
+
     if key is None:
         _invalidate(path)
         return

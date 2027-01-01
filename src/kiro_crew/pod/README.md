@@ -867,7 +867,14 @@ pod checkout's own interpreter is asked which engine its resolver picks with the
 pod's home and that root set, so a root with no complete engine for the
 checkout's pin, or one shadowed by an engine already in the package or the pod
 home, fails `up` before anything changes (asked with the service's engine pins,
-not the caller shell's). A recorded root that stops resolving later refuses the
+not the caller shell's). `up` and `exec` read the pins the service manager sets
+(`pod/manager_env.py`): `systemctl --user show-environment` and the pod unit's
+`Environment=` and `UnsetEnvironment=` with its drop-ins, or `launchctl getenv` on macOS
+(the caller's launchd domain). `exec` takes engine pins from the loaded unit or the
+installed plist's `EnvironmentVariables`, even if the current shell selects a different
+plane engine root. `up` reloads a stale unit before it reads it. If the definition is unavailable, `exec` uses the plane settings as
+`up` does. A unit's
+`EnvironmentFile=` and the Windows task's registry environment are not read. A recorded root that stops resolving later refuses the
 boot instead of starting the real engine; clear it with a `pod up` without that
 `--env`.
 `KIROCREW_KIRO_BIN` is refused with that migration: no chat runs kiro-cli, so a

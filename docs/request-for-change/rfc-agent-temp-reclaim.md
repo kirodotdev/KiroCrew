@@ -1,5 +1,6 @@
 ---
 title: A checked way for agents to remove temp trees they left behind
+summary: "Phase 1 is on main from [#32853](https://github.com/kirodotdev/KiroCrew/pull/32853) (merged 2026-11-12; no maintainer acceptance is recorded, so the status stays `draft`), which builds on [#29396](https://github.com/kirodotdev/KiroCrew/pull/29396): `kiro_crew/temp_reclaim.py` and `kirocrew tmp reclaim` check ownership, idleness, repositories and process use for paths under `/tmp` and `/var/tmp` before a pinned removal. Phases 2 and 3 are not built: no `tmp_reclaim` tool, no gateway route, no S1 own-scratch scope, and no prompt or skill change. The deny rules are unchanged, and the RFC's Phase 1 exit criterion, an unsandboxed dry run, is not yet recorded."
 status: draft
 author: pearcekieser
 created: 2026-10-28

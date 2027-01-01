@@ -175,3 +175,14 @@ async def test_a_text_part_with_odd_text_reaches_the_agent(text) -> None:
     assert status == 200
     assert len(prompts) == 1
     assert prompts[0].endswith("q")
+
+
+def test_code_in_the_request_arrives_as_typed_and_earlier_turns_are_scrubbed() -> None:
+    messages = [
+        {"role": "user", "content": "[tool_names] earlier"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "cfg[approval_mode] = 1"},
+    ]
+    flat = _flatten_messages(messages)
+    assert "cfg[approval_mode] = 1" in flat
+    assert "[marker-removed] earlier" in flat

@@ -3254,6 +3254,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.use-kiro-workflows",
+    "label": "Use Kiro Workflows",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_workflows",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
@@ -3782,15 +3793,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "instances.warm_set_cap"
   },
   {
-    "id": "instances.enable-remote-crew-management",
-    "labelKey": "pages.settings.instancesPanel.enable_remote_crew_management",
-    "tab": "instances",
-    "type": "toggle",
-    "occurrence": 1,
-    "configKey": "instances.enabled",
-    "label": "Enable remote crew management"
-  },
-  {
     "id": "instances.phone-access",
     "labelKey": "components.tailnetMobile.card_title",
     "tab": "instances",
@@ -3807,6 +3809,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "instances.remote-control",
     "label": "Remote Control"
+  },
+  {
+    "id": "instances.enable-remote-crew-management",
+    "label": "Use Remote Crew",
+    "labelKey": "pages.settings.remoteCrewPanel.use_remote_crew",
+    "hint": "Off hides your SSH and SSM crews; their sessions keep running, and open tunnels close after a gateway restart.",
+    "tab": "instances",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "instances.enabled"
   },
   {
     "id": "kiro-account.kiro-sign-in",
