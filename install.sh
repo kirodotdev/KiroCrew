@@ -1017,15 +1017,12 @@ echo "    ${CYAN}5.${RESET} Open ${CYAN}http://localhost:${KIROCREW_PORT}${RESET
 echo ""
 # SSH tunnel tip for remote Linux users
 if [ "$(uname)" != "Darwin" ]; then
-    _hostname=$(hostname -f 2>/dev/null || hostname)
     echo "  ${DIM}────────────────────────────────────────${RESET}"
     echo ""
     echo "  ${BOLD}Remote access:${RESET}"
-    echo "    Run this on your ${CYAN}local machine${RESET} to forward the dashboard:"
-    echo ""
-    echo "    ${GREEN}ssh -N -L ${KIROCREW_PORT}:localhost:${KIROCREW_PORT} $_hostname${RESET}"
-    echo ""
-    echo "    Then open ${CYAN}http://localhost:${KIROCREW_PORT}${RESET} in your local browser."
+    echo "    Started in an ssh session, ${GREEN}kirocrew gateway${RESET} prints the ssh command that"
+    echo "    forwards the dashboard. Run it on your ${CYAN}local machine${RESET}, then open the link."
+    echo "    ${GREEN}kirocrew doctor${RESET} prints that command again."
     echo ""
 fi
 echo "  ${DIM}────────────────────────────────────────${RESET}"

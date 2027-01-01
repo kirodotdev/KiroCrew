@@ -24,6 +24,7 @@ from ..subagent_wait_reasons import DEFERRED_QUEUED_REASONS
 from ..tool_permission import ParentPolicyAuto  # noqa: F401 -- a base public name of this module
 from ..tool_permission import (
     GATE_GRANT,
+    ApproveForMe,
     Ask,
     CallbackResponder,
     ChildRule,
@@ -43,6 +44,7 @@ from . import run_yields as _run_yields
 from ._component import ManagerComponent
 from .admission.taskq_bridge import _in_memory_queued_entries
 from .admission.types import WINDOW_ENTRY_RECOVERING
+from .calls_that_ask import asks_a_person
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -1065,7 +1067,8 @@ class RunEventCoordinator(ManagerComponent):
         In order: the agent spec's PreToolUse hooks; the hook gate (*consult*);
         ``parent_policy=auto`` (BEFORE the gate's grant for a low-fidelity child,
         AFTER it otherwise; withheld while *parent_revoked* answers true), or the mode of
-        the scheduled job behind the run (``turn_session.ParentMode``); then the
+        the scheduled job behind the run (``turn_session.ParentMode``); Kiro Agent's own
+        verdict where the chat's approve-for-me reaches the run; then the
         per-subagent approval factory, the gateway's approver (asked under *ask_key*),
         and with neither the headless refusal. A low-fidelity child request -- a backend
         child whose security context is absent, so any auto-approve would rest on the
@@ -1187,6 +1190,20 @@ class RunEventCoordinator(ManagerComponent):
             chat_yolo=_chat_yolo,
             chat_yolo_only=_chat_yolo_only,
         )
+
+        async def _approve_for_me(event: LLMEvent) -> bool:
+            if _state is None:
+                return False
+            from kiro_crew.dashboard.chat_runner import _approve_for_me_allows
+
+            # A call that deletes, uploads, sends or ends something keeps its card.
+            runs_in = info.cwd or str(getattr(manager._sessions, "_pool_cwd", "") or "")
+            if await asyncio.to_thread(asks_a_person, event, runs_in):
+                return False
+            # Last, so a mode the owner turned off meanwhile answers nothing.
+            key = info.conversation_key or f"subagent:{info.id}"
+            return await _approve_for_me_allows(_state, key, event)
+
         return Policy(
             gate=HookGate(consult),
             late=info._late_approvals,
@@ -1205,7 +1222,7 @@ class RunEventCoordinator(ManagerComponent):
                     session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
-            grants=(GATE_GRANT, _parent_mode),
+            grants=(GATE_GRANT, _parent_mode, ApproveForMe(_approve_for_me)),
             responders=(
                 CallbackResponder(
                     _factory_approver,

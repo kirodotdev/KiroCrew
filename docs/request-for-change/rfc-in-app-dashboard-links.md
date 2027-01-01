@@ -1,5 +1,6 @@
 ---
 title: In-app dashboard links -- a plain click on a link to a dashboard page opens it in the same window
+summary: "Accepted 2026-11-11 by the maintainer Bolin Chen (@bolichen97) in his approval of #30791, with the six decisions in §9 and one condition: #26450 implements the segment, fragment and control-character checks without regex. Nothing on main. Verified at `142d40ecfc`: `MarkdownRenderer.tsx` gives every non-session chat link `target=\"_blank\"` and `useFrameOpenLink.ts`'s `openExternal` opens every bridged URL with `window.open(url, '_blank')`; there is no `utils/internalNav.ts`. The implementation is open as #26450 (tracking #26442)."
 status: accepted
 author: peterhieuvu
 created: 2026-11-05

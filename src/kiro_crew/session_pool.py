@@ -295,6 +295,11 @@ class WarmSessionPool:
         """
         self._mcp_config_generation += 1
 
+    def prestart_stamp(self) -> tuple[float, int]:
+        """What a session started ahead of its use must still find: another value says that
+        the account changed or an MCP config was written since."""
+        return self._pool_identity_epoch, self._mcp_config_generation
+
     def mark_identity_epoch(self) -> None:
         """Disqualify every already-queued provider from future claims.
 

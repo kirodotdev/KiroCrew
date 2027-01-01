@@ -49,6 +49,7 @@ from kiro_crew.platform.wheel_engine import (
     parse_and_validate_manifest,
 )
 from kiro_crew.platform_compat import IS_POSIX, trusted_system_bin
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # The engine is POSIX-only by construction: cli.sh is a POSIX installer, and
 # running_from_managed_venv() answers False on Windows, so no production path
@@ -571,6 +572,7 @@ class _LoopbackServer(HTTPServer):
 
     payload: bytes = b""
     chunked: bool = False
+    cut_at: int | None = None  # close the connection after this many bytes
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind resolves the host name between bind() and
@@ -594,7 +596,7 @@ class _PayloadHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         if not server.chunked:
-            self.wfile.write(body)
+            self.wfile.write(body[: server.cut_at])
             return
         for start in range(0, len(body), 4096):
             part = body[start : start + 4096]
@@ -670,6 +672,27 @@ class TestRealHttpResponse:
             pytest.fail(f"a complete wheel must not fail the download: {exc}")
         assert dest.read_bytes() == server.payload
         assert sockets and sockets[0] is not None, "the real response must expose its socket"
+
+    def test_a_connection_that_ends_early_is_named_and_is_no_mismatch(
+        self, origin, tmp_path: Path
+    ) -> None:
+        server, _ = origin
+        server.payload = bytes(range(256)) * 769
+        server.cut_at = 100_000
+        url = f"{_ARTIFACT_BASE}/cli/stable/9.9.9/kirocrew-9.9.9-py3-none-any.whl"
+        dest = tmp_path / "w.whl"
+        with pytest.raises(WheelUpdateError) as info:
+            wheel_engine._download_to_file(
+                url,
+                dest,
+                cap=1 << 20,
+                timeout=FALLBACK_TIMEOUT_SECS,
+                expected_sha=hashlib.sha256(server.payload).hexdigest(),
+            )
+        assert str(info.value) == (
+            f"could not fetch {url}: the connection ended after 100,000 of 196,864 bytes; try again"
+        )
+        assert not dest.exists()
 
 
 class TestRunHelper:

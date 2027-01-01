@@ -1,5 +1,6 @@
 # A Bot's worker carries its template's sub-agent allowlist
 
+Summary: The worker's `toolsSettings` allowlist also carries `subagent.availableAgents` (the `subagent` spelling only), held on KAS's sub-agent tool and on `spawn_run` / `spawn_sub_agents`; `trustedAgents` stays refused. Supersedes the 2026-11-02 template-policy entry.
 Decided by: @bolichen97 (maintainer)
 Date: 2026-11-06
 Supersedes: 2026-11-02-a-crewmates-worker-carries-its-template-policy.md

@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { onTestFinished } from 'vitest'
 import { renderWithProviders } from '../test/helpers'
 import KasLoginGate, { KasLoginEmbedded, SignInBackContext } from './KasLoginGate'
+import { KiroSignInFlow } from './KiroSignInDialog'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { browserReaches } from '../utils/browserReach'
@@ -615,6 +616,19 @@ describe('KasLoginGate', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByTestId('kas-login-user-code')).toBeInTheDocument()
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', { start_url })
+  })
+
+  it.each([undefined, 0, 1])('completes sign-in without an inline hidden count: %s', async hidden => {
+    const signedIn = { authenticated: true, provider: 'Enterprise', identity: 'identity_center', transport: 'device' as const }
+    kasLoginPoll.mockImplementation(async () => {
+      kasLoginStatus.mockResolvedValue(signedIn)
+      return { status: 'authorized', hidden_profiles: hidden }
+    })
+    const onSignedIn = vi.fn()
+    renderWithProviders(<KiroSignInFlow onSignedIn={onSignedIn} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('hidden-profiles-notice')).toBeNull()
   })
 
   it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {
@@ -1400,6 +1414,16 @@ describe('KasLoginGate', () => {
     ).toBeInTheDocument()
   })
 
+  it.each([
+    ['takes only codes', 'device', "You couldn't sign in because your organization turned off sign-in with a code. Ask your admin to turn it on."],
+    ['was opened from another computer', 'loopback', "You couldn't sign in because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in. Otherwise, ask your admin to turn it on."],
+  ])('says the organization turned codes off, and where to sign in only if that can work: Kiro Crew %s', async (_label, transport, sentence) => {
+    if (transport === 'loopback') loopbackShape()
+    if (transport === 'loopback') kasLoginBeginLoopback.mockRejectedValueOnce(new ApiError(409, 'busy', JSON.stringify({ code: 'loopback_unavailable' })))
+    await companySsoPollAnswers('device_code_sign_in_off')
+    await expectCodedProblem(sentence)
+  })
+
   it('tells a company sign-in its organization blocks to ask the admin to allow Kiro', async () => {
     await companySsoPollAnswers('organization_blocked')
     await expectCodedProblem("Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.")
@@ -1589,16 +1613,12 @@ describe('KasLoginGate', () => {
     expect(choice).not.toHaveAccessibleDescription()
     fireEvent.click(choice)
     const form = await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS })
-    // The form is titled with the same name the button and the stored sign-in
-    // use, and the browser instruction stands on its own line.
+    // The form is titled with the same name the button and the stored sign-in use.
     expect(
       screen.getByRole('form', { name: 'Work account' }),
     ).toBe(form)
     expect(
       screen.getByText("Signs in directly with your organization's identity provider, not through AWS IAM Identity Center"),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('Finish the sign-in in a browser on this computer.'),
     ).toBeInTheDocument()
     fireEvent.change(
       screen.getByLabelText('Work email domain or Kiro start URL (optional)'),

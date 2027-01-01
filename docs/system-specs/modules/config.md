@@ -1359,6 +1359,7 @@ names that test; every other report-only row gives its plain reason:
 | `telemetry.retention_days` | 0 -> 30, #22397 | reports | 0 is the documented "no age limit"; adopting prunes metric shards older than 30 days, which cannot be undone (carries a `note`) |
 | `telemetry.max_total_mb` | 0 -> 100, #22397 | reports | 0 is the documented "no size limit"; adopting prunes the oldest metric shards past 100 MB, which cannot be undone (carries a `note`) |
 | `instances.enabled` | false -> true, #39300 | reports | false is the owner's way to keep this gateway from opening SSH or SSM tunnels to remote crews; adopting would open them without consent. Its `note` says what the setting does and how to turn it on |
+| `browser.windows.idle_minutes` | 15 -> unset, 0.19.0 | adopts | -- (only in a `config.json` whose stamp (`applies`) names 0.19.0 or a build before it; every whole-config save of those wrote the 15, and holding it closes a chat's browser window with an unsent form in it; every other number is the owner's and stays, and so does a 15 that `config set` or Settings writes, which acks it, or one set after the one-shot adoption) |
 | `memory.index.mode` | "off" -> "on", 0.16.0 | adopts | -- (only in a `config.json` whose `meta.lastTouchedVersion` stamp (`applies`) names a build before 0.16.0, its dev, rc, insider and nightly pre-releases included: those builds materialized the old default (main said 0.16.0 and still shipped `off`), and holding it makes every recall on a large store read the whole store. An `off` that a 0.16.0 release or later wrote, a hand-written one with no stamp, one that `config set`, a Settings save or `kirocrew config defaults --keep` acknowledged, and one set after the one-shot adoption are kept. `config defaults` holds every load it makes before it runs, so they adopt nothing and write nothing back, and `--keep` reaches the stored value. The gateway's stamp refresh keeps the old stamp while the adoption is due; a delta writer or a `save()` that lands between a deferred load and the adoption still restamps the file, and its `off` is then kept. The ledger is written before the config, so a failure after the ledger write (a disk error between the two writes) is not retried; `doctor` and `kirocrew config defaults` still list the drift and `--adopt` applies it. Replaced once, with the restore command in the load-path warning: a pre-0.16 owner's deliberate `off` (the same bytes as the materialized default); a hand edit to `off` on a file still stamped pre-0.16, made before the first load; and, on a pre-release built after this change, an `off` nobody acknowledged. The base `off` is removed even where `config.local.json` supplies `off`; the overlay still runs. A stable 0.16.0 promoted from a candidate's rc-stamped bytes (`release.yml` `promote_mode`) carries the same pre-release limit) |
 | `memory.lesson_origin_gate` | "off" -> "enforce", #48470 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test: `refresh_config_meta_stamp` restamps `config.json` on every gateway start and holds only for an auto-adopting row, so a stamp-gated report would end before anyone answered it. A stored `off` is reported until `--keep` acknowledges it or the value changes. Its `note` names the rollback and what `off` lets through |
 | `memory.fact_origin_gate` | "off" -> "enforce", #53167 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` lets through |
@@ -1767,7 +1768,12 @@ A renamed key (`agent.dangerously_skip_permissions`, read also as
 `dangerouslySkipPermissions` and `yolo`; `knowledge.auto_add_documents`, read
 also as `auto_ingest_doc_links`) is matched under its current name on both sides
 (`resolution._canonical_renamed_keys`), with the spelling and value conversion
-its reader uses. When the overlay owns it and `config.json` stores it only
+its reader uses. The load does the same to the overlay before merging it
+(`resolution._overlay_under_current_names`), so the overlay wins whichever
+spelling either file uses, and `overlay_pins` counts an older spelling as setting
+the current name. One exception: an older spelling never turns
+`agent.dangerously_skip_permissions` on over what `config.json` holds, so it only
+pins auto-approve off. When the overlay owns it and `config.json` stores it only
 under an older spelling, `save()` keeps that older spelling and value
 (`resolution._restore_stored_renamed_spellings`) instead of migrating it to the
 current name: the current name would outrank the overlay's older spelling and
@@ -5165,7 +5171,7 @@ class DashboardConfig:
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the top-bar update pill; a required update is shown either way. See "Update reminders" below.
-    note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
+    note_feedback: bool = False  # the "Let me choose how bots notify me" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
     terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL on macOS and Linux, Windows PowerShell on Windows), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = the home folder), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
@@ -6069,7 +6075,7 @@ pushes.
 
 ### Learning when to ping
 
-`DashboardConfig.note_feedback` is the "Learn when to ping from my answers" switch in
+`DashboardConfig.note_feedback` is the "Let me choose how bots notify me" switch in
 Settings → Notifications ([RFC](../../request-for-change/rfc-bots-learn-when-to-ping.md)).
 It defaults to `false`, and only a stored literal `true` turns it on. The loader coerces the
 stored value with `_safe_bool`; the PATCH allowlist accepts only a real boolean
@@ -6120,7 +6126,8 @@ keeps it for the next load. Settle-time invalidation draws the stored value.
 `manual` is the person's own order. The order itself is not config: it lives in
 the pinned order's store (`dashboard/pinned_session_order.py`), as a second file,
 `chat_manual_order.json`, in the same fenced `pinned-order` directory (which also holds
-the session read times, `chat_read_state.json`), and reaches
+the session read times, `chat_read_state.json`, and the person's "Use workflows"
+pick for new chats, `workflow_launch_pick.json`), and reaches
 the browser on every slot row as `manual_rank` / `manual_rev`. Under `manual`,
 pinned rows stay on top in their own order, unpinned rows show a drag handle in
 the row's left pad, outside the text column, so the agent name, title and folder

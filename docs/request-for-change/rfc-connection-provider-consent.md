@@ -1,5 +1,6 @@
 ---
 title: A Connection provider's request for the person's consent becomes a Kiro Crew card
+summary: "Nothing built; it changes no code. Answers [#49510](https://github.com/kirodotdev/KiroCrew/issues/49510). Verified at `1c835e6e15a`: no code reads an MCP `input_required` result, the Connection proxy forwards a `tools/call` unchanged and spends one single-use approval on it (`crew_oauth_proxy._take_approval`), and Crew's elicitation card is drawn only for an ask the engine hands over ACP. Acceptance requested from the repository owner."
 status: draft
 author: buluoray, with kirocrew agent session
 created: 2026-12-08

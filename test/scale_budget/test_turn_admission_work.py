@@ -15,11 +15,16 @@ The second test covers the real ``_run_chat`` behind it: ``_turn_open``,
 binding, up to the provider's stream. Its provider is the scripted session
 double of ``chat_runner_coverage_helpers``, so the runtime spawn and the ACP
 session are doubles and their own cost is not counted here.
+
+The third runs the same turn on a plain chat whose stored binding already
+matches: it merges no metadata, and it opens its transcript as many times fewer
+as the merge's own reads, less the skip's one locked read of line 0.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import Counter
 
 import pytest
@@ -31,7 +36,7 @@ from kiro_crew.acp.types import EVENT_TEXT_CHUNK
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.testing.wait import async_wait_until
 
-from .conftest import Spy, harness_fail
+from .conftest import Spy, TranscriptIO, harness_fail
 
 pytestmark = pytest.mark.scale_budget
 
@@ -196,3 +201,92 @@ async def test_turn_path_admission_is_budgeted(tmp_path, spy) -> None:
     loader_snapshots.refresh_materialized_agents(heal_default=False)
     if _refreshes(spy) != 1:
         harness_fail("the catalog spy did not count a direct refresh_materialized_agents call")
+
+
+#: Transcript opens a warm send's binding merge makes when its line holds the binding:
+#: two line-0 reads and one read of every row. The skip saves each of them.
+MERGE_TRANSCRIPT_OPENS = 3
+#: Transcript opens the skip makes instead: one line-0 read under the transcript lock.
+SKIP_TRANSCRIPT_OPENS = 1
+
+
+def _merges(spy: Spy, key: str) -> int:
+    """Metadata merges into *key*'s transcript counted so far: another chat's are not."""
+    return sum(1 for args, _ in spy.calls.get("binding:merge", []) if args[1:2] == (key,))
+
+
+def _drop_line0_field(path, name: str) -> None:
+    """Remove *name* from the transcript's metadata line, keeping every row after it."""
+    head, rows = path.read_bytes().split(b"\n", 1)
+    line = json.loads(head)
+    del line[name]
+    path.write_bytes(json.dumps(line).encode("utf-8") + b"\n" + rows)
+
+
+@pytest.mark.asyncio
+async def test_a_warm_plain_chat_send_merges_no_binding_its_line_holds(monkeypatch, spy) -> None:
+    """A send whose stored binding matches writes no metadata; one that differs still does.
+
+    ``bind_session_execution``'s merge writes nothing when line 0 already holds the
+    binding, but it reads the whole transcript under the chat's lock to find that out.
+    The runner state saves into the default sessions folder, the one that merge opens,
+    as the gateway's own log does, so the sends and their binding share one transcript.
+    The opens the skip saves are the difference between two warm sends of one test,
+    one with the skip off, so no total of the turn's other reads is kept here.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.history import ConversationLog
+
+    sessions = ConversationLog()._dir
+    state, client = _runner_state(sessions)
+    slot = _slot()
+    key = effective_session_key(slot)
+    io = TranscriptIO(sessions).install(monkeypatch)
+    spy.wrap(ConversationLog, "update_metadata_if", "binding:merge", record=True)
+
+    async def send(text: str) -> tuple[int, int]:
+        _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text=text), _complete()])
+        spy.reset()
+        io.reset()
+        await _drive(state, slot, text)
+        if client.stream.call_count != 1:
+            harness_fail(f"the {text} send never reached the provider stream")
+        return _merges(spy, key), io.opens
+
+    cold_merges, _ = await send("first")
+    warm_merges, warm_opens = await send("second")
+    assert cold_merges == 1, f"the first send published its binding {cold_merges} times"
+    assert warm_merges == 0, f"a warm send merged a binding its line holds ({warm_merges} calls)"
+
+    # The same warm send with the skip off: its bind merges, as main's bind does.
+    from kiro_crew import execution_context
+
+    real_bind = execution_context.bind_session_execution
+    skipped_off: list[str] = []
+
+    def bind_without_skip(session_key, published, **kwargs):
+        # Only this chat's skipping call runs without the skip; every other is unchanged.
+        if session_key == key and kwargs.get("unless_bound"):
+            skipped_off.append(session_key)
+            kwargs["unless_bound"] = False
+        return real_bind(session_key, published, **kwargs)
+
+    with monkeypatch.context() as skip_off:
+        skip_off.setattr(execution_context, "bind_session_execution", bind_without_skip)
+        full_merges, full_opens = await send("third")
+    if skipped_off != [key]:
+        harness_fail(f"the send with the skip off never reached its bind: {skipped_off}")
+    if full_merges != 1:
+        harness_fail(f"the send with the skip off merged {full_merges} times, not once")
+    saved = MERGE_TRANSCRIPT_OPENS - SKIP_TRANSCRIPT_OPENS
+    assert full_opens - warm_opens == saved, (
+        f"the skip saved {full_opens - warm_opens} transcript opens, not {saved} "
+        f"({warm_opens} opens, {full_opens} with the skip off)"
+    )
+
+    # A line that lost a field of its binding differs from it: the next send writes it.
+    await asyncio.to_thread(_drop_line0_field, ConversationLog()._path(key), "memory_mode")
+    changed_merges, _ = await send("fourth")
+    line = await asyncio.to_thread(ConversationLog().get_metadata, key)
+    assert changed_merges == 1, f"a changed binding was merged {changed_merges} times"
+    assert line.get("memory_mode") == "persistent", f"the binding was not written back: {line}"

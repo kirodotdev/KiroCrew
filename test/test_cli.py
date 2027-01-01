@@ -30,6 +30,7 @@ from kiro_crew.cli_doctor import _doctor
 from kiro_crew.cli_server import (
     _update,
 )
+from kiro_crew.dashboard.urls import SSH_FORWARD_NOTES
 
 
 class TestDoctor:
@@ -325,7 +326,7 @@ class TestDoctor:
             except SystemExit:
                 pass
         out = capsys.readouterr().out
-        assert "ssh -NL" in out
+        assert "ssh -N -o ExitOnForwardFailure=yes" in out
 
     @pytest.mark.parametrize(
         ("connection", "ssm", "expected"),
@@ -337,8 +338,9 @@ class TestDoctor:
                 None,
                 True,
                 [
-                    "     ssh -NL 9999:localhost:9999 <the host you reach this box on>",
+                    '     ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9999:127.0.0.1:9999 -L "[::1]:9999:127.0.0.1:9999" <the host you reach this box on>',
                     "     (this machine calls itself ip-10-0-0-2)",
+                    *(f"     {n}" for n in SSH_FORWARD_NOTES),
                     "     or Session Manager: AWS-StartPortForwardingSession"
                     " (localPortNumber=9999, portNumber=9999)",
                 ],
@@ -347,14 +349,18 @@ class TestDoctor:
             (
                 "10.0.0.1 50000 52.10.20.30 22",
                 False,
-                ["     ssh -NL 9999:localhost:9999 52.10.20.30"],
+                [
+                    '     ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9999:127.0.0.1:9999 -L "[::1]:9999:127.0.0.1:9999" 52.10.20.30',
+                    *(f"     {n}" for n in SSH_FORWARD_NOTES),
+                ],
             ),
             (
                 "10.0.0.1 50000 10.0.0.2 22",
                 False,
                 [
-                    "     ssh -NL 9999:localhost:9999 <the host you ssh to>",
+                    '     ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9999:127.0.0.1:9999 -L "[::1]:9999:127.0.0.1:9999" <the host you ssh to>',
                     "     (this machine calls itself ip-10-0-0-2)",
+                    *(f"     {n}" for n in SSH_FORWARD_NOTES),
                 ],
             ),
         ],

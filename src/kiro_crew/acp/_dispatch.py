@@ -715,6 +715,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KAS_REMOTE_WRAPPER_SERVER,
         _LEGACY_OPTION_KIND,
         _PI_MCP_NAME_UNSAFE,
+        _PI_SHELL_TOOLS,
         _POSIX_SCRIPT_FLAGS,
         _POSIX_SHELLS,
         _POWERSHELL_WRAPPER_FLAGS,

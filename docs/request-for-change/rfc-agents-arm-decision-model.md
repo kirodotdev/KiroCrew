@@ -1,5 +1,6 @@
 ---
 title: Let agent sessions arm Auto (decision model) on the sessions they create or switch, behind an owner consent
+summary: "Nothing built; it changes no code. Answers [#44528](https://github.com/kirodotdev/KiroCrew/issues/44528); acceptance requested from a maintainer. Verified at `de1b42b6d3`: `session_set_model` refuses every spelling of Auto (decision model) and plain `auto` with `model_owner_only` (`set_model_target` in `dashboard/session_control_parts/model_switch.py`), `session_create` refuses the `auto:jev` sentinel as `model_rejected` but accepts plain `auto`, and only the owner's picker sets `jev_route`, while plain `auto` arms by itself (through `session_create`, an app, or a person's `/model auto`) (`switch_slot_model` in `dashboard/chat_api/slot_model.py`). Proposes one seam that every slot-model writer goes through, and an owner consent, an `agent_route_arm` scope on the decision keystone (`decisions/consent.py`), absent by default, that lets agent sessions arm it on sessions they create or switch. Related to, not overlapping, [#41143](https://github.com/kirodotdev/KiroCrew/pull/41143)."
 status: draft
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-29

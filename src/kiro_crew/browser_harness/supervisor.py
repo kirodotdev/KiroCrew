@@ -815,8 +815,7 @@ class HarnessSupervisor:
         except BrowserUnavailable as exc:
             self._set(ERROR, str(exc))
             raise
-        # The person's own browser is checked again at every start, so turning its
-        # remote debugging on takes effect at the next one.
+        # Checked again at every start: the person may have turned remote debugging on.
         self._auto_refused = frozenset()
         choice = await asyncio.to_thread(self._choose, state)
         while (
@@ -837,6 +836,7 @@ class HarnessSupervisor:
         browser_proc: asyncio.subprocess.Process | None = None
         daemon: asyncio.subprocess.Process | None = None
         relay = CdpRelay()
+        relay.headless = choice.headless
         try:
             upstream: str | Upstream
             names: frozenset[str] = frozenset()

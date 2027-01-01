@@ -52,6 +52,14 @@ export const CARD_KINDS = [
   'hook.create',
   'theme.install',
   'restart.gateway',
+  'app.install',
+  'app.update',
+  'app.uninstall',
+  'app.enable',
+  'app.disable',
+  'skill.install',
+  'skill.remove',
+  'plugin.import',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -130,7 +138,7 @@ export interface CardPlanStep {
   repeat?: boolean
 }
 
-export type CardUndoLabel = 'undo' | 'delete_secret'
+export type CardUndoLabel = 'undo' | 'delete_secret' | 'uninstall_app' | 'reinstall_app' | 'turn_off_app' | 'turn_on_app' | 'remove_skill'
 
 export interface Card {
   id: string

@@ -1,5 +1,6 @@
 ---
 title: Rewind a dashboard chat in place — cut back to an earlier turn and stop
+summary: "Nothing built. A proposal for the team to accept, change or reject, per KiroCrewCaptain's 2026-10-08 note on #8067. Verified at `d0e911b617`: `POST /api/chat/slots/{slot}/rewind` (`dashboard/chat_rewind.py`) requires `content` and always re-runs; Fork (`dashboard/chat_fork.py`) copies into a new chat; no truncate-only rewind exists, and the per-turn `meta.file_changes` capture (`dashboard/chat_turn/file_changes.py`) is bounded for display, not undo-grade. Proposes a default-off in-place cut that archives the cut rows and stops (P1), with file undo as a separate, later decision (P2)."
 status: draft
 author: RohanK6
 created: 2026-11-09

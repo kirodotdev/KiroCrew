@@ -1008,8 +1008,9 @@ class TestSynthesizePolly:
         proc.kill.assert_called_once()
         assert proc.communicate.await_count >= 2
         proc.wait.assert_not_awaited()
-        assert len(allocated) == 1
-        assert not os.path.exists(allocated[0])
+        # Exactly one audio file, besides it at most the one reply-text file; none is left.
+        assert [os.path.splitext(p)[1] for p in allocated] in ([".mp3"], [".mp3", ".ssml"])
+        assert not [p for p in allocated if os.path.exists(p)]
 
     @pytest.mark.asyncio
     async def test_prespawn_cancellation_removes_owned_temp(self, tmp_path, monkeypatch) -> None:
@@ -1025,8 +1026,9 @@ class TestSynthesizePolly:
             with pytest.raises(asyncio.CancelledError):
                 await _synthesize_polly("<speak>hi</speak>")
 
-        assert len(allocated) == 1
-        assert not os.path.exists(allocated[0])
+        # Exactly one audio file, besides it at most the one reply-text file; none is left.
+        assert [os.path.splitext(p)[1] for p in allocated] in ([".mp3"], [".mp3", ".ssml"])
+        assert not [p for p in allocated if os.path.exists(p)]
 
     @pytest.mark.asyncio
     async def test_sandbox_cleanup_unlinked(self, tmp_path) -> None:
@@ -1191,7 +1193,11 @@ class _CancelAlwaysProc:
 def _pin_mkstemp(monkeypatch, owned) -> None:
     """Pin ``tempfile.mkstemp`` to a known file so the tests can watch it."""
 
+    real_mkstemp = tempfile.mkstemp
+
     def fake_mkstemp(suffix: str = ""):
+        if suffix == ".ssml":  # the Polly text file, not the owned audio file
+            return real_mkstemp(suffix=suffix)
         return os.open(str(owned), os.O_WRONLY | os.O_CREAT), str(owned)
 
     monkeypatch.setattr("kiro_crew.voice_reply.tempfile.mkstemp", fake_mkstemp)

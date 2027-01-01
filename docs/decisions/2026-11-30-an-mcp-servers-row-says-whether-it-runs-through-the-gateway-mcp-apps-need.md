@@ -1,5 +1,6 @@
 # An MCP server's row says whether it runs through the gateway that MCP Apps need
 
+Summary: On MCP Servers → Sharing, the Details line of a row with Share on while the switch at the top is off says the server runs through the gateway, which MCP Apps need, and that only using one copy for all chats waits for that switch; a row with Share off says its MCP Apps show as plain text until Share is on; the column, the switch and the state chips keep their labels, and no notice is added on the tool call.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

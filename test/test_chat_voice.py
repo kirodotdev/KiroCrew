@@ -916,6 +916,7 @@ class TestVoiceSynthesize:
             # The client's own engine is unaffected by the AWS region, so the
             # rejection carries the cleaned text a manual Read aloud speaks.
             assert carried["speakable"] == "First. Second."
+            assert carried["words"] == "First. Second."
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1741,7 +1742,7 @@ class TestSynthesizeProviderRouting:
         async with TestClient(TestServer(app)) as client:
             resp = await client.post(
                 "/api/voice/synthesize",
-                json={"text": "Hello", "slot": "s1", "request_id": "native-failed"},
+                json={"text": "1. Hello", "slot": "s1", "request_id": "native-failed"},
             )
             assert resp.status == 502
             body = await resp.json()
@@ -1753,10 +1754,11 @@ class TestSynthesizeProviderRouting:
             # On voice_unavailable the client speaks the reply itself, so the
             # gateway hands it the cleaned (strip_markdown) text; a present-engine
             # failure keeps the user on the gateway path and carries none.
+            # Both carry how the voice reads it, whichever of them comes first.
             if resolved is None:
-                assert body["speakable"] == "Hello"
+                assert (body["speakable"], body["words"]) == ("1, Hello", "one, Hello")
             else:
-                assert body["speakable"] is None
+                assert (body["speakable"], body["words"]) == (None, None)
         expected_frame = {
             "slot": "s1",
             "request_id": "native-failed",
@@ -1764,7 +1766,7 @@ class TestSynthesizeProviderRouting:
             "code": body["code"],
         }
         if resolved is None:
-            expected_frame["speakable"] = "Hello"
+            expected_frame |= {"speakable": "1, Hello", "words": "one, Hello"}
         state.broadcast_ws.assert_called_once_with("voice_error", expected_frame)
         assert expect_in in err
         assert expect_not_in not in err

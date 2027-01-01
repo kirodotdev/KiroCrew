@@ -332,7 +332,11 @@ class TestStreamingVoiceReplyConsent:
         proc = _mock_subprocess(returncode=0)
 
         async def fake_exec(*cmd, **kwargs):
-            spoken.append(cmd[-2])
+            text = cmd[-2]
+            if text.startswith("file://"):  # POSIX: the text is in a file
+                with open(text[len("file://") :], encoding="utf-8") as f:
+                    text = f.read()
+            spoken.append(text)
             with open(cmd[-1], "wb") as f:
                 f.write(b"x" * 200)
             return proc

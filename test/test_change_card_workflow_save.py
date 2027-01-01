@@ -127,7 +127,7 @@ def test_save_preview_shows_the_whole_script_and_plans_the_library_post():
             },
         }
     ]
-    assert preview["undo_unavailable_reason"] == catalog.UNDO_NO_IDENTITY_CHECK
+    assert "undo_unavailable_reason" not in preview
 
 
 def test_save_refuses_a_command_already_saved():
@@ -325,14 +325,20 @@ def test_a_removed_line_shows_its_hidden_characters_spelled_out(char):
     assert '+NOTE = "ab"' in lines
 
 
-def test_neither_card_offers_undo():
-    for kind, params in (
-        (SAVE, _save_params()),
-        (UPDATE, {"workflow": "investigate", "source": SOURCE_V2}),
-    ):
-        p = catalog.validate_params(kind, params)
-        plan, reason = catalog.build_undo(kind, p, {}, [{}], 1)
-        assert plan is None and reason == catalog.UNDO_NO_IDENTITY_CHECK
+def test_a_saves_undo_removes_the_workflow_it_saved_and_an_update_offers_none():
+    p = catalog.validate_params(SAVE, _save_params())
+    plan, reason = catalog.build_undo(SAVE, p, {}, [{"id": "wfd_1"}], 1)
+    assert reason is None
+    assert plan == [
+        {
+            "method": "DELETE",
+            "path": "/api/workflows/definitions/wfd_1?expected_id=wfd_1",
+            "body": None,
+        }
+    ]
+    p = catalog.validate_params(UPDATE, {"workflow": "investigate", "source": SOURCE_V2})
+    plan, reason = catalog.build_undo(UPDATE, p, {}, [{}], 1)
+    assert plan is None and reason == catalog.UNDO_NO_IDENTITY_CHECK
 
 
 def test_the_library_routes_are_hooked_but_write_no_memory_line():
@@ -527,7 +533,12 @@ def test_agent_proposes_and_only_the_owners_press_saves(tmp_path, monkeypatch):
         r = await c.get(f"/api/cards/agent/status?card_id={card['id']}", headers=AGENT)
         applied = await r.json()
         assert applied["status"] == "applied", applied
-        assert not applied["plan"].get("undo")
+        (undo,) = applied["plan"]["undo"]
+        workflow_id = saved[0]["id"]
+        assert (undo["method"], undo["path"]) == (
+            "DELETE",
+            f"/api/workflows/definitions/{workflow_id}?expected_id={workflow_id}",
+        )
 
     audit = _run(state, go, monkeypatch)
     assert audit.operations() == [

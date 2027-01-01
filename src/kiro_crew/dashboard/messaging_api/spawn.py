@@ -621,7 +621,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
-    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard import approve_for_me, deny_override
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.messaging import owner_grants
 
@@ -634,6 +634,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     arrived_under = _session_turn_holding(request, state, caller_session or None)
     # Whether the issuing turn follows its chat's mode, read here for the same reason.
     arrived_follows = deny_override.asking_turn_follows(request, state)
+    arrived_approve_for_me = approve_for_me.asking_turn_holds(request, state)
+    arrived_askers = approve_for_me.asking_agents(request, state)
     arrived_senders = deny_override.asking_senders(request, state)
     # Whether the issuing turn's sender is denied the owner's grants, read here for
     # the same reason. The header only ever takes grants away.
@@ -1019,7 +1021,13 @@ async def api_spawn(request: web.Request) -> web.Response:
     _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
     with (
         admitted_scope(child_admission),
-        deny_override.spawn_mode(state, _follows, arrived_senders),
+        deny_override.spawn_mode(
+            state,
+            _follows,
+            arrived_senders,
+            approve_for_me=arrived_approve_for_me,
+            askers=arrived_askers,
+        ),
         owner_grants.dispatching(arrived_withheld),
     ):
         info = await _spawn_on_loop(
@@ -1322,7 +1330,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     the follow-up executes with the conversation's accumulated context. It follows its
     chat's mode when the turn that asks does, whichever turn started the conversation.
     """
-    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard import approve_for_me, deny_override
     from kiro_crew.dashboard.handlers._shared import (
         _run_of_key,
         require_owner_for_dashboard_caller,
@@ -1331,8 +1339,10 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
 
     state: DashboardState = request.app["state"]
     caller_session = request.headers.get("X-Session-Key", "")
-    # Both read before the handler awaits anything, as the spawn route reads them.
+    # All read before the handler awaits anything, as the spawn route reads them.
     arrived_follows = deny_override.asking_turn_follows(request, state)
+    arrived_approve_for_me = approve_for_me.asking_turn_holds(request, state)
+    arrived_askers = approve_for_me.asking_agents(request, state)
     arrived_senders = deny_override.asking_senders(request, state)
     arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
     owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
@@ -1424,7 +1434,13 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     _senders = turn_sender.merge(arrived_senders, () if senders_known else turn_sender.UNNAMED)
     with (
         admitted_scope(child_admission),
-        deny_override.spawn_mode(state, _follows, _senders),
+        deny_override.spawn_mode(
+            state,
+            _follows,
+            _senders,
+            approve_for_me=arrived_approve_for_me,
+            askers=arrived_askers,
+        ),
         owner_grants.dispatching(arrived_withheld),
     ):
         info = await _continue_on_loop(

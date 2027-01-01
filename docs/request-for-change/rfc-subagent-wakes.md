@@ -1,5 +1,6 @@
 ---
 title: Sub-agent wakes — no paid turn for a result already seen, and a crash continues the runs it cut
+summary: "Accepted 2026-12-29 by buluoray on [#61756](https://github.com/kirodotdev/KiroCrew/pull/61756), D1 included. Nothing built; it changes no code. Answers [#38872](https://github.com/kirodotdev/KiroCrew/issues/38872) and [#49972](https://github.com/kirodotdev/KiroCrew/issues/49972). Verified at `24cade00b9`: a busy parent turns each sub-agent completion into a turn of its own (`subagent_injection.py`), and after an unplanned exit a cut chat keeps its Resume button while a cut run under an idle parent becomes a notice that waits for the next turn (`_orphan_notify`), with no resume and no wake."
 status: accepted
 author: buluoray (drafted with an agent session)
 created: 2026-12-29

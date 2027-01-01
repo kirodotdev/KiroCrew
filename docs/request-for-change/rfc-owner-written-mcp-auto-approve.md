@@ -1,5 +1,6 @@
 ---
 title: An owner-written MCP autoApprove is respected
+summary: "Shipped in [#14394](https://github.com/kirodotdev/KiroCrew/pull/14394); verified at `9348a25a34`. `mcp.honour_auto_approve` defaults to `True` on `McpConfig` and `_build_mcp_config` reads an absent key as on, so an owner-written `autoApprove` is kept; a real `false` restores the strict floor. The enterprise ceiling still wins: `may_skip_gate_now` keeps nothing for a governed ref whatever the setting says"
 status: implemented
 author: Bolin Chen
 created: 2026-09-27

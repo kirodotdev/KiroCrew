@@ -1,5 +1,6 @@
 ---
 title: Pipeline Conductor — the issue pipelines as a conductor use case
+summary: "M0 shipped: `kirocrew-pipeline-conductor` is registered in `subagent_parts/spawn_allowlists.py`'s `UNADVERTISED_AGENTS`, and the `pipeline-conductor` builtin skill carries the operating procedure, its bundled scripts and the `conductor-status/v1` schema. Unbuilt: M1's `PipelineSpec` and SQLite event store (`PipelineSpec` has no code hit outside the RFC), M2's adjudication and SLA machinery, M3's baking, compensation and per-repo objects; five decisions remain open. [`system-specs/modules/pipeline-conductor.md`](../system-specs/modules/pipeline-conductor.md) owns the shipped half"
 status: partial
 author: Raymond Chen
 created: 2026-09-01

@@ -224,13 +224,13 @@ runs the gateway, so a reserved chord can always be given back.
   draws the icon, the input pill, the run's mark or the opened island in the theme's
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
-  (`{width, height}`, CSS pixels), which answers `true` once the window has
+  (`{width, height, icon}`, CSS pixels, `icon` the size it draws the icon at), which answers `true` once the window has
   taken it, or the room the page has when its display holds less: the page asks for room before its surface grows and for less once
   it has shrunk. `clampPanelSize` ignores anything but two finite numbers and
-  clamps the width to 36 to 480 and the height to 36 to 360, rounded up; the
-  first size is the 36 by 36 orb (`PANEL_ORB_SIZE`). The page has the dashboard's
+  clamps the width to 36 to 584 and the height to 36 to 360, rounded up; the
+  first size is the orb, as large as the person made it. The page has the dashboard's
   zoom, so the window takes that size in points at the page's zoom. A fit keeps the window's
-  top-left corner, the orb's spot from `panel-placement.js`, so a face grows
+  top-left corner, the orb's spot from `panel-placement.js`, while the orb keeps its size, so a face grows
   right and down, and never animates the window. The preload says so with the
   literal `desktopAgentAPI.pinsPanelOrigin: true`, and the page pins its frame
   at the left edge only when it sees it, so a new page in an older shell, whose
@@ -321,7 +321,10 @@ runs the gateway, so a reserved chord can always be given back.
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
-`CommandOrControl+Shift+Space`).
+`CommandOrControl+Shift+Space`), and `desktopAgent.iconSize`, how large the person made
+the panel's icon by its grip (36 to 224; anything else, or nothing, is 112). The panel's
+page reads it before it draws (`desktop-agent:icon-size`, synchronous) and keeps a new one
+(`desktop-agent:keep-icon-size`).
 
 ### Permission guide
 
@@ -530,9 +533,7 @@ below).
    Set Remote Host… on that window, below), and the app opens and maintains it;
    saving either form applies the choice at once, except while a gateway this
    app started holds that port: then quit the app and open it again. Or run your own:
-   ```bash
-   ssh -L 5476:localhost:5476 YOUR_HOST.example.com
-   ```
+   `kirocrew doctor`, in an ssh session on the remote host, prints the command for it.
    Or use a macOS LaunchAgent (see `../../docs/guides/assets/`).
 
 2. `kirocrew` installed on the remote host. The default auto-discovers across common

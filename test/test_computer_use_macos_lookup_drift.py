@@ -384,7 +384,7 @@ class TestTheDriverRefusesWithTheFact:
         _retitle(fakes, handles[_SHOWN], "")
         fakes.ax.attrs[described] = fakes.new_string("Message")
         snap = snapshot_macos.build_snapshot(_APP, _req())
-        rec = next(r for r in snap.elements if r.value == "Message")
+        rec = next(r for r in snap.elements if "Message" in (r.title, r.value))
         fakes.ax.attrs[(handles[_SHOWN], "AXValue")] = fakes.new_string("filled in meanwhile")
         fakes.ax.attrs[described] = fakes.new_string(description)
         fakes.ax.calls.clear()

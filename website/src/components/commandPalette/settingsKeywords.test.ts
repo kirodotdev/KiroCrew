@@ -91,6 +91,7 @@ describe('a renamed row is found by its earlier name, in the reader\'s language 
     ['zh-CN', '流式', 'voice.show-words-while-i-speak'],
     ['zh-CN', '听写面板', 'voice.animation-while-recording'],
     ['de', 'Nach oben rechts wischen', 'voice.slide-to-send-on-the-phone'],
+    ['ja', 'リモートクルー管理を有効化', 'instances.enable-remote-crew-management'],
   ])('%s: finds %j', async (lang, query, id) => {
     await i18next.changeLanguage(lang)
     expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)

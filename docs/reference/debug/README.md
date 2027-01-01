@@ -66,7 +66,13 @@ with its reason and marks it `retryable`.
 
 **Which refusals are listed.** Beside the rows whose outcome is `denied` or
 `rejected`, `debug_refusals` reads the rows a refuser writes under an outcome of its
-own: the batch write guard's, the transport floor's, the Agent-Channels loop's
+own: one call refused in a running turn (a dashboard chat's PreToolUse
+hook block `hook_blocked`, hook failure `hook_error` and Reject once `rejected_once`,
+a workflow step's `auto_rejected`, and an eval run's `rejected_sensitive` and
+`rejected_no_path`; each is `unclassified`, and `hook_blocked`,
+`hook_error` and `auto_rejected` are listed with no reason, as a hook's own text can
+be in them),
+the batch write guard's, the transport floor's, the Agent-Channels loop's
 (`rejected_hook_deny` and `rejected_spec_hook`, each classed by the reason its row
 keeps, and `rejected_blocked_tool` and `rejected_over_bound_title`), sub-agent admission's (`rejected_spawn`, `rejected_depth_cap`,
 `rejected_batch_owner`, `rejected_empty_task`, `rejected_invalid_isolate`,

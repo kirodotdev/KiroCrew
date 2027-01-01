@@ -1,0 +1,169 @@
+"""The fall watch and the guard's fall pass on one clock, as the host would run them.
+
+rfc-host-memory-guard.md §4.1 point 4 and §4.2 "On ``fall``": free memory follows
+a shape, one tree under a chat's runtime holds what the host lost, the watch reads
+free memory once a second and the guard's pass scans, re-measures 1 s and scans
+again. Each scan takes host time, fast or slow, and the watch keeps reading while
+the pass runs. A build that takes tens of GB and levels off is not stopped; a tree
+that keeps growing is, before free memory reaches critical. Nothing reads the host:
+the clock, the readings and the process table are all the test's own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from test_session_memory_guard import GATEWAY, FakeHost, FakeManager, _runtime, _shell_tree
+
+from kiro_crew import session_memory_guard, session_memory_guard_hold
+from kiro_crew.notifications.memory_fall_watch import SIGNAL_FALL, MemoryFallWatch
+from kiro_crew.notifications.resource_pressure import ResourcePressureNotifier
+from kiro_crew.resource_status import POSTURE_AMPLE, ResourceStatus
+from kiro_crew.session_memory_guard import Candidate, ProcessView
+
+#: A 123 GB host's shipped lines: 15 % and 5 % of total.
+TIGHT_GB, CRITICAL_GB = 18.45, 6.15
+#: Host seconds one scan of the process table takes.
+FAST_SCAN, SLOW_SCAN = 0.25, 2.0
+#: The grower: a build's compiler under chat-b's shell tree.
+ROOT, GROWER = 210, 211
+
+
+def _shape(start: float, steps: list[tuple[float, float]]):
+    """Free GB at host time *t*: each step is (seconds, GB/s fall), then flat."""
+
+    def free(t: float) -> float:
+        gb, at = start, 0.0
+        for secs, rate in steps:
+            span = min(max(t - at, 0.0), secs)
+            gb -= span * rate
+            at += secs
+        return gb
+
+    return free
+
+
+class _Replay:
+    """One host clock shared by the watch, the process table and the guard's pass."""
+
+    def __init__(self, free, scan_secs: float, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 0.0
+        self.shape = free
+        self.frozen_at: float | None = None  # the host time the tree was stopped
+        self.scan_secs = scan_secs
+        self.scans = 0
+        self.stops: list[float] = []
+        self.lowest = free(0.0)
+        self.signals: list[float] = []
+        self.watch = MemoryFallWatch(
+            lambda kind, _rate: self.signals.append(self.now) if kind == SIGNAL_FALL else None,
+            read_free_gb=self.free,
+            clock=lambda: self.now,
+        )
+        self.watch.thresholds = (TIGHT_GB, CRITICAL_GB)
+        self.host = FakeHost()
+        _runtime(self.host, 200)
+        _shell_tree(self.host, 200, ROOT, 600.0)
+        self.manager = FakeManager({"chat-b": 200})
+        self.manager._memory_guard.fall_continues = lambda: ResourcePressureNotifier.fall_continues(
+            SimpleNamespace(_fall_watch=self.watch)  # type: ignore[arg-type]
+        )
+        monkeypatch.setattr(session_memory_guard, "host_view", self.view)
+        # The pass's 1 s re-measure is host time here: the second scan adds it.
+        monkeypatch.setattr(session_memory_guard, "GROWTH_REMEASURE_SECS", 0.0)
+        monkeypatch.setattr(
+            session_memory_guard_hold, "os", SimpleNamespace(getpid=lambda: GATEWAY)
+        )
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        monkeypatch.setattr(session_memory_guard, "stop", self.stop)
+
+    def free(self) -> float:
+        t = self.now if self.frozen_at is None else self.frozen_at
+        return self.shape(t)
+
+    def advance(self, secs: float) -> None:
+        """Move host time on, with the watch reading at each whole second it passes."""
+        end = self.now + secs
+        while int(self.now) + 1 <= end:
+            self.now = float(int(self.now) + 1)
+            self.read()
+        self.now = end
+
+    def read(self) -> None:
+        self.watch.step()
+        self.lowest = min(self.lowest, self.free())
+
+    def view(self) -> ProcessView:
+        self.scans += 1
+        self.advance(self.scan_secs + (1.0 if self.scans % 2 == 0 else 0.0))
+        taken_mb = (self.shape(0.0) - self.free()) * 1024.0
+        base = self.host.view()
+        return ProcessView(
+            children=base.children,
+            cmdline=base.cmdline,
+            rss_mb=lambda pid: base.rss_mb(pid) + (taken_mb if pid == GROWER else 0.0),
+            start_id=base.start_id,
+            leftovers=base.leftovers,
+            parent_of=base.parent_of,
+            verifies_parents=True,
+            is_shell_tool=base.is_shell_tool,
+        )
+
+    def stop(self, candidate: Candidate, _protected: frozenset[int]) -> tuple[int, str]:
+        self.stops.append(self.now)
+        self.frozen_at = self.now  # the tree obeys SIGTERM: it takes nothing more
+        return candidate.procs, "TERM"
+
+    def run(self, secs: int) -> None:
+        status = ResourceStatus(
+            available_gb=self.free(),
+            cpu_count=8,
+            load_per_cpu=0.5,
+            posture=POSTURE_AMPLE,
+            pressure_gb=TIGHT_GB,
+            critical_gb=CRITICAL_GB,
+        )
+        while self.now < secs:
+            self.advance(1.0)
+            if self.signals and not self.stops:
+                self.signals.clear()
+                asyncio.run(
+                    session_memory_guard.pressure_reclaim(self.manager, status, 3.0, "fall")
+                )
+                self.signals.clear()  # a signal during the pass is dropped: single-flight
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_build_that_takes_tens_of_gb_and_levels_off_is_not_stopped(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The reported stop: 110 GB free, a parallel build at 3.36 GB/s down to about
+    # 64 GB, then flat.
+    replay = _Replay(_shape(110.0, [(2.0, 0.0), (13.66, 3.36)]), scan_secs, monkeypatch)
+    replay.run(45)
+    assert replay.stops == []
+    assert replay.lowest == pytest.approx(64.1, abs=0.01)
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_build_that_levels_off_while_the_pass_runs_is_not_stopped(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 3.36 GB/s to about 46 GB, then flat: the watch signals on the last seconds of
+    # the fall, and the pass finds it levelled off by its second scan.
+    replay = _Replay(_shape(110.0, [(2.0, 0.0), (19.0, 3.36)]), scan_secs, monkeypatch)
+    replay.run(45)
+    assert replay.scans >= 2  # the pass ran
+    assert replay.stops == []
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_tree_that_keeps_growing_is_stopped_before_critical(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replay = _Replay(_shape(110.0, [(3.0, 0.0), (40.0, 5.0)]), scan_secs, monkeypatch)
+    replay.run(45)
+    assert len(replay.stops) == 1
+    assert replay.lowest > CRITICAL_GB

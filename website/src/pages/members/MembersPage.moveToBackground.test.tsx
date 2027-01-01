@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { sseToolActivity } from '../../store/chatSlice'
 import { relayPaneClosed, relayPaneOpened } from '../../store/instancesSlice'
@@ -89,6 +89,14 @@ describe('MembersPage: the move-to-background chord in a Bot thread', () => {
     await act(async () => { press() })
     expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([['member-alpha', 'tc_sleep']])
     await waitFor(() => expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background.' }))
+  })
+
+  it('does not answer on a thread whose reopen was refused', async () => {
+    await openThread()
+    vi.mocked(api.memberThread).mockRejectedValue(new Error('member_slot_conflict'))
+    fireEvent.click(screen.getByRole('button', { name: /alpha/i, current: true }))
+    await screen.findByTestId('member-thread-error')
+    await waitFor(() => expect(moveToBackgroundAnswered()).toBe(false))
   })
 
   it('does not answer while a remote Crew covers the chat, and answers again once it closes', async () => {

@@ -1,5 +1,6 @@
 # Wiping the root or the home directory itself is always refused
 
+Summary: Supersedes, in part, the 2026-12-09 ship-off entry, the 2026-12-08 override-card entry and the 2026-12-12 YOLO held-rules entry. Recursive force deletion of the filesystem root or the home directory itself (`rm -rf /`, `rm -rf ~`, any spelling the rm floor reads, `sudo`/`env`/`timeout` included) is refused in every edition with no toggle and no session override; the `local-destructive-rm-rf-root`/`-home` rows keep their switches for paths under them.
 Decided by: @bolichen97 (maintainer)
 Date: 2026-12-11
 Supersedes: 2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md (in part: with no opt-in, recursive force deletion of the root or home directory itself is now refused)

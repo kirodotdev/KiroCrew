@@ -1,5 +1,6 @@
 # The Session Manager plugin's ownership command is offered only when nothing outside AWS's install folder is refused
 
+Summary: `sudo chown -R root:<group> /usr/local/sessionmanagerplugin` is offered only when every file and folder the ownership check refuses is in that folder and refused for its owner; when something outside it is refused too, no command, the step for another account's file, and no install offer where none is made today.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

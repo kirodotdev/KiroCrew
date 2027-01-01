@@ -1,5 +1,6 @@
 # A spec hook on the engine's SubagentStop trigger is kept like a compaction hook
 
+Summary: A hook on the engine's `SubagentStop` trigger, in an agent spec, `agent.kiro_hooks` or a `~/.kiro/hooks/*.json` file Kiro Crew reads, is kept the way a `PreCompact` or `PostCompact` hook is: stored, not sent to kiro-cli, listed as not sent where `agent.kiro_hooks` is shown, and given no number among a spec's hooks; running it is not part of the decision.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-12-05
 

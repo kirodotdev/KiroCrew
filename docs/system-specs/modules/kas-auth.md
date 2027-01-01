@@ -837,6 +837,33 @@ shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
 
+**Profiles whose organization turned off sign-in with a code.** A company sign-in made
+with a code is kept off them (`auth/login/device_code_setting.py`). It is marked in
+`KasToken.extra["signed_in_with_code"]`, which a renewal keeps. For a marked sign-in
+`usable_profiles` asks each listed profile's own effective setting
+(`device_code_sign_in.enabled`) at the control plane that listed it (the relay viewer's
+own when that one answered, else the one of its Region), all at
+once, no redirect followed, 10 s at most. When that setting is missing or cannot be
+read, the list's own mark (`optInFeatures.deviceCodeSignIn`) decides, and a profile with
+neither is allowed; the failure is logged by HTTP status or error type only. The check
+runs before the only profile is taken, before a choice is offered, and on a profile
+change. The profiles left out are counted as `hidden_profiles`, only when above zero,
+on the `choose_profile` and profile-change answers, and none of them can be picked by
+its ARN. When one remains, sign-in finishes without a choice and includes the count on
+its `authorized` answer. The terminal says how many were hidden with its existing line.
+The dashboard keeps the count of the last landed sign-in in one place in memory
+(`lib/hiddenProfilesNotice.ts`) and says it in one dismissible app-level notice
+(`HiddenProfilesNotice`), beside the engine notice and in chat embeds and chat, artifact,
+and app popout frames. Sign-in completion runs as for any other sign-in. The next landed sign-in replaces
+the count, 0 included; a dismiss, a sign-out and a reload clear it.
+With none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
+lookup when a control plane failed, since that one may hold a profile; a profile change
+answers the same code as a `409` and keeps the profile in use. The words suggest
+a browser sign-in on the gateway's own computer only where `transport` is `loopback`:
+elsewhere (a container, a gateway started over SSH) that computer would ask for a code
+too. The terminal reads its own shell for this. The filter runs only for sign-ins
+marked as made with a code.
+
 **Changing the profile after sign-in.** `POST /api/kas-login/profiles`
 (`begin_profile_choice`) puts a stored company sign-in (IAM Identity Center or External
 IdP, whose listing sends `TokenType: EXTERNAL_IDP`) back into that same
@@ -865,8 +892,11 @@ build is LTS, where the account lock holds the profile the gateway started with
 the card offers it); when the sign-in can no longer be renewed (`sign_in_expired`);
 when the lookup is refused, or lists fewer than two profiles while a control plane
 failed or stopped early, since that one may hold the other profile
-(`profile_lookup_failed`); and when no control plane failed and none is listed
-(`no_kiro_profile`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
+(`profile_lookup_failed`), except when filtering removed profiles and the sole usable
+one differs from the profile in use, which is offered; and when no control plane failed
+and none is listed
+(`no_kiro_profile`); and when every listed one turned off sign-in with a code and this
+sign-in was made with one (`device_code_sign_in_off`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
 a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
 The profile change is host owner only. `POST /api/kas-login/profiles` and the poll
 that stores a profile change take the sign-in routes' owner gate (`_require_owner`)
@@ -1137,7 +1167,10 @@ same, ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
 beside `signed_in_refused` (notice `kiro_profile_gone`). Any other answer proves nothing and
 the turn goes on below. The dashboard opens Settings > Kiro account's own chooser over that
 row by itself, once, for whoever may change the profile (`KiroProfileGoneChooser`); Resume
-then sends the message again on the new profile. A profile an edition pins, a social sign-in
+then sends the message again on the new profile. If this automatic chooser answers
+`device_code_sign_in_off`, it offers no agent hand-off on the Kiro Agent engine: that
+chat would still use the deleted profile. A manually opened change keeps the hand-off.
+A profile an edition pins, a social sign-in
 and an LTS build are not checked: nothing can be chosen there.
 
 | After the one renewal | The turn |
@@ -1468,11 +1501,24 @@ process it finds, which can still hold the old account.
 | Idle dashboard chat or cron session | Retired. Its native conversation pointer is dropped and its transcript is kept; its next turn starts a new agent on the new account | Retired the same way |
 | Session in the middle of a turn (a reply, a cron run), and a channel member, which holds its lease for the channel's life | Not stopped. It is flagged `retire_on_identity_change` and its native conversation pointer is dropped; it finishes the turn, and its next claim replaces it | The same |
 | Idle parent whose sub-agents are still running or queued | Not retired and its sub-agents are not cancelled. It is flagged, and it is retired at its own next turn, or once no sub-agent work is owed to it | Retired, and its sub-agents are cancelled |
-| A sub-agent's own process | A busy one whose spawn stamp proves the old account keeps running: it is taken out of the slot new sub-agents claim and ended once idle, so a new sub-agent starts on a new process. A busy one with no stamp (a spawn whose identity read failed) stays claimable until a sweep finds it idle. After a Kiro API key replaced while it was in use (the stamp gate cannot see that), the sweep takes a busy one handed the old key out of that slot the same way, when both its spawn-time and the live account readings include the key | Ended with an idle parent the sweep retires. The sub-agents of a parent that was mid-turn keep running while its turn lasts; the sign-out sweep stays incomplete, so the next check that sweeps after that turn retires the parent and cancels them (an unattended acquire within a minute of a pending sweep can take that sweep's result instead, and the parent's own eviction does not cancel them) |
+| A sub-agent's own process | A busy one whose spawn stamp proves the old account keeps running: it is taken out of the slot new sub-agents claim and ended once idle, so a new sub-agent starts on a new process. A busy one with no stamp (a spawn whose identity read failed) stays claimable until a sweep finds it idle. After a Kiro API key replaced while it was in use (the stamp gate cannot see that), the sweep takes a busy one handed the old key out of that slot the same way, when both its spawn-time and the live account readings include the key. A busy one a launch now would sign in otherwise is taken out too (below) | Ended with an idle parent the sweep retires. The sub-agents of a parent that was mid-turn keep running while its turn lasts; the sign-out sweep stays incomplete, so the next check that sweeps after that turn retires the parent and cancels them (an unattended acquire within a minute of a pending sweep can take that sweep's result instead, and the parent's own eviction does not cancel them) |
 | A sub-agent session inside its parent's own engine process | Holds that process while it runs, so retiring the parent does not end it (`hold_shared_session`) | The same, unless its parent is retired with its sub-agents cancelled |
 | A sub-agent a parent starts after the change while the parent is still mid-turn, or a queued sub-agent of a deferred parent | Once the sweep has flagged the parent, the parent cannot share its process (`session_allocation_parts/companions.py` `is_session_sharing_eligible`), so the sub-agent starts on a dedicated process on the new account; one already planned onto the parent's process starts on the parent's companion process instead (`subagent_manager/run_start.py` `_create_shared_session_impl`), and one whose session opens there after the flag, or after the parent's next turn replaced the flagged parent, is ended before its first turn and opened again on the companion or the parent's new process (`subagent_manager/turn_session.py` `_start_session`). Before that, when the parent's own process can host it, it starts there with no account check of its own and uses the token that process holds, which can still be the old account's | The same; a new process finds no sign-in |
 | Warm-pool processes | Discarded | Discarded |
-| Crew's shared background process (helper turns such as chat titles) | When its spawn stamp proves the old account, the first account check of any kind takes it out of the slot and it is ended once idle. One with no stamp is retired by a sweep that finds it idle; until then helper turns, which run no check, can still use it. After a Kiro API key replaced while it was in use, the sweep takes a busy one handed the old key out of the slot when both its spawn-time and the live account readings include the key, and it is ended once idle or past the background drain's limits | Retired by a sweep that finds it idle (an empty vault cannot prove a stamp mismatch); until then helper turns can still use it |
+| Crew's shared background process (helper turns such as chat titles) | When its spawn stamp proves the old account, the first account check of any kind takes it out of the slot and it is ended once idle. One with no stamp is retired by a sweep that finds it idle; until then helper turns, which run no check, can still use it. After a Kiro API key replaced while it was in use, the sweep takes a busy one handed the old key out of the slot when both its spawn-time and the live account readings include the key, and it is ended once idle or past the background drain's limits. A busy one a launch now would sign in otherwise is taken out too (below) | Taken out by the sweep when a launch now would sign it in otherwise (below), else retired by a sweep that finds it idle; until a sweep runs helper turns can still use it |
+
+**A launch now would sign it in otherwise.** A spawn stamp cannot prove every change: a
+removed key, a stored sign-in added or removed beside a saved key, and a sign-out each leave a
+busy process whose stamp names no other account. The sweep therefore also asks the spawn's own
+rules what a process started now would sign in with (`agent_sdk/engine_sign_in.py`
+`launch_signs_in_otherwise`), and compares that with what the process's launch recorded. A busy
+shared background process or sub-agent process (a task run's own among them) that differs leaves
+the slot new work claims and ends once idle, and a Kiro chat process that differs takes no new
+chat. A matching spawn stamp does not spare one that differs. A process started with its own
+`KIRO_API_KEY`, a machine-mode process and one with no record are left alone, and an unreadable
+`.env` proves nothing. When a credential is added or removed, each companion still starting is checked
+under its own lock once it publishes, without holding the sweep. The knowledge base's extraction process asks the
+same question.
 
 **A process that keeps running keeps its token for a while.** The engine caches
 the access token it was last served until that token's own expiry (§ Refresh) and

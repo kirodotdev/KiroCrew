@@ -123,17 +123,28 @@ def is_ssm_session() -> bool:
     ``sudo``/``su`` user switch, which reparents the shell but leaves the worker
     higher in the chain.
 
-    Linux-only (``parent_pid`` and ``linux_process_name`` answer ``None`` off
-    Linux). An unreadable ``/proc`` means "not detected", never an exception on
-    the boot path.
+    Linux and Windows. An unreadable process table means "not detected", never
+    an exception on the boot path.
     """
-    from kiro_crew.platform_compat import linux_process_name, parent_pid
+    from kiro_crew.platform_compat import (
+        IS_WINDOWS,
+        _windows_process_parent_map,
+        linux_process_name,
+        parent_pid,
+        process_image_name,
+    )
 
     try:
         pid: int | None = os.getpid()
+        parents = _windows_process_parent_map() if IS_WINDOWS else {}
         for _ in range(SSM_ANCESTRY_MAX_DEPTH):
             if pid is None or pid <= 1:
                 break
+            if IS_WINDOWS:
+                if process_image_name(pid).lower() == "ssm-session-worker.exe":
+                    return True
+                pid = parents.get(pid)
+                continue
             comm = linux_process_name(pid)
             if comm is not None and comm == _SSM_WORKER_COMM:
                 return True
@@ -191,7 +202,7 @@ def _resolve_hostname_bounded(host: str, timeout: float | None = None) -> str | 
     except RuntimeError:
         # Thread exhaustion. This function's whole contract is a BEST-EFFORT
         # answer -- its one caller uses it only to decide whether to print an
-        # extra `ssh -NL` hint line -- so an unstarted resolver means "unresolved",
+        # extra `ssh -N` hint line -- so an unstarted resolver means "unresolved",
         # not an exception thrown through the code that prints the dashboard's
         # URLs. Losing a hint line beats losing the banner.
         return None
@@ -603,15 +614,48 @@ def login_link_host(host: str, port: int) -> str:
     return held or host
 
 
-def ssh_forward_spec(port: int) -> str:
-    """The ``ssh -L`` spec forwarding *port* to :func:`login_link_host` on this host.
+#: Printed under every :func:`ssh_forward_args` line: what to do when ssh refuses it.
+SSH_FORWARD_NOTES = (
+    "If ssh says a port is in use, do not open the link. Close your earlier ssh forward, or",
+    "remove its LocalForward line from your ssh config, and run it again.",
+    "No IPv6 on your computer? Leave out the -L that starts with [::1].",
+)
 
-    A bracketed target is double-quoted so the user's local shell never globs
-    ``[::1]``; every shell they may paste into, ``cmd.exe`` included, strips them.
+
+def ssh_forward_args(port: int) -> str:
+    """The ``ssh`` options forwarding *port* to :func:`login_link_host` on this host.
+
+    The forwarded link names ``localhost`` (or a pod's ``*.localhost``), which the
+    browser may try on either loopback family of the user's own computer. So ssh
+    must hold both there, or exit: a bare ``-L port:...`` keeps running when it
+    binds only one, and another program holding the other receives the link.
+
+    A bracketed spec is double-quoted so the user's local shell never globs it;
+    every shell they may paste into, ``cmd.exe`` included, strips the quotes.
+
+    The destination on this host is a literal too. A forward outlives a gateway
+    restart, and a name could then resolve to a family another program holds.
     """
     target = login_link_host("localhost", port)
-    spec = f"{port}:{target}:{port}"
-    return f'"{spec}"' if target.startswith("[") else spec
+    if target == "localhost":
+        target = "127.0.0.1"
+    args = ["-o ExitOnForwardFailure=yes"]
+    for near in ("127.0.0.1", "[::1]"):
+        spec = f"{near}:{port}:{target}:{port}"
+        args.append(f'-L "{spec}"' if "[" in spec else f"-L {spec}")
+    return " ".join(args)
+
+
+def printed_link_host(host: str, port: int) -> str:
+    """The host a sign-in link printed to this shell names, URL-ready.
+
+    :func:`login_link_host`, except in a Session Manager shell with no SSH: that
+    user's browser arrives through a port forward that listens on ``127.0.0.1``
+    only, so ``localhost`` could reach another program on their ``[::1]``.
+    """
+    if is_ssm_session() and not is_ssh_session():
+        return "127.0.0.1"
+    return login_link_host(host, port)
 
 
 def _host_without_port(host_header: str) -> str:
@@ -718,8 +762,10 @@ def format_dashboard_urls(
     :func:`login_link_may_print` is false.
 
     The ``http://localhost`` a forwarded link names is the laptop's own end of
-    the forward. The forward's target is resolved on this host, so it names the
-    loopback address this gateway holds (:func:`ssh_forward_spec`).
+    the forward, and the forward holds both loopback families there. Its target is
+    resolved on this host, so it names the loopback address this gateway holds
+    (:func:`ssh_forward_args`). A Session Manager forward listens on ``127.0.0.1``
+    only, so a link that may travel over one names that literal.
     """
     parsed = urlparse(authed_url)
     if local_only is not True and "token" not in parse_qs(parsed.query):
@@ -730,30 +776,42 @@ def format_dashboard_urls(
     _is_ssh = is_ssh_session()
     _is_ssm = is_ssm_session()
     _is_remote = _is_ssh or _is_ssm
-    _forward = ssh_forward_spec(port)
+    _forward = ssh_forward_args(port)
+    _notes = [f"           {note}" for note in SSH_FORWARD_NOTES]
 
     if _is_ssm and not _is_ssh:
-        # No SSH path to the box: an `ssh -NL` line would be useless (the SSM
-        # user may have no SSH access at all). Point at the localhost link plus
+        # No SSH path to the box: an `ssh -N` line would be useless (the SSM
+        # user may have no SSH access at all). Point at the forwarded link plus
         # both ways to forward the port.
-        if has_custom_host:
+        # Only a link to the forwarded port itself can be moved onto the forward.
+        # has_custom_host first: a URL the gateway rejected may have an unreadable port.
+        local_http = (
+            has_custom_host
+            and (parsed.scheme, parsed.hostname) == ("http", "localhost")
+            and (parsed.port or 80) == port
+        )
+        if has_custom_host and not local_http:
             # A configured dashboard.url or non-loopback host is reachable
             # directly, so keep the working URL main printed; the forward hint
             # still helps a user who reaches the box only over Session Manager.
             lines: list[str] = ["Dashboard:", f"   {authed_url}"]
         else:
+            link = f"http://127.0.0.1:{port}{_qs}"
+            if has_custom_host:
+                link = urlparse(authed_url)._replace(netloc=f"127.0.0.1:{port}").geturl()
             lines = [
                 "Dashboard: forward the port to your laptop, then open",
-                f"           http://localhost:{port}{_qs}",
+                f"           {link}",
             ]
         lines += [
-            f"Forward:   ssh -NL {_forward} <the host you reach this box on>",
+            f"Forward:   ssh -N {_forward} <the host you reach this box on>",
         ]
         # main's Remote line named the machine; keep it as a hint, not a target.
         mh_ssm = machine_hostname()
         if mh_ssm and mh_ssm != "localhost":
             lines.append(f"           (this machine calls itself {mh_ssm})")
         lines += [
+            *_notes,
             (
                 f"           or Session Manager: {SSM_PORT_FORWARD_DOC} "
                 f"(localPortNumber={port}, portNumber={port})"
@@ -766,7 +824,7 @@ def format_dashboard_urls(
         server = ssh_server_address()
         host = server or "<the host you ssh to>"
         lines = [
-            f"Dashboard: ssh -NL {_forward} {host}",
+            f"Dashboard: ssh -N {_forward} {host}",
         ]
         if server is None:
             # The reachable address is unknown (private server address, or only
@@ -776,7 +834,7 @@ def format_dashboard_urls(
             mh = machine_hostname()
             if mh:
                 lines.append(f"           (this machine calls itself {mh})")
-        lines.append(f"           then open http://localhost:{port}{_qs}")
+        lines += [*_notes, f"           then open http://localhost:{port}{_qs}"]
     else:
         lines = ["Dashboard:", f"   {authed_url}"]
     if not with_token:
@@ -787,7 +845,7 @@ def format_dashboard_urls(
         if mh_local and mh_local != "localhost":
             ip = _resolve_hostname_bounded(mh_local)
             if ip and ip != "127.0.0.1":
-                lines.append(f"Remote:    ssh -NL {_forward} {mh_local}")
+                lines += [f"Remote:    ssh -N {_forward} {mh_local}", *_notes]
 
     proxy = devspaces_proxy_url(port)
     if proxy and not local_only:

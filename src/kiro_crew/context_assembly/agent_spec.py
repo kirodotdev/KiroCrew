@@ -1590,7 +1590,7 @@ def _render_contract(
 
     guidance = (
         _guidance.worker_guidance_for_session(session_key or "")
-        if agent == _guidance.WORKER_AGENT
+        if agent in _guidance.WORKER_AGENTS
         else ""
     )
     return substitute_bot_name(agent_prompt) + guidance

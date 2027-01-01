@@ -1,5 +1,6 @@
 # A Bot's Heartbeat wake sends only its final reply to a linked thread
 
+Summary: A Bot's Heartbeat wake posts no placeholder or task stream to a linked thread or channel, and a quiet one posts nothing; every other quiet end keeps its outcome line.
 Decided by: Bolin Chen (@bolichen97, maintainer)
 Date: 2026-11-16
 

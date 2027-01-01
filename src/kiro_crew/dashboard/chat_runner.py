@@ -242,6 +242,7 @@ from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _clear_fallback_sticky_state,
     _fallback_swap_for_turn,
     _on_acp_model_access,
+    _slot_backend_allocation_kwargs,
     _sync_served_model,
 )
 from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
@@ -376,6 +377,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _settle_held_before,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
+    _approve_for_me_allows,
     _auto_approve_reason,
     _on_permission_request,
     _operator_confirms_call,
@@ -545,6 +547,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     tool_approval_timeout_secs,
 )
 from kiro_crew.dashboard.turn_end_event import note_engine_end
+from kiro_crew.dashboard.turn_own_words import with_asked_words
 from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
@@ -1475,7 +1478,7 @@ async def _run_chat(
                 _begin_compact_command(turn)
             event_stream = client.stream_command(message)
         else:
-            prompt = _segment_user_span(turn, full_message)
+            prompt = with_asked_words(turn, _segment_user_span(turn, full_message))
             # The Context tab's "Prompt as sent". Only a turn it can show (the crew
             # log draws its rows) and never a restricted session's: the slot's own
             # mode too, as a channel-born slot's key can miss the key-based check.

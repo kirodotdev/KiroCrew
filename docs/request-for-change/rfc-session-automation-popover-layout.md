@@ -1,5 +1,6 @@
 ---
 title: Session automation popover — choose how the agent is woken, and list the chat's scheduled jobs apart from the form
+summary: "Nothing built; it changes no code. Verified at `72fc5309f7`: `AutoNudgePopover.tsx` renders the chat's script crons under `Zero-token watches` between the description and `Goal description`, opens the form on `60` seconds and `0` cycles with the north-star text prefilled, and offers the structured monitor as a `Watch a pull request instead` link; `_limits.py` gives an ungated MCP loop a default cap of 24 cycles when none is named. Tracking [#35595](https://github.com/kirodotdev/KiroCrew/issues/35595). Acceptance requested from a maintainer."
 status: draft
 author: rinbn
 created: 2026-11-12

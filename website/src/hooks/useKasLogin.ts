@@ -13,6 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
+import { setHiddenProfiles } from '../lib/hiddenProfilesNotice'
 import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
 import { BrowserNotLocalError, browserReaches } from '../utils/browserReach'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
@@ -194,6 +195,8 @@ export function useSignInCacheReset() {
     void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
     // Team Crews are listed for the account: the new one's list, not the old one's.
     void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
+    // The Remote Crew launch form picks a new Crew's sign-in from this account.
+    void queryClient.resetQueries({ queryKey: ['cloud-identity'] })
   }, [queryClient])
 }
 
@@ -362,6 +365,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   const authorized = pollQuery.data?.status === 'authorized'
   const authorizedCode = pollQuery.data?.code
+  const authorizedHiddenProfiles = pollQuery.data?.hidden_profiles ?? 0
   useEffect(() => {
     if (!authorized) return
     rememberLandedCompanySignIn(sessionRef.current)
@@ -379,10 +383,11 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // over the signed-in view rather than dropped with the session, and cleared
     // only by the user or by the next sign-in attempt.
     setReplaceWarning(authorizedCode === 'previous_identity_not_removed')
+    setHiddenProfiles(authorizedHiddenProfiles)
     setSession(null)
     setFellBack(false)
     setReauth(false)
-  }, [authorized, authorizedCode, invalidateSignInCaches, queryClient])
+  }, [authorized, authorizedCode, authorizedHiddenProfiles, invalidateSignInCaches, queryClient])
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the

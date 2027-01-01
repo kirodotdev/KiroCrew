@@ -1,5 +1,6 @@
 ---
 title: Mate gets one landing, then the ordinary landing applies
+summary: "Implemented by [#18904](https://github.com/kirodotdev/KiroCrew/pull/18904) (`d9557f54a3`): `welcome_claimed` on Mate's roster row (`dashboard/handlers/members_roster.py`) and `resolveMateLanding` in `MembersPage.tsx`; accepted by buluoray on #18903. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever
 created: 2026-10-10

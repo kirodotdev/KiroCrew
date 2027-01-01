@@ -1,5 +1,6 @@
 # Installed Kiro Powers are listed, not loaded, until the Agent Plugins rulings are made
 
+Summary: Kiro Crew lists every installed Kiro Power and Agent Plugin to the owner (Customize > Kiro Powers, `GET /api/agent-plugins`) and loads none; the switch, launcher, plugin MCP source, any `includePowers` pin and install wait for the rulings it names; the shipped `includePowers` forwarding stays; no `POWER.md` loader or converter, and the `kirodotdev/powers` catalog is asked to republish as `plugin.json`.
 Decided by: Bolin Chen (Kiro Crew maintainer, @bolichen97)
 Date: 2026-11-07
 

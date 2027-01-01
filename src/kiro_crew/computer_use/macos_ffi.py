@@ -93,6 +93,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
     INPUT_SOURCE_STATES,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -190,6 +191,12 @@ class _ReleaseNotPosted(ComputerUseError):
         self.detail = detail
 
 
+class _PressRefused(ComputerUseError):
+    """A press that the call may not send any more, with none out."""
+
+
+#: After why a further press was not sent. What went out before it stays.
+_PARTLY_SENT = " A part of the click was already sent."
 #: Every button's down and up event types, for what a mouse plan step does to the
 #: button the gesture holds (:func:`_mouse_presses`).
 _MOUSE_DOWN_TYPES = frozenset(codes[1] for codes in MOUSE_EVENT_TYPES.values())
@@ -264,12 +271,20 @@ def _post_built(
     ``global`` drag's warp runs before its post. *pause* is seconds, or a function of
     the step. A release that cannot be posted while its press is out raises
     :class:`_ReleaseNotPosted`, whose reason names the held *control*.
+
+    Right before each press a call that has the question is asked whether it may still go to its
+    point (``served_call.ServedCall.press``): a no raises :class:`_PressRefused`, with no press out.
     """
+    from kiro_crew.computer_use import served_call
+
     *body, (last_step, last_event) = built
+    asked = served_call.current().press
     held = False
     finished = False
     try:
         for step, event in body:
+            if asked and presses(step) and (why := asked()):
+                raise _PressRefused(why if event is body[0][1] else why + _PARTLY_SENT)
             deliver(step, event)
             pressed = presses(step)
             if pressed is not None:
@@ -836,16 +851,19 @@ def post_mouse_global(
         warped = int(libs.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y))))
         if warped != 0:
             logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
-        _post_moving(
-            built,
-            lambda step, event: hid.post(
-                step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-            ),
-            presses=lambda step: _mouse_presses(step[0]),
-            pause=CLICK_PAIR_DELAY_SECS,
-            control=f"{button} mouse button",
-            gesture="click",
-        )
+        try:
+            _post_moving(
+                built,
+                lambda step, event: hid.post(
+                    step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+                ),
+                presses=lambda step: _mouse_presses(step[0]),
+                pause=CLICK_PAIR_DELAY_SECS,
+                control=f"{button} mouse button",
+                gesture="click",
+            )
+        except _PressRefused as exc:
+            raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
 
 
 def mouse_button_down() -> bool:
@@ -886,6 +904,18 @@ def seconds_since_input(event_type: int) -> float:
     if any(age != age or age == float("inf") or age < 0 for age in ages):
         raise ComputerUseError("the input idle time could not be read")
     return min(ages)
+
+
+def inputs_so_far(event_type: int) -> int:
+    """How many events of *event_type* this login session has had.
+
+    ``CGEventSourceCounterForEventType`` on the combined session table, which has what is
+    done at this Mac and over Screen Sharing. A key that repeats counts once. What a gateway
+    posted to the HID event tap counts as well, and what it posted to a pid does not
+    (:data:`INPUT_SOURCE_STATES`). Raises when the frameworks cannot be bound.
+    """
+    count = _frameworks().cg.CGEventSourceCounterForEventType
+    return int(count(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, int(event_type)))
 
 
 def post_mouse_drag_global(
@@ -993,6 +1023,7 @@ __all__ = [
     "event_source",
     "executable_path",
     "frameworks",
+    "inputs_so_far",
     "jpeg_dimensions",
     "mouse_button_codes",
     "post_key",
@@ -1042,6 +1073,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MAX_ACTION_NAME_LEN,
         MAX_ARRAY_PART,
         MAX_ARRAY_SCAN,
+        MAX_NUMBERED,
         AXHit,
         AxReadScope,
         AxRun,
@@ -1049,15 +1081,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ax_value_point,
         _ax_value_size,
         _bounded,
+        _copied_at,
         _hit_window_id,
         _may_send,
         _NotGranted,
+        _numbering,
+        _numbers,
         _sanitize_action,
         _timed_call,
         _unbox_ax_value,
         accessibility_trusted,
         ax_actions,
         ax_app_element,
+        ax_app_element_at,
         ax_application,
         ax_array_part,
         ax_attr,
@@ -1096,6 +1132,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_visible_run,
         ax_window_id,
         ax_windows_by_id,
+        element_number,
         release_all,
         retain,
         same_element,
@@ -1157,7 +1194,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_EVENT_RIGHT_MOUSE_DOWN,
         K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         K_CG_EVENT_RIGHT_MOUSE_UP,
-        K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
         K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
         K_CG_EVENT_SOURCE_STATE_PRIVATE,
         K_CG_MOUSE_BUTTON_CENTER,

@@ -89,6 +89,26 @@ def resolve_step_command(params: Mapping[str, Any]) -> StepCommand:
     return StepCommand(texts[0])
 
 
+#: The consent capabilities whose ``resource`` is a file or folder.
+_PATH_CAPABILITIES = ("fs_read", "fs_write")
+
+
+def request_path(params: Mapping[str, Any]) -> str | None:
+    """The file or folder a step's permission request asks to read or write, or None.
+
+    KAS names it in ``_meta.kiro.consent.resource`` under an ``fs_*`` capability; the
+    request's title says only what the tool is ("Read File"), and it carries no
+    ``rawInput``.
+    """
+    meta = params.get("_meta")
+    kiro = meta.get("kiro") if isinstance(meta, Mapping) else None
+    consent = kiro.get("consent") if isinstance(kiro, Mapping) else None
+    if not isinstance(consent, Mapping) or consent.get("capability") not in _PATH_CAPABILITIES:
+        return None
+    resource = consent.get("resource")
+    return resource if isinstance(resource, str) and resource.strip() else None
+
+
 #: Largest screening snapshot a held step keeps (:func:`screen_snapshot`). A
 #: larger request keeps none, and the sweep and a person's answer then judge the
 #: identity event alone.

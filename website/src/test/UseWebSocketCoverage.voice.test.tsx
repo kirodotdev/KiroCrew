@@ -17,7 +17,7 @@ import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages, sseChatMessage, setVoicePreparing } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
-import { _resetSpoken, noteAudible, noteReplyComplete, noteSpoken, noteVoiceIdle, onReplyPlayed, playedSince } from '../lib/spokenLines'
+import { _resetSpoken, linesSince, noteAudible, noteReplyComplete, noteSpoken, noteVoiceIdle, onReplyPlayed, playedSince } from '../lib/spokenLines'
 
 /** Whether a reply was handed to speech: then playing to its end is told. */
 function replyNoted(): boolean {
@@ -673,11 +673,12 @@ describe('useWebSocket frame router', () => {
       const ws = readWithQueue()
       const voiced = 'The whole reply, code block, read on request.'
       await act(async () => {
-        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), audioMime, sentence: voiced } })
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), audioMime, sentence: voiced, words: 'As the voice says it.' } })
       })
       if (audioMime) await vi.waitFor(() => expect(sources).toHaveLength(1))
       expect(playedSince(Infinity)).toContain(voiced)
       expect(playedSince(Infinity)).not.toContain(read)
+      expect(linesSince(Infinity)).toMatchObject([{ said: 'As the voice says it.' }])
     })
   })
 

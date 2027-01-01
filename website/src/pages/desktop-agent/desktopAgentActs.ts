@@ -21,5 +21,8 @@ export const actAs = (act: Act, of?: string | number) => ({ [ACT_ATTR]: of === u
 /** The name on *el*, or null. */
 export const actOf = (el: Element): string | null => el.getAttribute(ACT_ATTR)
 
+/** On the icon's grip (`IconGrip`), which reads the press that activated the panel itself. */
+export const GRIP_ATTR = 'data-desktop-agent-grip'
+
 /** Every control `actAs` names. */
 export const ACTS = `[${ACT_ATTR}]`

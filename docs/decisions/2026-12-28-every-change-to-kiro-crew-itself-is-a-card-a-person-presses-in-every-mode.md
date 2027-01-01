@@ -1,5 +1,6 @@
 # Every change to Kiro Crew itself is a card a person presses, in every mode
 
+Summary: Every change the agent makes to Kiro Crew itself through a change card (the catalog's kinds, and the app, skill, plugin-import and restart kinds) applies only on a person's press, in every approval mode; only a turn a person asked for raises one, a Bot's thread keeps its own-work and gateway-servers-only capabilities cards, other automation is refused, and the agent's ordinary tools (cron, skill files, memory) keep the 2026-12-21 table; a restart card writes and restarts on one press without waiting or a dialog, lists the work it cuts, keeps every chat's mode, and gives each asking chat one turn with its note after the restart; the same for a chat, a conductor and a Bot (supersedes the 2026-11-24 restart warning entry in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 Supersedes: 2026-11-24-the-restart-warning-names-the-work-it-would-cut.md (in part: pressing a restart card shows no "Work is still running" dialog; the card itself lists the running work the restart cuts)

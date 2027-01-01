@@ -1234,7 +1234,8 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
         try:
             await verify_registration(self)
         finally:
-            await self._discard_pi_mcp_handoff()
+            with contextlib.suppress(OSError):
+                await self._discard_pi_mcp_handoff()
     # The harness counts a server Crew's relay stood in for as started, so the relay's
     # own note is what puts it on the report as failed.
     if self.backend in STAND_IN_BACKENDS:

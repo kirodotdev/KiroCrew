@@ -1,5 +1,6 @@
 # The standing goal-driven agent is called a Bot, not a Mate
 
+Summary: Everywhere a person or the model reads it, the always-on agent is a Bot (plural Bots), untranslated in every locale; identifiers, keys, paths and the `.crewjam` extension keep their spelling. Supersedes the 2026-10-15 Mate entry.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-30
 Supersedes: 2026-10-15-the-standing-teammate-agent-is-called-a-mate.md
