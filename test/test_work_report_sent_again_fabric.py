@@ -165,8 +165,9 @@ async def _settle(
         ({**DONE, "pr": 12}, {**DONE, "pr": 12}),
         ({**DONE, "pr": 12}, DONE),
         (PR_ALONE, PR_ALONE),
+        ({**DONE, "discussion": {"phase": "talking"}},) * 2,
     ],
-    ids=["same", "same-pr", "pr-left-out", "pr-alone"],
+    ids=["same", "same-pr", "pr-left-out", "pr-alone", "same-discussion"],
 )
 async def test_a_done_sent_again_is_answered_as_recorded_and_writes_nothing(
     tmp_path, monkeypatch, first, again
@@ -216,7 +217,7 @@ async def test_a_done_sent_again_leaves_the_question_to_the_person_standing(
 
     assert _stored(item_id) == _logged(item_id) == ["create", "bind", "report", "ask"]
     assert person_wait_asked(CONDUCTOR), "the patrol goes on holding for the person"
-    doc = await _settle(monkeypatch, at_check=lambda: _report_ok(DONE))
+    doc = await _settle(monkeypatch, at_write=lambda: _report_ok(DONE))
     assert doc["settled"] == {"accepted": 1} and "write_failed" not in doc, doc
 
 
