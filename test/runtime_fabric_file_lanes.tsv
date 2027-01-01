@@ -491,3 +491,5 @@ src/kiro_crew/agent_sdk/background_tasks.py	L5b-1
 src/kiro_crew/ledger_attention.py	L8a
 src/kiro_crew/dashboard/short_list.py	L9
 src/kiro_crew/dashboard/open_tabs_fabric.py	L9
+src/kiro_crew/dashboard/slot_row_memo_fabric.py	L9
+src/kiro_crew/dashboard/slot_projection.py	L9

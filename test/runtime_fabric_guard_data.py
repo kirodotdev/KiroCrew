@@ -1007,6 +1007,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.ledger_attention", "rows"),
         ("kiro_crew.probes.work_ledger", "WorkLedgerProbe._item_observations"),
         ("kiro_crew.probes.work_ledger", "WorkLedgerProbe.observe"),
+        ("kiro_crew.dashboard.slot_projection", "SlotProjection.to_dict"),
+        ("kiro_crew.dashboard.state_parts.slots_frame", "_build_rows"),
+        ("kiro_crew.dashboard.state_parts.slots_frame", "_row_memo_context"),
     }
 )
 
