@@ -862,7 +862,12 @@ def _template_record(
     for key, value in fresh.items():
         if key == PERMISSIONS_KEY:
             kept.update(shared)
-        elif key not in _FRAMEWORK_OWNED_AGENT_KEYS and key not in owned:
+        elif (
+            key not in _FRAMEWORK_OWNED_AGENT_KEYS
+            and key not in owned
+            and key not in agent_permissions_merge.RECORD_KEYS
+        ):
+            # A template key named like the merge's own would read as the owner's.
             kept[key] = value
     kept.update(shared)
     return kept
@@ -933,6 +938,13 @@ def _preserve_user_agent_edits(
         merged[PERMISSIONS_KEY] = shared.block
     if shared.block != fresh.get(PERMISSIONS_KEY):
         kept.append(PERMISSIONS_KEY)
+    if shared.kept:
+        logger.warning(
+            "Kept the installed permissions block of %s: %s; its rules stay active as "
+            "they are until that is fixed",
+            name,
+            shared.kept,
+        )
     if withheld is not None:
         withheld.extend(shared.withheld)
     if kept:
@@ -1076,6 +1088,50 @@ def _render_shipped_agent(
             io_failures.append(str(agent_path))
         return None
     return target
+
+
+def _write_spec_and_record(
+    spec_path: Path,
+    payload: bytes,
+    record_path: Path,
+    record_text: str,
+    mode: int,
+    guard: Callable[[], Any],
+) -> None:
+    """Write an agent spec and its template record as a pair, or leave the last pair.
+
+    The record is read against the spec beside it, so one without the other moves
+    rules between the template and the owner: a new record beside the old spec reads
+    the old template's rules as the owner's, an old record beside the new spec reads
+    an owner's rule equal to one this write dropped as the template's. The record goes
+    first; when it cannot be written the spec is not, and when the spec cannot be
+    written (inside *guard*) the previous record is put back. Either raises the
+    ``OSError``, so the registration of this agent reports the failure.
+    """
+    from kiro_crew.unchanged_file import already_written
+
+    try:
+        previous: bytes | None = read_bytes_with_retry(record_path)
+    except FileNotFoundError:
+        previous = None
+    if not already_written(record_path, record_text):
+        atomic_write(record_path, record_text, mode=mode)
+    try:
+        with guard():
+            atomic_write(spec_path, payload, mode=mode)
+    except OSError:
+        try:
+            if previous is None:
+                record_path.unlink(missing_ok=True)
+            else:
+                atomic_write(record_path, previous, mode=mode)
+        except OSError as exc:
+            # With no record every installed deny and ask stays and no template
+            # allow is added: the failure that keeps the owner's limits.
+            logger.warning("Could not put back %s: %s", record_path.name, exc)
+            with suppress(OSError):
+                record_path.unlink()
+        raise
 
 
 def _register_agents(
@@ -1377,8 +1433,16 @@ def _register_agents(
                                 declined.append(agent_name)
                             continue
                         if not unchanged:
-                            with crew_written(link_path, hooks, payload=payload, copied=True):
-                                atomic_write(link_path, payload, mode=owner_mode)
+                            _write_spec_and_record(
+                                link_path,
+                                payload,
+                                record_path,
+                                record_text,
+                                owner_mode,
+                                lambda: crew_written(
+                                    link_path, hooks, payload=payload, copied=True
+                                ),
+                            )
                             written = True
                             logger.info("Registered agent: %s (from %s)", link_name, agent_path)
                             for granted_names, switched_off_names in applied:
@@ -1389,17 +1453,6 @@ def _register_agents(
                                     switched_off=switched_off_names,
                                 )
                             agent_permissions_merge.report_withheld(app_name, agent_name, withheld)
-                            try:
-                                atomic_write(record_path, record_text, mode=owner_mode)
-                            except OSError as exc:
-                                # The spec is in place; its old record would be read
-                                # against it as the template's last values, and an
-                                # owner's rule equal to one this write dropped would go.
-                                # With no record every value on disk is the user's and
-                                # every installed deny and ask stays.
-                                logger.warning("Could not write %s: %s", record_path.name, exc)
-                                with suppress(OSError):
-                                    record_path.unlink()
                         _finish_agent_copy(
                             app_name, link_path, copied, used=use_copy, source=source
                         )

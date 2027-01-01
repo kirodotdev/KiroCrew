@@ -1841,27 +1841,40 @@ servers:
 - **`permissions` is shared** (`apps/agent_permissions_merge.py`): the template's
   rules and the user's sit in one list, so the block is merged one `match` item of
   one rule at a time against the record, which always keeps the template's block
-  (`null` when it ships none) and, under `//owner-permissions`, the rules the user
-  added. A template item the user removed or narrowed (with an `exclude`) stays
-  that way; an item the user added stays, in its own rule as written, even after a
-  template that shipped the same item for a while drops it again; every other item
-  follows the new template, so a rule it drops or narrows is gone. An absent and an
-  empty `match` are one unconditional item, and an absent and an empty `exclude`
-  are the same. A block the merge cannot read item by item (`exclude: null`, an
-  unknown key), and a merged block the session projection would refuse whole (over
-  its rule cap), are left as installed, with the record unchanged. A record from
-  before records kept `permissions` cannot say which installed rules were the
-  template's: every installed `deny` and `ask` stays, and every installed `allow`
-  the new template does not have is withheld, logged at WARNING and audited in SEL
-  (`app_agent_permissions_withheld`).
+  (`null` when it ships none) and, under `//owner-permissions`, what the user did
+  to it: the rules they added, the items they removed, the `exclude` patterns they
+  put on template `allow` rules (per capability) and the policy bundles they added
+  or removed. Only the merge writes that key; a template key of the same name is
+  never copied into the record. Each of these holds across template versions that
+  agree with it for a while: an added item stays, in its own rule as written, after
+  a template that shipped it drops it again; a removed item stays out after a
+  template that dropped it ships it again, and a removed `allow` stays out whatever
+  `exclude` the template gives it; a user `exclude` is added to every template
+  `allow` of that capability, so a template that rewrites the rule's `match` does
+  not undo it, until the user takes it off every such rule. Every other item follows
+  the new template, so a rule it drops or narrows is gone. An install exactly as its
+  recorded template block, with nothing of the user's recorded, takes the new
+  template block as it ships, a malformed one included. An absent and an empty
+  `match` are one unconditional item, an absent and an empty `exclude` are the same,
+  and `policies: null` names no bundle. Otherwise a block the merge cannot read item
+  by item (`exclude: null`, an unknown key), and a merged block the session
+  projection would refuse whole (an unknown capability, over its rule cap), are
+  left as installed, with the record unchanged and a WARNING that the installed
+  rules stay active. A record from before records kept `permissions` cannot say
+  which installed rules were the template's: every installed `deny`, `ask` and
+  policy bundle stays and is recorded as the user's, a template `allow` the
+  installed block lacks is recorded as the user's removal, and every installed
+  `allow` the new template does not have is withheld, logged at WARNING and audited
+  in SEL (`app_agent_permissions_withheld`).
 
 The record is not `.json`, so kiro-cli and every spec scan skip it. It sits in the
-agents directory, which the sandbox seals read-only like the spec, and is written
-after the spec, under the same lock, only when the spec write succeeded. A failed
-record write removes the previous record: read against the new spec, it would take
-a user's rule equal to one that write dropped for the template's and remove it.
-With no record every value on disk reads as the user's and is kept, and every
-installed `deny` and `ask` stays. `_deregister_agents` removes the
+agents directory, which the sandbox seals read-only like the spec. The spec and
+its record are written as a pair, under the same lock (`_write_spec_and_record`):
+the record first, then the spec. A failed record write leaves both files as they
+were; a failed spec write puts the previous record back. Either fails that agent's
+registration, so the next one merges against a consistent pair. Only when the
+previous record cannot be put back is it removed, which reads every value on disk
+as the user's and keeps every installed `deny` and `ask`. `_deregister_agents` removes the
 record with the spec. The prune of an agent a new version dropped removes only the
 spec; its record stays until the app is disabled or uninstalled and is ignored
 meanwhile, because with no spec beside it there is nothing to compare.

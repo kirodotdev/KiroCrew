@@ -97,6 +97,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _unlink_unheld_app_lock,
         _unresolvable_tool_refs,
         _user_owned_agent_keys,
+        _write_spec_and_record,
         purge_uninstalled_agent_residue,
         snapshot_app_agent_configs,
     )
