@@ -917,7 +917,9 @@ failing, a Stop during the turn and an idle Stop each ring one bell and file one
 report. After a gateway start read from disk neither worker was resumed in that run, but
 which write put the mark on disk is not known, so whether the mark survives a full disk
 is not established.
-Limit: that report too starts with `STOPPED_PREFIX`. Both go through `_Recovery._stopped`: the bell,
+Limit: that report too starts with `STOPPED_PREFIX`. Both go through `_Recovery._stopped`: the bell
+(`worker_recovery.ring`, the one way every bell of the recovery goes out: its link opens the chat, so
+a chat closed while its turn ended rings nothing, and its item still hears),
 then, for an item whose conductor is live, one `blocked` report (no `reason`, through
 `_give_up` with no try spent and `apply_setup_failure_report`) that starts with
 `STOPPED_PREFIX` ("Automatic resume is off: Resume the chat, or send the step
@@ -1177,7 +1179,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   second Stop on that running turn stops it as any Stop does.
   When the ladder is spent the turn's dead-turn bell schedules a resume as above.
 - An expired sign-in: the worker is parked, the person gets one bell for the whole
-  sign-out (the first worker's), and the item gets a `progress` trace with a 6 h
+  sign-out (the first worker's whose chat is open), and the item gets a `progress` trace with a 6 h
   `wake_at`. Every 60 s one parked worker is resumed as a canary: the engine's own
   answer is the test, because no probe of ours reads the credential every backend
   uses. A canary that fails signed out is parked again and the next poll tries the next

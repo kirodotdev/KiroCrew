@@ -78,7 +78,10 @@ def _turn(session_key: str, **kw: Any) -> SimpleNamespace:
         "client": object(),
         "worker_bound": wr.is_bound(session_key),  # as ``read_bound`` leaves it
     }
-    return SimpleNamespace(**(base | kw))
+    turn = SimpleNamespace(**(base | kw))
+    # Its chat is open: a closed one rings nothing (``test_worker_recovery_closed_chats``).
+    vars(turn.state).setdefault("_slots", {})[turn.slot.key] = turn.slot
+    return turn
 
 
 def _parked(rec: Any) -> dict[str, str]:

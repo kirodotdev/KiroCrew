@@ -169,3 +169,54 @@ def test_a_failed_start_and_its_misses_go_with_the_chat(world, monkeypatch) -> N
     assert _named(world.rec) == []
     kept = wr.notes(world.slot)
     assert kept.start_taken and kept.trace_misses == 1
+
+
+@pytest.fixture
+def rung(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The chats whose dead-turn bell went out."""
+    from kiro_crew.dashboard import chat_runner
+
+    names: list[str] = []
+    monkeypatch.setattr(
+        chat_runner, "_ring_turn_died", lambda turn, _note: names.append(turn.slot.key)
+    )
+    return names
+
+
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize("how", ["item gone", "start not filed", "resume off"])
+def test_a_dead_turn_rings_only_for_a_chat_that_is_open(
+    world, monkeypatch, rung, how, closed
+) -> None:
+    """The bell's link opens the chat. A chat closed while its turn ended has none to
+    open, so nothing rings; its item hears of the death either way."""
+    from kiro_crew.dashboard import setup_failure_report as sfr
+
+    item = SimpleNamespace(summary="", status="progress", last_report_at=0.0)
+    found = ("c", "i", item) if how == "resume off" else None
+    told = AsyncMock()
+    monkeypatch.setattr(wr, "open_item", lambda *_a, **_k: found)
+    monkeypatch.setattr(wr, "_conductor_live", lambda *_a: True)
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: False)
+    monkeypatch.setattr(sfr, "record_setup_failure", AsyncMock(return_value=""))
+    monkeypatch.setattr(world.rec, "_give_up", told)
+    turn = SimpleNamespace(state=world.state, slot=world.slot, session_key="s")
+    if closed:
+        world.state._slots.clear()
+    reason = "start_failed" if how == "start not filed" else "error"
+    asyncio.run(world.rec.on_dead_turn(turn, reason, "", "chat_stopped_error"))
+    assert rung == ([] if closed else [NAME])
+    assert told.await_count == (how == "resume off")
+
+
+def test_a_closed_chats_sign_out_leaves_the_bell_to_the_next_worker(world, rung) -> None:
+    """One bell for the whole sign-out: a first worker whose chat is closed rings
+    nothing, so the first one with an open chat rings, and only that one."""
+    rec, other = world.rec, _slot()
+    other.key = "chat-y"
+    world.state._slots = {"chat-y": other}
+    for slot in (world.slot, other, other):
+        rec.park_signed_out(
+            SimpleNamespace(state=world.state, slot=slot), "chat_stopped_signed_out"
+        )
+    assert rung == ["chat-y"] and rec.noticed_sign_out

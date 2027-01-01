@@ -641,8 +641,9 @@ def test_the_lift_clears_the_canary_and_the_next_sign_out_rings_again(monkeypatc
     rung: list[str] = []
     _patch_ring(monkeypatch, rung)
     rec._ensure_running = lambda: None  # type: ignore[method-assign]
+    slot = rec.state._slots["s3"] = _Slot("s3")
     rec.park_signed_out(
-        SimpleNamespace(slot=_Slot("s3"), state=rec.state, session_key="s3"),
+        SimpleNamespace(slot=slot, state=rec.state, session_key="s3"),
         "chat_stopped_signed_out",
     )
     assert rung == ["chat_stopped_signed_out"]

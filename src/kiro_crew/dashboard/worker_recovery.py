@@ -243,6 +243,18 @@ def _runner() -> Any:
     return chat_runner
 
 
+def ring(turn: Any, note: str) -> bool:
+    """The dead-turn bell of a turn the recovery leaves to a person; whether it went out.
+
+    Its link opens the chat, so the turn of a chat closed meanwhile rings nothing, as
+    ``turn_ending._died_note_still_owed`` has it for every other turn. Its item hears.
+    """
+    if turn.slot not in turn.state._slots.values():
+        return False
+    _runner()._ring_turn_died(turn, note)
+    return True
+
+
 async def item_hears_error(turn: Any) -> bool:
     """Whether *turn*'s error note goes out though a person stopped the turn meanwhile.
 
@@ -535,9 +547,8 @@ class _Recovery:
         self.signed_out.add(name)
         logger.info("worker recovery: parked %s until the sign-in is back", name)
         if not self.noticed_sign_out:
-            # One bell for the whole sign-out, on the first worker it stopped.
-            self.noticed_sign_out = True
-            _runner()._ring_turn_died(turn, note)
+            # One bell for the whole sign-out, on the first worker it stopped (an open chat).
+            self.noticed_sign_out = ring(turn, note)
         self._ensure_running()
 
     def _left_sign_in_wait(self, name: str) -> None:
@@ -910,7 +921,7 @@ class _Recovery:
         if misses >= max_tries():
             if (slot := self.state._slots.get(name)) is not None:  # not closed meanwhile
                 bell = SimpleNamespace(state=self.state, slot=slot, session_key=_session_key(slot))
-                _runner()._ring_turn_died(bell, "chat_stopped_error")
+                ring(bell, "chat_stopped_error")
         elif reason == "signed_out":
             self.signed_out.add(name)
             self._ensure_running()
@@ -1010,7 +1021,7 @@ class _Recovery:
             # The Stop answers here, once the save returned, before the bell and report.
             _answer(saved, await save_now(self.state, turn.slot))
         if not rung:
-            _runner()._ring_turn_died(turn, note)
+            ring(turn, note)
         # found: (conductor_key, item_id, item). A person's Stop is told even with the
         # conductor gone: the gone text says to dispatch it again, which the Stop forbids.
         if reason != "stopped" and not _conductor_live(self.state, found[0]):
@@ -1089,9 +1100,9 @@ class _Recovery:
                 owes = getattr(turn, "start_owes", None)
                 filed = await record_setup_failure(self.state, turn.session_key, detail, owes)
                 if not filed:  # no item took the report: main's dead-turn bell
-                    _runner()._ring_turn_died(turn, "chat_stopped_error")
+                    ring(turn, "chat_stopped_error")
             elif note:
-                _runner()._ring_turn_died(turn, note)
+                ring(turn, note)
             return
         if not auto_resume_on() or reason == "stopped" or reason.startswith(REFUSED):
             # the bell rings, and the item is told
