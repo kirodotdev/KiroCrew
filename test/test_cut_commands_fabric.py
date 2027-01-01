@@ -410,6 +410,15 @@ async def test_a_later_failure_of_another_kind_hides_no_cut_command(chat, run_co
 
 @linux_only
 @pytest.mark.asyncio
+async def test_the_record_holds_the_commands_of_the_running_turn_alone(chat, run_command):
+    """One an earlier turn left without a result is that turn's."""
+    await chat(_cut(run_command, "ended with it"))
+    await chat(_cut(run_command, "ended with it", first=2))
+    assert list(cut_commands_fabric._cut[chat.state._slots["cut"]]) == ["call-2"]
+
+
+@linux_only
+@pytest.mark.asyncio
 async def test_a_neighbours_command_is_not_taken_for_the_chats(chat, run_command):
     """Chats of one engine share one record: each command names its own."""
     _first, retried = await chat(_cut(lambda engine: run_command(engine, "sid-b"), "ended with it"))

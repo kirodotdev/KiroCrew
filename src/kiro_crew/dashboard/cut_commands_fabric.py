@@ -63,7 +63,7 @@ _cut: "weakref.WeakKeyDictionary[_ChatSlot, dict[str, list[int]]]" = weakref.Wea
 def note_cut_commands(slot: _ChatSlot, client: object) -> None:
     """*slot*'s turn lost its engine, the one behind *client*: keep which of its commands
     that cut. Called before the turn's end resets the session."""
-    open_ = _open_commands(slot.messages)
+    open_ = _open_commands(_newest_turn(slot.messages))
     ids, pids = at_death(client)
     here = open_.intersection(map(_redact_tool_field, ids))
     kept = {one: of for one, of in _cut.get(slot, {}).items() if one in open_ - here}
@@ -119,8 +119,15 @@ def _turn_rows(
     rows = cut_turn._resumed_rows(*cut_turn._through_turn(above, key))
     if not rows and not key:
         rows = above  # the turn is longer than the window
-    opened = [i for i, row in enumerate(rows) if opens_turn(row, TURN_OPENING_INJECT_KINDS)]
-    return rows[opened[-1] :] if opened else rows
+    return _newest_turn(rows)
+
+
+def _newest_turn(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* from the newest one that opened a turn; all of them when none did."""
+    for at in range(len(rows) - 1, -1, -1):
+        if opens_turn(rows[at], TURN_OPENING_INJECT_KINDS):
+            return rows[at:]
+    return rows
 
 
 def _open_commands(rows: Iterable[dict[str, Any]]) -> set[str]:
