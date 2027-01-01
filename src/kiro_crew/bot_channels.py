@@ -651,7 +651,8 @@ def connections_for(
     each ``boot.apply_config`` since). A respawn of a server rewrites its key file
     but still runs the entry the host read, and an entry written by hand since is
     not that one, so neither the key file's age nor a clock says anything here.
-    ``valid`` is whether the host takes this bot of the entry. ``denied`` is true
+    ``valid`` is whether the host takes this bot of the entry, ``real`` whether the
+    entry talks to the chat app itself (``CHANNEL_REAL=1``). ``denied`` is true
     for an entry the ``channels`` policy denied at that read (*denied*,
     ``boot.config_denied``): a restart does not start it, so it never reads as
     needing one.
@@ -712,6 +713,10 @@ def connections_for(
                 "channel_type": kind,
                 "managed": managed,
                 "valid": valid,
+                # As ``boot`` reads it: without it every sender's message asks.
+                # shortcut: a hand-written command that hands the host no secret asks
+                # too and still reads true; read the running server's if one is seen.
+                "real": spec is not None and spec.env.get("CHANNEL_REAL") == "1",
                 # A hand-written entry may hold anything here; the host skips it.
                 "allow_senders": [s for s in senders if isinstance(s, str)],
                 # The conversations the Bot listens in; empty is every conversation.
