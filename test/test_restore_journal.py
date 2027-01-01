@@ -293,7 +293,9 @@ class TestWindowsPreflight:
     def test_the_same_names_pass_elsewhere(self) -> None:
         preflight_manifest(["notes:v2.md", "Report.md", "report.md", "aux.md"], windows=False)
 
-    def test_begin_checks_the_names_before_it_writes_anything(self, tmp_path: Path, journal_factory) -> None:
+    def test_begin_checks_the_names_before_it_writes_anything(
+        self, tmp_path: Path, journal_factory
+    ) -> None:
         journal = journal_factory(tmp_path)
         with pytest.raises(ValueError):
             journal.begin(RUN, MANIFEST, names=["../escape"])
@@ -354,7 +356,9 @@ class TestDurabilityAndRetry:
         assert not journal.is_applied("d/a.txt", _sha(b"x"))
         assert "d/a.txt" not in json.loads((tmp_path / "restore-journal.json").read_text())["files"]
 
-    def test_a_journal_that_cannot_be_read_is_not_replaced(self, tmp_path: Path, journal_factory) -> None:
+    def test_a_journal_that_cannot_be_read_is_not_replaced(
+        self, tmp_path: Path, journal_factory
+    ) -> None:
         (tmp_path / "restore-journal.json").mkdir()  # reading it raises IsADirectoryError
         journal = journal_factory(tmp_path)
         with pytest.raises(OSError):
@@ -366,7 +370,9 @@ class TestDurabilityAndRetry:
 
 
 class TestOneRestorePerHome:
-    def test_a_second_restore_is_refused_until_the_first_completes(self, tmp_path: Path, journal_factory) -> None:
+    def test_a_second_restore_is_refused_until_the_first_completes(
+        self, tmp_path: Path, journal_factory
+    ) -> None:
         first = journal_factory(tmp_path)
         first.begin(RUN, MANIFEST, names=[])
         first.mark_applied("config.json", _sha(b"c"))
