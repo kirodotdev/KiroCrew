@@ -108,9 +108,9 @@ async def test_under_trust_a_steps_cloud_command_asks_once_per_service():
     [card] = run.cards
     assert _sent(run.rt) == []
     for option in card["options"]:
-        named = option["grant"].get("sessionLimits")
+        named = option["grant"].get("sessionServices")
         allows = option["kind"].startswith("allow")
-        assert named == (["gcloud compute commands that cannot be undone"] if allows else None)
+        assert named == (["gcloud compute"] if allows else None)
 
     # When: the person allows it
     await run.answers()
@@ -178,7 +178,7 @@ async def test_a_run_a_monitors_wake_started_asks_as_the_wakes_own_turn_does():
     assert _sent(run.rt) == ["yes", "yes"] and run.cards == []
 
 
-_FOR_COMPUTE = ["gcloud compute commands that cannot be undone"]
+_FOR_COMPUTE = ["gcloud compute"]
 
 
 @pytest.mark.parametrize("origin", [RunOrigin.CHANNEL, None])
@@ -198,10 +198,10 @@ async def test_a_run_not_known_to_be_the_chats_own_asks_once_per_service_for_its
     [card] = run.cards
     grants = {option["kind"]: option["grant"] for option in card["options"]}
     assert _sent(run.rt) == []
-    assert grants["allow_once"] == {"scope": "run", "match": None, "runLimits": _FOR_COMPUTE}
-    assert grants["allow_always"]["runLimits"] == _FOR_COMPUTE
-    assert not any("sessionLimits" in grant for grant in grants.values())
-    assert "runLimits" not in grants["reject_once"]
+    assert grants["allow_once"] == {"scope": "run", "match": None, "runServices": _FOR_COMPUTE}
+    assert grants["allow_always"]["runServices"] == _FOR_COMPUTE
+    assert not any("sessionServices" in grant for grant in grants.values())
+    assert "runServices" not in grants["reject_once"]
 
     # When: the person allows it, and later a command of another service
     await run.answers()
@@ -283,7 +283,7 @@ async def test_a_run_no_mode_answers_for_never_uses_the_sessions_yes():
 
     # Then: it waits for the person, whose answer covers that one call
     [card] = run.cards
-    assert _sent(run.rt) == [] and "sessionLimits" not in card["options"][0]["grant"]
+    assert _sent(run.rt) == [] and "sessionServices" not in card["options"][0]["grant"]
 
 
 @pytest.mark.asyncio
@@ -393,10 +393,9 @@ async def test_a_held_limit_and_a_cloud_service_are_both_named_and_remembered(mo
     run = _Run("trust")
     await run.asks(_VM)
     [card] = run.cards
-    assert card["options"][0]["grant"]["sessionLimits"] == [
-        "gcloud compute commands that cannot be undone",
-        "ask before any shell",
-    ]
+    grant = card["options"][0]["grant"]
+    assert grant["sessionServices"] == ["gcloud compute"]
+    assert grant["sessionLimits"] == ["ask before any shell"]
 
     # When: the person allows it
     await run.answers()

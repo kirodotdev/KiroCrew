@@ -168,6 +168,8 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * it. The turn the job's end starts would fold it once the agent replied. Its other
  * background-job rows (`background_tasks`) fold. memory_guard is the same stop made by
  * the host memory guard: that row's kind is `compaction`, so its notice id is read.
+ * kas_event card_turn_stopped: Kiro Crew stopped the run a Dashboard card's turn started.
+ * It lands mid-turn, and no other row says why: the agent's reply calls it stopped by you.
  */
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
@@ -179,6 +181,7 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
   it.msg.meta?.kind === 'tools_withheld' ||
   it.msg.meta?.kind === 'background_job_stop' || it.msg.meta?.notice === 'memory_guard' ||
+  (it.msg.meta?.kas_event as { type?: unknown } | undefined)?.type === 'card_turn_stopped' ||
   isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && (it.msg.meta?.injectKind === 'mcp_app' || it.msg.meta?.injectKind === 'webhook'))
 )

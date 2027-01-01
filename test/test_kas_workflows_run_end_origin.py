@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
 from chat_runner_coverage_helpers import (
     _answer_card,
     _async_iter,
@@ -33,13 +34,20 @@ from chat_runner_coverage_helpers import (
     _settle,
     _slot,
 )
+from chat_test_helpers import _make_app
 from kas_workflow_helpers import FakeRuntime, listed_run, make_router, name_chat_session
 from test_kas_workflows_card_turn_run import _run_workflow_begun, _run_workflow_called
 from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew import session_directive
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT
-from kiro_crew.dashboard import archived_prefix, card_send, chat_runner
+from kiro_crew.dashboard import (
+    archived_prefix,
+    card_send,
+    chat_handlers,
+    chat_regenerate,
+    chat_runner,
+)
 from kiro_crew.dashboard.server import _apply_startup_yolo
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router as router_mod
@@ -579,12 +587,39 @@ async def test_a_run_started_after_a_cards_run_ended_in_the_turn_is_the_cards(
     assert (_sent(rt) or ["held"])[0] == expected
 
 
-@pytest.mark.parametrize("path", ["at-once", "queued", "recovery"])
+async def _presses(state, slot, button: str) -> None:
+    """The owner's Continue or Regenerate of *slot*'s newest request."""
+    request = make_mocked_request(
+        "POST",
+        f"/api/chat/slots/{slot.key}/{button}",
+        match_info={"slot": slot.key},
+        app=_make_app(state),
+    )
+    press = {
+        "continue": chat_handlers.api_chat_slot_continue,
+        "regenerate": chat_regenerate.api_chat_slot_regenerate,
+    }[button]
+    response = await press(request)
+    assert response.status == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "presses"),
+    [
+        ("at-once", []),
+        ("queued", []),
+        ("recovery", []),
+        ("at-once", ["continue"]),
+        ("at-once", ["continue", "continue"]),
+        ("at-once", ["regenerate"]),
+    ],
+)
 @pytest.mark.asyncio
 async def test_a_run_an_untrusted_senders_turn_starts_goes_on_and_waits_for_a_person(
-    chat, monkeypatch, path
+    chat, path, presses
 ):
-    """The turn starts at once, from the chat's queue, or as the retry of a dead attempt."""
+    """The turn starts at once, from the chat's queue, as the retry of a dead attempt, or
+    when the owner presses Continue or Regenerate after one that started no run."""
     from kiro_crew.acp.client import AcpError
     from kiro_crew.dashboard import session_deliver
 
@@ -606,6 +641,10 @@ async def test_a_run_an_untrusted_senders_turn_starts_goes_on_and_waits_for_a_pe
         attempts.append(1)
         if path == "recovery" and len(attempts) == 1:
             raise AcpError("ACP process exited (code=-15)")
+        if len(attempts) <= len(presses):
+            yield LLMEvent(kind="text_chunk", text="Which one?")
+            yield _complete()
+            return
         sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": "w0", "parentSessionId": PARENT})
         yield _complete()
 
@@ -625,6 +664,10 @@ async def test_a_run_an_untrusted_senders_turn_starts_goes_on_and_waits_for_a_pe
             assert delivered == session_deliver.DELIVERED_QUEUED and slot._queue
             slot._turn_admission_reserved = False
             assert await chat_runner._start_next_queued_turn(state, slot) is True
+        for done, press in enumerate(presses, start=1):
+            await async_wait_until(lambda: len(attempts) == done and not slot.running)
+            await _settle(slot)
+            await _presses(state, slot, press)
         await async_wait_until(lambda: "w0" in router.mirror and not slot.running)
     await _settle(slot)
     sink.on_notification(

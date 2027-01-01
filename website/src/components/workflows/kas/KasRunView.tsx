@@ -10,7 +10,7 @@
  */
 import { useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, Ban, CheckCircle2, Loader2, MoreHorizontal, PauseCircle, ShieldQuestion, XCircle } from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, ChevronDown, Loader2, MoreHorizontal, PauseCircle, ShieldQuestion, XCircle } from 'lucide-react'
 
 import type { KasApproval, KasRunRow } from '../../../api/client'
 import { Badge, Btn } from '../../../components/ui'
@@ -18,12 +18,15 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { COMMAND_WRAP } from '../../../components/chat-input/commandWrap'
+import { coversIrreversible } from '../../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../../components/HighRiskLine'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab, switchSlot } from '../../../store/chatSlice'
 import { i18nT } from '../../../i18n/t'
 import {
   approvalButtonOptions,
   approvalOptionLabel,
+  approvalScopes,
   approvalsFor,
   isRejectOption,
   orderRuns,
@@ -247,6 +250,11 @@ export function KasApprovalCard({
   const planText = approval.planText ?? (typeof approval.plan?.text === 'string' ? approval.plan.text : null)
   const firstAllow = approval.options.find(o => !isRejectOption(o))
   const answers = approvalButtonOptions(approval.options)
+  // A cloud command that cannot be undone: the chat card's warning, and no filled allow.
+  const scopes = approvalScopes(approval.options)
+  const risky = coversIrreversible(scopes)
+  // A menu that holds only refusals says so on its button.
+  const denies = answers.more.length > 0 && answers.more.every(isRejectOption)
   // A plan handoff titles itself and shows KAS's plain-text plan verbatim; the
   // offered buttons stay as KAS sent them (a plan is never auto-approved).
   const title = approval.isPlan ? i18nT('apps.workflows.kas.approve_plan_title') : approval.title
@@ -301,11 +309,12 @@ export function KasApprovalCard({
           </ol>
         </div>
       ) : null}
+      <SessionRiskLine sessionAllow={scopes} />
       <div className="flex flex-wrap items-center gap-1.5">
         {answers.shown.map(option => (
           <Btn
             key={option.optionId}
-            primary={option === firstAllow}
+            primary={option === firstAllow && !risky}
             danger={isRejectOption(option)}
             disabled={pending}
             onClick={() => onAnswer(option.optionId)}
@@ -318,9 +327,16 @@ export function KasApprovalCard({
         {answers.more.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Btn className="!px-1.5" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
-                <MoreHorizontal size={14} aria-hidden="true" />
-              </Btn>
+              {denies ? (
+                <Btn danger disabled={pending} data-testid="kas-approval-more">
+                  {approvalOptionLabel(answers.more[0])}
+                  <ChevronDown size={12} className="shrink-0 opacity-70" aria-hidden="true" />
+                </Btn>
+              ) : (
+                <Btn className="!px-1.5" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                </Btn>
+              )}
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
               {answers.more.map(option => (

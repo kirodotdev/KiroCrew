@@ -464,7 +464,7 @@ async def continue_slot_turn(
         )
         floor = holds_conversation(slot.messages, older_rows=False)
         if not older_unread and not marks.opened and not floor:
-            marks = marks._replace(card=True)
+            marks = marks._replace(card=True, page=True)
         if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
         # The same session start has already failed twice in a row with nothing
@@ -509,7 +509,7 @@ async def continue_slot_turn(
         if unspoken_rows:
             marks = archived_prefix.request_marks(reversed(unspoken_rows), _owner_id, slot)
             if marks.crew is None:
-                marks = marks._replace(card=True)
+                marks = marks._replace(card=True, page=not marks.card or marks.page)
         if require_interrupted and not interrupted:
             # session_retry's own refusal: a turn that finished, or that the user
             # ended with Stop, is not a failure to re-run. Continue would carry on
@@ -563,6 +563,7 @@ async def continue_slot_turn(
             )
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
+            _is_senders = _is_card and not (_now.page or marks.is_page())
             from kiro_crew.dashboard.deny_override import (
                 is_teammate_session,
                 teammate_wrote_in_slot,
@@ -626,6 +627,10 @@ async def continue_slot_turn(
                     ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                if _is_senders:
+                    from kiro_crew.dashboard.slot_queue_repository import stamp_outside_sender
+
+                    stamp_outside_sender(slot, _queue_id)
                 if (_outside or _card_meta) and _reached:
                     # A turn that takes no mode still runs their words: whatever it
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).

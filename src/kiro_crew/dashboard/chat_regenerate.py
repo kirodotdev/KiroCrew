@@ -431,12 +431,13 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # row being regenerated may be a Dashboard card's, so its re-run stays a card turn
         # with the same limits as the first run (no auto-approval, no person's authority
         # over session directives).
-        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY, is_sender_row
 
         _card_row = (msgs[u_idx].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
         _regen_kwargs: dict = {}
         if _card_row:
             _regen_kwargs["_card_origin"] = True
+            _regen_kwargs["_outside_sender"] = is_sender_row(slot, msgs[u_idx])
         # A gateway prompt or the synthesis kick-off is the gateway's text: it re-runs
         # as the synthetic payload it first ran as, never as words the person typed,
         # and as injected context, so a picture it names stays a path.

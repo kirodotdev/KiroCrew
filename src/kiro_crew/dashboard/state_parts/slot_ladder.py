@@ -46,7 +46,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
 ``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``, ``_turn_teammate_sent``,
-``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_turn_steer_holds``,
+``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_sender_rows``,
+``_turn_steer_holds``,
 ``_turn_pre_steer``,
 ``_turn_user_sent``, ``_turn_person_asked``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
@@ -622,6 +623,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``):
     # a Continue or Regenerate of the row runs their words again.
     self._row_senders = {}
+    # The rows whose card mark is an untrusted sender's (``card_send.note_sender_row``).
+    self._sender_rows = {}
     # The running turn's steers not refused so far (``turn_sender.steer_reached``).
     self._turn_steer_holds = {}
     self._turn_pre_steer = None

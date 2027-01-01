@@ -438,15 +438,17 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
       ],
     })
   const labels = () => within(screen.getByTestId('kas-approval')).getAllByRole('button').map(b => b.textContent)
-  const EC2 = 'aws ec2 commands that cannot be undone'
+  const EC2 = 'all aws ec2 commands'
+  const RISK = 'High risk: this cloud command cannot be undone.'
   const SESSION: KasOptionGrant = { scope: 'session', match: null, sessionLimits: ['ask before a write'] }
 
   it.each<[string, KasOptionGrant | null | undefined, string]>([
     ['the Bot limit it covers for the session', SESSION, 'Allow for this session: ask before a write'],
     ['every limit it covers', { ...SESSION, sessionLimits: ['ask before a write', 'ask before a push'] }, 'Allow for this session: ask before a write and ask before a push'],
     ['the session alone when the gateway names no limit', { scope: 'session', match: null }, 'Allow for this session'],
-    ['the cloud service it covers for this run alone', { scope: 'run', match: null, runLimits: [EC2] }, `Allow for this run: ${EC2}`],
-    ['the same beside what an always allow covers', { scope: 'step', match: 'command', runLimits: [EC2] }, `Allow · Allow for this run: ${EC2}`],
+    ['the cloud service it covers for the session', { scope: 'session', match: null, sessionServices: ['aws ec2'] }, `Allow for this session: ${EC2}`],
+    ['that service beside a Bot limit', { ...SESSION, sessionServices: ['aws ec2'] }, `Allow for this session: ${EC2} and ask before a write`],
+    ['the cloud service it covers for this run alone', { scope: 'run', match: null, runServices: ['aws ec2'] }, `Allow for this run: ${EC2}`],
     ['the session limit beside what an always allow covers', { scope: 'step', match: 'command', sessionLimits: ['ask before a write'] }, 'Allow · Allow for this session: ask before a write'],
     ['nothing more for an always allow that covers the step alone', { scope: 'step', match: 'command' }, 'Allow'],
     ['nothing more for a yes to one call', { scope: 'once', match: null }, 'Allow'],
@@ -474,5 +476,36 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[approval]} />)
     fireEvent.pointerDown(button(/more answers/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow · Allow for this session: ask before a write', 'Deny'])
+  })
+
+  const CLOUD: [string, KasOptionGrant][] = [
+    ['the session', { scope: 'session', match: null, sessionServices: ['aws ec2'] }],
+    ['this run', { scope: 'run', match: null, runServices: ['aws ec2'] }],
+  ]
+  const cloudCard = (grant: KasOptionGrant) => {
+    const approval = allowOnce(grant)
+    approval.options.splice(1, 0, { optionId: 'o-always', kind: 'allow_always', name: 'Always allow', grant: { ...grant, scope: 'step', match: 'command' } })
+    approval.options.push({ optionId: 'o-never', kind: 'reject_always', name: 'Always deny', grant: { scope: 'step', match: null } })
+    return approval
+  }
+
+  it.each(CLOUD)('warns before a cloud command that cannot be undone, allowed for %s', async (_what, grant) => {
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[cloudCard(grant)]} />)
+    // The warning, an allow that is not the filled button, and a Deny in sight.
+    expect(screen.getByTestId('high-risk-line')).toHaveTextContent(RISK)
+    expect(labels()).toEqual([expect.stringContaining(EC2), 'Deny'])
+    expect(button(/^allow for/i).className).not.toMatch(/\bbg-accent\b/)
+
+    // Both refusals, and no second allow.
+    fireEvent.pointerDown(button(/^deny$/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Deny', 'Always deny'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Deny' }))
+    await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-reject'))
+  })
+
+  it('shows no such warning, and a filled allow, on any other request', () => {
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[allowOnce(SESSION)]} />)
+    expect(screen.queryByTestId('high-risk-line')).toBeNull()
+    expect(button(/^allow for/i).className).toMatch(/\bbg-accent\b/)
   })
 })

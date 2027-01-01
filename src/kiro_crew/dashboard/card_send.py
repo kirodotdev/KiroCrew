@@ -82,6 +82,8 @@ def _has_control(text: str) -> bool:
 
 #: Most threads tracked at once; the oldest entries are dropped past it.
 _MAX_TRACKED_SLOTS = 256
+#: Most rows a slot remembers as an untrusted sender's (:func:`note_sender_row`).
+_MAX_SENDER_ROWS = 512
 
 _lock = threading.Lock()
 _last_send: dict[str, float] = {}
@@ -314,6 +316,26 @@ def card_turn_running(session_key: str) -> bool:
     """Whether a Dashboard card's turn is running on *session_key* right now."""
     with _lock:
         return _running_card_turns.get(session_key, 0) > 0
+
+
+def note_sender_row(slot: Any, row: dict[str, Any] | None) -> None:
+    """Remember that an untrusted sender's words opened the turn of *row*, for a Continue or a
+    Regenerate of it (:func:`is_sender_row`).
+
+    In *slot*'s memory, by the row's ``mid``, and never on the row: its file is
+    agent-editable. After a restart the row's turn is held to what a page's may do.
+    """
+    mid = ((row or {}).get("meta") or {}).get("mid")
+    if not mid:
+        return
+    slot._sender_rows[mid] = None
+    while len(slot._sender_rows) > _MAX_SENDER_ROWS:
+        del slot._sender_rows[next(iter(slot._sender_rows))]
+
+
+def is_sender_row(slot: Any, row: dict[str, Any]) -> bool:
+    """Whether the card mark of *row* is an untrusted sender's, no page's."""
+    return (row.get("meta") or {}).get("mid") in getattr(slot, "_sender_rows", ())
 
 
 def page_turn_running(session_key: str) -> bool:

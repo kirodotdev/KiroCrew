@@ -272,9 +272,9 @@ class PendingApproval:
         for an "always" allow with no :attr:`grant_key` to match on; otherwise
         :func:`_option_grant`. An allow that also covers held Bot limits or cloud
         services for the chat's session (:attr:`session_limits`,
-        :attr:`session_services`) is not ``once``: it names each in ``sessionLimits``. Nor
-        is one that covers cloud services for the run (:attr:`run_services`): it names each
-        in ``runLimits``, and ``once`` reads ``run``.
+        :attr:`session_services`) is not ``once``: it names them in ``sessionLimits`` and
+        ``sessionServices``. Nor is one that covers cloud services for the run
+        (:attr:`run_services`): it names them in ``runServices``, and ``once`` reads ``run``.
         """
         if self.is_plan:
             return None
@@ -290,14 +290,14 @@ class PendingApproval:
 
             if grant["scope"] == "once":
                 grant["scope"] = "session"
-            grant["sessionLimits"] = [
-                *map(_cloud_scope, self.session_services),
-                *(limit_text(limit) for limit in self.session_limits),
-            ]
+            if self.session_services:
+                grant["sessionServices"] = [*self.session_services]
+            if self.session_limits:
+                grant["sessionLimits"] = [limit_text(limit) for limit in self.session_limits]
         elif self.run_services:
             if grant["scope"] == "once":
                 grant["scope"] = "run"
-            grant["runLimits"] = [*map(_cloud_scope, self.run_services)]
+            grant["runServices"] = [*self.run_services]
         return grant
 
     def to_payload(self) -> dict[str, Any]:
@@ -503,11 +503,6 @@ MAX_GRANTS_PER_STEP = 64
 
 
 MAX_GRANT_SESSIONS = 512
-
-
-def _cloud_scope(service: str) -> str:
-    """How a card names what an allow covers of the cloud *service* (``aws ec2``)."""
-    return f"{service} commands that cannot be undone"
 
 
 def _option_grant(kind: str | None, has_command: bool) -> dict[str, Any]:

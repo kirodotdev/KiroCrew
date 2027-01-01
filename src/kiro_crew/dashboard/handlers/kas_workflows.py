@@ -89,7 +89,7 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
 
 
 #: What a route answers with the switch off on a Kiro Agent backend that holds a run.
-_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off, so this run can be viewed but not controlled"
+_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off. Until it is on again, you can only stop a run"
 
 
 def switched_off_text(config: Any) -> str:

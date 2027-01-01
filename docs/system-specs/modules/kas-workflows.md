@@ -421,7 +421,8 @@ Every run has a visible parent, the chat it belongs to:
   with the Stop button's cancel (`router_gate._stop_card_run`), and every request
   of its steps, a question included, is refused unasked. Its end writes one row in
   place of the plain stopped row, of type `card_turn_stopped`: "Workflow {name} was
-  stopped: a turn started by a Dashboard card cannot start a workflow." Kiro Agent
+  stopped: a turn started by a Dashboard card cannot start a workflow." The chat never
+  folds that row with the turn's steps (`TurnBlock.tsx`, `isAlwaysVisible`). Kiro Agent
   starts the run's first step before the router reads its `run_start`, so a step's
   call that needs no permission request can run before the stop lands, as the
   card's own turn can make such a call. The record is in memory, as a run's origin
@@ -476,9 +477,12 @@ Every run has a visible parent, the chat it belongs to:
   An untrusted sender's turn (`session_deliver.Origin.untrusted`: a chat app message from
   someone not on the list, a server's event, a program's webhook) holds that mark too, with
   `_outside_sender`, and its run is not stopped: it is `OUTSIDE` ("A step's request", below),
-  so each call waits for a person. The queue and a retry keep `_outside_sender` in memory
-  only: after a gateway restart or an edit of the waiting message, its turn's run is stopped
-  as a card's. One card's words in a batch make the whole turn a card's.
+  so each call waits for a person. The queue, a retry, the turn that passes a late approval
+  on (`approval_opener.OpenerMarks`), Continue and Regenerate keep `_outside_sender` in memory
+  only, the last two by the id of the row that opened the turn (`card_send.note_sender_row`):
+  after a gateway restart or an edit of the waiting message, its turn's run is stopped
+  as a card's. One card's words in a batch, or in the request a Continue carries on, make
+  the whole turn a card's.
 - **Observe.** When a run ends, KAS wakes its parent with a model turn no client
   prompted. On a terminal `run_complete`, or a step's `info`, `warning` or `error`
   note to its parent (`wire.WAKING_NOTE_SEVERITIES`), the router sends the chat an
@@ -616,7 +620,7 @@ no-answer reply (`router_gate._run_refusal`).
    (`security.soft_confirm`) of a CLI and service the owner has not allowed in the chat's
    session: `aws ec2` once, then `aws s3` once. The chat's own turn and its steps read and
    write one record of those yeses (`dashboard.session_approvals`), and the step's card names
-   the services in `grant.sessionLimits` as it names the limits. The record is in memory. A
+   the services (`aws ec2`) in `grant.sessionServices`. The record is in memory. A
    planned restart keeps it
    ([2026-12-28](../../decisions/2026-12-28-a-planned-restart-keeps-a-sessions-yeses.md)),
    and after any other gateway restart the first such command asks again. A yes also answers the parallel steps
@@ -627,7 +631,7 @@ no-answer reply (`router_gate._run_refusal`).
    sender's, whose own turn may not use the session's yeses either; one read again after a
    gateway restart, whose start no record names; a run in an attended app's chat or in one
    a teammate may steer) keeps a record of its own (`router_gate._yes_record`): it asks
-   once per CLI and service for that run, the card names them in `grant.runLimits` with
+   once per CLI and service for that run, the card names them in `grant.runServices` with
    the scope `run` in place of `once`, and the session's record stays as it was. That
    record goes when the run's origin is noted again. YOLO asks nothing here, and neither
    does an app's chat no person has opened (`slot.unattended`), whose own turn does not ask
@@ -1695,10 +1699,16 @@ attaches, `policy.request_path`).
 Each approval of a run has an answer call of its own (`KasRunApproval`), so its
 buttons stay inactive until its own answer is in and its failure shows on it,
 whatever else is answered meanwhile. An answer reads as Kiro Agent named it,
-except an allow that covers more: "Allow for this session" with the limits of
+except an allow that covers more: "Allow for this session" with the cloud services of
+`grant.sessionServices` ("all aws ec2 commands") and the limits of
 `grant.sessionLimits`, the chat card's own words, or "Allow for this run" with the
-cloud services of `grant.runLimits`, each after an always allow's own name
+services of `grant.runServices`, each after an always allow's own name
 (`approvalOptionLabel`), but not in a relayed pane, where a yes covers one call.
+A card that names a cloud service asks about a command that cannot be undone, so it
+follows the chat card's rule: the same warning line stands above the buttons
+(`SessionRiskLine`), its allow is never the filled button, and it offers no "always"
+beside a single allow. A menu that holds only refusals has the first one's name on its
+button, in the danger colour, in place of the "..." icon.
 A run card's controls sit at its top right, and its Stop run under its "..."
 menu ("More actions for {{name}}"); no row of the steps tree has a Stop,
 whatever a step's `actions` list. Stop reads "Stop run"

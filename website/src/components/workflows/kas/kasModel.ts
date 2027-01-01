@@ -10,6 +10,7 @@
 import type {
   KasApproval,
   KasApprovalOption,
+  KasOptionGrant,
   KasNodeAction,
   KasQuestion,
   KasRunCapability,
@@ -22,7 +23,7 @@ import type { ChatMessage } from '../../../types'
 import { i18nT } from '../../../i18n/t'
 import { fmtList } from '../../../i18n/format'
 import { isRelayedPane } from '../../../lib/basePath'
-import { sessionAllowLabel } from '../../chat-input/sessionAllow'
+import { coversIrreversible, sessionAllowLabel } from '../../chat-input/sessionAllow'
 
 /** True when the gateway's trusted tool identity (`meta.mcp_server`, from the
  *  harness's own `_meta` channel, never the title) says an MCP server served
@@ -218,29 +219,47 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
   return option.kind === 'reject_once' || option.kind === 'reject_always'
 }
 
+/** What a yes with `grant` covers past the call, one scope a line, as the chat card's
+ *  `session_allow` says it (`sessionAllow.ts`). */
+function grantScopes(grant: KasOptionGrant | null | undefined): string {
+  return [
+    ...(grant?.sessionServices ?? []),
+    ...(grant?.runServices ?? []),
+    ...(grant?.sessionLimits ?? []).map(limit => `limit:${limit}`),
+  ].join('\n')
+}
+
+/** What the allows of a request cover (`grantScopes`). Only a cloud command that cannot
+ *  be undone is asked about by its service, so a service here says the command is one. */
+export function approvalScopes(options: readonly Pick<KasApprovalOption, 'kind' | 'grant'>[]): string {
+  return grantScopes(options.find(o => !isRejectOption(o))?.grant)
+}
+
 /**
  * An approval's options split into its buttons and the rest, which go under a
- * "More answers" menu (`splitRow`): both of two options, else the first allow
- * (the option drawn primary) alone, each list in the offered order.
+ * menu (`splitRow`): both of two options, else the first allow alone, each list
+ * in the offered order. A cloud command that cannot be undone is offered no
+ * "always" beside its allow, as on the chat's card.
  */
-export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  return splitRow(options, options.find(o => !isRejectOption(o)))
+export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' | 'grant'>>(options: readonly T[]): { shown: T[]; more: T[] } {
+  const once = coversIrreversible(approvalScopes(options)) && options.some(o => o.kind === 'allow_once')
+  const offered = once ? options.filter(o => o.kind !== 'allow_always') : options
+  return splitRow(offered, offered.find(o => !isRejectOption(o)))
 }
 
 /**
  * An option's words: Kiro Agent's own name, or the chat card's "Allow for this
- * session" with the Bot limits it covers when the gateway keeps the yes for the
- * chat's session (`grant.scope`). `sessionAllowLabel` reads one scope a line and
- * is empty in a relayed pane, where a yes covers one call. A yes kept for this run
- * alone names the cloud services it covers. An "always" for the step that covers
- * any of these as well keeps its own name in front.
+ * session" with what it covers when the gateway keeps the yes for the chat's
+ * session (`grant.scope`). `sessionAllowLabel` is empty in a relayed pane, where
+ * a yes covers one call. A yes kept for this run alone names the cloud services it
+ * covers. An "always" for the step that covers any of these as well keeps its own
+ * name in front.
  */
 export function approvalOptionLabel({ name, grant }: Pick<KasApprovalOption, 'name' | 'grant'>): string {
-  const limits = grant?.sessionLimits ?? []
-  const session = grant?.scope === 'session' || limits.length > 0
-  const covers = grant?.runLimits?.length && !isRelayedPane()
-    ? i18nT('apps.workflows.kas.allow_run_for', { scopes: fmtList(grant.runLimits) })
-    : session ? sessionAllowLabel(['1', ...limits.map(limit => `limit:${limit}`)].join('\n')) : ''
+  const scopes = grantScopes(grant)
+  const covers = grant?.runServices?.length && !isRelayedPane()
+    ? i18nT('apps.workflows.kas.allow_run_for', { scopes: fmtList(grant.runServices.map(command => i18nT('components.chatInput.scope_commands', { command }))) })
+    : grant?.scope === 'session' || scopes ? sessionAllowLabel(['1', scopes].join('\n')) : ''
   if (!covers) return name
   return grant?.scope === 'step' ? `${name} · ${covers}` : covers
 }

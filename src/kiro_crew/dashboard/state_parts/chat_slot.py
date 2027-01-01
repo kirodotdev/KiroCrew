@@ -475,6 +475,7 @@ class _ChatSlot:
         "_turn_teammate_who",
         "_turn_contributors",
         "_row_senders",
+        "_sender_rows",
         "_turn_steer_holds",
         "_turn_pre_steer",
         "_turn_goal_checkin",
@@ -984,6 +985,8 @@ class _ChatSlot:
     _turn_contributors: tuple[str, ...]
     #: Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``).
     _row_senders: dict[str, tuple[str, ...]]
+    #: The ``mid`` of each row that opened an untrusted sender's turn (``card_send``).
+    _sender_rows: dict[str, None]
     #: The running turn's steers whose delivery is still open, and its marks before the
     #: first (``turn_sender.steer_reached``): a refused one takes back only its own
     #: senders; a settled one folds into those marks.

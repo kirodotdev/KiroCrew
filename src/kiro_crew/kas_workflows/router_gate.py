@@ -793,8 +793,8 @@ CARD_RUN_REFUSAL = HostSaid(
 SWITCHED_OFF_REFUSAL = HostSaid("Kiro Workflows is turned off", DENY_CAUSE_SURFACE_POLICY)
 #: What a person's allow of a held step shows when the switch is off: nothing was sent.
 SWITCHED_OFF_ANSWER = (
-    "Kiro Workflows is turned off, so this step was not allowed. It waits until you stop "
-    "its run or turn Kiro Workflows back on."
+    "This step was not allowed because Kiro Workflows is turned off. Turn it back on, or "
+    "stop the run."
 )
 
 
