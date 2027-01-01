@@ -240,7 +240,7 @@ def _slot_spend(
     }
 
 
-#: How a row counts in each mode, for :func:`_day_table`: ``(field, split)`` of
+#: How a row counts in each mode, for :func:`_day_tables`: ``(field, split)`` of
 #: :func:`_skip_spend_row`, in the order of the table's ``MODES``.
 _MODE_RULES: tuple[tuple[str, bool], ...] = (("credits", False), ("cost", True), ("cost", False))
 
@@ -272,15 +272,16 @@ def _shard_rows(
             failed.append(shard_path)
 
 
-def _day_table(shard_path: Path, failed: list[Path]) -> DayTable:
-    """The shard's rows that count in some mode, classified, as one :class:`DayTable`.
+def _day_tables(shard_path: Path, failed: list[Path]) -> Iterator[DayTable]:
+    """The shard's rows that count in some mode, classified, as :class:`DayTable` chunks.
 
     What a row is (its model, channel, category, purpose, and what it adds in each unit) is
-    decided here, once, so the pass that adds the window up never looks at a row again.
+    decided here, once, so the pass that adds the window up never looks at a row again. A
+    chunk is given once it holds ``CHUNK_ROWS`` rows, so a day is never held whole.
     """
-    from kiro_crew.dashboard.handlers.telemetry_spend_day_table import DayTable
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_table as day_table
 
-    table = DayTable()
+    table = day_table.DayTable()
     # What one key decides is remembered for the shard, so a session's hundreds of turns
     # classify it once.
     is_session: dict[str, bool] = {}
@@ -363,7 +364,11 @@ def _day_table(shard_path: Path, failed: list[Path]) -> DayTable:
             billed_cost,
             values,
         )
-    return table
+        if table.n >= day_table.CHUNK_ROWS:
+            yield table
+            table = day_table.DayTable()
+    if table.n:
+        yield table
 
 
 def _classification_fingerprint() -> str:
@@ -372,7 +377,8 @@ def _classification_fingerprint() -> str:
     A day's table keeps each row's channel, category, purpose and model as classified when
     it was built. The cache is tied to the release, but the classifiers can change between
     releases (a new transport, a renamed purpose); a change the probes can see changes this
-    digest, so tables built before it are rebuilt.
+    digest, so tables built before it are rebuilt. The answers of a key the probes do not
+    reach are not covered: delete ``usage/tokens-derived/`` after such an edit.
     """
     import hashlib
 
@@ -403,16 +409,24 @@ def _classification_fingerprint() -> str:
         )
     for provider in ("claude_code", "acp"):
         seen.append([model_registry.canonicalize_for_provider(m, provider) for m in models])
+    # The code that decides what a row adds, so an edit to it between two releases counts too.
+    from kiro_crew.dashboard.handlers.telemetry_spend_day_table import DayTable
+
+    seen.append((_day_tables.__code__.co_code, DayTable.add.__code__.co_code))
     return hashlib.sha256(repr(seen).encode("utf-8")).hexdigest()[:16]
 
 
-def _shard_table(shard_path: Path, today: date, build: str) -> DayTable:
-    """The :class:`DayTable` of one shard: read from the derived cache when it is a closed
-    day's and the cache holds it, else built from the shard (and kept, if closed).
+def _shard_tables(
+    shard_path: Path, today: date, build: str, *, cached: bool = True
+) -> Iterator[DayTable]:
+    """The :class:`DayTable` chunks of one shard, in file order.
 
-    A shard is closed when it is named for a usage day before *today*: nothing appends to
-    it any more, and a late append that does happen changes its size, which the cache
-    notices. The open day's shard, and any shard not named for a day, is read every time.
+    A closed day's come from the derived cache while it holds them for the shard as it is
+    now; when it does not, they are built from the shard and written as they are made. A
+    shard is closed when it is named for a usage day before *today*: nothing appends to it
+    any more, and a late append that does happen changes its size, which the cache notices.
+    The open day's shard, and any shard not named for a day, is read every time and kept
+    nowhere. A file whose frame cannot be used raises the cache's ``CacheFault``.
     """
     from kiro_crew.dashboard.handlers import telemetry_spend_day_cache as day_cache
     from kiro_crew.dashboard.handlers.telemetry_spend_day_table import DayTable
@@ -421,23 +435,37 @@ def _shard_table(shard_path: Path, today: date, build: str) -> DayTable:
         named = date.fromisoformat(shard_path.stem)
     except ValueError:
         named = None
-    closed = named is not None and named < today
+    closed = cached and named is not None and named < today
     if closed:
-        kept = day_cache.load(shard_path, build)
-        if kept is not None:
-            try:
-                return DayTable.from_json(kept)
-            except (KeyError, IndexError, TypeError, ValueError, AttributeError):
-                pass  # a file this build cannot use is a file to rebuild
-    try:
-        before = shard_path.stat()
-    except OSError:
-        before = None
+        frames = day_cache.open_frames(shard_path, build)
+        if frames is not None:
+            for doc in frames:
+                try:
+                    table = DayTable.from_json(doc)
+                except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+                    raise day_cache.CacheFault(shard_path) from exc
+                yield table
+            return
+    writer = None
+    if closed:
+        try:
+            writer = day_cache.begin(shard_path, build, shard_path.stat())
+        except OSError:
+            writer = None
     failed: list[Path] = []
-    table = _day_table(shard_path, failed)
-    if closed and before is not None and not failed:
-        day_cache.store(shard_path, build, before, table.to_json())
-    return table
+    finished = False
+    try:
+        for table in _day_tables(shard_path, failed):
+            if writer is not None:
+                writer.add(table.to_json())
+            yield table
+        finished = not failed
+    finally:
+        if writer is not None:
+            if finished:
+                writer.commit()
+            else:
+                writer.abort()
 
 
 def cost_breakdown(
@@ -495,7 +523,8 @@ def cost_breakdown(
     except OSError:
         cache_key = None
     if (
-        cache_key is not None
+        _sums is None
+        and cache_key is not None
         and _COST_CACHE_KEY == cache_key
         and _COST_CACHE is not None
         and (now - _COST_CACHE_TS) < _COST_CACHE_TTL
@@ -512,25 +541,42 @@ def cost_breakdown(
     from kiro_crew.dashboard.handlers.telemetry_spend_day_table import MODES, replay
     from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
 
+    nested = _sums is not None
     # Every unit's sums over the window, from ONE pass over its rows. A closed day's rows
-    # come from the derived per-day cache, the open day's from its shard; the nested dollar
-    # view of a window with both units is handed the credits view's pass.
+    # come from the derived per-day cache, the open day's from its shard. The nested dollar
+    # view of a window with both units is handed the credits view's pass: its answer is part
+    # of the outer one, so it is neither looked up in nor kept in the memo.
     build = build_id(HIGH_CONTEXT_TOKENS, _classification_fingerprint())
     today = usage_day(datetime.fromtimestamp(now), usage_zone())
 
     def _pass(modes: tuple[str, ...]) -> tuple[dict[str, Any], bool, bool]:
-        return replay(
-            (_shard_table(shard_path, today, build) for shard_path in shard_paths),
-            prior_cutoff,
-            cutoff,
-            upper,
-            HIGH_CONTEXT_TOKENS,
-            modes,
-        )
+        from kiro_crew.dashboard.handlers.telemetry_spend_day_cache import CacheFault, discard
+
+        faults = 0
+        while True:
+            try:
+                return replay(
+                    (
+                        table
+                        for shard_path in shard_paths
+                        for table in _shard_tables(shard_path, today, build, cached=faults < 3)
+                    ),
+                    prior_cutoff,
+                    cutoff,
+                    upper,
+                    HIGH_CONTEXT_TOKENS,
+                    modes,
+                )
+            except CacheFault as fault:
+                # A frame passed the file's checks and still cannot be used: drop the file and
+                # add the window up again, that day now from its shard. After three such
+                # passes the cache is left out of it.
+                discard(fault.shard)
+                faults += 1
 
     if _sums is None:
         if spend_field is None:
-            _sums = _pass((MODES[0], MODES[1]))
+            _sums = _pass(MODES)
         else:
             _sums = _pass((MODES[0] if spend_field == "credits" else MODES[1],))
     states, saw_credits, saw_cost = _sums
@@ -559,12 +605,8 @@ def cost_breakdown(
     split = mixed or spend_field is not None
     # Dollars keep their cents; credits read to one decimal as before.
     places = 4 if unit == "usd" else 1
-    if field == "cost" and not split:
-        # A window with no credits counts every turn no unit billed too (`_skip_spend_row`):
-        # a mode the pass above did not add up, as it is asked for by no other window.
-        sums = _pass((MODES[2],))[0][MODES[2]]
-    else:
-        sums = states[MODES[0] if field == "credits" else MODES[1]]
+    # A window with no credits counts every turn no unit billed too (`_skip_spend_row`).
+    sums = states[MODES[0] if field == "credits" else MODES[1 if split else 2]]
     cur_tot, prev_tot = sums.cur_tot, sums.prev_tot
     by_model, by_channel = sums.by_model, sums.by_channel
     by_category, by_purpose = sums.by_category, sums.by_purpose
@@ -584,7 +626,7 @@ def cost_breakdown(
             # own result in the same single-entry cache, replaced just below
             # unless a prime is pending.
             result["usd"] = cost_breakdown(days, until, spend_field="cost", _sums=_sums)
-        if cache_key is not None and not priming:
+        if cache_key is not None and not priming and not nested:
             _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS = result, cache_key, now
         return result
 

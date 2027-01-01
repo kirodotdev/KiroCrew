@@ -23,8 +23,8 @@ from typing import Any
 import pytest
 
 from kiro_crew.dashboard.handlers import usage as usage_mod
-from kiro_crew.dashboard.handlers import usage_cost
-from kiro_crew.dashboard.handlers.telemetry_spend_day_cache import derived_dir
+from kiro_crew.dashboard.handlers import usage_cost, usage_store
+from kiro_crew.dashboard.handlers.telemetry_spend_day_cache import HEADER_BYTES, derived_dir
 from kiro_crew.testing.clock import ManualClock
 
 from . import cost_breakdown_reference as reference
@@ -152,6 +152,7 @@ def env(tmp_path, monkeypatch):
     clock = ManualClock(NOW.timestamp())
     clock.install(monkeypatch, usage_cost)
     clock.install(monkeypatch, reference)
+    clock.install(monkeypatch, usage_store)
     monkeypatch.setattr(usage_mod, "usage_zone", lambda: timezone.utc)
     _fresh_cache(monkeypatch)
 
@@ -230,7 +231,7 @@ def test_the_merged_partials_answer_what_one_pass_over_the_rows_did(scenario, en
                 reference.reference_cost_breakdown(days, until, field),
                 f"{scenario} days={days} spend_field={field}",
             )
-    assert any(derived_dir(shards[0]).glob("*.json.z")), "no day file was kept"
+    assert any(derived_dir(shards[0]).glob("*.bin")), "no day file was kept"
 
 
 @pytest.mark.parametrize("zone", ["Pacific/Auckland", "America/Los_Angeles", "Asia/Kolkata"])
@@ -251,7 +252,7 @@ def test_the_day_boundary_in_another_zone_changes_what_is_kept_not_the_answer(
                 reference.reference_cost_breakdown(days, until),
                 f"{zone} {days} {until} {_pass}",
             )
-    kept = {p.name.removesuffix(".json.z") for p in derived_dir(shards[0]).glob("*.json.z")}
+    kept = {p.name.removesuffix(".bin") for p in derived_dir(shards[0]).glob("*.bin")}
     # At 16:30 UTC the open day's name is the UTC date everywhere but Auckland (05:30 of the
     # next day); Kolkata is at 22:00 and Los Angeles at 08:30 of the same day.
     assert ("2027-01-01" in kept) == (zone == "Pacific/Auckland")
@@ -302,14 +303,75 @@ def test_the_open_days_shard_is_never_kept(env, monkeypatch):
     shards = _write_store(env, _rows(3, kind="credits", style="dyadic"))
     _use(monkeypatch, shards)
     usage_mod.cost_breakdown(7)
-    kept = {p.name.removesuffix(".json.z") for p in derived_dir(shards[0]).glob("*.json.z")}
+    kept = {p.name.removesuffix(".bin") for p in derived_dir(shards[0]).glob("*.bin")}
     assert "2027-01-01" not in kept
     assert "2026-12-31" in kept
 
 
+def _read_day_file(file: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A day file's header and its frames, decoded."""
+    raw = file.read_bytes()
+    head, body, frames = json.loads(raw[:HEADER_BYTES]), raw[HEADER_BYTES:], []
+    while body:
+        size = int.from_bytes(body[:4], "big")
+        frames.append(json.loads(zlib.decompress(body[4 : 4 + size])))
+        body = body[4 + size :]
+    return head, frames
+
+
+def _write_day_file(file: Path, head: dict[str, Any], frames: list[dict[str, Any]]) -> None:
+    """A day file of these frames with a header that is consistent with them."""
+    body = b""
+    for doc in frames:
+        packed = zlib.compress(json.dumps(doc).encode("utf-8"))
+        body += len(packed).to_bytes(4, "big") + packed
+    head = {**head, "frames": len(frames), "body_bytes": len(body), "crc": zlib.crc32(body)}
+    file.write_bytes(json.dumps(head).encode("utf-8").ljust(HEADER_BYTES, b" ") + body)
+
+
+def _damage(file: Path, how: str) -> None:
+    head, frames = _read_day_file(file)
+    raw = file.read_bytes()
+    if how == "garbage":
+        file.write_bytes(b"not a cache file")
+    elif how == "truncated":
+        file.write_bytes(raw[: len(raw) // 2])
+    elif how == "bit_flipped":
+        file.write_bytes(raw[:-9] + bytes([raw[-9] ^ 0xFF]) + raw[-8:])
+    elif how == "old_version":
+        _write_day_file(file, {**head, "v": 0}, frames)
+    elif how == "other_build":
+        _write_day_file(file, {**head, "build": "older"}, frames)
+    elif how == "shard_moved_on":
+        _write_day_file(file, {**head, "mtime_ns": head["mtime_ns"] + 1}, frames)
+    elif how == "columns_disagree":  # checksummed and current, but the table is not one
+        frames[0]["ts"] = frames[0]["ts"][:-1]
+        _write_day_file(file, head, frames)
+    elif how == "huge_row_count":
+        frames[0]["n"] = 10**12
+        _write_day_file(file, head, frames)
+    elif how == "float_flag":
+        frames[0]["flags"][0] = 1.0
+        _write_day_file(file, head, frames)
+    elif how == "unknown_flag_bits":
+        frames[0]["flags"][0] = 7
+        _write_day_file(file, head, frames)
+    elif how == "bad_frame":  # the frame is not JSON, though its checksum is right
+        body = (4).to_bytes(4, "big") + zlib.compress(b"x")[:4]
+        head = {**head, "frames": 1, "body_bytes": len(body), "crc": zlib.crc32(body)}
+        file.write_bytes(json.dumps(head).encode("utf-8").ljust(HEADER_BYTES, b" ") + body)
+    else:
+        raise AssertionError(how)
+
+
 @pytest.mark.parametrize(
-    "damage", ["garbage", "truncated", "old_version", "other_build", "appended"]
-)
+    "damage",
+    [
+        "garbage", "truncated", "bit_flipped", "old_version", "other_build", "shard_moved_on",
+        "columns_disagree", "huge_row_count", "float_flag", "unknown_flag_bits", "bad_frame",
+        "appended",
+    ],
+)  # fmt: skip
 def test_a_file_that_cannot_be_used_is_rebuilt_from_its_own_shard_only(damage, env, monkeypatch):
     shards = _write_store(env, _rows(3, kind="mixed", style="dyadic"))
     _use(monkeypatch, shards)
@@ -317,22 +379,9 @@ def test_a_file_that_cannot_be_used_is_rebuilt_from_its_own_shard_only(damage, e
     want = reference.reference_cost_breakdown(7)
     usage_mod.cost_breakdown(7)
     victim = next(p for p in shards if p.stem == "2026-12-28")
-    file = derived_dir(victim) / "2026-12-28.json.z"
-    doc = zlib.decompress(file.read_bytes()).decode("utf-8")
-    if damage == "garbage":
-        file.write_bytes(b"not a cache file")
-    elif damage == "truncated":
-        file.write_bytes(zlib.compress(doc.encode("utf-8"))[: len(doc) // 8])
-    elif damage == "old_version":
-        file.write_bytes(zlib.compress(json.dumps({**json.loads(doc), "v": 0}).encode("utf-8")))
-    elif damage == "other_build":
-        file.write_bytes(
-            zlib.compress(json.dumps({**json.loads(doc), "build": "older"}).encode("utf-8"))
-        )
-    elif damage == "bad_table":  # parses and is current, but its columns disagree
-        payload = json.loads(doc)
-        payload["payload"]["ts"] = payload["payload"]["ts"][:-1]
-        file.write_bytes(zlib.compress(json.dumps(payload).encode("utf-8")))
+    file = derived_dir(victim) / "2026-12-28.bin"
+    if damage != "appended":
+        _damage(file, damage)
     else:  # a late append to a closed day: its row is in the window and must show
         with victim.open("a", encoding="utf-8") as fh:
             fh.write(
@@ -348,11 +397,11 @@ def test_a_file_that_cannot_be_used_is_rebuilt_from_its_own_shard_only(damage, e
     _fresh_cache(monkeypatch)
     got = usage_mod.cost_breakdown(7)
     _same(got, want)
-    assert sorted(reads.names) == ["2026-12-28.jsonl", "2027-01-01.jsonl"]
+    assert set(reads.names) == {"2026-12-28.jsonl", "2027-01-01.jsonl"}
     # and the file is whole again: the next open parses only the open day
     reads.names.clear()
     _fresh_cache(monkeypatch)
-    usage_mod.cost_breakdown(7)
+    _same(usage_mod.cost_breakdown(7), want)
     assert reads.names == ["2027-01-01.jsonl"]
 
 
@@ -368,18 +417,6 @@ def test_a_day_file_built_under_other_classifier_answers_is_rebuilt(env, monkeyp
     assert "bg" not in {row["name"] for row in got["by_category"]}
 
 
-def test_a_table_that_claims_a_huge_row_count_is_rebuilt_not_allocated(env, monkeypatch):
-    shards = _write_store(env, _rows(3, kind="credits", style="dyadic"))
-    _use(monkeypatch, shards)
-    want = usage_mod.cost_breakdown(7)
-    file = derived_dir(shards[0]) / "2026-12-28.json.z"
-    doc = json.loads(zlib.decompress(file.read_bytes()))
-    doc["payload"]["n"] = 10**12
-    file.write_bytes(zlib.compress(json.dumps(doc).encode("utf-8")))
-    _fresh_cache(monkeypatch)
-    _same(usage_mod.cost_breakdown(7), want)
-
-
 def test_an_unwritable_cache_leaves_the_answer_as_before(env, monkeypatch):
     shards = _write_store(env, _rows(3, kind="credits", style="dyadic"))
     _use(monkeypatch, shards)
@@ -388,10 +425,82 @@ def test_an_unwritable_cache_leaves_the_answer_as_before(env, monkeypatch):
     def refuse(*_a, **_k):
         raise PermissionError("read-only")
 
-    monkeypatch.setattr(cache, "atomic_write", refuse)
+    monkeypatch.setattr(cache, "mkdirs_owner_only", refuse)
     _fresh_cache(monkeypatch)
     _same(usage_mod.cost_breakdown(7), reference.reference_cost_breakdown(7))
-    assert not any(derived_dir(shards[0]).glob("*.json.z"))
+    assert not any(derived_dir(shards[0]).glob("*.bin"))
+
+
+@pytest.mark.parametrize("scenario", ["mixed", "cents_on_rounding_ties", "cost_only"])
+def test_a_day_held_in_small_chunks_answers_the_same(scenario, env, monkeypatch):
+    """No step holds a day: the files are frames of at most CHUNK_ROWS rows, replayed in order."""
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_table as table
+
+    monkeypatch.setattr(table, "CHUNK_ROWS", 11)
+    spec = _SCENARIOS[scenario]
+    shards = _write_store(env, _rows(17, kind=spec["kind"], style=spec["style"]))
+    _use(monkeypatch, shards)
+    for _pass in ("cold", "warm"):
+        for days, until in _WINDOWS:
+            _fresh_cache(monkeypatch)
+            _same(
+                usage_mod.cost_breakdown(days, until),
+                reference.reference_cost_breakdown(days, until),
+                f"{scenario} {days} {until} {_pass}",
+            )
+    head, frames = _read_day_file(derived_dir(shards[0]) / "2026-12-28.bin")
+    assert head["frames"] == len(frames) > 3
+    assert all(0 < doc["n"] <= 11 for doc in frames)
+
+
+def test_a_day_is_never_held_whole_while_it_is_added_up(env, monkeypatch):
+    """The open day's shard is read chunk by chunk and the closed days' files frame by frame."""
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_table as table
+
+    monkeypatch.setattr(table, "CHUNK_ROWS", 50)
+    shards = _write_store(env, _rows(19, kind="credits", style="dyadic"))
+    _use(monkeypatch, shards)
+    sizes: list[int] = []
+    real_replay = table.replay
+
+    def spying(tables, *args, **kwargs):
+        def counted():
+            for t in tables:
+                sizes.append(t.n)
+                yield t
+
+        return real_replay(counted(), *args, **kwargs)
+
+    monkeypatch.setattr(table, "replay", spying)
+    for _pass in ("cold", "warm"):
+        sizes.clear()
+        _fresh_cache(monkeypatch)
+        usage_mod.cost_breakdown(7)
+        assert sizes and max(sizes) <= 50, _pass
+
+
+def test_an_unusable_frame_is_dropped_and_the_pass_repeated_not_half_used(env, monkeypatch):
+    """A frame that fails after the file's checks must not leave the earlier days' rows counted twice."""
+    shards = _write_store(env, _rows(3, kind="mixed", style="cents"))
+    _use(monkeypatch, shards)
+    want = reference.reference_cost_breakdown(7)
+    usage_mod.cost_breakdown(7)
+    for day in ("2026-12-26", "2026-12-30"):
+        _damage(derived_dir(shards[0]) / f"{day}.bin", "columns_disagree")
+    _fresh_cache(monkeypatch)
+    _same(usage_mod.cost_breakdown(7), want)
+
+
+def test_a_nested_dollar_view_is_not_kept_in_the_answer_memo(env, monkeypatch):
+    """The memo holds the outer answer only: a nested call given the outer's sums neither reads nor writes it."""
+    shards = _write_store(env, _rows(3, kind="mixed", style="dyadic"))
+    _use(monkeypatch, shards)
+    _fresh_cache(monkeypatch)
+    out = usage_mod.cost_breakdown(7)
+    assert usage_mod._COST_CACHE is out
+    assert (
+        usage_cost._COST_CACHE_KEY[2] is None
+    )  # the key of the outer call, not spend_field="cost"
 
 
 @pytest.mark.asyncio

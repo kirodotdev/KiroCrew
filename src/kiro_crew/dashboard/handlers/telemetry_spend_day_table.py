@@ -32,6 +32,10 @@ _BLANK_FIRST = frozenset({"app", "transcript"})
 _INT_COLUMNS = (*KINDS, "used", "window", "flags")
 _FLAG_CREDITS, _FLAG_COST = 1, 2
 
+#: Most rows a table holds. A day's shard is reduced to several tables, so no step (reading
+#: or writing a file, replaying, streaming the open day) holds more than this many rows.
+CHUNK_ROWS = 20_000
+
 #: A window's context bands are absolute token counts; see ``cost_breakdown``.
 _BAND_TOKENS = 200_000
 _TOP_BAND = 5
@@ -129,9 +133,13 @@ class DayTable:
         if not all(isinstance(s, str) for s in t.ts_raw):
             raise TypeError("ts_raw")
         numbers = (float, int)
-        for col in (t.ts, *(getattr(t, c) for c in ("used", "window", "flags"))):
-            if not set(map(type, col)) <= {*numbers}:
-                raise TypeError("number column")
+        if not set(map(type, t.ts)) <= {*numbers}:
+            raise TypeError("ts")
+        for ints in (t.used, t.window, t.flags):
+            if set(map(type, ints)) - {int}:
+                raise TypeError("int column")
+        if n and not 0 <= min(t.flags) <= max(t.flags) <= _FLAG_CREDITS | _FLAG_COST:
+            raise ValueError("flags")
         for values in t.values:
             if not set(map(type, values)) <= {*numbers, type(None)}:
                 raise TypeError("value column")
@@ -296,6 +304,10 @@ class SpendState:
 _GROUP_KINDS = ("model", "channel", "category", "purpose")
 
 
+#: The mode of a dollar window with no credits: it counts turns no unit billed too.
+_UNBILLED_INCLUSIVE = MODES[2]
+
+
 def replay(
     tables: Iterable[DayTable],
     prior_cutoff: float,
@@ -310,24 +322,31 @@ def replay(
     *cutoff* is the preceding period's, the rest the window's. Returns the sums for each of
     *modes*, whether a row of the window billed credits, and whether one billed dollars
     (what decides the window's unit).
+
+    The dollar mode that also counts turns no unit billed is read only by a window with no
+    credits at all, so it is dropped from the result, and not added to, from the first row of
+    the window that bills credits.
     """
     states = {m: SpendState() for m in modes}
-    which = [MODES.index(m) for m in modes]
+    which = {m: MODES.index(m) for m in modes}
     saw_credits = saw_cost = False
     for t in tables:
-        for st in states.values():
+        live = list(states.items())
+        for _mode, st in live:
             st.begin(t)
-        columns = [t.values[m] for m in which]
+        columns = [t.values[which[m]] for m, _st in live]
         rows = zip(range(t.n), t.ts, t.flags, t.used, t.window, *columns)
         for i, ts, flags, used, window, *amounts in rows:
             if ts < prior_cutoff or ts >= upper:
                 continue
             cur = ts >= cutoff
             if cur and flags:
-                saw_credits = saw_credits or bool(flags & _FLAG_CREDITS)
                 saw_cost = saw_cost or bool(flags & _FLAG_COST)
-            for st, amount in zip(states.values(), amounts):
-                if amount is not None:
+                if flags & _FLAG_CREDITS and not saw_credits:
+                    saw_credits = True
+                    states.pop(_UNBILLED_INCLUSIVE, None)
+            for (mode, st), amount in zip(live, amounts):
+                if amount is not None and (mode != _UNBILLED_INCLUSIVE or not saw_credits):
                     st.add(i, cur, amount, used, window, high_tokens)
     for st in states.values():
         st.finish()
