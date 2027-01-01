@@ -298,11 +298,11 @@ async def test_the_restart_replay_sends_claims_then_bindings_and_no_regrant(
 
     sent: list[tuple] = []
 
-    async def _claims(*a: object) -> int:
+    async def _claims(*a: object, tokens: object, failed: object) -> int:
         sent.append(("claims", a))
         return 0
 
-    async def _bindings(*a: object) -> int:
+    async def _bindings(*a: object, tokens: object, failed: object) -> int:
         sent.append(("bindings", a))
         return 0
 

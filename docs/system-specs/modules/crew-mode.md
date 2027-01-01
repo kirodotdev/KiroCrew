@@ -6264,7 +6264,14 @@ parts:
   `WorkerKitUnreadable`, so the
   worker is refused, naming it. A host that applies none of the three
   (`mate_spec_policy.applies_spec_policy`, KAS only) refuses a file
-  that sets any (`resolve_worker_spec(refuse_spec_policy=True)`). Every other
+  that sets any (`resolve_worker_spec(refuse_spec_policy=True)`), judged on what
+  the file adds to the worker base (`mate_spec_policy.unheld_policy`): a hook
+  the file repeats from the base, on an event Crew fires on that host, reaches
+  the worker without the file, so it refuses nothing. A repeated hook the host
+  never fires (`preToolUse` on claude), permission rule or tool setting still
+  refuses, as it would go unenforced. The harness choice
+  (`mate_worker.kas_only_worker_detail`) judges alike;
+  an unread base judges the whole file. Every other
   field (`tools` for built-ins, `model`) is ignored; a file whose `model` is not
   empty or `auto` logs one warning per Bot and value
   (`crewmate_harness.note_unread_file_model`), naming the Bot's Model and Worker

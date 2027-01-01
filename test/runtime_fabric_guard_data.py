@@ -1063,7 +1063,6 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.abort", "build_abort_frame"),
         ("kiro_crew.mcp_gateway.abort", "_send_abort_inner"),
         ("kiro_crew.mcp_gateway.abort", "send_abort"),
-        ("kiro_crew.mcp_gateway.claim", "replay_claims"),
         ("kiro_crew.mcp_gateway.backend_record", "render"),
         ("kiro_crew.mcp_gateway.backend_record", "reap"),
         ("kiro_crew.mcp_gateway.backend_stubs", "forward_from_stub"),

@@ -3731,7 +3731,12 @@ requests only for one grant frame's timeout from listen, moved by each re-grant 
 So the re-grant pass runs beside the claims, one lane failing logged and never stopping
 the other, and a session that may need its claim is granted again right behind that
 claim (sent once, by whichever lane reaches it first), never behind another session's.
-The other lane sends those claims first, then the rest, then the agent bindings. A
+The other lane sends those claims first, then the rest, then the agent bindings, and hands
+over to the passes of `claim_replay.until_delivered` once the daemon refuses a frame or
+does not answer one (with no session on the front it is those passes from the start). The
+re-grants a daemon refuses for a while are sent again the same way
+(`http_session.regrant_until_taken`): its front answers the requests it holds `401` ten
+seconds after the last re-grant, and the next pong can come later than that. A
 session's re-grant goes ahead of its claim only when the gateway knows nothing reads the
 claim before the grant (`http_session.claim_may_wait`, looked up by the stub session
 token both are kept under; no record means it may need it): a live grant of a start
@@ -9193,10 +9198,12 @@ and a daemon restarted in the middle of it would leave every identity-bound tool
 call of that turn refused. So the gateway keeps the last claim frame it built for
 each live session (`claim._SENT_CLAIMS`, dropped with the session's agent binding
 at teardown) and sends them again once a daemon it spawned is serving
-(`GatewayManager._replay_bindings_when_ready`, held in `manager_http_regrant.py`: the
-claims of the sessions that may need one, then those of the rest and
-`claim.replay_agent_bindings`, beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
-start token read when the claim was made, so a recycled pid is not named.
+(`GatewayManager._replay_bindings_when_ready`, held in `manager_http_regrant.py`:
+`claim.replay_claims`, then `claim.replay_agent_bindings`; with the runtime fabric on,
+beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
+start token read when the claim was made, so a recycled pid is not named. A frame the daemon refused or reset is sent
+again, and only that one, with backoff for up to a minute
+([the lifecycle spec](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
 A claim carries a session key or gatewayd discards it, so every provider is told
 which session it serves when it is CONSTRUCTED rather than only at `rekey()`: that

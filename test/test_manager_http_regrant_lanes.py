@@ -5,9 +5,10 @@
 - Off, a replay whose claims fail is logged, never raised (main's replay).
 - On, a session whose claim a call may read is granted again right behind that claim,
   however many claims of other sessions are still to go; no claim is sent twice.
-- On, a failure of the first claims ends the claims-then-bindings lane (no
-  binding is sent) while the re-grant lane still runs, and each lane's failure is
-  logged, never raised.
+- On, the first claim or binding the daemon does not take hands the rest to main's
+  passes (``claim_replay``); one it all takes is told in one line.
+- On, a fault in the claims' lane ends it (no binding is sent) while the re-grant lane
+  still runs, and each lane's fault is logged, never raised.
 - On, the spawn takes the front's argv and fds and records the daemon's pid; off,
   ``([], ())`` and no record.
 """
@@ -19,8 +20,10 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.mcp_gateway import claim as _claim
-from kiro_crew.mcp_gateway import http_listener, http_session
+from kiro_crew.mcp_gateway import claim_replay, http_listener, http_session
 from kiro_crew.mcp_gateway import manager_http_regrant as regrant
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -38,6 +41,14 @@ def _manager(ready: bool = True) -> SimpleNamespace:
 
 def _off(monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture
+def front_session(runtime_fabric_on, monkeypatch) -> None:
+    """One session on the HTTP front of the daemon that serves."""
+    record = http_session._Granted(str(_SOCK), {}, 0, UNALLOCATABLE_PID)
+    monkeypatch.setattr(http_session, "_GRANTED", {"on the front": record})
+    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: UNALLOCATABLE_PID)
 
 
 def test_on_a_pong_re_grants_with_the_socket_and_the_pid(runtime_fabric_on, monkeypatch) -> None:
@@ -77,10 +88,10 @@ def test_off_a_replay_whose_claims_fail_is_logged_and_sends_no_binding(monkeypat
     _off(monkeypatch)
     bound: list[str] = []
 
-    async def claims_fail(path, *tokens):
+    async def claims_fail(path, **_k):
         raise OSError("refused")
 
-    async def bindings(path):
+    async def bindings(path, **_k):
         bound.append(path)
 
     monkeypatch.setattr(_claim, "replay_claims", claims_fail)
@@ -92,15 +103,15 @@ def test_off_a_replay_whose_claims_fail_is_logged_and_sends_no_binding(monkeypat
 
 
 def test_on_failed_first_claims_end_their_lane_and_the_re_grant_still_runs(
-    runtime_fabric_on, monkeypatch, caplog
+    front_session, monkeypatch, caplog
 ) -> None:
     bound: list[str] = []
     regranted: list[str] = []
 
-    async def claims_fail(path, tokens):
+    async def claims_fail(path, tokens, failed):
         raise OSError("refused")
 
-    async def bindings(path):
+    async def bindings(path, tokens, failed):
         bound.append(path)
 
     async def fake_regrant(path, pid, **_kwargs):
@@ -111,7 +122,6 @@ def test_on_failed_first_claims_end_their_lane_and_the_re_grant_still_runs(
     monkeypatch.setattr(_claim, "replay_claims", claims_fail)
     monkeypatch.setattr(_claim, "replay_agent_bindings", bindings)
     monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
-    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.mcp_gateway.manager"):
         asyncio.run(regrant.replay_bindings_when_ready(_manager()))
     assert regranted == [str(_SOCK)]
@@ -157,7 +167,7 @@ def test_off_the_spawn_is_main_s_and_records_nothing(monkeypatch) -> None:
 def test_on_a_daemon_that_never_serves_gets_no_replay(runtime_fabric_on, monkeypatch) -> None:
     sent: list[str] = []
 
-    async def record(path, *a):
+    async def record(path, *a, **_k):
         sent.append(path)
 
     monkeypatch.setattr(_claim, "replay_claims", record)
@@ -173,11 +183,13 @@ def _claims_staged(monkeypatch, sent: dict, waiting: set[str]) -> list[tuple[str
     """
     events: list[tuple[str, object]] = []
 
-    async def replay_claims(path, tokens=None):
+    async def replay_claims(path, tokens, failed):
         events.append(("claims", frozenset(tokens)))
+        return len(tokens)
 
-    async def replay_bindings(path):
+    async def replay_bindings(path, tokens, failed):
         events.append(("bindings", None))
+        return 0
 
     async def fake_regrant(path, pid, before):
         events.append(("regrant", None))
@@ -187,13 +199,12 @@ def _claims_staged(monkeypatch, sent: dict, waiting: set[str]) -> list[tuple[str
     monkeypatch.setattr(_claim, "replay_agent_bindings", replay_bindings)
     monkeypatch.setattr(http_session, "claim_may_wait", lambda token: token in waiting)
     monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
-    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
     asyncio.run(regrant.replay_bindings_when_ready(_manager()))
     return events
 
 
 def test_on_the_claims_a_call_may_wait_on_go_first_and_the_rest_after(
-    runtime_fabric_on, monkeypatch
+    front_session, monkeypatch
 ) -> None:
     # tw: a call may wait on it. tc: it may too, but it is confined, so it goes with
     # the rest. tr: nothing waits on it.
@@ -210,7 +221,7 @@ def test_on_the_claims_a_call_may_wait_on_go_first_and_the_rest_after(
     assert ("regrant", None) in events
 
 
-def test_on_with_nothing_to_wait_on_each_claim_goes_once(runtime_fabric_on, monkeypatch) -> None:
+def test_on_with_nothing_to_wait_on_each_claim_goes_once(front_session, monkeypatch) -> None:
     sent = {"ta": {}, "tb": {"confined": True}}
     events = _claims_staged(monkeypatch, sent, waiting=set())
 
@@ -221,29 +232,30 @@ def test_on_with_nothing_to_wait_on_each_claim_goes_once(runtime_fabric_on, monk
     assert ("bindings", None) in events
 
 
-def test_on_a_re_grant_waits_for_its_own_claim_and_no_other(runtime_fabric_on, monkeypatch) -> None:
+def test_on_a_re_grant_waits_for_its_own_claim_and_no_other(front_session, monkeypatch) -> None:
     events: list[str] = []
     others = [f"t{n}" for n in range(50)]
     may_wait = {"lean"}
 
-    async def replay_claims(path, tokens=None):
+    async def replay_claims(path, tokens, failed):
         await asyncio.sleep(0)
         events.extend(f"claim {token}" for token in tokens)
+        return len(tokens)
 
     async def fake_regrant(path, pid, before):
         for token in ("lean", "own"):
             await before(token)
             events.append(f"grant {token}")
 
-    async def bindings(path):
+    async def bindings(path, tokens, failed):
         events.append("bindings")
+        return 0
 
     monkeypatch.setattr(_claim, "_SENT_CLAIMS", {t: {} for t in [*others, "own", "lean"]})
     monkeypatch.setattr(_claim, "replay_claims", replay_claims)
     monkeypatch.setattr(_claim, "replay_agent_bindings", bindings)
     monkeypatch.setattr(http_session, "claim_may_wait", lambda token: token in may_wait)
     monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
-    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
     asyncio.run(regrant.replay_bindings_when_ready(_manager()))
     assert events[0] == "grant lean", "a session whose claim may wait waited for a claim"
     assert events.index("claim own") < events.index("grant own") < events.index("claim t49")
@@ -251,71 +263,76 @@ def test_on_a_re_grant_waits_for_its_own_claim_and_no_other(runtime_fabric_on, m
     assert events[-1] == "bindings"
 
 
-def test_on_a_daemon_that_answers_no_claim_is_asked_one_and_gets_the_bindings(
-    runtime_fabric_on, monkeypatch
+@pytest.mark.parametrize("refused", ["tb", "tw", "a binding"])
+def test_on_the_first_frame_not_taken_hands_the_rest_to_main_s_passes(
+    front_session, monkeypatch, refused
 ) -> None:
     events: list[str] = []
 
-    async def mute(path, tokens=None):
-        events.extend(tokens)
+    async def claims(path, tokens, failed):
+        events.extend(sorted(tokens))
+        failed.update({refused} & tokens)
+        return len(tokens - {refused})
 
-    async def bindings(path):
+    async def bindings(path, tokens, failed):
         events.append("bindings")
+        if refused == "a binding":
+            failed.add("ta")
+        return 0
+
+    async def until_delivered(path):
+        events.append("main's passes")
 
     async def fake_regrant(path, pid, before):
         pass
 
-    monkeypatch.setattr(_claim, "_CLAIM_TIMEOUT_SECS", 0.0)  # each claim took its whole bound
-    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {"ta": {}, "tb": {}})
-    monkeypatch.setattr(_claim, "replay_claims", mute)
+    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {t: {} for t in ("ta", "tb", "tc", "tw")})
+    monkeypatch.setattr(_claim, "replay_claims", claims)
     monkeypatch.setattr(_claim, "replay_agent_bindings", bindings)
+    monkeypatch.setattr(claim_replay, "until_delivered", until_delivered)
+    monkeypatch.setattr(http_session, "claim_may_wait", lambda token: token == "tw")
     monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
-    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
     asyncio.run(regrant.replay_bindings_when_ready(_manager()))
-    assert events == ["ta", "bindings"]
+    sent = {
+        "tb": ["ta", "tb"],
+        "tw": ["ta", "tb", "tc", "tw"],
+        "a binding": ["ta", "tb", "tc", "tw", "bindings"],
+    }
+    assert events == [*sent[refused], "main's passes"]
 
 
-def test_on_a_claim_slow_but_answered_ends_no_lane(runtime_fabric_on, monkeypatch) -> None:
-    sent: list[str] = []
+def test_on_a_replay_the_daemon_took_says_so_once(front_session, monkeypatch, caplog) -> None:
+    with caplog.at_level(logging.INFO, logger="kiro_crew.mcp_gateway.manager"):
+        _claims_staged(monkeypatch, {"ta": {}, "tb": {}, "tw": {}}, waiting={"tw"})
+    assert caplog.messages == [f"mcp-gateway: replayed 3 claims and 0 agent bindings to {_SOCK}"]
 
-    async def answered(path, tokens=None):
-        sent.extend(tokens)
-        return 1
 
-    async def nothing(path, *_a, **_k):
-        return 0
+def test_on_with_no_session_on_the_front_the_replay_is_main_s(front_session, monkeypatch) -> None:
+    passes: list[str] = []
 
-    monkeypatch.setattr(_claim, "_CLAIM_TIMEOUT_SECS", 0.0)  # each claim took its whole bound
-    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {"ta": {}, "tb": {}})
-    monkeypatch.setattr(_claim, "replay_claims", answered)
-    monkeypatch.setattr(_claim, "replay_agent_bindings", nothing)
-    monkeypatch.setattr(http_session, "regrant_after_restart", nothing)
-    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
-    asyncio.run(regrant.replay_bindings_when_ready(_manager()))
-    assert sent == ["ta", "tb"]
+    async def until_delivered(path):
+        passes.append(path)
+
+    monkeypatch.setattr(http_session, "_GRANTED", {})
+    monkeypatch.setattr(claim_replay, "until_delivered", until_delivered)
+    assert _claims_staged(monkeypatch, {"ta": {}, "tb": {}}, waiting=set()) == [("regrant", None)]
+    assert passes == [str(_SOCK)]
 
 
 def test_on_a_switch_that_flipped_off_since_the_caller_read_it_replays_nothing(
     monkeypatch,
 ) -> None:
     """``replay_bindings_when_ready`` read the switch on; ``_replay_on`` reads it again
-    and a flip to off sends nothing (it does not even wait for the socket)."""
+    and a flip to off sends nothing."""
     reads = iter([True, False])
     monkeypatch.setattr(regrant, "runtime_fabric_on", lambda: next(reads))
     sent: list[str] = []
-    waited: list[str] = []
 
-    async def record(path, *a):
+    async def record(path, *a, **_k):
         sent.append(path)
 
-    async def wait_for_socket(path, timeout):
-        waited.append(path)
-        return True
-
-    mgr = _manager()
-    mgr._wait_for_socket = wait_for_socket
     monkeypatch.setattr(_claim, "replay_claims", record)
     monkeypatch.setattr(_claim, "replay_agent_bindings", record)
     monkeypatch.setattr(http_session, "regrant_after_restart", record)
-    asyncio.run(regrant.replay_bindings_when_ready(mgr))
-    assert sent == [] and waited == []
+    asyncio.run(regrant.replay_bindings_when_ready(_manager()))
+    assert sent == []

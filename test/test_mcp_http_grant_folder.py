@@ -34,6 +34,7 @@ from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runt
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import (
+    claim_replay,
     folder_scope,
     folder_scope_fabric,
     http_front,
@@ -162,6 +163,7 @@ async def test_after_a_restart_whose_claims_replay_stopped_the_regrant_scopes_th
         return {"type": "http-regrant-done"}
 
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _timed_out)
+    monkeypatch.setattr(claim_replay, "GIVE_UP_SECS", 0.0)
     monkeypatch.setattr(http_session, "_ask", _ask)
     # gatewayd restarted: the new daemon holds no grant and no folder.
     http_front._GRANTS.clear()

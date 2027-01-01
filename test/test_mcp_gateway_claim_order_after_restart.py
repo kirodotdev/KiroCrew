@@ -102,7 +102,7 @@ def restart(monkeypatch):
         return {"type": "http-regrant-done"}
 
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _claim)
-    monkeypatch.setattr(claim_mod, "send_agent_binding", _binding)
+    monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _binding)
     monkeypatch.setattr(http_session, "_grant", _grant)
     monkeypatch.setattr(http_session, "_ask", _ask)
     mgr = manager_mod.GatewayManager.__new__(manager_mod.GatewayManager)

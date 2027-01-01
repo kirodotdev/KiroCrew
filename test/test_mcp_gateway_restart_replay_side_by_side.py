@@ -4,7 +4,7 @@ The HTTP front's re-grants and the stubs' claims are separate passes over every 
 session: a stub is refused identity until a claim names its token, and a front
 request is held only while re-grants keep landing. Neither pass waits out the other's
 whole pass, claims still go before bindings, and one pass failing does not stop the
-other. The daemon side is faked at its send helpers; each re-grant answers on its own
+other. What the daemon refuses for a while is sent again until it takes it. The daemon side is faked at its send helpers; each re-grant answers on its own
 loop turn, as a socket round trip does.
 """
 
@@ -21,7 +21,7 @@ import pytest
 from mcp_http_front_helpers import hold, release
 
 from kiro_crew.mcp_gateway import claim as claim_mod
-from kiro_crew.mcp_gateway import http_listener, http_session
+from kiro_crew.mcp_gateway import claim_replay, http_listener, http_session
 from kiro_crew.mcp_gateway import manager as manager_mod
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -84,7 +84,7 @@ def restart(monkeypatch):
     monkeypatch.setattr(http_session, "_grant", _grant)
     monkeypatch.setattr(http_session, "_ask", _ask)
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _claim)
-    monkeypatch.setattr(claim_mod, "send_agent_binding", _binding)
+    monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _binding)
     mgr = manager_mod.GatewayManager.__new__(manager_mod.GatewayManager)
     mgr._spec = SimpleNamespace(socket_path=Path(SOCK))
 
@@ -125,7 +125,7 @@ async def test_a_failing_re_grant_pass_does_not_stop_the_claims(restart, monkeyp
 async def test_a_failing_claim_replay_does_not_stop_the_re_grants(restart, monkeypatch):
     mgr, log = restart
 
-    async def _raises(*_a: Any) -> int:
+    async def _raises(*_a: Any, **_k: Any) -> int:
         raise RuntimeError("claim replay failed")
 
     monkeypatch.setattr(claim_mod, "replay_claims", _raises)
@@ -160,21 +160,83 @@ async def test_a_claim_replay_that_times_out_ends_only_its_own_lane(restart, mon
         raise asyncio.TimeoutError
 
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _late)
+    monkeypatch.setattr(claim_replay, "GIVE_UP_SECS", 0.0)
     await mgr._replay_bindings_when_ready()
     assert len(log["grants"]) == SESSIONS
     assert log["bindings"] == [0], "the bindings still follow the claims that stopped"
 
 
+@pytest.fixture
+def passes(monkeypatch) -> list[int]:
+    """The daemon pid of each re-grant pass; the next one starts with no wait."""
+    asked: list[int] = []
+    real = http_session.regrant_after_restart
+
+    async def _counted(path: str, daemon_pid: Any, **kwargs: Any) -> int:
+        asked.append(daemon_pid)
+        return await real(path, daemon_pid, **kwargs)
+
+    monkeypatch.setattr(http_session, "regrant_after_restart", _counted)
+    monkeypatch.setattr(claim_replay, "RETRY_FIRST_SECS", 0.0)
+    return asked
+
+
 @pytest.mark.asyncio
-async def test_a_re_grant_pass_that_stops_at_its_first_failure_leaves_the_claims(
-    restart, monkeypatch
+async def test_re_grants_the_daemon_refuses_for_a_while_are_sent_again(
+    restart, monkeypatch, passes
 ):
+    mgr, log = restart
+    take = http_session._grant
+    refusals = [OSError("daemon gone"), ConnectionError("closed unanswered")]
+
+    async def _refused_twice(path: str, frame: dict) -> tuple:
+        if refusals:
+            raise refusals.pop()
+        return await take(path, frame)
+
+    monkeypatch.setattr(http_session, "_grant", _refused_twice)
+    await mgr._replay_bindings_when_ready()
+    assert passes == [ME] * 3
+    assert len(log["grants"]) == SESSIONS
+    assert log["marker"] == [(True, SESSIONS)], "the front was told the pass is over"
+    assert log["claims"] == [0], "the claim did not wait for them, and went once"
+
+
+@pytest.mark.asyncio
+async def test_re_grants_the_daemon_never_takes_are_left_to_the_pings(restart, monkeypatch, passes):
     mgr, log = restart
 
     async def _refused(_path: str, _frame: dict) -> tuple:
         raise OSError("daemon gone")
 
     monkeypatch.setattr(http_session, "_grant", _refused)
+    monkeypatch.setattr(claim_replay, "GIVE_UP_SECS", 0.0)
     await mgr._replay_bindings_when_ready()
+    assert passes == [ME]
     assert log["grants"] == [] and log["marker"] == []
+    assert log["claims"] == [0] and log["bindings"] == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_re_grant_that_ran_out_of_time_is_left_to_the_pings(restart, monkeypatch, passes):
+    mgr, log = restart
+    take = http_session._grant
+
+    async def _one_hangs(path: str, frame: dict) -> tuple:
+        if frame["caller"]["session_key"] == "s3":
+            raise asyncio.TimeoutError
+        return await take(path, frame)
+
+    monkeypatch.setattr(http_session, "_grant", _one_hangs)
+    await mgr._replay_bindings_when_ready()
+    assert passes == [ME]
+    assert len(log["grants"]) == SESSIONS - 1
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_without_this_gateways_front_gets_no_re_grant(restart, passes):
+    mgr, log = restart
+    http_listener._HELD[SOCK].daemon_pid = 0
+    await mgr._replay_bindings_when_ready()
+    assert passes == [] and log["grants"] == []
     assert log["claims"] == [0] and log["bindings"] == [1]

@@ -35,7 +35,7 @@ from kiro_crew.call_origin import ORIGIN_ENV
 from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
-from kiro_crew.mcp_gateway import http_listener, http_rule, transport
+from kiro_crew.mcp_gateway import claim_replay, http_listener, http_rule, transport
 from kiro_crew.mcp_gateway.claim import build_claim_frame
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
@@ -202,6 +202,11 @@ def grant_lost(stub_session_token: str) -> bool:
     True for a session that never held one too: the caller knows whether it did.
     """
     return bool(_START_GRANTS.get()) and stub_session_token not in _GRANTED
+
+
+def grants_of(socket_path: str) -> list[_Granted]:
+    """The live grants whose daemon answers on *socket_path*."""
+    return [record for record in _GRANTED.values() if record.socket_path == socket_path]
 
 
 def claim_may_wait(stub_session_token: str) -> bool:
@@ -912,7 +917,7 @@ async def regrant_after_restart(
     for exc in failures:
         if not isinstance(exc, (OSError, ValueError, asyncio.TimeoutError)):
             raise exc
-        logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
+        logger.info("http MCP re-grant failed (%s); it is tried again", type(exc).__name__)
     if any(not isinstance(exc, asyncio.TimeoutError) for exc in failures):
         return granted
     if over and not failures and _PASS_TOLD.get(socket_path) != daemon_pid:
@@ -938,3 +943,27 @@ async def regrant_after_restart(
     if granted:
         logger.info("http MCP re-granted %d session(s) to restarted gatewayd", granted)
     return granted
+
+
+async def regrant_until_taken(
+    socket_path: str, before: Optional[Callable[[str], Awaitable[Any]]] = None
+) -> None:
+    """:func:`regrant_after_restart` for the daemon just spawned, again while it refuses frames.
+
+    A daemon that has bound its socket can still refuse or reset one for a while
+    (``claim_replay``, whose waits these are), and a front that gets no re-grant answers the
+    requests it holds with ``401`` before the next ping comes. A re-grant that ran out of time
+    is left to the pings.
+    """
+    clock = asyncio.get_running_loop().time
+    give_up_at, delay = clock() + claim_replay.GIVE_UP_SECS, claim_replay.RETRY_FIRST_SECS
+    while daemon_pid := http_listener.serving_daemon(socket_path):
+        await regrant_after_restart(socket_path, daemon_pid, before=before)
+        left = give_up_at - clock()
+        if left <= 0 or not any(
+            record.daemon_pid != daemon_pid and not record.stalled_at
+            for record in grants_of(socket_path)
+        ):
+            return
+        await asyncio.sleep(min(delay, left))
+        delay = min(delay * 2, claim_replay.RETRY_MAX_SECS)
