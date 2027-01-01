@@ -280,11 +280,24 @@ class LocalEvents:
             ).fetchone()
         return (raw["seq"], json.loads(raw["body"])) if raw else None
 
-    def outbox_done(self, id: str, seq: int, *, wake: tuple[str, str] | None = None) -> None:
+    def outbox_done(
+        self,
+        id: str,
+        seq: int,
+        *,
+        wake: tuple[str, str] | None = None,
+        state: dict[str, Any] | None = None,
+    ) -> None:
         """Remove send *seq* of row *id*; with *wake* ``(key, day)``, count one wake of
-        that key on that UTC day in the same step."""
+        that key on that UTC day, and with *state* store the row's state, in the same
+        step."""
         with self._db() as db:
             db.execute("DELETE FROM outbox WHERE row_id=? AND seq=?", (id, seq))
+            if state is not None:
+                db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                )
             if wake is not None:
                 db.execute(
                     """INSERT INTO wakes(key, day, count) VALUES(?,?,1) ON CONFLICT(key)

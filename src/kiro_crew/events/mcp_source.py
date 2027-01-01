@@ -41,6 +41,7 @@ from kiro_crew.events.api import (
     HEALTH_RETRYING,
     SOURCE_MCP,
     SOURCE_WATCH,
+    KeyUnreadable,
     Refused,
 )
 from kiro_crew.events.local import LocalEvents, match_event
@@ -537,12 +538,19 @@ class McpSource(WatchRows):
                         wait: Optional[float] = _next_day_starts(day) - self._now()
                     else:
                         wait = None
-                        refused = await self._send_one(row, seq, body)
+                        row, refused = await self._unsent_wake(row, body)
+                        if not refused:
+                            try:
+                                refused = await self._send_one(row, seq, body)
+                            except KeyUnreadable:
+                                refused = await self._key_wait(row, body)
                         row = await self._wake_refused(row, body, refused)
                         # A wake counts only once the inbox stored it.
                         wake = (key, day) if "notice" not in body and not refused else None
+                        taken = None if refused else self._wake_taken(row, body)
+                        done = self._events.outbox_done
                         await asyncio.to_thread(
-                            functools.partial(self._events.outbox_done, row_id, seq, wake=wake)
+                            functools.partial(done, row_id, seq, wake=wake, state=taken)
                         )
                         self._room_made(row_id)
                         if refused or row["health"] in (HEALTH_PAUSED, HEALTH_RETRYING):
@@ -553,6 +561,8 @@ class McpSource(WatchRows):
                                     HEALTH_RETRYING if refused else HEALTH_OK,
                                     refused,
                                 )
+            except KeyUnreadable:  # Said once on the row and in the log: tried again quietly.
+                wait = RESUME_RETRY_SECS
             except bot_rows.OwnerUnknown:
                 if row_id not in self._owner_waits:  # Said once: it is tried again quietly.
                     self._owner_waits.add(row_id)
