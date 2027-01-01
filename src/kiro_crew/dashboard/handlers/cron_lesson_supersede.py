@@ -18,7 +18,6 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.cjk_script import is_cjk_char
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import _redact_memory_field
 from kiro_crew.dashboard.handlers.cron_shared import _sel
@@ -278,13 +277,15 @@ def _contradiction_verdict(text: str, old_rule: str, new_rule: str) -> str:
 _LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ x]\]\s+)?")
 _PROSE_EMPHASIS_PATTERNS = (
     re.compile(r"(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)"),
+    re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)"),
     re.compile(r"(?<!\w)(?<!\*)\*(?!\*)(?=\S)(.+?)(?<=\S)(?<!\*)\*(?!\*)(?!\w)"),
     re.compile(r"(?<!\w)(?<!_)_(?!_)(?=\S)(.+?)(?<=\S)(?<!_)_(?!_)(?!\w)"),
 )
 _TERMINAL_SENTENCE_PUNCT = ".,:;!?\u2026\u3002\uff01\uff1f "
-_OPEN_BOUNDARY_CHARS = frozenset("(\"'[{<`\u00ab\u300c\u300e\uff08\u3010\u300a\u3008\u201c\u2018")
-_CLOSE_BOUNDARY_CHARS = frozenset(")\"']}>`\u00bb\u300d\u300f\uff09\u3011\u300b\u3009\u201d\u2019")
+_OPEN_BOUNDARY_CHARS = frozenset("(\"'[{`\u00ab\u300c\u300e\uff08\u3010\u300a\u3008\u201c\u2018")
+_CLOSE_BOUNDARY_CHARS = frozenset(")\"']}`\u00bb\u300d\u300f\uff09\u3011\u300b\u3009\u201d\u2019")
 _PROSE_CLOSE_DELIMS = _CLOSE_BOUNDARY_CHARS - {"`"}
+_APOSTROPHE_CHARS = frozenset("'\u2019")
 _CJK_SEPARATOR_PUNCT = frozenset("\uff0c\u3002\uff1b\uff1a\uff01\uff1f\u3001")
 _ASCII_PROSE_PUNCT = frozenset(".,:;!?\u2026")
 _PAIRED_DELIMITERS = (
@@ -371,18 +372,19 @@ def _strip_prose_emphasis(text: str) -> str:
     return cur
 
 
-def _render_action_markdown(value: str) -> str:
-    """Render inline Markdown formatting while preserving operators/punctuation inside code spans."""
+def _extract_code_spans(value: str) -> tuple[str, list[str]]:
+    """Replace CommonMark backtick code spans with NUL-framed tokens so code stays literal."""
     out: list[str] = []
+    spans: list[str] = []
     pos = 0
     n = len(value)
     while pos < n:
         tick = value.find("`", pos)
         if tick == -1:
-            out.append(_strip_prose_emphasis(value[pos:]))
+            out.append(value[pos:])
             break
         if tick > pos:
-            out.append(_strip_prose_emphasis(value[pos:tick]))
+            out.append(value[pos:tick])
         end_open = tick
         while end_open < n and value[end_open] == "`":
             end_open += 1
@@ -407,9 +409,10 @@ def _render_action_markdown(value: str) -> str:
         inner = value[end_open:close_start]
         if len(inner) >= 2 and inner.startswith(" ") and inner.endswith(" ") and inner.strip(" "):
             inner = inner[1:-1]
-        out.append(inner)
+        out.append(f"\x00{len(spans)}\x00")
+        spans.append(inner)
         pos = close_start + ticks
-    return " ".join("".join(out).split())
+    return "".join(out), spans
 
 
 def _situation_key(value: str) -> str:
@@ -425,12 +428,13 @@ def _situation_key(value: str) -> str:
 def _action_comparison_key(value: str) -> str:
     """Normalized displayed action for equality checking.
 
-    Strips Markdown list markers, outer paired prose delimiters, terminal prose
-    punctuation (outside code spans), inline code delimiters, and paired prose
-    emphasis, while preserving operators and punctuation inside code spans.
+    Protects inline code-span contents from Markdown emphasis stripping while
+    resolving list markers, outer paired prose delimiters, paired emphasis
+    spanning across code spans, and terminal punctuation so formatting-only
+    differences never cause identical actions to look contradictory.
     """
+    cur, spans = _extract_code_spans(_verdict_words(value))
     prev = None
-    cur = _verdict_words(value)
     while cur != prev:
         prev = cur
         cur = _LIST_MARKER_RE.sub("", cur).strip()
@@ -440,11 +444,14 @@ def _action_comparison_key(value: str) -> str:
                 if close_d not in inner:
                     cur = inner.strip()
                     break
+        cur = _strip_prose_emphasis(cur)
         cur = cur.rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
-    rendered = _render_action_markdown(cur)
-    if not _strip_outer_punctuation(rendered):
+    for idx, inner in enumerate(spans):
+        cur = cur.replace(f"\x00{idx}\x00", inner)
+    cur = " ".join(cur.split()).rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
+    if not _strip_outer_punctuation(cur):
         return ""
-    return rendered
+    return cur
 
 
 def _is_word_char(ch: str) -> bool:
@@ -460,14 +467,12 @@ def _has_word_boundary(rule: str, start: int, end: int) -> bool:
             pass
         elif left in _OPEN_BOUNDARY_CHARS:
             if (
-                left == "'"
+                left in _APOSTROPHE_CHARS
                 and start >= 2
                 and _is_word_char(rule[start - 2])
                 and _is_word_char(first)
             ):
                 return False
-        elif is_cjk_char(left) and is_cjk_char(first):
-            pass
         else:
             return False
 
@@ -477,21 +482,16 @@ def _has_word_boundary(rule: str, start: int, end: int) -> bool:
             pass
         elif right in _CLOSE_BOUNDARY_CHARS:
             if (
-                right == "'"
+                right in _APOSTROPHE_CHARS
                 and end + 1 < len(rule)
                 and _is_word_char(last)
                 and _is_word_char(rule[end + 1])
             ):
                 return False
-        elif is_cjk_char(last) and is_cjk_char(right):
-            pass
         elif right in _ASCII_PROSE_PUNCT:
             nxt = rule[end + 1] if end + 1 < len(rule) else ""
             if nxt and not (
-                nxt.isspace()
-                or nxt in _PROSE_CLOSE_DELIMS
-                or nxt in _ASCII_PROSE_PUNCT
-                or nxt in _CJK_SEPARATOR_PUNCT
+                nxt.isspace() or nxt in _PROSE_CLOSE_DELIMS or nxt in _CJK_SEPARATOR_PUNCT
             ):
                 return False
         else:

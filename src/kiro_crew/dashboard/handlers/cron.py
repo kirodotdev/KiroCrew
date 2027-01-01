@@ -122,6 +122,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         maybe_pin,
     )
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import (  # noqa: F401
+        _APOSTROPHE_CHARS,
         _ASCII_PROSE_PUNCT,
         _CJK_SEPARATOR_PUNCT,
         _CLOSE_BOUNDARY_CHARS,
@@ -143,13 +144,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _candidate_sweepable_source,
         _classify_contradiction,
         _contradiction_verdict,
+        _extract_code_spans,
         _has_word_boundary,
         _is_word_char,
         _lesson_sweep_notice_shown,
         _normalize_verdict_text,
         _quote_in_rule,
         _record_contradiction_notice,
-        _render_action_markdown,
         _resolve_and_supersede,
         _resolve_contradictions,
         _show_removal_in_saving_chat,
@@ -234,9 +235,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
         model_registry,
-    )
-    from kiro_crew.cjk_script import (  # noqa: F401
-        is_cjk_char,
     )
     from kiro_crew.config.fields import _coerce_bool  # noqa: F401
     from kiro_crew.config.loader import (  # noqa: F401

@@ -38,6 +38,9 @@ def _reply(situation="formatting a file", old="use X format", new="do not use X 
         ("`pytest`", "pytest"),
         ("- Run `pytest`", "Run pytest"),
         ("- [x] **Run** `pytest`.", "Run pytest"),
+        ("**Run `pytest`.**", "Run pytest."),
+        ("__Run `pytest`.__", "Run pytest."),
+        ("dist?", "`dist?`"),
         ('"run tests"', "run tests"),
         ("(use X format)", "use X format"),
         ("\u300crun tests\u300d", "run tests"),
@@ -53,6 +56,9 @@ def _reply(situation="formatting a file", old="use X format", new="do not use X 
         "backtick-wrapped-vs-bare",
         "checklist-bullet-and-inline-code",
         "checkbox-emphasis-and-code",
+        "bold-around-code-and-period",
+        "dunder-emphasis-around-code-and-period",
+        "bare-vs-backticked-glob",
         "double-quoted-vs-bare",
         "parenthesized-vs-bare",
         "corner-bracketed-vs-bare",
@@ -62,8 +68,8 @@ def test_old_equal_to_new_keeps(old, new):
     assert (
         _contradiction_verdict(
             _reply(old=old, new=new),
-            'Always use X format (use X format) when writing reports. Before release, "run tests". Run tests! \u300crun tests\u300d - Run `pytest` - [x] **Run** `pytest`.',
-            "Please do not use X format when writing reports. For release builds, run tests before packaging. Run tests. Run pytest.",
+            'Always use X format (use X format) when writing reports. Before release, "run tests". Run tests! \u300crun tests\u300d - Run `pytest` - [x] **Run** `pytest`. **Run `pytest`.** __Run `pytest`.__ Ignore `dist?` artifacts.',
+            "Please do not use X format when writing reports. For release builds, run tests before packaging. Run tests. Run pytest. Ignore `dist?` artifacts.",
         )
         == "KEEP"
     )
@@ -228,6 +234,36 @@ def test_korean_mid_word_quote_dropping_negation_keeps():
             "dist",
             "Never ignore `dist`",
         ),
+        (
+            "Always run git log main..HEAD for release notes.",
+            "Never run git log main for release notes.",
+            "git log main",
+            "Never run git log main",
+        ),
+        (
+            "Keep report?.csv in artifacts.",
+            "Never keep report in artifacts.",
+            "report",
+            "Never keep report",
+        ),
+        (
+            "Agents can\u2019t deploy on Fridays.",
+            "Agents can deploy on Fridays.",
+            "can",
+            "Agents can deploy",
+        ),
+        (
+            "Latency must stay <50 ms in prod.",
+            "Latency may exceed 50 ms in prod.",
+            "50 ms",
+            "may exceed 50 ms",
+        ),
+        (
+            "\u751f\u4ea7\u73af\u5883\u4e0d\u5141\u8bb8\u533f\u540d\u8bbf\u95ee\u3002",
+            "\u5728\u751f\u4ea7\u73af\u5883\u7981\u6b62\u533f\u540d\u8bbf\u95ee\u3002",
+            "\u5141\u8bb8\u533f\u540d\u8bbf\u95ee",
+            "\u7981\u6b62\u533f\u540d\u8bbf\u95ee",
+        ),
     ],
     ids=[
         "backtick-flag-case",
@@ -243,6 +279,11 @@ def test_korean_mid_word_quote_dropping_negation_keeps():
         "leading-negation-dropped",
         "tibetan-digit-truncation",
         "trailing-glob-operator-dropped-inside-code-span",
+        "git-range-double-dot-prefix",
+        "glob-question-dot-prefix",
+        "curly-apostrophe-contraction-cut",
+        "leading-less-than-operator-dropped",
+        "chinese-negation-dropped-mid-clause",
     ],
 )
 def test_mismatched_command_literal_case_or_flag_boundary_keeps(
@@ -252,17 +293,17 @@ def test_mismatched_command_literal_case_or_flag_boundary_keeps(
     assert _contradiction_verdict(reply, old_rule, new_rule) == "KEEP"
 
 
-def test_code_span_trailing_operator_difference_still_contradicts():
+def test_code_span_interior_operator_difference_still_contradicts():
     reply = _reply(
-        situation="final gitignore pattern",
-        old="`dist?`",
-        new="`dist`",
+        situation="python initializer naming",
+        old="Use `__init__`",
+        new="Use `init`",
     )
     assert (
         _contradiction_verdict(
             reply,
-            "Ignore `dist?` in gitignore.",
-            "Ignore `dist` in gitignore.",
+            "Use `__init__` for module setup.",
+            "Use `init` for module setup.",
         )
         == "CONTRADICTORY"
     )
@@ -377,8 +418,8 @@ def test_non_ascii_words_still_contradict():
     assert (
         _contradiction_verdict(
             _reply(old="使用 X 格式", new="不要使用 X 格式"),
-            "写报告时使用 X 格式",
-            "写报告时不要使用 X 格式",
+            "写报告时，使用 X 格式。",
+            "写报告时，不要使用 X 格式。",
         )
         == "CONTRADICTORY"
     )

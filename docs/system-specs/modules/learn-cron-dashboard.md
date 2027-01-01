@@ -666,12 +666,12 @@ exactly `CONTRADICTORY` and the other three non-blank strings, blank also when o
 invisible characters remain, with `situation` non-empty and outside the placeholder set
 (`_PLACEHOLDER_SITUATIONS`, e.g. `n/a`, `none`, `different situations`) after trimming
 outer Unicode punctuation and paired backticks, `old` and `new` not the same words once
-Markdown list markers, paired prose delimiters, terminal prose sentence punctuation
-(outside code spans), inline code delimiters, paired prose emphasis, case, spacing,
-invisible characters and canonical Unicode spellings are folded, and `old` and `new`
-appearing verbatim (after stripping invisible characters and normalizing to NFC) on token
-boundaries in `old_rule` and `new_rule` (`_contradiction_verdict`, `_verdict_words`,
-`_quote_in_rule`): rules about different situations, or that
+Markdown list markers, paired prose delimiters, inline code delimiters, paired prose
+emphasis, terminal punctuation, case, spacing, invisible characters and canonical Unicode
+spellings are folded, and `old` and `new` appearing verbatim (after stripping invisible
+characters and normalizing to NFC) on explicit clause/token boundaries in `old_rule` and
+`new_rule` (`_contradiction_verdict`, `_verdict_words`, `_quote_in_rule`): rules about
+different situations, or that
 can both be followed, do not contradict, and a bare verdict, the prompt's blank sample
 object or any other reply keeps the candidate.
 Each sweep delete pushes the `lessons` refresh frame, so an
