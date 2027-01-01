@@ -9007,7 +9007,7 @@ file has what runs as shipped, as a warning: a row whose texts the engine does n
 the rows that are in force, or a change that failed. That every row is in force is an info
 line (`kirocrew gateway -v`). Of an engine whose output is not recorded, as in a temporary
 chat, nothing is logged. The `edits:` row of `kirocrew doctor` says from the installed file
-which rows fit.
+which rows fit, and names the `--require` flag that its `spawn:` row leaves out.
 
 Whoever moves the engine version runs one command on the new file:
 `python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the

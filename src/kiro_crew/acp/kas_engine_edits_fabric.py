@@ -381,16 +381,17 @@ def _counts(text: bytes, edit: EngineEdit) -> dict[str, int]:
 
 
 def doctor_line(server: Path) -> str:
-    """Which rows fit the engine file *server*, as ``kirocrew doctor`` prints it."""
+    """Which rows fit the engine file *server*, as ``kirocrew doctor`` prints it, and the flag
+    that loads them, which its ``spawn:`` row leaves out."""
     try:
         text = server.read_bytes()
     except OSError as exc:
         return f"⚠️  cannot read the engine: {exc}"
     missing = [edit.name for edit in EDITS if set(_counts(text, edit).values()) != {1}]
     fits = f"{len(EDITS) - len(missing)} of {len(EDITS)} Runtime Fabric changes fit this engine"
-    if not missing:
-        return f"✅ {fits}"
-    return f"⚠️  {fits}; it runs as shipped for: {', '.join(missing)}"
+    fits = f"⚠️  {fits}; it runs as shipped for: {', '.join(missing)}" if missing else f"✅ {fits}"
+    flag = f"--require {preload_dir() / PRELOAD_NAME} (added after the node binary)"
+    return f"{fits}\n               {flag}"
 
 
 def main(args: list[str]) -> int:

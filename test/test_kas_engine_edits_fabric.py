@@ -393,7 +393,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     works = ("copies", "built", "sent", "kept", "collected", "late")
     for name, work in zip(_NAMES, works, strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
-    line = kas_engine_edits_fabric.doctor_line(engine)
+    line = kas_engine_edits_fabric.doctor_line(engine).splitlines()[0]
     assert line.startswith("⚠️") and line.endswith(", ".join(left_out))
 
 
@@ -683,26 +683,30 @@ def _installed(monkeypatch, server: Path) -> None:
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
 
 
-def _doctor_row(capsys) -> list[str]:
+def _doctor_rows(capsys) -> list[str]:
     cli_doctor._report_kas_bundle([])
-    return [line for line in capsys.readouterr().out.splitlines() if line.startswith("  edits:")]
+    said = capsys.readouterr().out.splitlines()
+    return [line for line in said if line.startswith("  edits:") or PRELOAD_NAME in line]
 
 
 def test_the_doctor_names_the_changes_that_fit(monkeypatch, tmp_path, capsys, runtime_fabric_on):
+    """And the flag that loads them, because its `spawn:` row is the argv without it."""
     server = _write(tmp_path / "acp-server.js", _engine_source())
     _installed(monkeypatch, server)
-    assert _doctor_row(capsys) == [
-        f"  edits:       ✅ {len(EDITS)} of {len(EDITS)} Runtime Fabric changes fit this engine"
+    preload = kas_key_preload.preload_dir() / PRELOAD_NAME
+    assert _doctor_rows(capsys) == [
+        f"  edits:       ✅ {len(EDITS)} of {len(EDITS)} Runtime Fabric changes fit this engine",
+        f"               --require {preload} (added after the node binary)",
     ]
     server.unlink()
-    assert "⚠️  cannot read the engine" in _doctor_row(capsys)[0]
+    assert "⚠️  cannot read the engine" in _doctor_rows(capsys)[0]
 
 
 def test_the_doctor_says_nothing_of_them_with_the_switch_off(
     monkeypatch, tmp_path, capsys, runtime_fabric_off
 ):
     _installed(monkeypatch, _write(tmp_path / "acp-server.js", _engine_source()))
-    assert _doctor_row(capsys) == []
+    assert _doctor_rows(capsys) == []
 
 
 def test_the_command_lists_what_a_new_engine_still_fits(monkeypatch, tmp_path, capsys):
