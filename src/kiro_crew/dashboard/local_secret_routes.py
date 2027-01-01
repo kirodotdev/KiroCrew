@@ -121,6 +121,11 @@ async def api_token_local(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid secret", "code": "invalid_secret"}, status=403)
     from kiro_crew.member_memory_auth import local_owner_bootstrap_provenance
 
+    if sys.platform == "linux":
+        # The check uses it on a worker thread, which must import nothing while the
+        # gateway still starts.
+        from kiro_crew import sock_diag  # noqa: F401
+
     provenance = await asyncio.get_running_loop().run_in_executor(
         local_auth_executor(), local_owner_bootstrap_provenance, request
     )

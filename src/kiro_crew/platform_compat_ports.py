@@ -71,7 +71,12 @@ def _linux_tcp_peer_pids(
     server: tuple[str, int], client: tuple[str, int], among: frozenset[int] | None = None
 ) -> set[int]:
     """Every readable process, of *among* when given, holding the reverse connection's socket."""
-    inodes: set[str] = set()
+    from kiro_crew import sock_diag
+
+    # Ask the kernel first. It answers only for a connection no other socket shares the
+    # ends of; with no answer the tables below decide.
+    inode = sock_diag.established_inode(client, server)
+    inodes = set() if inode is None else {str(inode)}
     # One pass can skip a live row (``_PROC_NET_TCP_PASSES``): a pass that finds no
     # matching row reads the table again.
     for _pass in range(_PROC_NET_TCP_PASSES):
