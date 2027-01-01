@@ -12,7 +12,7 @@
 import { useEffect, useState } from 'react'
 import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from '../../pages/chat/BrowserLiveCard'
 import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from '../../pages/chat/ComputerUseLiveCard'
-import { CREWMATE_MCP_APP_ROLE, endsRunTurn, isRecoveryInjection, isTurnEnd, opensRunTurn, startsNewTurnPart } from '../../pages/chat/groupDisplayItems'
+import { CREWMATE_MCP_APP_ROLE, endsRunTurn, isRecoveryInjection, opensRunTurn, startsNewTurnPart } from '../../pages/chat/groupDisplayItems'
 import McpAppSlot from '../../pages/chat/McpAppSlot'
 import { showsTurn } from '../../hooks/useComputerUseFrame'
 import { isAppPlacedInline, placeAppInline, useAllAppTabs } from '../../hooks/usePanelTabs'
@@ -98,9 +98,9 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
     } else if (isCrewmateChatRow(m)) {
       out.push(m)
     }
-    if (isTurnEnd(m)) endTurn(BROWSER)
     const end = endsRunTurn(m)
     if (end) {
+      endTurn(BROWSER)
       resumable = end === 'resumable' ? cards[DESKTOP] : -1
       endTurn(DESKTOP)
     }

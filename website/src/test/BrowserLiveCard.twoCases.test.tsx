@@ -76,6 +76,17 @@ describe.each([['an ordinary chat', chat], ['a Bot\'s chat', botChat]])('a turn 
     expect(boundTo('b')).toBe('after-the-cut')
   })
 
+  it('a turn that starts by itself, with no row above its first, has the record of its own browser', () => {
+    const last = { ...before, meta: { ...before.meta, turn_end: true } }
+    const { rerender } = render(view([last], true))
+    act(() => browserLiveStore.applyEvent({ ...RECORD_1, state: 'live', turn_over: false, ended_at_ms: 0 }))
+    act(() => browserLiveStore.applyEvent(RECORD_1))
+    rerender(view([last, after], true))
+    act(() => browserLiveStore.applyEvent(RECORD_2))
+    expect(newestCard()).toHaveAttribute('data-state', 'login_needed')
+    expect(boundTo('b')).toBe('after-the-cut')
+  })
+
   it('shows it after a reload when the two calls are 6 seconds apart', () => {
     const quick = call('a', CUT_AT + 14_000)
     browserLiveStore.applyEvent(RECORD_2_OVER)

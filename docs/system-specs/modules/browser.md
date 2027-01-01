@@ -370,8 +370,8 @@ equal by a test):
 | `new_tab`, `switch_tab`, `list_tabs`, `current_tab` | `url` / `target, activate` / `include_chrome` / -- | the tab helpers; `new_tab`'s line on stdout goes to the worker's stderr, never the reply pipe |
 | `close_tab` | `target` | `_local_close_tab`: `Target.closeTarget` on the tab, so a popup the chat never switched to closes too (Harness `close_tab` closes only a tab its caller switched to) |
 | `js` | `expression, target_id=None` | `js`: `snapshot_walker.js` for every op that reads or writes the page, and the agent's own expression for the `js` op |
-| `js_isolated` | `expression` | the worker's own `Runtime.evaluate` in an isolated world of the tab's top frame (`Page.createIsolatedWorld`), ONLY for `snapshot_walker.js` |
-| `frame_owner_count`, `closed_secret_count` | -- | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
+| `js_isolated` | `expression` | the worker's own `Runtime.evaluate` in an isolated world of the tab's top frame (`Page.createIsolatedWorld`), ONLY for `snapshot_walker.js` and the cover of `frame_cover.py` |
+| `frame_owner_count`, `closed_secret_count` | `coverable=False` (the first: an error where a component's style could win over one set on a frame) | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
 | `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, or, given an empty list, only the worker's own answers for the name when none is inward, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
@@ -1745,7 +1745,9 @@ folded. A turn that was cut and goes on (a `recovery` or `user_replay` row,
 is attached to the first `browser` call of the newest part that has one; what the agent
 browsed before the cut stays in the big view's turn list. In a Bot's chat such a row ends
 the card, as an answer does, and the next `browser` call gets a new one; the ended card
-then claims no record any more and keeps the one it has. A browser row is recognised by the stamped `tool_name` when there is one
+then claims no record any more and keeps the one it has. The end of a run (`meta.turn_end`,
+`endsRunTurn`) starts a part too, and ends a Bot's card, as a turn that the agent or the
+gateway starts shows no row before its first. A browser row is recognised by the stamped `tool_name` when there is one
 (`browser` or a server-qualified `…/browser`, `…::browser`, `…___browser`) and
 otherwise by its pill text, which for the managed-MCP tool reads
 `Tool: @kirocrew-core/browser` (or the older wrench lead) -- the `@server/tool` form every MCP call arrives in; a new `turn_id` closes the previous record as done. Takeover grows the
@@ -2181,7 +2183,8 @@ targets, the frame slots). A count
 that cannot be taken refuses: `screenshot` answers `secret_check_failed`, and a
 decision-hook capture is skipped. Any frame, `object` or `embed` the top
 document cannot read (`unreadableFrames`), hidden or not, refuses too when no live
-view holds the tab: `screenshot` answers `unreadable_frame_on_page`. With the live
+view holds the tab, unless the picture can leave it blank (below): `screenshot` answers
+`unreadable_frame_on_page`. With the live
 view, the stream attaches every out-of-process frame at every depth (auto-attach
 is turned on inside each attached frame's session), and the refusal is lifted only
 when `FrameOps.coverage` proves every unreadable frame was checked: at the top and
@@ -2212,9 +2215,48 @@ of `iframe`/`frame`/`object`/`embed` elements (`frame_owner_count`:
 `DOM.getDocument` with `pierce`, read by the helper worker, which also sees
 out-of-process frames) is compared with the ones the walk reached
 (`framesSeen`); any it missed count, and more seen than the browser holds means
-the page changed between the reads and refuses as well. The cost: with no live
-view, a page that embeds a frame from another site (a video, a map, an ad, a
-sign-in widget) refuses screenshots; snapshot still works. A secret-looking field (a password, one-time-code or quick-ask field, or one
+the page changed between the reads and refuses as well.
+
+**A frame that cannot be checked is left blank in a `screenshot`, not a reason to refuse it**
+(`browser_harness/frame_cover.py`; decision of 2026-12-31). For the capture, each frame the walk
+cannot read, checked by the live view or not, gets an opacity of 0 with `!important` on its own element, so
+none of its pixels is painted anywhere, also where the page draws it once more (a reflection, a
+filter) and while it moves. The page runs on. A frame that has the focus keeps it, and what is
+typed into it arrives. The result's `warning` says how many frames are blank.
+
+- **Nothing of the page can show the frame unseen.** A declaration on the element wins over every
+  style sheet of the page. What is left is seen by a `MutationObserver` in the walker's
+  isolated world: a change of that one attribute, a frame that comes, and a hidden frame, or what is
+  around one, that is taken out of its place (a component made around the frame can show it, and
+  only a move takes the frame out of one again). A frame that was read has to show the same document
+  after the capture. If anything of this happened, one new picture is taken, checks and all, and
+  then it is refused (`unreadable_frame_on_page`).
+- **All else is judged as for every picture**, before the capture and again after it: the address,
+  the fields that hold a secret (with the live view, also those in the frames it reads, blank or
+  not: `unreadable_frame_on_page`, as before), and the browser's own count of the frames.
+  The second time is while the frames are still blank, so that a field the page shows only for that
+  time is found too.
+  So what comes and goes between the two where no script can look, a frame in a closed shadow root
+  or in one made in that moment, is not noticed. That was so before frames were left blank.
+- **Only a page whose address was judged is touched.** The script that hides the frames, and each
+  walk of the page from then on, looks at the address first and does nothing at another one. So a
+  page that a link brought meanwhile keeps its frames and is not read. It gets a picture of its own,
+  or is refused as every landing is (`redirect_refused`).
+- **The frames come back** right after the capture, with the style they had, or by a timer in the
+  page after `LIMIT_MS` (10 s) when the gateway went away. What the page changed of their style
+  meanwhile stays. Each frame gets a number of its own below 0, which the browser takes as 0, so a
+  copy that the page makes of one meanwhile gets back the style of that one.
+- **Still refused**, because it is not certain that the style wins or that every frame was
+  reached: a frame handed to a component (its parent has a shadow root, whose style sheet wins
+  over the frame's own style), a frame in or under a closed shadow root, one of a frameset, one
+  the page is just fading with a transition of `opacity`, a page in a view transition (it paints a
+  picture of the page from before), and frames that could not be counted. So is a frame that stands
+  in an editor (an editable element around it, a locked part of one included, or a document in
+  design mode), judged in the same step that hides it: an editor that saves itself meanwhile would
+  save our style with the frame, and the video would stay invisible for good. Typing into a frame
+  that cannot be checked stays refused, and the decision hooks still take no picture of such a page.
+
+A secret-looking field (a password, one-time-code or quick-ask field, or one
 the walker's `secretish` names) inside a closed shadow root is out of every
 page-side walk, so the browser's own DOM is asked (`closed_secret_count`, and
 the live stream's replay mask asks the same through its session): any such

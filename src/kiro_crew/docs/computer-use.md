@@ -243,7 +243,9 @@ says your focus may have moved.
 
 When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
-front as they finish starting.
+front as they finish starting. When you ask to open an app that is open already, or to see it or go back to it, the
+agent can bring its window to the front, also from the Dock, out of hiding or from another
+desktop. Your next keystrokes go to that app then, and the result says so.
 
 The agent sees whether a switch, a check box or a radio button is on, in apps and on web
 pages. After each action it is told what is different in the window, or that nothing is. What
@@ -841,8 +843,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
 - On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
-  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
-  port to the network.
+  (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`, with `-C` on a slow link). Do not open the
+  port to the network. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 ## Keep the screen awake while it drives
 
@@ -974,7 +976,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
   What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
   message to somebody else, asks you first, and the card of a flagged step says why.
-  That also holds for what you say in hands-free voice, and for what
+  A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
+  ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
+  none, can run without asking. Of several clicks or keys in a row, each is looked at again in the
+  window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
+  agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
   a file, and before a command that does more than look something up, open the chat in the
   dashboard and pick **Normal** under the message box; the model and the effort are there too.

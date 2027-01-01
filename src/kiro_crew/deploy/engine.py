@@ -772,7 +772,7 @@ def run_aws(
     proc, refused = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
     if refused:
         logger.info(
-            "aws call's launch was refused by a config save under its sandbox pin; "
+            "aws call's launch was refused by a save of a file its sandbox pins; "
             "running it once more"
         )
         proc, _ = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)

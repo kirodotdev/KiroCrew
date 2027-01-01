@@ -14,8 +14,13 @@
         <string>ServerAliveCountMax=3</string>
         <string>-o</string>
         <string>ExitOnForwardFailure=yes</string>
+        <string>-M</string>
+        <string>-S</string>
+        <string>~/.ssh/kc-%C</string>
         <string>-L</string>
-        <string>5476:localhost:5476</string>
+        <string>127.0.0.1:5476:127.0.0.1:5476</string>
+        <string>-L</string>
+        <string>[::1]:5476:127.0.0.1:5476</string>
         <string>ALIAS@DEV_DESKTOP_HOSTNAME</string>
     </array>
     <key>KeepAlive</key>
