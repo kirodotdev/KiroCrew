@@ -251,14 +251,16 @@ describe('4. several workflows in one chat', () => {
 })
 
 describe("a failed step's row", () => {
-  it('cuts the reason in a narrow card, never the word Failed or the name before it', () => {
+  it('gives the reason a line of its own under the name, and wraps it instead of cutting it', () => {
     renderWithProviders(<KasStepsTree nodes={kasFailedRow().nodes} selectedPath={null} onSelect={() => {}} row={kasFailedRow()} />)
     const cell = screen.getByTestId('kas-step-reason')
-    // The cell starts from nothing and grows into what the name leaves, so the name is never the one to shrink for it.
-    expect(cell).toHaveClass('flex-1', 'min-w-[5.5rem]')
+    const nameLine = cell.previousElementSibling as HTMLElement
+    expect(within(nameLine).getByTestId('kas-step-meta')).toBeInTheDocument()
+    expect(nameLine.querySelector('.truncate')).not.toBeNull()
+    expect(cell.parentElement).toHaveClass('flex-col')
     const notice = within(cell).getByRole('status')
     expect(notice.className).toContain('[&>strong]:shrink-0')
-    expect(within(notice).getByText('Tests still failing')).toHaveClass('truncate')
+    expect(within(notice).getByText('Tests still failing')).not.toHaveClass('truncate')
   })
 })
 
