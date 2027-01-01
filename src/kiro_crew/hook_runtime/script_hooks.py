@@ -1410,7 +1410,9 @@ class ScriptHookStore:
             from kiro_crew.hook_output import skill_load_response
 
             extra_event["tool_response"] = skill_load_response(
-                str(extra_event.get("tool_name") or ""), extra_hooks_tool_response
+                extra_hooks_tool_names[0] if extra_hooks_tool_names else None,
+                extra_event.get("tool_input"),
+                extra_hooks_tool_response,
             )
         stored_run: dict[str, str] = {}
         if session_model:
