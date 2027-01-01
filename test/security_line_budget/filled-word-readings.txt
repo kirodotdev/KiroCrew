@@ -1,0 +1,2 @@
++175
+a command with a word the shell fills in is also judged with that word kept in its command, and the line inside it is judged
