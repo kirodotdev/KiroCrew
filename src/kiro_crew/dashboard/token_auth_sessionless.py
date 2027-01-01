@@ -70,6 +70,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.dashboard import app_backend_pass
 from kiro_crew.dashboard.origin import is_proxied_request, request_is_unix_socket
 from kiro_crew.dashboard.token_auth_app_scope import _app_owns_path
 from kiro_crew.dashboard.token_auth_callers import KNOWN_INTERNAL_CALLERS, live_dashboard_mode
@@ -188,14 +189,17 @@ def _caller_placement(request: web.Request) -> bool | str | None:
     return on_host
 
 
-def _named_session_app(request: web.Request) -> str | None:
+def _named_session_app(request: web.Request, after: int | None = None) -> str | None:
     """The app whose backend is positively identified as making this call, else ``""``.
 
     For a call that names a session; None when two apps' backends share the connection,
     which is refused. Unlike :func:`_caller_placement`, whatever cannot be
     read answers ``""``: such a call is never limited for that.
+
+    *after* is ``app_backend_pass.passes_begun()`` when the call came in: the backends'
+    processes are listed by a pass that began after it (:func:`app_backend_pass.backend_pass`).
     """
-    from kiro_crew.apps.backend import backend_process_apps, backend_process_candidates
+    from kiro_crew.apps.backend import backend_process_apps
     from kiro_crew.member_memory_auth import _request_peer_pids
 
     apps: dict[int, tuple[set[str], str | None]] = {}
@@ -203,7 +207,7 @@ def _named_session_app(request: web.Request) -> str | None:
         # Over Linux TCP, read the descriptors of backend processes (and this one) only.
         among = None
         if not request_is_unix_socket(request):
-            among = backend_process_candidates()
+            among = app_backend_pass.backend_pass(after)
             if among is not None and not among:
                 return ""  # No backend is left to match, so no owner lookup (``lsof`` on macOS).
         pids = _request_peer_pids(request, None if among is None else among | {os.getpid()})
@@ -281,8 +285,12 @@ async def sessionless_internal_call_verdict(
     loop = asyncio.get_running_loop()
     over_unix = request_is_unix_socket(request)
     pool = peer_identity_executor() if over_unix else internal_caller_executor()
-    lookup = _named_session_app if named else _caller_placement
-    placement = await loop.run_in_executor(pool, lookup, request)
+    placement: bool | str | None
+    if named:
+        begun = app_backend_pass.passes_begun()
+        placement = await loop.run_in_executor(pool, _named_session_app, request, begun)
+    else:
+        placement = await loop.run_in_executor(pool, _caller_placement, request)
     if named and placement == "":
         return False, ""
     if named and placement is None:

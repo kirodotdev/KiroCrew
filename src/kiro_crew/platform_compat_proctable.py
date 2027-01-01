@@ -1679,9 +1679,16 @@ def read_proc_status_int(pid: int, label: str, *, proc_root: "Path | None" = Non
 
 
 def proc_child_map(
-    *, proc_root: "Path | None" = None, session_members: bool = False
+    *,
+    proc_root: "Path | None" = None,
+    session_members: bool = False,
+    below: "list[int] | None" = None,
 ) -> "dict[int, list[int]] | None":
     """Every live process's children, from ONE pass over ``/proc``. Linux only.
+
+    With *below* (and ``session_members``), only what those processes reach is needed, and
+    only it is read when that can be done reliably
+    (:func:`~kiro_crew.platform_compat_ancestry.child_map_below`).
 
     ``session_members=True`` also lists every process under the leader of its
     session (``stat`` field 6) when that leader is not already its parent. It is
@@ -1741,11 +1748,19 @@ def proc_child_map(
     PID. A Windows caller walks a lineage-validated route instead
     (:func:`proc_rss_tree_mb_for_pid`).
 
-    Blocking: one read per process on the host. Executor thread, never the loop.
+    Blocking: one read per process on the host, or per process below *below*.
+    Executor thread, never the loop.
     """
+    fixture = proc_root is not None
     proc_root = _linux_proc_root(proc_root)
     if proc_root is None:
         return None
+    if below is not None and session_members and not fixture:
+        from kiro_crew.platform_compat_ancestry import child_map_below
+
+        reached = child_map_below(below)
+        if reached is not None:
+            return reached
     try:
         names = os.listdir(proc_root)
     except OSError:
