@@ -4,7 +4,8 @@ The owner's redaction setting is off by default, and the owner's list then shows
 text as written. Held here: the rows equal rows built from nothing, for every kind of
 chat, change and reader; each thing that ends a memo ends it at the next row, so what the
 owner may see reaches nobody else; and the default state is the one the gateway's own start
-leaves.
+leaves. The last part is what a walk over all rows of a chat gives, which is kept whoever
+reads.
 """
 
 from __future__ import annotations
@@ -34,10 +35,11 @@ from test_slot_row_memo import (  # noqa: F401 -- _state and _no_check_status ar
 )
 
 from kiro_crew import redaction_seams
-from kiro_crew.dashboard import slot_row_memo_fabric
+from kiro_crew.dashboard import cut_turn, slot_row_memo_fabric
 from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
+from kiro_crew.dashboard.chat_utils_injected_rows import _reorder_queued_rows
 from kiro_crew.dashboard.handlers import credential_redaction
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.state import _TRANSIENT_ROLES, DashboardState
 from kiro_crew.dashboard.state_parts import slots_frame
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.security import redaction_switch
@@ -70,6 +72,7 @@ def _from_nothing(state: DashboardState) -> str:
     """The same frames with nothing kept of any chat."""
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(slots_frame, "_row_memo_context", lambda _self: None)
+        patched.setattr(slot_row_memo_fabric, "_walked", lambda _slot, _rows: {})
         return _frames(state)
 
 
@@ -136,6 +139,10 @@ ROWS: tuple[tuple[str, str, str, dict[str, Any] | None], ...] = (
     ("system", "stopped", "msg", {"kind": "stop_event"}),
     ("notice", "a new conversation", "msg", {"kind": "conversation_reset"}),
     ("permission", "may I?", _CARD, None),
+    ("elicitation", "which file?", _CARD, None),
+    ("queued", "and then this", "", None),
+    ("queued", f"and use {SECRET}", "", None),
+    ("streaming", "", "streaming", None),
     ("chunk", "str", "chunk", None),
     ("done", "", "done", None),
 )
@@ -143,8 +150,10 @@ ROWS: tuple[tuple[str, str, str, dict[str, Any] | None], ...] = (
 _TITLES = ("A plain title", f"about {SECRET}", "", "wörk in prögress")
 
 
-def _add_row(slot: Any, rng: random.Random) -> None:
-    role, text, cls, meta = rng.choice(ROWS)
+def _add_row(slot: Any, rng: random.Random, rows: Any = ROWS) -> None:
+    role, text, cls, meta = rng.choice(rows)
+    if role == "queued":
+        cls = json.dumps({"queue_id": f"q{rng.random()}"})
     slot.append(role, text, cls, meta=dict(meta) if meta else None, broadcast=False)
 
 
@@ -156,9 +165,26 @@ def _edit_newest(slot: Any, rng: random.Random) -> None:
 
 
 def _mark_newest(slot: Any, rng: random.Random) -> None:
-    if slot.messages:
-        slot.messages[-1].setdefault("meta", {})["kind"] = rng.choice(("compaction", "stop_event"))
+    saved = [row for row in slot.messages if row["role"] not in _TRANSIENT_ROLES]
+    if saved:
+        saved[-1].setdefault("meta", {})["kind"] = rng.choice(("compaction", "stop_event"))
         slot._dirty = True
+
+
+def _reorder_the_queue(slot: Any, rng: random.Random) -> None:
+    """Nothing on the slot says so: no row is saved by it."""
+    waiting = [json.loads(row["cls"]) for row in slot.messages if row["role"] == "queued"]
+    rng.shuffle(waiting)
+    _reorder_queued_rows(slot.messages, [entry["queue_id"] for entry in waiting])
+
+
+def _end_quietly(slot: Any, _rng: random.Random) -> None:
+    """What a running turn writes on its tool row when a directive ends it. Nothing on the
+    slot says so either."""
+    for row in reversed(slot.messages):
+        if row["role"] == "tool":
+            row["meta"]["ends_turn"] = True
+            return
 
 
 def _rewind(slot: Any, rng: random.Random) -> None:
@@ -181,6 +207,8 @@ CHANGES: tuple[Callable[[Any, random.Random], None], ...] = (
     _edit_newest,
     _mark_newest,
     _rewind,
+    _reorder_the_queue,
+    _end_quietly,
     _start_or_end_a_turn,
     _ask_or_answer,
     lambda slot, rng: _retitle(slot, rng.choice(_TITLES)),
@@ -447,3 +475,158 @@ def test_a_closed_chat_is_let_go(state: DashboardState, redaction_off: None) -> 
     state._slots.clear()
     gc.collect()
     assert [chat() for chat in chats] == [None, None, None]
+
+
+# ── the walks over all rows ─────────────────────────────────────────────────
+
+
+_WAKE = {"inboxDeliveryId": "sch_a_1"}
+
+
+def _cut_chat(state: DashboardState) -> Any:
+    """A chat whose cut turn waits for Resume below a wake-up: that turn ends at row 3."""
+    slot = state.get_or_create_slot("chat-cut")
+    slot.append("user", "count the files", "msg")
+    slot.append("assistant", "I start", "msg")
+    slot.append("error", "restarted", "msg", meta=dict(_CUT))
+    slot.append("user", "[Wake-up]", "msg", meta=dict(_WAKE))
+    slot.append("assistant", "ok", "msg")
+    return slot
+
+
+def _chat_gone_on(state: DashboardState) -> Any:
+    """The same chat after the person wrote again: no cut turn waits."""
+    slot = _cut_chat(state)
+    slot.append("user", "never mind", "msg")
+    slot.append("assistant", "ok", "msg")
+    return slot
+
+
+class _Rows(list):  # type: ignore[type-arg]
+    """A chat's rows, counting the walks that read every one of them."""
+
+    walks = 0
+
+    def __iter__(self) -> Any:
+        yield from super().__iter__()
+        self.walks += 1
+
+
+def test_an_unchanged_chat_is_walked_once_whoever_reads(
+    state: DashboardState, redaction_off: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cuts: list[int] = []
+    real = cut_turn.cut_turn_end
+    monkeypatch.setattr(cut_turn, "cut_turn_end", lambda rows: cuts.append(len(rows)) or real(rows))
+    slot = _chat_gone_on(state)
+    rows = slot.messages = _Rows(slot.messages)
+    cuts.clear()
+    for off in (True, False, True):
+        redaction_seams.publish(off)
+        for scope in READERS.values():
+            with scope():
+                (row,) = state.serialize_slots()
+            assert row["interrupted"] is False and row["messages"] == 7
+    assert cuts == [7] and rows.walks == 1
+
+
+def _kept(slot: Any) -> tuple[int | None, int]:
+    """Where the cut turn of *slot* ends and how many of its rows are saved ones, as kept."""
+    rows = slot.messages
+    return (
+        slot_row_memo_fabric.cut_turn_end(slot, rows),
+        slot_row_memo_fabric.durable_rows(slot, rows, _TRANSIENT_ROLES),
+    )
+
+
+def _walked(slot: Any) -> tuple[int | None, int]:
+    """The same two, read off the rows."""
+    rows = slot.messages
+    saved = [row for row in rows if row["role"] not in _TRANSIENT_ROLES]
+    return cut_turn.cut_turn_end(rows), len(saved)
+
+
+def _fill_the_window(slot: Any) -> None:
+    """A live row on a full window: its rows move up, and neither their number nor
+    ``_dirty_gen`` changes."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", len(slot.messages))
+        slot.append("done", "", "done")
+
+
+def _make_the_message_a_wake_up(slot: Any) -> None:
+    slot.messages[5]["meta"] = dict(_WAKE)
+    slot._dirty = True
+
+
+def _drop_the_message(slot: Any) -> None:
+    del slot.messages[5]
+
+
+@pytest.mark.parametrize(
+    ("change", "want"),
+    [
+        (lambda slot: slot.append("user", "thanks", "msg"), (None, 8)),
+        (_fill_the_window, (None, 6)),
+        (_make_the_message_a_wake_up, (3, 7)),
+        (_drop_the_message, (3, 6)),
+        (lambda slot: slot.messages.clear(), (None, 0)),
+    ],
+    ids=["a new row", "a full window", "an edited row", "a dropped row", "no row left"],
+)
+def test_each_change_of_the_rows_ends_what_was_kept(
+    state: DashboardState, change: Callable[[Any], Any], want: tuple[int | None, int]
+) -> None:
+    slot = _chat_gone_on(state)
+    assert _kept(slot) == (None, 7)
+    change(slot)
+    assert _kept(slot) == _walked(slot) == want
+
+
+def test_a_reorder_of_the_queue_moves_the_place_of_a_cut_turn(state: DashboardState) -> None:
+    """It marks nothing on the slot and leaves the number of rows and the newest one."""
+    slot = state.get_or_create_slot("chat-cut")
+    slot.append("queued", "later", json.dumps({"queue_id": "q1"}))
+    _cut_chat(state)
+    slot.append("queued", "later", json.dumps({"queue_id": "q2"}))
+    assert _kept(slot) == _walked(slot) == (4, 5)
+    before = slot._dirty_gen, len(slot.messages), slot.messages[-1]
+    _reorder_queued_rows(slot.messages, ["q1", "q2"])
+    assert before == (slot._dirty_gen, len(slot.messages), slot.messages[-1])
+    assert _kept(slot) == _walked(slot) == (3, 5)
+
+
+#: The rows that say whether a cut turn waits, and the queued ones its place counts.
+DECIDING: tuple[tuple[str, str, str, dict[str, Any] | None], ...] = (
+    *(("error", "restarted", "msg", _CUT), ("user", "[Wake-up]", "msg", _WAKE)) * 3,
+    ("inject", "go on", "msg", {"injectKind": "recovery", "cutTurn": "m1"}),
+    ("tool", "Running: ls", "tool", {"tool_call_id": "t1"}),
+    *(("queued", "later", "", None),) * 2,
+)
+
+
+def _add_deciding_row(slot: Any, rng: random.Random) -> None:
+    _add_row(slot, rng, DECIDING)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_what_is_kept_is_what_a_walk_finds(state: DashboardState, seed: int) -> None:
+    rng = random.Random(seed)
+    steps = (
+        _add_row,
+        *(_add_deciding_row,) * 5,
+        _mark_newest,
+        _rewind,
+        _reorder_the_queue,
+        _end_quietly,
+    )
+    found: Counter[bool] = Counter()
+    for chat in range(60):
+        slot = state.get_or_create_slot(f"chat-{chat}")
+        for _ in range(40):
+            rng.choice(steps)(slot, rng)
+            want = _walked(slot)
+            assert _kept(slot) == want
+            assert _kept(slot) == want
+            found[want[0] is None] += 1
+    assert min(found[True], found[False]) > 300  # both answers are met

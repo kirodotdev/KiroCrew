@@ -17,6 +17,7 @@ from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
 from kiro_crew.dashboard.slot_row_memo import memo_redacted, memo_row_summary, summarize_rows
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.safety_override import safety_override, yolo_policy_permits
 from kiro_crew.session_lifecycle import STOP_DECLINED_ESCALATION_SECS
@@ -613,7 +614,13 @@ class SlotProjection:
         needs_input = bool(slot._question_pending) or kas_slot_needs_person(
             str(getattr(slot, "key", "") or "")
         )
-        cut_end = None if in_flight else cut_turn_end(rows)
+        fabric_on = runtime_fabric_on()
+        if fabric_on:
+            from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
+
+            cut_end = None if in_flight else slot_row_memo_fabric.cut_turn_end(slot, rows)
+        else:
+            cut_end = None if in_flight else cut_turn_end(rows)
         interrupted = not in_flight and (cut_end is not None or is_turn_interrupted(rows))
         # Whether the choices are a finished wake-up's, asked after the turn that was cut:
         # they still wait (`_offered`, `offeredReplyOptions`), as `live_choice` says too.
@@ -644,7 +651,10 @@ class SlotProjection:
                 for card in open_cards[1:]
             ]
 
-        durable_rows = sum(1 for message in rows if message.get("role") not in transient_roles)
+        if fabric_on:
+            durable_rows = slot_row_memo_fabric.durable_rows(slot, rows, transient_roles)
+        else:
+            durable_rows = sum(1 for message in rows if message.get("role") not in transient_roles)
         title, crew_mode_agent = memo_redacted(
             slot,
             (slot.display_title, getattr(slot, "crew_mode_agent", "") or ""),
