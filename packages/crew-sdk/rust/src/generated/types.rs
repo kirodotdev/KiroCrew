@@ -9861,7 +9861,7 @@ pub struct OwnerBotGoals {
     pub reports: ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub schedules: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     pub slug: ::std::string::String,
-    #[doc = "On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says."]
+    #[doc = "On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub spend: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     /// Fields the spec does not list, as the server sent them.

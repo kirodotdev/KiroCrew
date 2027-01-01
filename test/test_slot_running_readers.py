@@ -495,6 +495,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # Which of the owner's wakes are at work: a worker whose turn is only
+                # reserved is not at rest, so both facts count.
+                ("wake_lineage.py", "_at_work"),
                 # A worker's report asks whether a background job's turn runs now,
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),

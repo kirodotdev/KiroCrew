@@ -1470,9 +1470,9 @@ replaces "The event does not say what the turn used" in item 4 above.
    are there again. A gateway that meets a field here that it does not know leaves out that field
    alone.
 
-**What the workers of a wake used** (proposed amendment, 2027-01-01). Not built yet: no gateway sends
-these fields. Waiting for a maintainer's acceptance; until then every sentence here is a proposal. It
-adds to "What a wake used" and changes none of its sentences.
+**What the workers of a wake used** (amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01,
+as recorded in https://github.com/kirodotdev/KiroCrew/pull/63664#issuecomment-8286146519). It adds
+to "What a wake used" and changes none of its sentences.
 
 1. In the answer of `GET /v1/crew/owner/bots/{slug}/goals`, `spend` gets `wakes`, `wakes_omitted`
    and `no_wake_credits`. `wakes` has one row for each wake of

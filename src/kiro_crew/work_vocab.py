@@ -209,6 +209,9 @@ def coerce_dispatch_tags(raw: object) -> tuple[str, ...]:
     return tuple(out)
 
 
+#: Longest wake ref an item keeps; the wake route accepts nothing longer.
+WORK_MAX_WAKE_REF_CHARS: int = 64
+
 #: Fields a conductor action may set on an item. What the write route logs from
 #: the committed item is what the fold applies to the rebuilt one; the two read
 #: this one table so they cannot drift apart. A worker's fields are fixed.

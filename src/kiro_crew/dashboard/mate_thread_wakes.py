@@ -1088,6 +1088,7 @@ def _again(state: Any) -> set[str]:
 async def _flush(state: Any, key: str) -> bool:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
     from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
+    from kiro_crew.dashboard import wake_lineage
     from kiro_crew.dashboard.mate_welcome import (
         app_is_stopping,
         dispatch_hidden_turn,
@@ -1459,6 +1460,7 @@ async def _flush(state: Any, key: str) -> bool:
                     )
                     await _shielded_written(state, restore_generation)
                     return False
+                wake_lineage.note_report_turn(state, slot, tuple(reports))
                 signs_in = {name for names in sign_in_names.values() for name in names}
                 if signs_in:
                     _sign_in_told(state).setdefault(key, set()).update(signs_in)
