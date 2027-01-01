@@ -307,7 +307,7 @@ def _install_seed_spawned_locked(
         for key, spawn in scanned.items()
         if spawn.sid not in self._forgotten_while_seeding
     }
-    if _fabric_on():
+    if _fabric_on() and self._withdrawn_while_seeding:  # noted there, so loaded by then
         from kiro_crew.crew_log.spawn_eviction_fabric import drop_withdrawn
 
         drop_withdrawn(self, merged)  # one made again since is held, and kept below
