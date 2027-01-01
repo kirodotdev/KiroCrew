@@ -38,7 +38,14 @@ from kiro_crew.portability_archive import (
     _MAX_IMPORT_MEMBERS,
     _MAX_IMPORT_UNCOMPRESSED,
     _MAX_SETTINGS_DOCUMENT_BYTES,
+    _SKIP_LIST_OVERHEAD,
+    _SKIP_LIST_RESERVE,
     _TRANSCRIPT_SUFFIX,
+    EXCLUDE_DIRS,
+    EXPORT_EXCLUDE,
+    SKIP_EXCLUDED_BY_NAME,
+    SKIP_OVER_IMPORT_BUDGET,
+    SkipLog,
     _chat_stem,
     _entry_is_link,
     _in_rebuildable_dir,
@@ -47,7 +54,9 @@ from kiro_crew.portability_archive import (
     _is_rotation_header,
     _keep_top_level_transcript,
     _read_first_line_fd,
+    _rebuildable_dir_of,
     _rotation_segment_for_stem,
+    _skip_record_size,
     _transcript_header_verdict,
     logger,
 )
@@ -178,12 +187,46 @@ def _keep_store_for_export(rel: PurePath) -> bool:
     return not any(posix.match(glob) for glob in _DB_SIDECAR_GLOBS)
 
 
+#: A walk's skip reporter: ``(reason, rel)``, *reason* a ``pinned_fs`` skip code or
+#: ``SKIP_EXCLUDED_BY_NAME`` for a file the walk's *keep* filter refused.
+_OnSkip = Callable[[str, PurePath], None]
+
+
+def _export_exclusion_rule(rel: PurePath) -> str | None:
+    """The by-name rule a filter left *rel* out under, for its ``excluded_by_name`` record.
+
+    Asked only about a file a walk's filter refused, and only to label it: which files
+    are left out stays `_keep_for_export`'s answer. The label is the secret or runtime
+    name matched (`EXPORT_EXCLUDE`, ``*.pid``), else the first excluded or rebuildable
+    folder on the path, else ``auto`` for an auto-skill, else the tree. None when
+    `_keep_for_export` keeps it, so a tree's own rule refused it: a SQLite sidecar,
+    whose database is archived whole through the backup API, or a store's host-local
+    state (this host's key, logs and backup locks), neither of them data left behind.
+    """
+    if _keep_for_export(rel):
+        return None
+    name = rel.parts[-1]
+    if name in EXPORT_EXCLUDE:
+        return name
+    if name.endswith(".pid"):
+        return "*.pid"
+    folders = rel.parts[:-1]
+    # Every part, the file's own name included, as `_is_excluded` reads them.
+    found = next((p for p in rel.parts if p in EXCLUDE_DIRS), None) or _rebuildable_dir_of(
+        rel.parts
+    )
+    if found is not None:
+        return found
+    return "auto" if rel.parts[0] == "skills" and "auto" in folders else rel.parts[0]
+
+
 def _walk_contained(
     root_real: str,
     rel_dir: PurePath,
     keep: Callable[[PurePath], bool],
     *,
     fenced_ok: bool = False,
+    on_skip: _OnSkip | None = None,
 ) -> Iterator[tuple[PurePath, int]]:
     """Yield ``(rel, fd)`` for every regular file under ``root_real / rel_dir``.
 
@@ -231,8 +274,15 @@ def _walk_contained(
     NOT real there -- POSIX has no such lock -- and nothing here relies on it.
     Containment on POSIX rests where it always did, on ``_open_verified``
     checking the descriptor's real path.
+
+    *on_skip*, when given, hears every entry the walk passes over below the tree root
+    (a link, a directory it cannot pin or list, a file *keep* refuses or that fails to
+    open, an entry that is neither file nor directory), so the export can record it. A
+    tree that is not there at all is not a skip.
     """
-    yield from _walk_pinned(root_real, PurePath(), rel_dir.parts, keep, fenced_ok=fenced_ok)
+    yield from _walk_pinned(
+        root_real, PurePath(), rel_dir.parts, keep, fenced_ok=fenced_ok, on_skip=on_skip
+    )
 
 
 def _walk_pinned(
@@ -242,6 +292,8 @@ def _walk_pinned(
     keep: Callable[[PurePath], bool],
     *,
     fenced_ok: bool = False,
+    on_skip: _OnSkip | None = None,
+    listed: bool = False,
 ) -> Iterator[tuple[PurePath, int]]:
     """Pin ``root_real / rel_dir``, then walk it -- or step into *descend*'s first name.
 
@@ -257,35 +309,67 @@ def _walk_pinned(
     pre-check anywhere else: :func:`platform_compat.pin_directory` refuses a
     reparse point at the name itself, so a junction planted at ``workspace``
     fails at its own open rather than being followed.
+
+    *listed* is set for a directory this walk found in its parent's listing. A
+    directory that is there and will not pin -- a link, or one this process cannot
+    open -- is reported; one that is absent (an optional tree) is not.
     """
     here = os.path.join(root_real, *rel_dir.parts)
     try:
         pin = platform_compat.pin_directory(here)
     except OSError:
-        return  # not a real directory, or a reparse point: refused, not followed
+        # not a real directory, or a reparse point: refused, not followed
+        # A listed child was there: its parent's listing named it, even when a parent
+        # that cannot be searched makes `lexists` fail too. Only an unlisted tree root
+        # needs `lexists`, so an absent optional tree stays silent.
+        if on_skip is not None and (listed or (rel_dir.parts and os.path.lexists(here))):
+            # The name's own lstat, never a lookup through it.
+            link = platform_compat.is_link_or_junction(here)
+            on_skip(pinned_fs.SKIP_SYMLINK if link else pinned_fs.SKIP_UNREADABLE_ENTRY, rel_dir)
+        return
     try:
         if descend:
             yield from _walk_pinned(
-                root_real, rel_dir / descend[0], descend[1:], keep, fenced_ok=fenced_ok
+                root_real,
+                rel_dir / descend[0],
+                descend[1:],
+                keep,
+                fenced_ok=fenced_ok,
+                on_skip=on_skip,
             )
             return
         try:
             with os.scandir(here) as scan:
                 entries = sorted(scan, key=lambda e: e.name)
         except OSError:
+            if on_skip is not None:
+                on_skip(pinned_fs.SKIP_UNREADABLE_ENTRY, rel_dir)
             return
         for entry in entries:
-            if _entry_is_link(entry):
-                continue
             rel = rel_dir / entry.name
+            if _entry_is_link(entry):
+                if on_skip is not None:
+                    on_skip(pinned_fs.SKIP_SYMLINK, rel)
+                continue
             if entry.is_dir(follow_symlinks=False):
-                yield from _walk_pinned(root_real, rel, (), keep, fenced_ok=fenced_ok)
-            elif entry.is_file(follow_symlinks=False) and keep(rel):
+                yield from _walk_pinned(
+                    root_real, rel, (), keep, fenced_ok=fenced_ok, on_skip=on_skip, listed=True
+                )
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                reason = pinned_fs.SKIP_NOT_REGULAR
+            elif not keep(rel):
+                reason = SKIP_EXCLUDED_BY_NAME
+            else:
                 fd = _open_verified(
                     os.path.join(root_real, *rel.parts), root_real, fenced_ok=fenced_ok
                 )
                 if fd is not None:
                     yield rel, fd
+                    continue
+                reason = pinned_fs.SKIP_UNREADABLE_ENTRY
+            if on_skip is not None:
+                on_skip(reason, rel)
     finally:
         with contextlib.suppress(OSError):
             os.close(pin)
@@ -451,6 +535,7 @@ def _write_sessions(
     *,
     manifest: dict,
     order: list[str] | None = None,
+    skips: SkipLog | None = None,
 ) -> tuple[int, int, int]:
     """Write the persistent dashboard chats into *zf*; ``(exported, withheld, skipped)``.
 
@@ -470,13 +555,19 @@ def _write_sessions(
 
     *order* is the stem order to attempt, most-recent-first (the pre-pass's plan);
     ``None`` discovers and sorts the candidates here.
+
+    *skips* records each chat left out: one past the budget by its transcript's path
+    (``over_import_budget``), after its header said it is not private. A transcript that
+    does not open could be a private chat's, so it is only counted, under the
+    ``sessions`` folder (``unreadable_entry``); a withheld private chat is counted in
+    ``sessions_withheld`` alone. Neither is named.
     """
     # Imported here so the facade does not serve the name.
     from kiro_crew.chat_sandbox_floor import has_floor
 
     stems = order if order is not None else _session_candidates(mc_real)
 
-    manifest_base = _session_manifest_base(manifest, len(stems))
+    manifest_base = _session_manifest_base(manifest, stems)
     manifest_bytes_left = _MAX_SETTINGS_DOCUMENT_BYTES - manifest_base
     infos = zf.infolist()
     members_left = _MAX_IMPORT_MEMBERS - len(infos) - 1
@@ -493,6 +584,8 @@ def _write_sessions(
             rel = PurePath(SESSIONS_DIR_NAME, f"{stem}{_TRANSCRIPT_SUFFIX}")
             with _open_contained_file(mc_real, rel) as transcript_fd:
                 if transcript_fd is None:
+                    if skips is not None:
+                        skips.count(pinned_fs.SKIP_UNREADABLE_ENTRY, SESSIONS_DIR_NAME)
                     continue
                 # Recheck privacy under the write lock: a chat planned while
                 # persistent can be turned incognito/temporary before the stream
@@ -520,6 +613,8 @@ def _write_sessions(
                     or manifest_need > manifest_bytes_left
                 ):
                     skipped += 1
+                    if skips is not None:
+                        skips.add(SKIP_OVER_IMPORT_BUDGET, rel.as_posix())
                     continue
                 before = len(zf.infolist())
                 _add_session_from_fd(zf, transcript_fd, f"{prefix}/{rel.as_posix()}", mtimes)
@@ -553,13 +648,17 @@ def _session_candidates(mc_real: str) -> list[str]:
     return [stem for _mtime, stem in candidates]
 
 
-def _session_manifest_base(manifest: dict, candidate_count: int) -> int:
+def _session_manifest_base(manifest: dict, stems: list[str]) -> int:
     """The manifest envelope's byte reserve, with the three counters at full width.
+
+    It also reserves room for the ``skipped`` records the chat selection may add
+    (:func:`_session_skips_reserve`).
 
     Each after-selection counter is at most the candidate count. Measure the real
     envelope (host/user strings included) at those upper bounds, using the writer's
     indent and default ASCII escaping.
     """
+    candidate_count = len(stems)
     envelope = {
         **manifest,
         "contents": {
@@ -571,7 +670,18 @@ def _session_manifest_base(manifest: dict, candidate_count: int) -> int:
         "session_mtimes": {},
     }
     # A nonempty nested map adds a newline plus two closing-brace indent spaces.
-    return len(json.dumps(envelope, indent=2).encode("utf-8")) + 3
+    return len(json.dumps(envelope, indent=2).encode("utf-8")) + 3 + _session_skips_reserve(stems)
+
+
+def _session_skips_reserve(stems: list[str]) -> int:
+    """Bytes the ``skipped`` records of the chats left out can add: one per stem at most."""
+    total = _SKIP_LIST_OVERHEAD
+    for stem in stems:
+        rel = f"{SESSIONS_DIR_NAME}/{stem}{_TRANSCRIPT_SUFFIX}"
+        total += _skip_record_size(SKIP_OVER_IMPORT_BUDGET, rel)
+        if total >= _SKIP_LIST_RESERVE:
+            return _SKIP_LIST_RESERVE
+    return total
 
 
 def _plan_sessions(
@@ -599,7 +709,7 @@ def _plan_sessions(
 
     candidates = _session_candidates(mc_real)
 
-    manifest_base = _session_manifest_base(manifest, len(candidates))
+    manifest_base = _session_manifest_base(manifest, candidates)
     manifest_bytes_left = _MAX_SETTINGS_DOCUMENT_BYTES - manifest_base
     members_left = _MAX_IMPORT_MEMBERS - base_members - 1
     bytes_left = _MAX_IMPORT_UNCOMPRESSED - base_bytes - max(_MANIFEST_BASE_RESERVE, manifest_base)

@@ -330,11 +330,16 @@ class TestExportFitsImport:
                 "session_count": 2,
                 "sessions_skipped_size": 1,
             },
+            "skipped": [{"reason": "over_import_budget", "path": "sessions/dashboard_old.jsonl"}],
             "session_mtimes": expected_mtimes,
         }
         # Room for the four retained records plus their conservative float reserve,
-        # but not the oldest chat. The archive inventory caps remain unchanged.
-        cap = len(json.dumps(expected_manifest, indent=2).encode("utf-8")) + 200
+        # and the reserve for a skip record per chat, but not the oldest chat. The
+        # archive inventory caps remain unchanged.
+        skips_reserve = portability._session_skips_reserve(
+            ["dashboard_new", "dashboard_mid", "dashboard_old"]
+        )
+        cap = len(json.dumps(expected_manifest, indent=2).encode("utf-8")) + 200 + skips_reserve
         monkeypatch.setattr(portability, "_MAX_SETTINGS_DOCUMENT_BYTES", cap)
 
         zip_bytes, manifest = create_export_zip(include_sessions=True)
