@@ -199,6 +199,8 @@
       "browser_not_signed_in": "이 브라우저는 로그인되어 있지 않습니다.",
       "session_expired": "세션이 만료되었습니다.",
       "session_expired_sign_in_again": "로그인하려면 터미널에서 kirocrew token 을 실행한 뒤 이 페이지 상단 배너에 로그인 URL을 붙여넣으세요.",
+      "pane_sign_in_refused": "잠시 후 다시 시도하세요. 계속 실패하면 이 페이지를 다시 로드하세요.",
+      "pane_stale_owner_sign_in_again": "이 크루에 다시 로그인하려면 이 페이지를 다시 로드하세요.",
       "stale_owner_session": "이 세션은 소유자 설정 이전에 만들어졌습니다. 다시 로그인하세요.",
       "stale_owner_session_sign_in_again": "이 세션은 소유자 설정 이전에 만들어졌습니다(KIROCREW_OWNER_ID 설정 전에 로그인됨). 터미널에서 kirocrew token 을 실행한 뒤 이 페이지 상단 배너에 로그인 URL을 붙여넣어 다시 로그인하세요.",
       "stream_ended_without_completion": "스트림이 완료되지 않은 채 종료되었습니다",

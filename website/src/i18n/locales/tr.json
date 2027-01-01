@@ -26,6 +26,8 @@
       "server_temporarily_unavailable_http_status": "Sunucu geçici olarak kullanılamıyor (HTTP {{status}})",
       "session_expired": "Oturumun süresi doldu.",
       "session_expired_sign_in_again": "Oturum açmak için bir terminalde kirocrew token komutunu çalıştırın, ardından oturum açma URL'sini bu sayfanın üstündeki başlığa yapıştırın.",
+      "pane_sign_in_refused": "Birazdan yeniden deneyin. Başarısızlık sürerse bu sayfayı yeniden yükleyin.",
+      "pane_stale_owner_sign_in_again": "Bu crew'de yeniden oturum açmak için bu sayfayı yeniden yükleyin.",
       "sign_in_page_gateway_id": "Bu sayfayı {{id}} kimlikli {{productName}} sunuyor. kirocrew token komutu URL'nizle birlikte farklı bir kimlik yazdırdıysa o URL başka bir {{productName}} içindir.",
       "sign_in_url_not_verified_here": "Bu {{productName}}, oturum açma URL'sini doğrulayamadı. Bu adres, kastettiğinizden farklı bir {{productName}} örneğine ulaşıyor olabilir (örneğin yönlendirilmiş bir bağlantı noktası üzerinden) veya URL eksik kopyalanmış olabilir. Bu adresin kastettiğiniz {{productName}} örneğine ulaştığından emin olun, orada kirocrew token komutunu çalıştırın ve yeni oturum açma URL'sini aşağıya yapıştırın.",
       "stale_owner_session": "Bu oturum, yapılandırılan sahipten önce açılmış. Yeniden oturum açın.",
