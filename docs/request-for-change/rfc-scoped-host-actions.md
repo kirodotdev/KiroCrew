@@ -1,7 +1,7 @@
 ---
 title: Scoped host actions for sandboxed agents, approved by the owner
-summary: "Nothing built. It changes no code. Answers [#44253](https://github.com/kirodotdev/KiroCrew/issues/44253), including its native Windows comment. Acceptance requested from a maintainer. Verified at `a43d031558`: `drop_privileges` sets `NO_NEW_PRIVS` before the Linux sandbox runs the agent, so `sudo` fails there, `build_token` gives a masked Windows harness a standard-user token at Low integrity, and `sandbox_floor_refusal` refuses an enforced harness whose tier is `off` (checked again at `794379ef9c`). No typed, owner-approved route lets a sandboxed agent run a host task outside the sandbox, and none elevates. Its Windows half depends on the Windows agent channel RFC of the open [#56244](https://github.com/kirodotdev/KiroCrew/pull/56244)."
-status: draft
+summary: "Nothing built. It changes no code. Answers [#44253](https://github.com/kirodotdev/KiroCrew/issues/44253), including its native Windows comment. A maintainer accepted the direction on 2027-01-01 ([decision](https://github.com/kirodotdev/KiroCrew/pull/56341#issuecomment-8276995834)). Work starts with phase 0 and phase 1 only (probe and declare), and its four open decisions went as proposed. Verified at `a43d031558`: `drop_privileges` sets `NO_NEW_PRIVS` before the Linux sandbox runs the agent, so `sudo` fails there, `build_token` gives a masked Windows harness a standard-user token at Low integrity, and `sandbox_floor_refusal` refuses an enforced harness whose tier is `off` (checked again at `794379ef9c`). No typed, owner-approved route lets a sandboxed agent run a host task outside the sandbox, and none elevates. Its Windows half depends on the Windows agent channel RFC of the open [#56244](https://github.com/kirodotdev/KiroCrew/pull/56244)."
+status: accepted
 author: neilieva
 created: 2026-12-20
 last-audited: 2026-12-20
@@ -15,7 +15,12 @@ superseded-by: []
 
 # RFC: Scoped host actions for sandboxed agents, approved by the owner
 
-- Status: draft. Nothing is built. The maintainer said
+- Status: `accepted` by maintainer bolichen97 on 2027-01-01
+  ([decision](https://github.com/kirodotdev/KiroCrew/pull/56341#issuecomment-8276995834)).
+  The direction is accepted, and work starts with phase 0 and phase 1 only (probe and
+  declare). Phases 2 to 5 are not started. The four open decisions went as this document
+  proposed, and each is marked **Decided** where it arises. Nothing is built.
+- The maintainer said
   [#44253](https://github.com/kirodotdev/KiroCrew/issues/44253) needs a design sign-off
   before any change for it can merge
   ([comment of 2026-11-29](https://github.com/kirodotdev/KiroCrew/issues/44253#issuecomment-7248480551)).
@@ -37,9 +42,9 @@ superseded-by: []
   2026-12-31 at `1483d18fd6` and `19cb1d73af`. Each claim names a file and a symbol.
   A claim this document could not check on a running host says "unverified" where it
   is made. Section 10 lists them, and phase 0 measures the ones a phase depends on.
-- Decisions this document asks the maintainer for are marked **Decision** where they
-  arise. Section 6 names the phase each one blocks. The phases can be accepted one at a
-  time, as `rfc-default-approval-mode.md` was accepted for its phases 1 to 3 first.
+- The four decisions this document asked the maintainer for are marked **Decided**
+  where they arise, each with a link to the decision. Section 6 names what each phase
+  still waits on. The decision starts work with phases 0 and 1 only.
 - This is a large change under CONTRIBUTING.md: it moves a trust boundary. The sandbox
   itself stays as it is, and a new, owner-approved path leads out of it.
 
@@ -292,13 +297,13 @@ answers is the owner's is unverified. Phase 2 reuses the owner check the decisio
 `docs/decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md`
 relies on.
 
-**Approval modes.** This document proposes that the host action term is held past
+**Approval modes.** This document proposed that the host action term is held past
 every approval mode. That makes it a new held class. On main every approval mode
 answers a first AWS use: `held_past_trust` drops `aws_hold.HELD_PHRASE`, and the
 `person_ask` module docstring says every mode and the Trust and YOLO sweeps answer it.
 Main holds two kinds of call past every mode: an organization's `ask` rule on a KAS
 call and the deny rules held for a person (`deny_scope.HELD_FOR_A_PERSON_*`, section 2.1).
-**Decision:** AGENTS.md ("YOLO and Trust stay unbound") and
+**Decided:** AGENTS.md ("YOLO and Trust stay unbound") and
 `docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md` forbid a new card,
 held rule, cap or extra approval beyond the table in
 `docs/decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md`.
@@ -306,9 +311,15 @@ Only a new decision entry can add one. It must quote @bolichen97's words, link t
 comment they are in, and say which calls ask, in which mode and how often.
 This design adds several: the host action card held past every mode
 (each elevated call, and each `ask: each` user action), the owner-only answer, and the
-fatigue limits below. This document asks @bolichen97 for one entry that covers them,
-scoped to `host_action` calls only. If the maintainer rules against it,
-the fallback is the soft-confirm shape of
+fatigue limits below. This document asked @bolichen97 for one entry that covers them,
+scoped to `host_action` calls only. The maintainer decided this point as recommended,
+in these words: "YOLO mode still shows the approval card"
+([decision](https://github.com/kirodotdev/KiroCrew/pull/56341#issuecomment-8276995834)).
+On this point the comment names YOLO only. Trust, the owner-only answer and the
+fatigue limits rest on "decided as recommended". AGENTS.md requires a
+`docs/decisions/` entry that quotes @bolichen97 and links the comment before any phase
+ships the card.
+The fallback, which the ruling did not take, was the soft-confirm shape of
 `docs/decisions/2026-12-12-irreversible-cloud-commands-ask-once-under-normal-and-trust-not-yolo.md`,
 as the 2026-12-21 entry amends it: under YOLO the call runs with no card, and under
 Trust a person answers one card whose yes lasts for the session. A surface with nobody
@@ -506,11 +517,14 @@ on such a host the rule widens what a gateway compromise reaches, from nothing t
 declared catalog. On a host that already gives the owner `NOPASSWD: ALL`, as many cloud
 images do, it adds nothing. The install step says which case the host is in.
 
-**Decision:** whether a host where the owner's `sudo` needs a password gets elevation at
-all. This document proposes allowing elevation only with an explicit opt-in: on such a
+**Decided:** whether a host where the owner's `sudo` needs a password gets elevation at
+all. This document proposed allowing elevation only with an explicit opt-in: on such a
 host the installer refuses and writes no sudoers rule unless the owner opts in, and the
-line it prints says what the rule then adds. The other answer is no elevation on that
-host class. Phase 3, and macOS elevation in phase 5, wait for the ruling.
+line it prints says what the rule then adds. The other answer was no elevation on that
+host class. The maintainer decided as proposed: `sudo` that needs a password must be
+turned on explicitly
+([decision](https://github.com/kirodotdev/KiroCrew/pull/56341#issuecomment-8276995834)).
+Phase 3, and macOS elevation in phase 5, follow that ruling.
 
 **macOS** takes the same runner, config and rule, with one difference that phase 0 must
 settle. The macOS sandbox child is not under `NO_NEW_PRIVS`, so whether it can run
@@ -531,9 +545,12 @@ owner gives at the PC. Kiro Crew does not click it, and an agent cannot:
 - When the secure desktop is off, only UIPI stands between Computer Use and the
   prompt's buttons. Today Computer Use refuses no OS prompt by policy
   (`_DENIED_BUNDLE_PREFIXES` in `src/kiro_crew/computer_use/policy.py`), which is what
-  #55733 asks to change. **Decision:** Windows elevation is blocked on either the
+  #55733 asks to change. **Decided:** Windows elevation is blocked on either the
   `os_authorization` floor of #55733 or a phase 0 record that Computer Use cannot press
-  the consent prompt with the secure desktop off. The install step and the route, on
+  the consent prompt with the secure desktop off. The maintainer decided as proposed:
+  Windows elevation waits until that prerequisite is met
+  ([decision](https://github.com/kirodotdev/KiroCrew/pull/56341#issuecomment-8276995834)).
+  The install step and the route, on
   each elevated call, read `PromptOnSecureDesktop` and `ConsentPromptBehaviorAdmin`
   and refuse elevated actions when the secure desktop is off or the prompt is skipped.
 
@@ -595,7 +612,7 @@ write (9.7). Such a process can serve its own pipe to the runner it started, so 
 owner consents, it runs any catalog action. The consent prompt cannot show the request
 id, because the ticket is the runner's only argument. So the owner cannot tell a real
 prompt from one with no card. The card tells the owner to consent only to a prompt
-that appears right after it. Section 8 lists this as a residual, and the #55733 **Decision** above
+that appears right after it. Section 8 lists this as a residual, and the #55733 decision above
 weighs it. A Low process raising the prompt is unverified. Phase 0 records it.
 
 Every ticket carries a not-after time of the action's `timeout_s`. If nobody answers
@@ -657,11 +674,13 @@ A path param is one too.
 - Governance: a new `host_actions` entry in `SCOPE_CATALOG`
   (`src/kiro_crew/platform/governance_parts/catalog.py`), with `user` and `elevated`
   values, a data change as AGENTS.md requires for a new scope. It ships in phase 2,
-  before anything can run. It is the same open question as "Decisions needed" 4 of
-  `rfc-host-credential-vending.md`, so one ruling can cover both. **Decision:** this
-  document proposes that a governed host
+  before anything can run. It was the same question as "Decisions needed" 4 of
+  `rfc-host-credential-vending.md`. The ruling below names this feature only.
+  **Decided:** this document proposed that a governed host
   allows neither kind unless its ceiling allows it, and that a host with no ceiling
-  follows the owner's declarations.
+  follows the owner's declarations. The maintainer decided as proposed: if a managed
+  host does not allow it, nothing in this feature runs there
+  ([decision](https://github.com/kirodotdev/KiroCrew/pull/56341#issuecomment-8276995834)).
 - A remote crew or a connected computer gets no host action on another machine. The
   tool is local-only (5.3).
 - Pods: a pod gateway runs no host actions. A pod runs gateway code from a worktree
@@ -694,16 +713,17 @@ Application log line is a second record the owner's account cannot edit.
 ## 6. Phases
 
 Each phase is one PR and can stop on its own. A phase marked blocked does not start
-until the named decision or probe is recorded.
+until the named decision or probe is recorded. The 2027-01-01 decision starts phases 0
+and 1 only, so phases 2 to 5 are not started.
 
 | Phase | Ships | Exit criteria | Blocked on |
 |---|---|---|---|
 | 0 | Probes only, recorded in `docs/request-for-change/assets/host-actions-probes.md`, and this RFC updated to point at each verdict | each item of section 10 marked for phase 0 has a dated result from a real host | nothing |
-| 1 | The schema, the keystone leaf with its `READONLY` disposition, the owner-gated Settings route with its `OWNER_RULES` row and `kirocrew host-actions` for user actions, and a host actions section in `docs/system-specs/modules/security.md` and the command in `docs/system-specs/modules/cli.md`. No tool | the leaf is in `_CREW_SECRET_LEAVES` and in the disposition pin. An agent file tool read and write are refused, and a sandboxed shell write fails. A malformed or unreadable file reads as no actions. The route answers 403 to a non-owner, a Shared Crew teammate included. Every refusal rule of 5.2 has a test | the YOLO **Decision** (5.4), phase 0 POSIX write-roots probe (5.8) |
-| 2 | The `host_action` tool, the route, the hold and its `person_ask` edits, the approval store, the fatigue limits, the governed scope and its line in `docs/system-specs/modules/governance.md`, the record, the context block with its `sudo` line, the agent's proposal of a user action through the change card, user actions on Linux, macOS and a non-elevated Windows gateway, and the security spec section updated | the tests of 6.1 for these parts pass. A user action on Linux cannot `sudo`. A setuid program is refused as a macOS user action. A user action on an elevated Windows gateway is refused | the YOLO **Decision** (5.4), the governance **Decision** (5.9), the phase 0 owner-check, redactor and call-id channel probes. For masked Windows harnesses, also phase 1 of `rfc-windows-agent-channel.md` |
-| 3 | Linux elevation: the runner, its installer, the sudoers file, the ticket socket, the `doctor` row | an approved elevated call runs as root. The owner's account cannot edit the catalog, runner or config. The runner started by hand, by the owner or from the sandbox, runs nothing without a live ticket. The ticket socket's folder is in `_CREW_SECRET_LEAVES` and in the `MASKED` list of `test_sandbox_governance_mask.py`, which checks the `HIDDEN` disposition on Linux and macOS in every sandbox mode. `_CREW_SECRET_LEAVES` puts the folder on the tool gate, so the same file's disposition pin covers it too. Every runner refusal of 5.6 has a test. On a host where the owner's `sudo` needs a password, the installer follows the ruling on the 5.6 **Decision**, and a test pins that behavior | the password `sudo` **Decision** (5.6), phase 0 runner probes |
-| 4 | Windows elevation and Medium user actions on an elevated gateway | the consent prompt names the runner. A declined prompt reports `consent_not_given`. The runner started with no ticket, or from a Low process, runs nothing. The install step refuses with the secure desktop off | the #55733 **Decision** (5.7), phase 0 Windows probes, phase 1 of `rfc-windows-agent-channel.md` |
-| 5 | macOS elevation, the Settings panel, the example declarations | the Linux phase 3 criteria hold on macOS. The examples install and run on one Linux and one Windows host | macOS elevation only: the password `sudo` **Decision** (5.6) and the phase 0 macOS probe |
+| 1 | The schema, the keystone leaf with its `READONLY` disposition, the owner-gated Settings route with its `OWNER_RULES` row and `kirocrew host-actions` for user actions, and a host actions section in `docs/system-specs/modules/security.md` and the command in `docs/system-specs/modules/cli.md`. No tool | the leaf is in `_CREW_SECRET_LEAVES` and in the disposition pin. An agent file tool read and write are refused, and a sandboxed shell write fails. A malformed or unreadable file reads as no actions. The route answers 403 to a non-owner, a Shared Crew teammate included. Every refusal rule of 5.2 has a test | phase 0 POSIX write-roots probe (5.8) |
+| 2 | The `host_action` tool, the route, the hold and its `person_ask` edits, the approval store, the fatigue limits, the governed scope and its line in `docs/system-specs/modules/governance.md`, the record, the context block with its `sudo` line, the agent's proposal of a user action through the change card, user actions on Linux, macOS and a non-elevated Windows gateway, and the security spec section updated | the tests of 6.1 for these parts pass. A user action on Linux cannot `sudo`. A setuid program is refused as a macOS user action. A user action on an elevated Windows gateway is refused | not started. The `docs/decisions/` entry for the YOLO ruling (5.4), the phase 0 owner-check, redactor and call-id channel probes. For masked Windows harnesses, also phase 1 of `rfc-windows-agent-channel.md` |
+| 3 | Linux elevation: the runner, its installer, the sudoers file, the ticket socket, the `doctor` row | an approved elevated call runs as root. The owner's account cannot edit the catalog, runner or config. The runner started by hand, by the owner or from the sandbox, runs nothing without a live ticket. The ticket socket's folder is in `_CREW_SECRET_LEAVES` and in the `MASKED` list of `test_sandbox_governance_mask.py`, which checks the `HIDDEN` disposition on Linux and macOS in every sandbox mode. `_CREW_SECRET_LEAVES` puts the folder on the tool gate, so the same file's disposition pin covers it too. Every runner refusal of 5.6 has a test. On a host where the owner's `sudo` needs a password, the installer refuses and writes no sudoers rule unless the owner opts in (5.6), and a test pins that behavior | not started. Phase 0 runner probes |
+| 4 | Windows elevation and Medium user actions on an elevated gateway | the consent prompt names the runner. A declined prompt reports `consent_not_given`. The runner started with no ticket, or from a Low process, runs nothing. The install step refuses with the secure desktop off | not started. The `os_authorization` floor of #55733 or the phase 0 consent prompt record (5.7), phase 0 Windows probes, phase 1 of `rfc-windows-agent-channel.md` |
+| 5 | macOS elevation, the Settings panel, the example declarations | the Linux phase 3 criteria hold on macOS. The examples install and run on one Linux and one Windows host | not started. macOS elevation also waits for the phase 0 macOS probe |
 
 ### 6.1 Tests
 
@@ -714,7 +734,7 @@ Unit tests, in the shape of the `aws_vend` tests:
   a `path` param with no roots, an escalator as `program`, an interpreter with a free
   `name` param, and a program in an agent-writable folder.
 - The hold answers its term for every elevated call under `normal`, `trust_reads`,
-  `trust` and, per the decision, YOLO. It answers for a user action as its `ask` says.
+  `trust` and, as decided in 5.4, YOLO. It answers for a user action as its `ask` says.
   `strip_standing_grants` leaves no Trust offer on the card. `headless_reason` names
   the host action term.
 - Only the owner's dashboard answer approves. A teammate, a channel card and a
