@@ -364,17 +364,6 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         }
       }
       if (existing && ownerDm) {
-        if (existing.channel === 'slack' && existing.label === ownerDm) {
-          // The existing Slack link IS the owner DM. A named channel stays
-          // ineligible, but telling the user to unlink the one link that keeps
-          // worker control would be the wrong remedy.
-          return {
-            reason: i18nT('components.linkedSurfacesSection.conductor_already_on_owner_dm', {
-              target: label,
-            }),
-            errorKey: existing.channel,
-          }
-        }
         return {
           reason: i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
             label: existing.label || channelBrandLabel(existing.channel),
@@ -475,6 +464,16 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       // guess would send the user to unlink something that is not connected.
       let reason = failure(e)
       let failureKey = offerKey(target)
+      if (code === 'conductor_already_on_owner_dm') {
+        // The server verified the existing Slack link IS the owner DM. A named
+        // channel stays ineligible, but telling the user to unlink the one link
+        // that keeps worker control would be the wrong remedy. Only the server
+        // can say so: a bound row's label ('Slack') never equals the offer's.
+        reason = i18nT('components.linkedSurfacesSection.conductor_already_on_owner_dm', {
+          target: label,
+        })
+        failureKey = 'slack'
+      }
       if (code === 'conductor_already_mirrored') {
         const ownerDmLabel = targets?.find(
           t => t.channel_type === 'slack' && t.target_id === 'dm',

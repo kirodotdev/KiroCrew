@@ -547,16 +547,20 @@ describe('LinkedSurfacesSection', () => {
     })
 
     it('a named Slack target does not tell the user to unlink their owner DM', async () => {
+      // Production shapes: a bound Slack row is labelled 'Slack' (slots_frame
+      // _link_label) while the owner-DM offer is 'Slack · Direct Message', so
+      // only the server's code can say the existing link is the owner DM. The
+      // menu is stale: it rendered before the owner-DM link committed.
       slackLink.mockRejectedValue(
-        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_mirrored' })),
+        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_on_owner_dm' })),
       )
       channelTargets.mockResolvedValue([
         target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
-        target({ channel_type: 'slack', target_id: 'dm', label: 'zzq-owner-dm' }),
+        target({ channel_type: 'slack', target_id: 'dm', label: 'Slack · Direct Message' }),
       ] as never)
       chatSlots.mockResolvedValue([{
         key: SLOT,
-        links: [link({ channel: 'slack', label: 'zzq-owner-dm', direction: 'both' })],
+        links: [link({ channel: 'slack', label: 'Slack', direction: 'both' })],
       }] as never)
       const { store } = mount({ links: [] })
       fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
@@ -567,9 +571,31 @@ describe('LinkedSurfacesSection', () => {
         })}`,
       ]))
       expect(notifications(store)[0]).not.toContain(L('conductor_unlink_first', {
-        label: 'zzq-owner-dm',
-        target: 'zzq-owner-dm',
+        label: 'Slack',
+        target: 'Slack · Direct Message',
       }))
+    })
+
+    it('a legacy Slack link with production labels is still told to unlink first', async () => {
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_mirrored' })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
+        target({ channel_type: 'slack', target_id: 'dm', label: 'Slack · Direct Message' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{
+        key: SLOT,
+        links: [link({ channel: 'slack', label: 'Slack', direction: 'both' })],
+      }] as never)
+      const { store } = mount({ links: [] })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-slack-eng',
+          reason: L('conductor_unlink_first', { label: 'Slack', target: 'Slack · Direct Message' }),
+        })}`,
+      ]))
     })
 
     it('keeps a legacy-Slack refusal on the refreshed bound row', async () => {

@@ -153,11 +153,18 @@ async def test_a_named_channel_request_does_not_reuse_an_owner_dm_link(tmp_path,
     posts = state.slack_client.post_message.await_count
     opens = state.slack_client.open_dm.await_count
 
+    events = _capture_api_access(monkeypatch)
+
     status, data = await _link(state, {"channel": CHANNEL})
 
-    assert status == 409 and data["code"] == "conductor_already_mirrored"
+    # The existing link IS the verified owner DM: its own code, so the UI does
+    # not tell the user to unlink the one link that keeps worker control.
+    assert status == 409 and data["code"] == "conductor_already_on_owner_dm"
     assert state.slack_client.post_message.await_count == posts
     assert state.slack_client.open_dm.await_count == opens
+    assert state.sessions.slack_owner_dm_mark("dashboard:s1")
+    denied = [e for e in events if e["outcome"] == "denied"]
+    assert len(denied) == 1 and denied[0]["source"] == "conductor_already_on_owner_dm"
 
 
 @pytest.mark.asyncio
@@ -705,7 +712,8 @@ async def test_a_scheduled_conductor_cannot_use_the_owner_dm_exception(tmp_path,
         await link_slot_to_slack(state, slot)
 
     assert caught.value.code == "conductor_unattended"
-    assert "scheduled or automated tab" in caught.value.message
+    assert "started by a schedule or workflow" in caught.value.message
+    assert "own dashboard tab" not in caught.value.message
     assert "owner-DM" not in caught.value.message
     assert state.slack_client.open_dm.await_count == 0
     assert state.slack_client.post_message.await_count == 0
@@ -1056,7 +1064,8 @@ def test_the_unattended_unlinked_note_names_the_tab_not_the_dm():
     from kiro_crew.dashboard.conductor_audience import _conductor_unlinked_note
 
     note = _conductor_unlinked_note("conductor_unattended")
-    assert "scheduled or automated tab" in note
+    assert "started by a schedule or workflow" in note
+    assert "own dashboard tab" not in note
     assert "only in your Slack DM" not in note
 
 

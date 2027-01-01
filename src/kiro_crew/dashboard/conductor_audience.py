@@ -39,9 +39,9 @@ CONDUCTOR_ALREADY_MIRRORED_MESSAGE = (
 # Unattended tabs have no owner-DM exception to use, so the other-surface
 # wording would send the reader looking for a link that does not exist.
 CONDUCTOR_UNATTENDED_MESSAGE = (
-    "This Conductor runs in a scheduled or automated tab and was not linked to "
-    "Slack. Open it in your own dashboard tab, then connect Slack \u00b7 Direct "
-    "Message."
+    "This Conductor chat was started by a schedule or workflow, so it was not "
+    "linked to Slack. Start a new dashboard Conductor chat and choose "
+    "Slack \u00b7 Direct Message there."
 )
 
 
@@ -178,6 +178,8 @@ def _audit_conductor_link_denial(
     error = (
         "a Conductor chat already lives on another surface"
         if code == "conductor_already_mirrored"
+        else "a Conductor chat already linked to the owner's Slack DM asked for another destination"
+        if code == "conductor_already_on_owner_dm"
         else (
             "an unattended Conductor tab cannot use the owner-DM Slack exception"
             if code == "conductor_unattended"
@@ -245,7 +247,10 @@ def _conductor_link_refusal(
             not requested_thread and requested_channel in ("", "dm")
         ):
             return ""
-        return "conductor_already_mirrored"
+        # The existing link is the verified owner DM and another destination
+        # was asked for. Its own code: the client cannot tell this link from a
+        # legacy one by its label, and "unlink first" would cut worker control.
+        return "conductor_already_on_owner_dm"
 
     # F3: a named channel or existing thread is not the only problem. Check
     # the origin and outbound mirror first so the first refusal is the real
@@ -288,6 +293,13 @@ def _conductor_link_error(code: str = "conductor_needs_owner_dm") -> SlackLinkEr
             code,
             CONDUCTOR_ALREADY_MIRRORED_MESSAGE,
         )
+    if code == "conductor_already_on_owner_dm":
+        return SlackLinkError(
+            409,
+            code,
+            "This Conductor chat is already connected to your Slack DM, and that "
+            "connection stays. The other Slack destination was not linked.",
+        )
     return SlackLinkError(
         409,
         "conductor_needs_owner_dm",
@@ -301,13 +313,18 @@ def _conductor_unlinked_note(code: str) -> str:
     """The courtesy note for a refused new anchor, matching the refusal."""
     if code == "conductor_unattended":
         return (
-            "\U0001f50c _Not linked: this Conductor runs in a scheduled or "
-            "automated tab. Open it in your own dashboard tab, then connect "
-            "Slack \u00b7 Direct Message._"
+            "\U0001f50c _Not linked: this Conductor chat was started by a "
+            "schedule or workflow. Start a new dashboard Conductor chat and "
+            "choose Slack \u00b7 Direct Message there._"
         )
     if code == "conductor_already_mirrored":
         return (
             "\U0001f50c _Not linked: this Conductor chat already lives on another "
             "surface. Unlink it there or start a new dashboard Conductor chat._"
+        )
+    if code == "conductor_already_on_owner_dm":
+        return (
+            "\U0001f50c _Not linked: this Conductor chat is already connected to "
+            "your Slack DM._"
         )
     return "\U0001f50c _Not linked: a Conductor chat links to Slack only in your Slack DM._"

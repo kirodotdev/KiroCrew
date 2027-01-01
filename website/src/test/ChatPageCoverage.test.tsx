@@ -1232,7 +1232,7 @@ describe('ChatPage URL prompt hand-off', () => {
     const { store } = renderChatPage([], { url: `/chat?token=${token}` })
 
     await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain(
-      'scheduled or automated tab',
+      'started by a schedule or workflow',
     ))
     expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
