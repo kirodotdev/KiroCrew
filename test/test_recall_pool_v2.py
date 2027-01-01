@@ -951,9 +951,18 @@ class TestEmbedBeforeSeat:
     def _clock(self, monkeypatch) -> list[float]:
         import time
 
+        from kiro_crew.embeddings_settings import EmbeddingWork
+
         clock = [time.monotonic()]
         monkeypatch.setattr(
             rp2, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]})
+        )
+        # in_child's left() reads the clock above and EmbeddingWork.expired() reads its
+        # own: one clock for both, so a descheduled worker cannot expire the work.
+        monkeypatch.setattr(
+            EmbeddingWork,
+            "expired",
+            lambda work: work.cancelled.is_set() or clock[0] >= work.deadline,
         )
         return clock
 
