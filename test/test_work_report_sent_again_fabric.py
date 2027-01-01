@@ -43,11 +43,11 @@ ASK = {"action": "ask", "what": "ship this design?"}
 
 
 @pytest.fixture(autouse=True)
-def _real_records(_isolated, monkeypatch) -> None:
+def _real_records(_isolated, _floor_monkeypatch) -> None:
     """The board's crew logs are real, and each stamp of the store is a second later."""
-    helpers._real_units(monkeypatch)
+    helpers._real_units(_floor_monkeypatch)
     start, seconds = datetime(2031, 1, 1, tzinfo=timezone.utc), itertools.count()
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(
         wl, "_now_iso", lambda: (start + timedelta(seconds=next(seconds))).isoformat()
     )
 
