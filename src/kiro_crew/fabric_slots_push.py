@@ -128,13 +128,26 @@ def _list_stamp(self: DashboardState) -> tuple[object, ...]:
     return display_redaction_stamp(), self._pinned_order_rev, self.manual_session_order.rev
 
 
+def _put_orders(self: DashboardState, rows: dict[str, dict]) -> None:
+    """The sidebar orders as they are now, on rows already built: a drag moves only these."""
+    manual = self.manual_session_order
+    for key, row in rows.items():
+        if slot := self._slots.get(key):
+            row.update(
+                pin_rank=self.pin_rank(slot),
+                pin_rev=self._pinned_order_rev,
+                manual_rank=manual.rank(key),
+                manual_rev=manual.rev,
+            )
+
+
 async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
     """``serialize_slots()``'s rows, built :data:`SLOT_PASS_SLICE_S` at a time; and the busy seconds.
 
     Sent, the list is the slots registered then, in their order: a row is built again
     when its slot was created, replaced, re-stated or its turn flipped meanwhile, every row when
-    what they have in common moved (:func:`_list_stamp`). Parents, stamps and work summaries
-    follow the last slice.
+    the display redaction moved; a sidebar order that moved is put on the rows built
+    (:func:`_put_orders`). Parents, stamps and work summaries follow the last slice.
     """
     out: list[dict] = []
     saved: dict[str, str] = {}
@@ -147,8 +160,11 @@ async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
             await person_frame_wait()  # and at most 2 s a round, while a person's turn has no frame
             started = _slots_push._pass_clock()
     patched = self._slots_pass_patched or set()
-    whole = _list_stamp(self) != before
+    now = _list_stamp(self)
+    whole = now[0] != before[0]
     rows_of = {row["key"]: row for row in out}
+    if now[1:] != before[1:]:
+        _put_orders(self, rows_of)
     # A turn that started or ended since its row was built re-states that row: an
     # idle row sent after a turn started would finalize the live reply.
     again = [

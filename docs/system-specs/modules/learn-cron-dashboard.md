@@ -4460,9 +4460,10 @@ The owners, lowest layer first:
   gives it: a row is built again when its slot was created, replaced, or re-stated
   by another frame or an answer during the pass, or its turn started or
   ended since the row was built (its `running` no longer matches), and every row when the
-  display redaction or one of the two sidebar orders moved: a page takes every row's place
+  display redaction moved. When one of the two sidebar orders moved, every row gets its
+  place and revision again (`fabric_slots_push._put_orders`): a page takes every row's place
   by the highest `pin_rev` and `manual_rev` in a list, so a list carries one revision of
-  each (`fabric_slots_push._list_stamp`). A sub-agent patch due meanwhile has its two counts
+  each. A sub-agent patch due meanwhile has its two counts
   copied onto the rows already built, whether or not a page is connected to receive it. A row
   is re-stated by a `slot_patch` and by the frames
   `fabric_slots_push.note_frame` names, those a page puts on one chat's row or, for an
