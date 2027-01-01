@@ -1249,6 +1249,13 @@ def reveal_in_file_manager(target: str) -> bool:
     so a refused share is never contacted; the directory test stats the folder, so a
     caller on a request path runs this on a bounded pool.
 
+    On Linux ``xdg-open`` reads a leading dash as an option and a ``scheme:``
+    string as a URL, and hands a file to its application. So there the folder
+    must be an existing directory, handed over by absolute path: a relative
+    folder is joined to the gateway's current directory, where the launcher would
+    resolve it. No ``--`` goes before it: the ``xdg-open`` of xdg-utils 1.1.3,
+    1.2.0 and 1.2.1 answers ``--`` with "unexpected option" and opens nothing.
+
     This lives beside :func:`trusted_system_bin` rather than in the dashboard
     handler that wants it, because three separate rules meet on the ``Popen``
     lines below and only this location satisfies all of them:
@@ -1314,6 +1321,13 @@ def reveal_in_file_manager(target: str) -> bool:
             # reads as "no file manager here" rather than spawning something else.
             subprocess.Popen([r"C:\Windows\explorer.exe", folder], env=env)
             return True
+        # An absolute path begins with `/`, so it is not an option and not a
+        # `scheme:` string (see the docstring). The isdir runs right before
+        # the launch.
+        if not os.path.isabs(folder):
+            folder = os.path.join(os.getcwd(), folder)
+        if not os.path.isdir(folder):
+            return False
         # The launcher check above found one of the two; see that function.
         if os.path.isfile("/usr/bin/xdg-open"):
             subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)

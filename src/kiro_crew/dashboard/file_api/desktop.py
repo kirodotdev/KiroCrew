@@ -143,7 +143,7 @@ async def api_reveal_path(request: web.Request) -> web.Response:
             return web.json_response({"error": "not a regular file"}, status=400)
         copied = not launched
     else:
-        # On the bounded pool: on Windows the reveal stats the folder it hands
+        # On the bounded pool: off macOS the reveal stats the folder it hands
         # the file manager, right before the spawn, in the same call.
         try:
             revealed = await _run_path_probe(platform_compat.reveal_in_file_manager, path)

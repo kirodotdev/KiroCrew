@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -42,6 +43,34 @@ def _no_user_manager(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(platform_compat_trust, "_user_manager_environment", lambda: None, raising=False)
     monkeypatch.setattr(platform_compat_trust, "_desktop_session_cache", None, raising=False)
+
+
+#: Both places the Linux arm finds xdg-open.
+_XDG_OPEN_PATHS = ("/usr/bin/xdg-open", "/run/current-system/sw/bin/xdg-open")
+
+#: The Linux arm stats real folders in these tests, and the shapes are POSIX paths.
+_POSIX_PATHS = pytest.mark.skipif(sys.platform == "win32", reason="POSIX path shapes on a real file system")
+
+
+@pytest.fixture(autouse=True)
+def _the_made_up_folder_is_a_folder(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """``/w``, the folder the launch tests reveal into, is made up, so it counts as one.
+
+    Every other path keeps the real answer, and a test that patches ``os.path.isdir``
+    itself still decides.
+    """
+    real_isdir = os.path.isdir
+    _floor_monkeypatch.setattr(os.path, "isdir", lambda path: path == "/w" or real_isdir(path))
+
+
+def _reveal_on_linux(launcher: str, target: str) -> tuple[bool, list[list[str]]]:
+    """Reveal *target* on a Linux host whose xdg-open is *launcher*: the answer and every argv."""
+    with patch("sys.platform", "linux"), \
+         patch.object(platform_compat, "IS_WINDOWS", False), \
+         patch("os.path.isfile", side_effect=lambda p: p == launcher), \
+         patch("subprocess.Popen") as popen:
+        answer = platform_compat.reveal_in_file_manager(target)
+    return answer, [call.args[0] for call in popen.call_args_list]
 
 
 @contextlib.contextmanager
@@ -215,6 +244,136 @@ class TestRevealInFileManager:
              patch("subprocess.Popen") as popen:
             assert platform_compat.open_with_default_app("/w/x.md") is True
         assert popen.call_args.args[0] == ["/usr/bin/xdg-open", "/w/x.md"]
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    @pytest.mark.parametrize(
+        "tail",
+        ["inert.bat/x", "filelink/x", "gone/x.txt", "dangling/x", "no\nsuch/x.txt"],
+        ids=["a-file", "a-link-to-a-file", "missing", "a-dangling-link", "missing-with-a-line-break"],
+    )
+    def test_linux_declines_a_parent_that_is_not_an_existing_folder(
+        self, tmp_path: Path, launcher: str, tail: str
+    ) -> None:
+        # xdg-open hands a file to its application, so a parent that is one must
+        # not reach it, and a folder that is not there has nothing to show.
+        (tmp_path / "inert.bat").write_text("", encoding="utf-8")
+        (tmp_path / "filelink").symlink_to(tmp_path / "inert.bat")
+        (tmp_path / "dangling").symlink_to(tmp_path / "nowhere")
+        assert _reveal_on_linux(launcher, f"{tmp_path}/{tail}") == (False, [])
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "--help/x",
+            "-x/y",
+            "file:///etc/passwd",
+            "file:///c:/x/y",
+            "http://example.com/a/b",
+            "smb://host/share/x",
+            "ms-settings:display/x",
+            "//server/share/x.txt",
+            "nope/dir/x.txt",
+        ],
+    )
+    def test_linux_declines_an_option_a_url_or_a_moniker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: str, target: str
+    ) -> None:
+        # The string parent of each names no folder. xdg-open would read the
+        # dash ones as an option and the `scheme:` ones as a URL; the last two
+        # are plain paths with no folder behind them.
+        monkeypatch.chdir(tmp_path)
+        assert _reveal_on_linux(launcher, target) == (False, [])
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    @pytest.mark.parametrize(
+        ("target", "folder"),
+        [("rel/dir/x.txt", "rel/dir"), ("./plain", "."), ("--manual/x.txt", "--manual")],
+    )
+    def test_linux_hands_over_a_relative_folder_by_absolute_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: str, target: str, folder: str
+    ) -> None:
+        # xdg-open resolves a relative folder against the gateway's directory,
+        # and as given a folder named `--manual` is one of its options. Joined,
+        # not normalized: the folder keeps its spelling.
+        for name in ("rel/dir", "plain", "--manual"):
+            (tmp_path / name).mkdir(parents=True)
+        monkeypatch.chdir(tmp_path)
+        assert _reveal_on_linux(launcher, target) == (
+            True,
+            [[launcher, os.path.join(os.getcwd(), folder)]],
+        )
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    @pytest.mark.parametrize(
+        ("tail", "folder"),
+        [
+            ("plain/f.txt", "plain"),
+            ("plain/sub", "plain"),
+            ("plain/sub/", "plain"),
+            ("plain/f.txt/", "plain"),
+            ("plain/f.txt/.", "plain"),
+            ("link/x.txt", "link"),
+            ("my dir/a b.txt", "my dir"),
+            ("caf\u00e9 \u65e5\u672c/\u30d5.txt", "caf\u00e9 \u65e5\u672c"),
+            ("line\nbreak/x.txt", "line\nbreak"),
+        ],
+        ids=[
+            "a-file",
+            "a-folder",
+            "a-folder-with-a-trailing-slash",
+            "a-file-with-a-trailing-slash",
+            "a-file-with-a-trailing-dot",
+            "a-linked-folder",
+            "spaces",
+            "non-ascii",
+            "a-line-break",
+        ],
+    )
+    def test_linux_hands_over_an_existing_folder_as_given(
+        self, tmp_path: Path, launcher: str, tail: str, folder: str
+    ) -> None:
+        # Each of these absolute folders reaches xdg-open byte for byte, and
+        # the link is not resolved.
+        for name in ("plain/sub", "my dir", "caf\u00e9 \u65e5\u672c", "line\nbreak"):
+            (tmp_path / name).mkdir(parents=True)
+        (tmp_path / "plain" / "f.txt").write_text("", encoding="utf-8")
+        (tmp_path / "link").symlink_to(tmp_path / "plain", target_is_directory=True)
+        assert _reveal_on_linux(launcher, f"{tmp_path}/{tail}") == (
+            True,
+            [[launcher, f"{tmp_path}/{folder}"]],
+        )
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    @pytest.mark.parametrize("target", ["/", "/etc"])
+    def test_linux_reveals_the_root(self, launcher: str, target: str) -> None:
+        assert _reveal_on_linux(launcher, target) == (True, [[launcher, "/"]])
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    @pytest.mark.parametrize("name", ["a\x00b", "a\ud800b"], ids=["nul", "lone-surrogate"])
+    def test_linux_declines_a_folder_name_no_file_system_holds(
+        self, tmp_path: Path, launcher: str, name: str
+    ) -> None:
+        # The spawn raises on these names, and not the OSError the reveal
+        # catches; the directory test answers for them first.
+        assert _reveal_on_linux(launcher, f"{tmp_path}/{name}/x") == (False, [])
+
+    @_POSIX_PATHS
+    @pytest.mark.parametrize("launcher", _XDG_OPEN_PATHS)
+    def test_linux_asks_for_the_gateway_s_directory_only_for_a_relative_folder(
+        self, tmp_path: Path, launcher: str
+    ) -> None:
+        # The gateway's own directory can be removed under it. An absolute
+        # folder never asks for it; a relative one has nothing to join to.
+        with patch("os.getcwd", side_effect=FileNotFoundError):
+            assert _reveal_on_linux(launcher, f"{tmp_path}/x.txt") == (True, [[launcher, str(tmp_path)]])
+            assert _reveal_on_linux(launcher, "rel/x.txt") == (False, [])
 
     def test_windows_uses_an_absolute_explorer(self) -> None:
         # Forward slashes on purpose: this test also runs on Linux, where
