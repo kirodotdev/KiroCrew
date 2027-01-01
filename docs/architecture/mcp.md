@@ -8359,7 +8359,7 @@ chat runtime sharing on (the Runtime Fabric preview, or the ACP runtime sharing 
 placed on a shared process that started before the refusal and still defers. On Crew's
 own KAS engine bundle (a spawn whose program sits under `<data home>/engines/kas` or the desktop app's
 staged engine copy),
-Crew's servers always defer: `tool_load` returns a tool's schema as a tool result and the call runs
+Crew's servers always defer, on a process started after a refusal too: `tool_load` returns a tool's schema as a tool result and the call runs
 through KAS's fixed `tool_call` meta-tool, so the request's `tools` array never changes
 mid-conversation and a signed thinking block stays valid. Measured on the bundled KAS
 0.66.33 with thinking models across 9-turn chats that loaded `kirocrew-*` and
