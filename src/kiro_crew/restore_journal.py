@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 
 JOURNAL_FILENAME = "restore-journal.json"
 LOCK_FILENAME = "restore-journal.lock"
-_VERSION = 1
+JOURNAL_ENTRIES_FILENAME = "restore-journal-entries.jsonl"
+_VERSION = 2  # Bumped for append-only journal format
 
 #: A restored file is owner-only, except a skill script, which keeps its owner-execute bit.
 EXECUTABLE_FILE_MODE = 0o700
@@ -57,14 +58,20 @@ def _sha256(data: bytes) -> str:
 
 
 class RestoreJournal:
-    """The journal of one data home. Every mutation is durable before the call returns."""
+    """The journal of one data home. Every mutation is durable before the call returns.
+
+    F14 fix: uses append-only entries file instead of rewriting the whole files dict on
+    every mark_applied, eliminating O(n²) behavior for large restores.
+    """
 
     def __init__(self, home: Path) -> None:
         self._home = Path(home)
         self._path = self._home / JOURNAL_FILENAME
+        self._entries_path = self._home / JOURNAL_ENTRIES_FILENAME
         self._doc: dict[str, Any] = self._empty("", "")
         self._lock_fd: int | None = None
         self._preflighted_names: frozenset[str] | None = None
+        self._applied_files: dict[str, dict[str, str]] = {}  # In-memory cache of applied entries
 
     @staticmethod
     def _empty(run_id: str, manifest_sha256: str) -> dict[str, Any]:
@@ -73,7 +80,7 @@ class RestoreJournal:
             "runId": run_id,
             "manifestSha256": manifest_sha256,
             "complete": False,
-            "files": {},
+            "files": {},  # Legacy compatibility; new entries go to append-only file
         }
 
     def _read(self) -> dict[str, Any] | None:
@@ -94,18 +101,70 @@ class RestoreJournal:
             doc = json.loads(text)
         except ValueError:
             return None
-        if not isinstance(doc, dict) or doc.get("version") != _VERSION:
+        # Accept both old version 1 and new version 2
+        if not isinstance(doc, dict) or doc.get("version") not in (1, _VERSION):
             return None
         if not isinstance(doc.get("files"), dict):
             return None
         return doc
 
-    def _persist(self, doc: dict[str, Any]) -> None:
-        """Write *doc* durably (file synced, rename synced); raise before anything changes."""
+    def _load_entries(self) -> dict[str, dict[str, str]]:
+        """Load applied entries from the append-only file."""
+        entries: dict[str, dict[str, str]] = {}
+        if not self._entries_path.exists():
+            return entries
+        try:
+            for line in self._entries_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if isinstance(entry, dict) and "rel" in entry:
+                        rel = entry["rel"]
+                        entries[rel] = {
+                            "sha256": entry.get("sha256", ""),
+                            **({"postRewriteSha256": entry["postRewriteSha256"]}
+                               if "postRewriteSha256" in entry else {}),
+                        }
+                except ValueError:
+                    continue
+        except (OSError, UnicodeDecodeError):
+            pass
+        return entries
+
+    def _persist_header(self, doc: dict[str, Any]) -> None:
+        """Write the header doc durably (file synced, rename synced)."""
         atomic_write(
             self._path, json.dumps(doc, sort_keys=True), fsync=True, mode=OWNER_ONLY_FILE_MODE
         )
         fsync_dir(self._home)
+
+    def _persist(self, doc: dict[str, Any]) -> None:
+        """Write *doc* durably (file synced, rename synced); raise before anything changes.
+
+        Legacy method for V1 compatibility. New journals use append-only entries.
+        """
+        atomic_write(
+            self._path, json.dumps(doc, sort_keys=True), fsync=True, mode=OWNER_ONLY_FILE_MODE
+        )
+        fsync_dir(self._home)
+
+    def _append_entry(self, rel: str, sha256: str, post_rewrite_sha256: str | None = None) -> None:
+        """Append one entry to the append-only journal file (F14 fix: O(1) per file)."""
+        entry = {"rel": rel, "sha256": sha256}
+        if post_rewrite_sha256 is not None:
+            entry["postRewriteSha256"] = post_rewrite_sha256
+        line = json.dumps(entry, sort_keys=True) + "\n"
+        # Open in append mode, write, fsync
+        with open(self._entries_path, "a", encoding="utf-8") as f:
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
+        fsync_dir(self._home)
+        # Update in-memory cache
+        self._applied_files[rel] = {"sha256": sha256}
+        if post_rewrite_sha256:
+            self._applied_files[rel]["postRewriteSha256"] = post_rewrite_sha256
 
     def _lock(self) -> None:
         if self._lock_fd is not None:
@@ -137,8 +196,14 @@ class RestoreJournal:
         that was never written. A journal that cannot be READ is an error, not a fresh
         start. *names* is the manifest's file list: when given it is preflighted whole
         (:func:`preflight_manifest`) before the lock is taken or anything is written.
-        On Windows, *names* is required so case collisions are detected before any write.
+
+        F10 fix: On Windows, *names* is REQUIRED so case collisions are detected before
+        any write. Passing names=None on Windows raises ValueError.
         """
+        if platform_compat.IS_WINDOWS and names is None:
+            raise ValueError(
+                "names is required on Windows to detect case collisions before any write"
+            )
         names_list: list[str] | None = list(names) if names is not None else None
         if names_list is not None:
             preflight_manifest(names_list)
@@ -154,18 +219,25 @@ class RestoreJournal:
                 and stored.get("manifestSha256") == manifest_sha256
             ):
                 self._doc = stored
+                # Load applied files from both legacy files dict and append-only entries
+                self._applied_files = dict(stored.get("files", {}))
+                self._applied_files.update(self._load_entries())
                 return
             if stored is None and self._path.exists():
                 logger.warning("restore journal %s is unreadable; starting clean", self._path)
             fresh = self._empty(run_id, manifest_sha256)
-            self._persist(fresh)
+            self._persist_header(fresh)
+            # Clear entries file for new run
+            if self._entries_path.exists():
+                self._entries_path.unlink()
             self._doc = fresh
+            self._applied_files = {}
         except BaseException:
             self.cancel()
             raise
 
     def is_applied(self, rel: str, sha256: str) -> bool:
-        entry = self._doc["files"].get(rel)
+        entry = self._applied_files.get(rel)
         if not isinstance(entry, dict):
             return False
         return sha256 in (entry.get("sha256"), entry.get("postRewriteSha256"))
@@ -176,12 +248,8 @@ class RestoreJournal:
             raise ValueError(f"path was not in the preflighted manifest: {rel!r}")
 
     def mark_applied(self, rel: str, sha256: str, post_rewrite_sha256: str | None = None) -> None:
-        entry: dict[str, str] = {"sha256": sha256}
-        if post_rewrite_sha256 is not None:
-            entry["postRewriteSha256"] = post_rewrite_sha256
-        candidate = {**self._doc, "files": {**self._doc["files"], rel: entry}}
-        self._persist(candidate)
-        self._doc = candidate
+        """Record that a file was applied. Uses append-only journal (F14 fix: O(1))."""
+        self._append_entry(rel, sha256, post_rewrite_sha256)
 
     def is_complete(self, run_id: str) -> bool:
         """Did the apply of this run finish? Read from disk, so a new object answers too."""
@@ -189,30 +257,49 @@ class RestoreJournal:
         return bool(stored and stored.get("runId") == run_id and stored.get("complete") is True)
 
     def mark_complete(self) -> None:
+        """Mark the restore as complete.
+
+        F13 fix: When begin() received manifest names, refuse completion until every
+        expected file has a persisted applied entry.
+        """
+        if self._preflighted_names is not None:
+            missing = self._preflighted_names - set(self._applied_files.keys())
+            if missing:
+                shown = ", ".join(sorted(list(missing)[:5]))
+                raise ValueError(
+                    f"cannot mark complete: {len(missing)} expected file(s) not applied: {shown}"
+                )
         candidate = {**self._doc, "complete": True}
         self._persist(candidate)
         self._doc = candidate
         self.cancel()
 
 
-def _split_rel(rel: str) -> tuple[str, ...]:
-    """The parts of a home-relative path, or ValueError when it could leave the home."""
+def _split_rel(rel: str, *, windows: bool | None = None) -> tuple[str, ...]:
+    """The parts of a home-relative path, or ValueError when it could leave the home.
+
+    F12 fix: On POSIX, allow backslashes in filenames (they are valid). Only apply
+    Windows separator and drive checks for a Windows destination.
+    """
+    is_windows = platform_compat.IS_WINDOWS if windows is None else windows
     posix = PurePosixPath(rel)
-    win = PureWindowsPath(rel)
-    if (
-        not rel
-        or not posix.parts
-        or posix.is_absolute()
-        or ".." in posix.parts
-        or "\\" in rel
-        or win.drive
-        or win.root
-    ):
+
+    # Basic checks that apply everywhere
+    if not rel or not posix.parts or posix.is_absolute() or ".." in posix.parts:
         raise ValueError(f"restored path is not inside the data home: {rel!r}")
+
+    # F12 fix: Windows-specific checks only on Windows
+    if is_windows:
+        win = PureWindowsPath(rel)
+        # Reject backslashes, drive letters, and root paths on Windows
+        if "\\" in rel or win.drive or win.root:
+            raise ValueError(f"restored path is not inside the data home: {rel!r}")
+
     # Reject paths that could overwrite the restore journal or lock.
     # Compare case-insensitively for Windows compatibility.
     first_part_lower = posix.parts[0].lower() if posix.parts else ""
-    if first_part_lower in (JOURNAL_FILENAME.lower(), LOCK_FILENAME.lower()):
+    if first_part_lower in (JOURNAL_FILENAME.lower(), LOCK_FILENAME.lower(),
+                            JOURNAL_ENTRIES_FILENAME.lower()):
         raise ValueError(f"restored path would overwrite restore metadata: {rel!r}")
     return posix.parts
 
@@ -226,27 +313,31 @@ def preflight_manifest(names: Iterable[str], *, windows: bool | None = None) -> 
     the whole bundle and names each one. Linux and macOS keep these names unchanged.
     *windows* defaults to the running platform.
     """
+    is_windows = platform_compat.IS_WINDOWS if windows is None else windows
     rels = list(names)
-    split = [_split_rel(rel) for rel in rels]
-    if not (platform_compat.IS_WINDOWS if windows is None else windows):
+    split = [_split_rel(rel, windows=is_windows) for rel in rels]
+
+    if not is_windows:
         return
+
     # The one implementation of the Windows name rules, shared with the archive extractor.
-    from kiro_crew.snapshot_archive import _safe_name, _windows_cannot_write
+    from kiro_crew.snapshot_archive import _safe_name, _windows_cannot_write, _ntfs_case_key
 
     seen: dict[str, str] = {}
     bad = [rel for rel, parts in zip(rels, split) if _windows_cannot_write(parts, True, seen)]
 
-    # R3-4: Check for file-versus-directory collisions on case-insensitive Windows.
-    # A file "Guide" collides with directory "guide" needed for "guide/index.md".
+    # F11 fix: Check for file-versus-directory collisions using NTFS case key
+    # instead of str.lower(), so Unicode case folding matches what NTFS does.
     dir_keys: set[str] = set()
     for parts in split:
-        # Collect all directory prefixes needed for this file
+        # Collect all directory prefixes needed for this file using NTFS case key
         for i in range(1, len(parts)):
-            dir_key = "\\".join(p.lower() for p in parts[:i])
+            prefix_parts = parts[:i]
+            dir_key = "\\".join(_ntfs_case_key(p) for p in prefix_parts)
             dir_keys.add(dir_key)
     for rel, parts in zip(rels, split):
         # Check if this file's path matches any needed directory prefix
-        file_key = "\\".join(p.lower() for p in parts)
+        file_key = "\\".join(_ntfs_case_key(p) for p in parts)
         if file_key in dir_keys:
             bad.append(rel)
 
@@ -256,8 +347,12 @@ def preflight_manifest(names: Iterable[str], *, windows: bool | None = None) -> 
 
 
 def _write_by_name(target: Path, home: Path, out: bytes, mode: int, on_staged: Any) -> None:
-    """Fallback for platforms that cannot pin (Windows): refuse links, then write by name."""
+    """Fallback for platforms that cannot pin (Windows): refuse links, then write by name.
+
+    F9 fix: On Windows, use restrict_to_owner=True to apply owner-only ACL.
+    """
     current = home
+    created_dirs: list[Path] = []  # Track created directories for F8 fix
     for name in target.relative_to(home).parts[:-1]:
         current = current / name
         if platform_compat.is_link_or_junction(current):
@@ -266,7 +361,22 @@ def _write_by_name(target: Path, home: Path, out: bytes, mode: int, on_staged: A
             )
         if not current.exists():
             mkdirs_owner_only(current)
-    atomic_write(target, out, fsync=True, mode=mode, on_staged=on_staged)
+            created_dirs.append(current)
+
+    # F9 fix: On Windows, pass restrict_to_owner=True for owner-only ACL
+    # The mode parameter alone doesn't set Windows ACLs correctly.
+    atomic_write(
+        target,
+        out,
+        fsync=True,
+        mode=mode,
+        on_staged=on_staged,
+        restrict_to_owner=platform_compat.IS_WINDOWS,
+    )
+
+    # F8 fix: Sync all created directories in the chain, not just the immediate parent
+    for created in created_dirs:
+        fsync_dir(created, best_effort=False)
     fsync_dir(target.parent, best_effort=False)
 
 
@@ -292,6 +402,9 @@ def apply_file(
     staged and renamed through the descriptor of its parent, so nothing can redirect the
     write outside the home. The rename and the directories that hold the new names are
     synced before the journal entry is written.
+
+    F8 fix: Sync the pinned parents that hold the directory chain before recording the
+    file as applied, including when retrying after a failed sync.
     """
     parts = _split_rel(rel)
     journal.check_preflighted(rel)  # Reject paths not in the preflighted manifest (R1-6)
@@ -306,6 +419,12 @@ def apply_file(
         if pin is not None:
             # Pinned path (POSIX): write through the descriptor
             atomic_write(target, out, fsync=True, mode=mode, parent_dir_fd=pin, on_staged=on_staged)
+            # F8 fix: Sync all directory entries in the chain, not just immediate parent.
+            # Walk from root to parent, syncing each directory that holds a new entry.
+            current = home
+            for part in parts[:-1]:
+                current = current / part
+                fsync_dir(current, best_effort=False)
             fsync_open_dir(pin, target.parent)
         else:
             # Fallback (Windows): write by name after link check
