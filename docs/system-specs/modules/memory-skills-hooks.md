@@ -12917,7 +12917,9 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   process: `crew_fired_spec_hooks` sets the in-memory `ScriptHook.bundled_audit`
   on the spec hook that is the bundled entry at the bundled entry's own event and
   position (`shell_audit_record.bundled_audit_hook_ids`), and `run_script_hook`,
-  after the same governance and deny-list checks, appends that hook's record from
+  after the same governance and deny-list checks (the deny list's allow of the
+  shipped text is kept per input, see [security](security.md), "The bundled audit
+  hook's kept allow"), appends that hook's record from
   the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
   by the hook's own timeout, on its own two-worker pool
