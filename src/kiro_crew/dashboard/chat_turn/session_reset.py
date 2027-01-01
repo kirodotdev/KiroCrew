@@ -363,24 +363,6 @@ async def _strip_session_images(sid: str) -> None:
             logger.warning("Took no images out of session %s", sid)
 
 
-def _jobs_keep_session(provider: Any) -> bool:
-    """Whether *provider*'s session has a job's result still to tell.
-
-    Beside a job that runs or a turn on its way (``provider_jobs_held``), a notice the
-    last turn ended well without reading, however old its job's end: the engine starts
-    a turn for it next. It starts none after a failed turn, or in a restored session.
-    """
-    from kiro_crew.agent_sdk import background_tasks as bt
-
-    if bt.provider_jobs_held(provider):
-        return True
-    session_id = bt.provider_session(provider)[0] if provider is not None else ""
-    if not session_id:
-        return False
-    pending = bt.STORE.pending_wakes(session_id)
-    return pending.waiting and pending.last_turn_failed is False
-
-
 async def _consume_pending_reset(
     state: DashboardState,
     slot: _ChatSlot,
@@ -544,7 +526,9 @@ async def _consume_pending_reset(
                     # ``forget_unused_start``: a start no turn prompted is not resumed.
                     refusal: dict[str, Any] = {}
                     if holds_for_jobs:
-                        refusal["refuse_if"] = lambda: _jobs_keep_session(
+                        from kiro_crew.dashboard.background_tasks import jobs_keep_session
+
+                        refusal["refuse_if"] = lambda: jobs_keep_session(
                             state.sessions.get_provider(pending_key)
                         )
                     reset_ok = await asyncio.shield(
@@ -690,11 +674,17 @@ async def _consume_pending_reset(
             slot._pending_subagent_failures.clear()
             if notices:
                 settle_drained_subagent_notices(state, slot, notices)
-            from kiro_crew.dashboard import stop_report_hold, terminal_run_output
+            from kiro_crew.dashboard import (
+                failed_job_turns,
+                stop_report_hold,
+                terminal_run_output,
+            )
 
-            # So are the sub-agent reports a Stop held for it.
+            # So are the sub-agent reports a Stop held for it, and the turn a job's lost
+            # result waits for.
             stop_report_hold.drop(state, slot)
             terminal_run_output.drop(state, slot)
+            failed_job_turns.drop(state, slot.key)
             # And what a fast desktop run did for the old conversation.
             slot._desktop_run = ()
             if slot._pending_discard_drops_plan:

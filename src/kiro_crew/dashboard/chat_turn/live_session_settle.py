@@ -119,12 +119,14 @@ async def _settle_live_session(
     # Commit a pending session_set_model pick before get_or_create reads
     # slot.model. The pick's authorization is re-checked in the same
     # synchronous step as the write; when the model changed, queue a reset
-    # so the consume below cold-starts this turn on the new model.
+    # so the consume below cold-starts this turn on the new model, or, for a
+    # background job's sake, the switch in place below.
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard.session_control import (
         apply_deferred_model_switch,
         apply_pending_model_pick,
         arm_model_switch_reset,
+        owe_model_switch,
         prewarm_enabled_check,
     )
 
@@ -134,7 +136,7 @@ async def _settle_live_session(
             # synchronous gate below does no file IO on the loop.
             await prewarm_enabled_check()
         if apply_pending_model_pick(state, slot):
-            arm_model_switch_reset(state, slot)
+            owe_model_switch(state, slot)
             # The commit above is memory-only; persist it before the provider is
             # acquired, so a gateway exit mid-turn does not restore the old pin.
             # Awaiting here is safe: the gate and the write already happened in

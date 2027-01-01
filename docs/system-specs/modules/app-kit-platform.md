@@ -17123,11 +17123,12 @@ and a queued `session_set_model` pick (`_pending_model_pick`) answers `"pick pen
 each with nothing written. Otherwise `slot.model` is written, `_model_pick_gen` bumped
 (the model-fallback restore leaves a deliberate pick alone, and an app that records the
 generation still tells a person's later pick from its own),
-`session_control.arm_model_switch_reset` armed, so the next turn consumes the deferred
-reset and resumes the conversation on the new model while a running session is never
-cut, and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
+the switch owed to the next turn (`session_control.owe_model_switch`), which consumes the
+deferred reset and resumes the conversation on the new model, so neither a running session
+nor a background job of it is cut (while a job holds the session, it takes the model in
+place), and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
 pick ends "Auto (decision model)" routing (`slot.jev_route = False`) whether or not the
-model moves, and a pick equal to the pin still writes and arms the reset while a fallback
+model moves, and a pick equal to the pin still writes and owes the switch while a fallback
 model serves the session (`_active_fallback_model`, `_refusal_fallback_primary`). The same
 model with neither writes nothing. Before any of it, a
 slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel
