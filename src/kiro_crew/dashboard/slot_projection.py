@@ -587,15 +587,21 @@ class SlotProjection:
         # its creation: an empty value would send the dashboard on to ``last_ts``,
         # which is that row. A chat with no row at all stays empty here, as before.
         last_turn_ts = summary.last_written_ts or (slot.created_at if last_ts else "")
+        fabric_on = runtime_fabric_on()
+        if fabric_on:
+            from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
         if in_flight:
-            prompt_ts = next(
-                (
-                    message.get("ts") or ""
-                    for message in reversed(rows)
-                    if message.get("role") in prompt_roles
-                ),
-                "",
-            )
+            if fabric_on:
+                prompt_ts = slot_row_memo_fabric.prompt_ts(slot, rows, prompt_roles)
+            else:
+                prompt_ts = next(
+                    (
+                        message.get("ts") or ""
+                        for message in reversed(rows)
+                        if message.get("role") in prompt_roles
+                    ),
+                    "",
+                )
             queued_ts = slot._last_enqueue_ts if slot._queue else ""
             last_turn_ts = prompt_ts
             if queued_ts:
@@ -614,10 +620,7 @@ class SlotProjection:
         needs_input = bool(slot._question_pending) or kas_slot_needs_person(
             str(getattr(slot, "key", "") or "")
         )
-        fabric_on = runtime_fabric_on()
         if fabric_on:
-            from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
-
             cut_end = None if in_flight else slot_row_memo_fabric.cut_turn_end(slot, rows)
         else:
             cut_end = None if in_flight else cut_turn_end(rows)

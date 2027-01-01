@@ -40,7 +40,8 @@ from kiro_crew.dashboard import cut_turn, slot_row_memo_fabric
 from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
 from kiro_crew.dashboard.chat_utils_injected_rows import _reorder_queued_rows
 from kiro_crew.dashboard.handlers import credential_redaction
-from kiro_crew.dashboard.state import _TRANSIENT_ROLES, DashboardState
+from kiro_crew.dashboard.slot_row_memo import MAX_MEMO_TAIL
+from kiro_crew.dashboard.state import _PROMPT_ROLES, _TRANSIENT_ROLES, DashboardState
 from kiro_crew.dashboard.state_parts import slots_frame
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.messaging.link import ChannelLink
@@ -543,48 +544,58 @@ def _chat_gone_on(state: DashboardState) -> Any:
     return slot
 
 
-class _Rows(list):  # type: ignore[type-arg]
-    """A chat's rows, counting the walks that read every one of them."""
+class _Row(dict):  # type: ignore[type-arg]
+    """A row that counts how often it is read."""
 
-    walks = 0
+    reads = 0
 
-    def __iter__(self) -> Any:
-        yield from super().__iter__()
-        self.walks += 1
+    def get(self, *key: Any) -> Any:
+        self.reads += 1
+        return super().get(*key)
 
 
+@pytest.mark.parametrize("running", [False, True], ids=["at rest", "in a turn"])
 def test_an_unchanged_chat_is_walked_once_whoever_reads(
-    state: DashboardState, redaction_off: None, monkeypatch: pytest.MonkeyPatch
+    state: DashboardState, redaction_off: None, running: bool
 ) -> None:
-    cuts: list[int] = []
-    real = cut_turn.cut_turn_end
-    monkeypatch.setattr(cut_turn, "cut_turn_end", lambda rows: cuts.append(len(rows)) or real(rows))
-    slot = _chat_gone_on(state)
-    rows = slot.messages = _Rows(slot.messages)
-    cuts.clear()
+    """In a turn too, where the newest prompt is as far up as the turn is long."""
+    slot = state.get_or_create_slot("chat-a")
+    slot.append("user", "count the files", "msg")
+    for _ in range(MAX_MEMO_TAIL + 1):  # past the rows the summary's memo compares each time
+        slot.append("tool", "Running: ls", "tool")
+    slot.append("assistant", "twelve so far", "msg")
+    slot._task = MagicMock(done=lambda: False) if running else None
+    old = slot.messages[1] = _Row(slot.messages[1])
+    reads = []
     for off in (True, False, True):
         redaction_seams.publish(off)
         for scope in READERS.values():
             with scope():
                 (row,) = state.serialize_slots()
-            assert row["interrupted"] is False and row["messages"] == 7
-    assert cuts == [7] and rows.walks == 1
+            assert row["running"] is running and row["interrupted"] is False
+            assert row["last_turn_ts"] == slot.messages[0 if running else -1]["ts"]
+            assert row["messages"] == len(slot.messages)
+            reads.append(old.reads)
+    assert reads[0] > 0 and set(reads) == {reads[0]}
 
 
-def _kept(slot: Any) -> tuple[int | None, int]:
-    """Where the cut turn of *slot* ends and how many of its rows are saved ones, as kept."""
+def _kept(slot: Any) -> tuple[int | None, int, str]:
+    """Where the cut turn of *slot* ends, how many of its rows are saved ones and when it was
+    last asked something, as kept."""
     rows = slot.messages
     return (
         slot_row_memo_fabric.cut_turn_end(slot, rows),
         slot_row_memo_fabric.durable_rows(slot, rows, _TRANSIENT_ROLES),
+        slot_row_memo_fabric.prompt_ts(slot, rows, _PROMPT_ROLES),
     )
 
 
-def _walked(slot: Any) -> tuple[int | None, int]:
-    """The same two, read off the rows."""
+def _walked(slot: Any) -> tuple[int | None, int, str]:
+    """The same three, read off the rows."""
     rows = slot.messages
     saved = [row for row in rows if row["role"] not in _TRANSIENT_ROLES]
-    return cut_turn.cut_turn_end(rows), len(saved)
+    asked = [row["ts"] for row in rows if row["role"] in _PROMPT_ROLES]
+    return cut_turn.cut_turn_end(rows), len(saved), asked[-1] if asked else ""
 
 
 def _fill_the_window(slot: Any) -> None:
@@ -605,23 +616,28 @@ def _drop_the_message(slot: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    ("change", "want"),
+    ("change", "cut_end", "saved", "prompt"),
     [
-        (lambda slot: slot.append("user", "thanks", "msg"), (None, 8)),
-        (_fill_the_window, (None, 6)),
-        (_make_the_message_a_wake_up, (3, 7)),
-        (_drop_the_message, (3, 6)),
-        (lambda slot: slot.messages.clear(), (None, 0)),
+        (lambda slot: slot.append("user", "thanks", "msg"), None, 8, 7),
+        (_fill_the_window, None, 6, 4),
+        (_make_the_message_a_wake_up, 3, 7, 5),
+        (_drop_the_message, 3, 6, 3),
+        (lambda slot: slot.messages.clear(), None, 0, None),
     ],
     ids=["a new row", "a full window", "an edited row", "a dropped row", "no row left"],
 )
 def test_each_change_of_the_rows_ends_what_was_kept(
-    state: DashboardState, change: Callable[[Any], Any], want: tuple[int | None, int]
+    state: DashboardState,
+    change: Callable[[Any], Any],
+    cut_end: int | None,
+    saved: int,
+    prompt: int | None,
 ) -> None:
     slot = _chat_gone_on(state)
-    assert _kept(slot) == (None, 7)
+    assert _kept(slot) == (None, 7, slot.messages[5]["ts"])
     change(slot)
-    assert _kept(slot) == _walked(slot) == want
+    asked = "" if prompt is None else slot.messages[prompt]["ts"]
+    assert _kept(slot) == _walked(slot) == (cut_end, saved, asked)
 
 
 def test_a_reorder_of_the_queue_moves_the_place_of_a_cut_turn(state: DashboardState) -> None:
@@ -630,11 +646,11 @@ def test_a_reorder_of_the_queue_moves_the_place_of_a_cut_turn(state: DashboardSt
     slot.append("queued", "later", json.dumps({"queue_id": "q1"}))
     _cut_chat(state)
     slot.append("queued", "later", json.dumps({"queue_id": "q2"}))
-    assert _kept(slot) == _walked(slot) == (4, 5)
+    assert _kept(slot) == _walked(slot) and _kept(slot)[0] == 4
     before = slot._dirty_gen, len(slot.messages), slot.messages[-1]
     _reorder_queued_rows(slot.messages, ["q1", "q2"])
     assert before == (slot._dirty_gen, len(slot.messages), slot.messages[-1])
-    assert _kept(slot) == _walked(slot) == (3, 5)
+    assert _kept(slot) == _walked(slot) and _kept(slot)[0] == 3
 
 
 #: The rows that say whether a cut turn waits, and the queued ones its place counts.

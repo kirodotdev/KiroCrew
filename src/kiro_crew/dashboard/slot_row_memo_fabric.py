@@ -12,8 +12,8 @@ Two things are kept here, each for as long as its chat lives:
   Any change of the setting, whoever makes it, or of the platform's policy ends them, and
   no other reader has a stamp that finds them. The fourth memo of a row, its source-link
   chips, holds nothing that redaction touches and stays the slot's own.
-* What the walks over all rows of a chat give (:func:`cut_turn_end`, :func:`durable_rows`),
-  for every pass. A row added, edited or removed ends it.
+* What the walks over all rows of a chat give (:func:`cut_turn_end`, :func:`durable_rows`,
+  :func:`prompt_ts`), for every pass. A row added, edited or removed ends it.
 """
 
 from __future__ import annotations
@@ -107,7 +107,8 @@ def _walked(slot: Any, rows: Sequence[Any]) -> dict[str, Any]:
     A row added or removed changes the number of rows or the newest one, and an edit moves
     ``_dirty_gen``, or a restart would lose it. What is edited without that decides nothing
     kept here: the order of the queued rows, the state of a card, what a running turn writes
-    on its own tool rows. None of it depends on who reads.
+    on its own tool rows. Whether a turn was cut short (``is_turn_interrupted``) reads the
+    last of these, so each pass asks that again. None of it depends on who reads.
     """
     newest = rows[-1] if rows else None
     held = _walks.get(slot)
@@ -137,3 +138,13 @@ def durable_rows(slot: Any, rows: list[dict[str, Any]], transient_roles: frozens
     if "durable_rows" not in walked:
         walked["durable_rows"] = sum(1 for row in rows if row.get("role") not in transient_roles)
     return walked["durable_rows"]
+
+
+def prompt_ts(slot: Any, rows: list[dict[str, Any]], prompt_roles: frozenset[str]) -> str:
+    """When the newest of *rows* with a prompt's role was written, looked for again only when
+    they changed: in a long turn that row is as far up as the turn is long."""
+    walked = _walked(slot, rows)
+    if "prompt_ts" not in walked:
+        asked = (row.get("ts") or "" for row in reversed(rows) if row.get("role") in prompt_roles)
+        walked["prompt_ts"] = next(asked, "")
+    return walked["prompt_ts"]
