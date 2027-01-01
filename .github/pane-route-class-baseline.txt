@@ -493,6 +493,7 @@ POST /api/mcp/project-servers/approve
 POST /api/mediated-secret-capability
 POST /api/mediated-secret-request
 POST /api/member-records/{slug}
+POST /api/member-routing/decision
 POST /api/member/self/capabilities
 POST /api/member/self/goals/key-result
 POST /api/member/self/goals/read
