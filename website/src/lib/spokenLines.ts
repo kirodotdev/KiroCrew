@@ -45,6 +45,8 @@ interface Audible {
   until: number | null
   /** It was stopped before its end. */
   cut?: boolean
+  /** When the loudspeaker was surely through with it, null where the browser does not say how late that one is. */
+  over?: number | null
 }
 
 /** How long a stretch that stopped is kept: as long as a phrase can last, since a stream ends
@@ -94,16 +96,21 @@ export function noteSpoken(text: string): void {
 }
 
 /** *text* is what the voice reads aloud from *at* on (one synthesis request: a
- *  sentence, or several sent together), or nothing reads aloud (null). */
-export function noteAudible(text: string | null, at: number = Date.now()): void {
+ *  sentence, or several sent together), or nothing reads aloud (null). The
+ *  loudspeaker plays it *late* ms after that, null where the browser gives no
+ *  number: a line is kept with the time it is heard, for the microphone hears it
+ *  then. *waited*: the player that ended the line before may have waited for the
+ *  loudspeaker, so that line is over by *at*, and surely only *late* ms after it. */
+export function noteAudible(text: string | null, at: number = Date.now(), late: number | null = null, waited = false): void {
   const line = text?.trim() ?? ''
   const last = audible.at(-1)
+  const heard = at + (late ?? 0)
   if (last && last.until === null) {
     if (last.text === line) return
-    audible = [...audible.slice(0, -1), { ...last, until: at }]
+    audible = [...audible.slice(0, -1), { ...last, until: waited ? at : heard, over: late === null ? null : heard }]
   }
   if (!line) return
-  audible = [...audible.filter(({ until }) => until !== null && at - until <= KEEP_AUDIBLE_MS), { text: line, ...wordsOf.get(line), from: at, until: null }]
+  audible = [...audible.filter(({ until }) => until !== null && at - until <= KEEP_AUDIBLE_MS), { text: line, ...wordsOf.get(line), from: heard, until: null }]
   if (current) current.heard = line
 }
 
@@ -122,15 +129,16 @@ export function noteVoiceCut(inLine = false): void {
 /** Nothing plays, waits in a queue or is being synthesized, at *at*. A reply
  *  that plays to its end here ended when the last of its lines read aloud
  *  stopped, the newest stretch, which can be long before *at* when the turn's
- *  end marks it complete after its audio went quiet. One none of whose lines
- *  played ends here unheard. */
+ *  end marks it complete after its audio went quiet, and after it while a late
+ *  loudspeaker still plays a PCM line. Not when it was surely `over`: an answer can
+ *  begin once a media element ends. One none of whose lines played ends here unheard. */
 export function noteVoiceIdle(at: number = Date.now()): void {
   const reply = current
   if (!reply || !reply.complete || reply.cut || reply.played) return
   reply.played = true
   // A reply none of whose lines played was not heard: nobody is told of it.
   if (reply.heard === null) return
-  const played = { last: reply.heard, at: Math.min(at, audible.at(-1)?.until ?? at) }
+  const played = { last: reply.heard, at: audible.at(-1)?.until ?? at }
   for (const listener of [...listeners]) listener(played)
 }
 
@@ -176,13 +184,15 @@ export interface ReadLine {
   from: number
   /** It was heard from its start to its end. */
   whole: boolean
+  /** When it was surely over, null while it plays and where the browser does not say how late the loudspeaker is. */
+  over: number | null
 }
 
 /** What the voice read aloud at any moment from *since* to *until*, oldest first. A line only
  *  queued is not in it. */
 export function linesSince(since: number, until = Infinity): readonly ReadLine[] {
   return audible.filter(a => (a.until === null || a.until >= since) && a.from <= until)
-    .map(a => ({ forms: a.words ? [a.text, a.words] : [a.text], said: a.words ?? a.reading ?? a.text, from: a.from, whole: a.until !== null && a.until <= until && !a.cut }))
+    .map(a => ({ forms: a.words ? [a.text, a.words] : [a.text], said: a.words ?? a.reading ?? a.text, from: a.from, whole: a.until !== null && a.until <= until && !a.cut, over: a.over ?? null }))
 }
 
 /** The forms of each of *lines* but *except*, a line as written. */
@@ -190,9 +200,9 @@ export function formsOf(lines: readonly ReadLine[], except?: string): readonly s
   return lines.filter(line => line.forms[0] !== except).flatMap(line => line.forms)
 }
 
-/** `linesSince` *since*, by default what plays now, in every form. */
+/** `linesSince` *since*, by default what plays now, in every form. What a late loudspeaker has yet to play is not in it. */
 export function playedSince(since: number = Date.now()): readonly string[] {
-  return formsOf(linesSince(since))
+  return formsOf(linesSince(since, Date.now()))
 }
 
 /** Forget every line, reply and stretch that played: for tests. */

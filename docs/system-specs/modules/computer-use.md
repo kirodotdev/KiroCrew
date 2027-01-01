@@ -12525,7 +12525,9 @@ what played (`noteAudible`), and the lines handed to synthesis (`noteSpoken`, by
 What played is the text the audio playing now voices (the oldest PCM chunk not yet
 ended, the audio element's, or the webview's speech once it starts: the `sentence`
 each `voice_chunk` says it voiced, markup taken out, else the request's text) and when
-each stopped. The panel registers its Speak
+each stopped. These are the times of the loudspeaker, which the microphone hears: a
+wireless one can play more than half a second after the player (voice-streaming.md,
+`VoicePcmPlayer.latency`). The panel registers its Speak
 replies `bySentence` (`lib/autoSpeakSlots.ts`), so `enqueueVoiceSynthesis` cuts what
 it is handed where each sentence and code fence ends (`voiceSentences`: a stop, `!` or
 `?` before a space or the end, or a CJK stop; never a line break, a clause or a mark
@@ -12648,6 +12650,23 @@ A line read in the last 8 s also comes off where nothing tells a start: a soft e
 like a person who says it back first, so only the request goes. All this was measured with the local recognizer and
 replies read aloud; the live voice was not measured for it: its frames have no such key, and nothing goes by letters
 while it runs.
+A correction has most of the words of its line ("Don't close the back door." over "Close the back door."), so by its
+words it is an echo. The sound tells them apart: an echo ends with the voice, and a cough or a knock is short. One sound
+of the phrase (`SpeechStart.sounds`, with no break of `BARGE_IN_QUIET_MS` in it) that was still heard for `ECHO_TAIL_MS`
+once the last line read was over is the person's: of someone who talks over a reply, which stops it, and goes on, or who
+speaks once the line is over. Only what was heard and read until its last words came counts, since neither a noise nor a
+line after them is in them. Then only an utterance all of whose words were read since it began, by the recognizer's
+start where it tells one, counts as the echo, and here the words of a number count too ("Three, brown bread." over "3,
+Brown bread."). A sound that a line was read after shows nothing, since it can be a noise before that line. Nor does one
+still going at the endpoint, a noise that does not end or the next phrase, nor any when the endpoint says that the next
+phrase had begun (`next_began`). A correction that ends with the voice, that the meter does not hear, or that does not
+stop the reply is still dropped. The voice's own line, heard with a wrong word, is sent when a long noise went on behind
+it while its words still came. A loudspeaker that plays late does not do it, since a line is over when the loudspeaker
+is surely through with it (`ReadLine.over`, voice-streaming.md); one that plays half a second later than the browser
+says still does. Where the browser says nothing, no sound makes such words the person's. The reverse is no rule: a
+word or two last as long as a short line, so a sound that begins and ends with a line can be the person's too. Only the
+local recognizer was measured. The rule is the same with another speech-to-text, and it is left out while the live voice
+runs.
 What begins after a question the voice read to its end goes though it repeats the question's
 words, as "Mail" after "Notes or Mail?" does, while nothing plays since. When no sound dates such words
 (a voice too quiet for the meter), they go when they came after the question ended, unless they are the whole question, word for word (`isWholeLine`),

@@ -106,6 +106,16 @@ describe('PCM streaming playback', () => {
     player.close()
   })
 
+  it.each([[0.5, 750], [0, null], [undefined, null]])('says how many ms later the loudspeaker is heard, from an output latency of %s s: %s', (outputLatency, late) => {
+    const { player } = setup()
+    const Running = globalThis.AudioContext
+    vi.stubGlobal('AudioContext', function () { return Object.assign(new Running(), { outputLatency, baseLatency: 0.25 }) })
+    expect(player.latency()).toBeNull()
+    player.unlock()
+    expect(player.latency()).toBe(late)
+    player.close()
+  })
+
   it('schedules adjacent chunks without a media-element loading gap', async () => {
     const { player, nodes, playing, error } = setup()
     player.enqueue(new ArrayBuffer(2))

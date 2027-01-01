@@ -1061,6 +1061,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  With the local speech-to-text you can correct a sentence in its own words ("Don't close the back door") while you
+  hear it or after it. Say it aloud: when you talk for half a second after the voice stopped, it is usually sent.
   The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
   it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
   it misheard one of them, such as a short item of a numbered list, and you said nothing after it, it is still not
