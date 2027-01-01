@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import restore_journal
+from kiro_crew import platform_compat, restore_journal
+from kiro_crew.pinned_fs import PinnedPathRefusal
 from kiro_crew.restore_journal import (
     RestoreInProgress,
     RestoreJournal,
@@ -179,7 +180,7 @@ class TestContainment:
         (home / "sessions").symlink_to(outside, target_is_directory=True)
         journal = RestoreJournal(home)
         journal.begin(RUN, MANIFEST)
-        with pytest.raises(ValueError):
+        with pytest.raises(PinnedPathRefusal):
             apply_file(journal, home, "sessions/a.jsonl", b"x")
         assert list(outside.iterdir()) == []
         assert not journal.is_applied("sessions/a.jsonl", _sha(b"x"))
@@ -284,8 +285,8 @@ class TestDurabilityAndRetry:
     def test_no_entry_is_written_when_the_new_name_cannot_be_synced(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        if not restore_journal._pinned_walk_supported():
-            pytest.skip("pinned walk only")
+        if not platform_compat.IS_POSIX:
+            pytest.skip("pinned walk only available on POSIX")
         journal = RestoreJournal(tmp_path)
         journal.begin(RUN, MANIFEST)
 
