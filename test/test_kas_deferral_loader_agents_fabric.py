@@ -30,7 +30,7 @@ from test_kas_engine_loader import _Gate
 
 import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent as agent_mod
-from kiro_crew import runtime_ownership
+from kiro_crew import runtime_ownership, runtime_ownership_leases_fabric
 from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp import kas_deferral_share_fabric as sharing
 from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
@@ -299,6 +299,24 @@ class TestOrdinaryUse(_Shipped):
             assert await self.open(_CHAT) is first
 
         asyncio.run(go())
+
+    def test_the_next_ordinary_chat_finds_its_engine_running_on_a_small_host(self):
+        """It keeps two engines nobody is on, and a conductor beside the chat and its worker
+        makes three. In whatever order they end, the chats' is one of the two."""
+        self.mp.setattr(runtime_ownership_leases_fabric, "spread_processes", lambda: 2)
+        agents = {_key(1): _CHAT, _key(2): _CONDUCTOR, _key(3): _WORKER}
+
+        async def go(order: tuple[str, ...]) -> None:
+            table = self.new_gateway()
+            table.person_chats = {_key(1), _key(2), _key(4)}.__contains__
+            for key, agent in agents.items():
+                await self.open(agent, key)
+            for key in order:
+                await table.release(self.leases[key], keep_spare=True)
+            assert await self.open(_CHAT, _key(4)) is self.engines[0], order
+
+        for order in itertools.permutations(agents):
+            asyncio.run(go(order))
 
     @pytest.mark.parametrize("answered", [False, True])
     def test_a_chat_made_a_conductor_goes_back_to_the_engine_that_still_holds_it(self, answered):

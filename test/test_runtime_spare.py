@@ -9,6 +9,7 @@ reaches no agent process, and a gateway shutdown kills it and keeps no new one.
 from __future__ import annotations
 
 import asyncio
+import itertools
 
 import pytest
 from runtime_fabric_fakes import runtime_spawner
@@ -84,20 +85,39 @@ async def test_an_idle_spare_is_killed(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("person", [True, False])
 async def test_spares_up_to_the_burst_width_are_kept_and_a_plain_release_keeps_none(
-    monkeypatch,
+    monkeypatch, person
 ):
     monkeypatch.setattr(rof, "spread_processes", lambda: 2)
+    ro.table().person_chats = lambda _key: person
     spawn = runtime_spawner(_Runtime)
     a = await _place("k1", "dashboard:chat-1-1", spawn)
     b = await _place("k2", "dashboard:chat-2-1", spawn)
     c = await _place("k3", "dashboard:chat-3-1", spawn)
     d = await _place("k4", "dashboard:chat-4-1", spawn)
-    assert await ro.table().release(a.lease, keep_spare=True) is None
-    assert await ro.table().release(b.lease, keep_spare=True) is None
-    assert await ro.table().release(c.lease, keep_spare=True) is c.runtime
+    for acq in (a, b, c):
+        assert await ro.table().release(acq.lease, keep_spare=True) is None
+    await finished(a.runtime.killed.wait(), "the end of the spare empty the longest")
     assert await ro.table().release(d.lease) is d.runtime
-    assert len(runtime_spare._spares(ro.table())) == 2
+    assert [e.runtime for e in runtime_spare._spares(ro.table())] == [b.runtime, c.runtime]
+
+
+@pytest.mark.asyncio
+async def test_background_work_never_takes_the_place_of_a_persons_spare(monkeypatch):
+    """In whatever order they end: a person waits for the start of their next chat."""
+    monkeypatch.setattr(rof, "spread_processes", lambda: 2)
+    spawn = runtime_spawner(_Runtime)
+    people, work = {"chat-1", "chat-2"}, {"worker-1", "worker-2"}
+    for order in itertools.permutations(sorted(people | work)):
+        ro._reset_for_tests()
+        table = ro.table()
+        table.person_chats = people.__contains__
+        placed = [await _place(f"k-{who}", who, spawn) for who in order]
+        for acq in placed:
+            await table.release(acq.lease, keep_spare=True)
+        assert {e.key for e in runtime_spare._spares(table)} == {"k-chat-1", "k-chat-2"}, order
+        await runtime_spare.kill_spares(table)
 
 
 @pytest.mark.asyncio

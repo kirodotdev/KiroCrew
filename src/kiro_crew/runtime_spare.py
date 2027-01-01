@@ -5,7 +5,9 @@ in already, and the next chat would wait for a new one to start. So the table
 keeps such processes with no lease on them (:func:`keep`), as many as a burst of
 starts spreads over (``runtime_spread.spread_processes``, ``cpus // 4``): the
 next burst whose compatibility key matches joins them at once instead of starting
-every engine again. It is killed after
+every engine again. Chats whose agents need other tools up front have other keys, so
+past that number one makes room for the newest: background work's before a person's,
+and of two alike the one empty longer. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent
 process, at gateway shutdown (:func:`kill_spares`), and as soon as the host's free memory
 is at or below main's danger line (:func:`_look_at_memory`, which looks as the first spare is
@@ -78,13 +80,18 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         or _holds_folder(entry)
         or not table._alive(entry)
         or table._drained_for_age(entry)  # past its age no chat is placed on it
-        or len(_spares(table)) >= _spare_limit()
     ):
         return False
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False
+    spares = _spares(table)
+    if len(spares) >= _spare_limit():
+        least = min(spares, key=lambda e: (e.person, e.spare_timer.when()))
+        if least.person and not entry.person:
+            return False
+        _end(table, least, "a newer spare")
     entry.spare_timer = loop.call_later(SPARE_IDLE_SECS, _expire, table, entry)
     logger.info(
         "runtime_ownership outcome=spare_kept pid=%s idle_secs=%d",
@@ -126,7 +133,8 @@ async def _look_at_memory(table: RuntimeOwnership) -> None:
 
 
 def spares_on_pid(table: RuntimeOwnership, pid: object) -> int:
-    """Live spares on *pid*: only the table's own paths (its timer, a joiner) end one."""
+    """Live spares on *pid*: only the table's own paths (its timer, a newer spare, a joiner)
+    end one."""
     return sum(1 for e in _spares(table) if e.runtime.pid == pid and table._alive(e))
 
 

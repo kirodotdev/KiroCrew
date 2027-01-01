@@ -280,8 +280,12 @@ table may keep that process, started and signed in, with no lease
 (`runtime_spare.keep`): the next chat with the same key joins it at once. Up to
 `runtime_spread.spread_processes()` (`cpus // 4`, at least two, whether or not the start-place
 budget is on) are kept, so the next burst of chats joins that many started engines
-instead of starting each again; one closed to joins (a process placed alone is), past its age, dead, not placed by sharing or
-not KAS never is, and on Windows neither is one whose key names its folder
+instead of starting each again. Past that number the newest stays and another ends: one
+background work used before one a person's chats used, because a person waits for the next
+start, and of two alike the one empty longer. So the next ordinary chat still finds its
+engine running after a conductor and its workers have ended too, in whatever order. One
+closed to joins (a process placed alone is), past its age, dead, not placed by sharing or
+not KAS is never kept, and on Windows neither is one whose key names its folder
 (`runtime_spare._holds_folder`): Windows refuses to delete a running process's current
 directory, so a spare would lock the folder of a chat already closed. It is
 killed after `runtime_spare.SPARE_IDLE_SECS` (600 s) with nobody on it, so cold idle
