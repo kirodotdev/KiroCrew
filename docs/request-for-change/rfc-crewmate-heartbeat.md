@@ -32,6 +32,7 @@ superseded-by: []
   | 2026-10-29 | The owner, Zezhen Xu (CrysisDeu), decided on [#25476](https://github.com/kirodotdev/KiroCrew/pull/25476#issuecomment-6485903226) that the Heartbeat is offered in plain words when a goal is saved, instead of after milestones are confirmed. § 3.6 and § 7 now say so; see [the decision entry](../decisions/2026-10-29-a-saved-goal-offers-the-heartbeat-in-plain-words.md). Implemented in #25476. |
   | 2026-10-31 | The owner (CrysisDeu) ruled in [#26398](https://github.com/kirodotdev/KiroCrew/issues/26398): "a mate's heartbeat must always wake the mate." § 3.2 and § 3.6 now say that a wake loads the crewmate's own DM thread when no slot holds it, including one closed with ✕ or by the idle sweep, and that every other thread still skips when closed. Implemented in [#26401](https://github.com/kirodotdev/KiroCrew/pull/26401). |
   | 2026-12-24 | [#57987](https://github.com/kirodotdev/KiroCrew/issues/57987) asked for a 10-minute interval for a Bot that waits on hand-offs nothing else wakes it for. § 3.6 and § 7 now list 10 minutes as an opt-in floor (at most 144 wakes a day); the default stays 1 hour and 30 minutes stays on the list. Acceptance of this addition is not recorded yet. |
+  | 2027-01-01 | The owner asked (2027-01-01 05:24 UTC): a newly created Bot has its Heartbeat on by default, and a Heartbeat first looks at the Bot's own state (goal and milestone changes, new meaningful reports on its work ledger) and wakes the model only then, so it does not wake too often and waste credits; a Heartbeat is also aware of time. § 3.1, § 3.2 ("The wake gate"), § 3.6 and § 6 now say so: a wake runs the model only when something changed since the last started wake, which replaces the rule that a wake with no change still finds a next step that needs no one; a Bot made after this change gets its Heartbeat turned on at its first goal save. This supersedes the 2026-10-15 "off, for every crewmate, new and existing" default for new Bots; see [the decision entry](../decisions/2027-01-01-a-new-bots-heartbeat-is-on-at-its-first-goal-and-wakes-only-on-change.md). The 2026-10-31 ruling still holds for the thread: a wake that runs still loads the mate's closed DM thread. Maintainer acceptance is not recorded yet. |
 - Author: buluoray
 - Related: [rfc-crewmate-goals.md](rfc-crewmate-goals.md) § 3.5 (check-ins, and
   which turns may raise a card), [rfc-crewmate-dynamic-dashboard.md](rfc-crewmate-dynamic-dashboard.md)
@@ -72,7 +73,7 @@ matters.
 | | |
 |---|---|
 | Where | Goals tab, check-ins section: a full-width **Heartbeat** row under the three tiles (Daily, Weekly, Monthly) |
-| Default | off |
+| Default | off for a Bot made before 2027-01-01; on at the first goal save for a Bot made after (§ 6) |
 | Interval | 30 min, 1 h (default), 2 h, 4 h (§ 3.6 says why there is no shorter one) |
 | Needs | at least one goal, the same rule as the other check-ins |
 | Who turns it on | the user, from the row; or the crewmate proposes it with a `set_check_ins` card and the user presses Apply. The crewmate cannot turn it on itself |
@@ -114,16 +115,52 @@ bounded loop with budget left counts, but a work-ledger patrol in its person-wai
 not, since a held tick fires no turn and the hold has no bound. A wake never interrupts
 the user or the crewmate.
 
+#### The wake gate
+
+A heartbeat runs the crewmate's turn only when the crewmate's own state changed
+since its last wake (owner request, 2027-01-01). The page's refresh scripts and
+page summaries still run first on every heartbeat, as before; the gate does not
+hold them. Then, before the prompt is built, `dashboard/heartbeat_gate.py` takes a
+fingerprint of the state and compares it with the one stored at the last wake. A part counts as
+changed when:
+
+| Part | Changed when |
+|---|---|
+| goals | a goal's text, or a milestone's text, target or goal links, differ. A reading (`key_result_progress`) is not a change |
+| ledger | a worker's newest report on an item of the thread's own work ledger is a new `done`, `blocked`, `question` or `reply` (`work_vocab.WORK_WAKE_STATUSES`). A `progress` report, and everything the crewmate writes as conductor, is not |
+| waits | while every open item waits on a person, `person_wait_fingerprint` moved (an undelivered report, a host-memory change) |
+| owner | the person wrote a new message in the thread |
+| stalls | an open item the needs-you list shows (a worker gone quiet or ended with no report, a report that now waits on the crewmate), or a report that never reached the ledger |
+| due | an open item's `wake_at`, or a pending acceptance's recheck time, has passed |
+| owed | the Dashboard page has a field that went out of date since the last wake, or an upgrade hint to give |
+
+A wake counts as seen only once its turn reached the model; one that never did
+leaves what it carried as news. A Bot thread without the session tools works in
+small steps, one per wake (§ 3.7), so its wakes are not gated.
+
+Nothing changed: the wake ends with the run-log line "skipped: nothing changed
+since the last wake" and no turn. Every part except goals counts only what is new,
+so work the crewmate finishes (a closed item, a field it wrote, a `wake_at` a new
+report replaced) never wakes it. The first heartbeat after the gateway starts has
+nothing stored and always wakes. When the gate passes, the prompt names what
+changed, and the gateway calls `heartbeat_hooks.after_gate`, which does nothing
+today; it is where Bot recommendations will run.
+
+The prompt also tells the crewmate to read the `[CURRENT DATE]` line every turn
+carries and compare it with the `wake_at` of its open items and with any time it
+promised the user, so that what is due comes first.
+
 The prompt carries the goal block (`member_goals.progress_block`). Right under
 it, the prompt asks for `nothing_to_do` at once, with no text before it, when
 nothing can move forward. It then tells the crewmate to:
 
 1. Look at its goals, milestones and the open items in its work ledger.
-2. Do whatever it can move forward without the user: one thing or many, as the
-   work needs (§ 3.7 says who does it). Met milestones, or work that waits on
-   the user, still leave a step that needs no one: the next improvement, new
-   milestones proposed with `set_key_results`, a draft the user can review and
-   undo. Only a step that cannot be undone or that reaches outside (a push, a
+2. Start from what changed, and do whatever it can move forward without the
+   user: one thing or many, as the work needs (§ 3.7 says who does it). When
+   what changed leaves every milestone met, the next step can be the next
+   improvement, new milestones proposed with `set_key_results`, or a draft the
+   user can review and undo. (Until 2027-01-01 every wake looked for such a step
+   even when nothing had changed; the wake gate replaced that.) Only a step that cannot be undone or that reaches outside (a push, a
    merge, a release, a message to someone else) waits for the user, recorded
    on the Dashboard tab.
 3. Record the result where the user looks (§ 3.3).
@@ -227,8 +264,8 @@ interval sets a ceiling on wakes a day, and the user picks the ceiling.
 
 | | |
 |---|---|
-| Default | off, for every crewmate, new and existing |
-| Fewer wakes than the ceiling | a wake is skipped when the thread is busy or cannot be built, the switch is off, there is no goal, an active monitor loop is bound to the thread, or the gateway is stopping; a mate's own DM thread that is closed is reopened and woken, not skipped (§ 3.2) |
+| Default | off for a Bot made before 2027-01-01; a Bot made after has it turned on at its first goal save (§ 6). Until 2027-01-01 it was off for every crewmate, new and existing |
+| Fewer wakes than the ceiling | a wake is skipped when nothing changed since the last wake that started (§ 3.2, "The wake gate"), when the thread is busy or cannot be built, the switch is off, there is no goal, an active monitor loop is bound to the thread, or the gateway is stopping; a mate's own DM thread that is closed is reopened and woken, not skipped (§ 3.2) |
 | Cheapest wake | one that finds nothing ends at once with `nothing_to_do` |
 | Where it is said | the check-ins page under the switch ("Each wake uses credits."), the `crewmate.check_ins` card's row ("Heartbeat (each wake uses credits)"), the `set_check_ins` tool description, and the offer when a goal is saved (amended 2026-10-29; it was the offer after the milestones are confirmed) |
 
@@ -316,8 +353,18 @@ second page, where each switch, the times and the heartbeat interval are set.
 
 ## 6. Existing crewmates
 
-The switch is off for every crewmate, new and existing. A goal record written
-before this change reads with `heartbeat` off and the default interval.
+A goal record written before this change reads with `heartbeat` off and the
+default interval.
+
+A Bot made before 2027-01-01 keeps that: its switch stays off until the owner
+turns it on. A Bot made after (`POST /api/agents`, not one that adopts a kept
+memory store) gets `heartbeat_default: "owed"` in its goal record. Its first
+goal save spends it (`"spent"`): a save from the Goals tab, which carries no
+Heartbeat answer, turns the Heartbeat on in the same write and schedules it; a
+goal card already shows its Heartbeat box ticked, and an unticked box keeps it
+off. "No goal, no wake" still holds. Once spent, nothing turns it on again: an
+owner who turns it off keeps it off, even after removing every goal and adding
+one back.
 
 ## 7. Facts and where they hold
 

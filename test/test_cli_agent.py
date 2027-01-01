@@ -153,6 +153,21 @@ class TestAgentCreate:
         assert (data_home() / "workspace-member-research").is_dir()
         assert "Workspace: member-research" in out
 
+    def test_create_owes_the_heartbeat_default(self, tmp_path: Path) -> None:
+        """Like the dashboard create: the Bot's first goal turns its Heartbeat on."""
+        from kiro_crew import member_goals
+
+        cfg_path = _write_config(tmp_path, _base_config())
+        with (
+            unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=cfg_path),
+            unittest.mock.patch("sys.argv", ["kirocrew", "agent", "create", "--name", "research"]),
+        ):
+            main()
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        member_id = saved["agents"]["research"]["member_id"]
+        rec = member_goals.read_goals(member_id, "research")
+        assert rec["heartbeat_default"] == member_goals.HEARTBEAT_DEFAULT_OWED
+
     def test_create_defaults_to_the_name_seeded_icon(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

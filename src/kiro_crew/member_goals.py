@@ -98,6 +98,9 @@ _RECORD_MAX_BYTES = 64 * 1024
 NO_PRUNE: contextvars.ContextVar[bool] = contextvars.ContextVar("goal_no_prune", default=False)
 #: Called under the record lock right before a changed record is saved; raising saves nothing.
 BEFORE_WRITE: contextvars.ContextVar[Any] = contextvars.ContextVar("before_write", default=None)
+#: True for a write the create route makes before the Bot's binding is published: the
+#: slug is its stable member id, which the config on disk cannot confirm yet.
+STABLE_ID: contextvars.ContextVar[bool] = contextvars.ContextVar("goal_stable_id", default=False)
 
 
 def _now() -> float:
@@ -133,6 +136,14 @@ DEFAULT_HEARTBEAT_INTERVAL = 60
 HEARTBEAT_OFFER_ACCEPTED = "accepted"
 HEARTBEAT_OFFER_DECLINED = "declined"
 HEARTBEAT_OFFER_ANSWERS = (HEARTBEAT_OFFER_ACCEPTED, HEARTBEAT_OFFER_DECLINED)
+#: A new Bot's Heartbeat default (``heartbeat_default``). A Bot made through the create
+#: route is stamped ``owed`` (``member_goals_default``); its first goal save spends it,
+#: and a save that carries no Heartbeat answer turns the Heartbeat on in that write
+#: (:func:`set_goal`). A record without the field (every Bot made before it) keeps the
+#: switch off until the owner turns it on. Once spent, nothing turns it on again.
+HEARTBEAT_DEFAULT_OWED = "owed"
+HEARTBEAT_DEFAULT_SPENT = "spent"
+HEARTBEAT_DEFAULTS = (HEARTBEAT_DEFAULT_OWED, HEARTBEAT_DEFAULT_SPENT)
 #: Report kinds: what a weekly and a monthly check-in each produce.
 REPORT_KINDS = (CADENCE_WEEKLY, CADENCE_MONTHLY)
 #: Cron day of week (0 = Sunday); Monday by default.
@@ -307,6 +318,7 @@ def empty_record() -> dict[str, Any]:
         "removed_key_result": None,
         "removed_goal": None,
         "heartbeat_offer": None,
+        "heartbeat_default": None,
     }
 
 
@@ -530,6 +542,8 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
             }
     if data.get("heartbeat_offer") in HEARTBEAT_OFFER_ANSWERS:
         rec["heartbeat_offer"] = data["heartbeat_offer"]
+    if data.get("heartbeat_default") in HEARTBEAT_DEFAULTS:
+        rec["heartbeat_default"] = data["heartbeat_default"]
     return rec
 
 
@@ -611,7 +625,7 @@ def _payload(slug: str, member: str, rec: dict[str, Any]) -> str:
 
     payload = {
         "member": member,
-        "member_id": slug if _stable_member_slug(slug, member) else "",
+        "member_id": slug if STABLE_ID.get() or _stable_member_slug(slug, member) else "",
         "slug": slug,
         **rec,
     }
@@ -792,7 +806,7 @@ def set_goal(
 ) -> dict[str, Any]:
     """Add a goal, or change or clear the goal *goal_id*.
 
-    Returns ``{"before", "after", "goal_id", "added", "record"}``. Without
+    Returns ``{"before", "after", "goal_id", "added", "heartbeat_on", "record"}``. Without
     *goal_id* the text is added as a new goal (``duplicate_goal`` when another
     goal already reads the
     same); *expected* may then only be ``""``, "the crewmate has no goal yet",
@@ -811,6 +825,12 @@ def set_goal(
     *heartbeat_offer* is the user's answer to the goal card's Heartbeat
     checkbox (:data:`HEARTBEAT_OFFER_ANSWERS`), stored in the same write as the
     goal so the goal-setup turn that write starts already sees it.
+
+    The first goal of a Bot whose Heartbeat default is owed (:data:`HEARTBEAT_DEFAULT_OWED`)
+    spends it. When the record holds no Heartbeat answer and the switch is off, the same
+    write turns it on and ``heartbeat_on`` is True: the caller schedules it. A goal card
+    answers itself, so its ticked box turns it on through its own step and an unticked one
+    keeps it off.
     """
     clean = _clean_text(text, max_chars=GOAL_TEXT_MAX_CHARS, multiline=True, what="the goal")
     if goal_id is not None and not is_goal_id(goal_id):
@@ -830,6 +850,21 @@ def set_goal(
             if any(clean in (g["text"], scrub_text(g["text"])) for g in rec["goals"]):
                 raise GoalError("duplicate_goal", "another goal already says this")
             gid = _new_goal_id(set(goal_ids(rec)))
+            heartbeat_on = False
+            # The first goal spends it, whoever writes it; only the owner's save (the
+            # Goals tab, a card they applied) turns the switch on, since a write the Bot
+            # applies itself schedules nothing.
+            owed = rec.get("heartbeat_default") == HEARTBEAT_DEFAULT_OWED
+            if not rec["goals"] and owed:
+                rec["heartbeat_default"] = HEARTBEAT_DEFAULT_SPENT
+                sched = rec["schedules"]
+                if (
+                    by == BY_USER
+                    and rec.get("heartbeat_offer") is None
+                    and not sched.get(CADENCE_HEARTBEAT)
+                ):
+                    sched[CADENCE_HEARTBEAT] = True
+                    heartbeat_on = True
             rec["goals"].append(
                 {"id": gid, "text": clean, "created_at": now, "updated_at": now, "updated_by": by}
             )
@@ -838,6 +873,7 @@ def set_goal(
                 "after": clean,
                 "goal_id": gid,
                 "added": True,
+                "heartbeat_on": heartbeat_on,
                 "record": copy.deepcopy(rec),
             }
         goal = next((g for g in rec["goals"] if g["id"] == goal_id), None)
@@ -865,6 +901,7 @@ def set_goal(
             "after": new,
             "goal_id": goal_id,
             "added": False,
+            "heartbeat_on": False,
             "record": copy.deepcopy(rec),
         }
 

@@ -322,6 +322,10 @@ def _handle_agent(args: argparse.Namespace) -> None:
         try:
             require_member_memory_creation(args.name)
             provision_member_memory(cfg, args.name)
+            from kiro_crew.member_goals_default import owe_heartbeat_default_for
+
+            # Before publication: its first goal turns its Heartbeat on (member_goals).
+            owe_heartbeat_default_for(cfg, args.name)
             new_workspace = provision_member_workspace(cfg, args.name)
             persist_member_config(cfg, args.name, create=True, new_workspace=new_workspace)
         except BaseException as exc:
