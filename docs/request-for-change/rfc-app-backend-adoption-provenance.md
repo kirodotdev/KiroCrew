@@ -1,5 +1,6 @@
 ---
 title: App-backend adoption is attribution-gated
+summary: "Asks maintainers to accept two removals of backend adoption. The first implementation, #13650, closed unmerged; [#35334](https://github.com/kirodotdev/KiroCrew/pull/35334) shipped Removal 1 as an opt-in setting on chenmingwei23's recorded decision. Needs a maintainer ruling. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: draft
 kind: decision
 author: kirocrew-worker (drafted for maintainer decision)

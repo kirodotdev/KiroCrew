@@ -473,7 +473,7 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
   const leaveForCrew = item.kind === 'remote' ? () => onOpenCrewChat?.(item.crew.id, item.remote.open) : undefined
   const openChat = (chatSlot || (item.kind === 'remote' && item.remote.open)) && !answersWithOpenChat(item)
     ? <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-accent hover:bg-transparent" onClick={leaveForCrew ?? (() => onOpenChat(chatSlot!, note))}>
-      {t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
+      {item.kind === 'remote' && item.crew.relay ? t('pages.membersPage.other_crews_open', { crew: item.crew.name }) : t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
     </Btn>
     : null
   return <section
@@ -496,8 +496,9 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
       {face}
       <div className="flex-1 min-w-0 flex flex-col">
         {senderLine}
-        {/* A long title scrolls in place: the answer controls below it stay on a phone's screen. */}
-        <h3 id={headingId} ref={headingRef} tabIndex={-1} className="m-0 max-h-[30vh] overflow-y-auto text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none">{title}</h3>
+        {/* A long title scrolls in place: the answer controls below it stay on a phone's screen.
+            A step's call is whole in its own box below, so here its start is enough. */}
+        <h3 id={headingId} ref={headingRef} tabIndex={-1} className={`m-0 ${question?.questions.some(q => q.choicesOnly) ? 'line-clamp-2' : 'max-h-[30vh] overflow-y-auto'} text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none`}>{title}</h3>
         {meta && <span className="text-[12px] text-muted mt-0.5">{meta}</span>}
       </div>
       </div>

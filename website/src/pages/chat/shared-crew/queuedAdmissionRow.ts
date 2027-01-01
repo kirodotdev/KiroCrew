@@ -1,28 +1,51 @@
 import type { ChatMessage } from '../../../types'
-import { isTurnEnd } from '../groupDisplayItems'
 
-/** The user row that owns the turn waiting in admission. A parked send's row names
- *  its work (`sharedCrewWork`), and the drain admits that work as the turn, so that
- *  row wins. Otherwise the turn was queued at send time: the newest row that was not
- *  parked behind another turn (`queuedEntryId`), unless that row's turn has already
- *  ended. Then the waiting turn is the follow-ups parked before that turn end, merged
- *  under a new work id, and the drain anchors a merged turn on the last of their rows;
- *  a send parked after the turn end is not part of it. */
-const cache = new WeakMap<readonly ChatMessage[], { workId: string; found: number }>()
+/** The user row that owns the turn waiting in admission. The row the gateway names as
+ *  the one the turn runs on (`rowMid`, its `meta.mid`) wins: a merge that ends in a
+ *  requeued steer runs on the steer's own row, which no queue id names. Next, a turn the
+ *  drain built from parked sends names them (`queueIds`, each a row's `queuedEntryId`),
+ *  and the drain anchors it on the last of their rows, so that row wins. Next, a parked
+ *  send's row that names the waiting work (`sharedCrewWork`). Otherwise the turn was
+ *  queued at send time: the newest echoed row not parked behind another turn (nor a parked bubble). A
+ *  gateway that sends no `queueIds` cannot tell a merged drain from that case, so it
+ *  gets no row. A `rowMid` that names a loaded row of another role (a drained
+ *  notification) gets no row either: the turn waits on that row, not on a send. */
+const cache = new WeakMap<readonly ChatMessage[], { key: string; found: number }>()
 
-export function queuedAdmissionRow(messages: readonly ChatMessage[], admissionQueued: boolean, workId = ''): number {
+/** Whether `rowMid` names a loaded row that is not a user's (a drained notification).
+ *  A surface that hides such rows asks this of its full row list. */
+export function namesOtherRow(messages: readonly ChatMessage[], rowMid: string): boolean {
+  if (!rowMid) return false
+  const at = messages.findLastIndex(m => m.meta?.mid === rowMid)
+  return at >= 0 && messages[at].role !== 'user'
+}
+
+export function queuedAdmissionRow(
+  messages: readonly ChatMessage[],
+  admissionQueued: boolean,
+  workId = '',
+  queueIds?: readonly string[],
+  rowMid = '',
+): number {
   if (!admissionQueued) return -1
+  const key = `${workId}\n${rowMid}\n${queueIds ? queueIds.join('\n') : '\0'}`
   const cached = cache.get(messages)
-  if (cached !== undefined && cached.workId === workId) return cached.found
-  let found = -1
-  if (workId) found = messages.findLastIndex(m => m.role === 'user' && m.meta?.sharedCrewWork === workId)
-  if (found < 0) {
-    const sent = messages.findLastIndex(m => m.role === 'user' && !m.meta?.queuedEntryId)
-    const end = sent < 0 ? -1 : messages.findIndex((m, k) => k > sent && isTurnEnd(m))
-    const drained = end < 0 ? -1 : messages.findLastIndex((m, k) => k > sent && k < end && m.role === 'user' && !!m.meta?.queuedEntryId)
-    found = drained >= 0 ? drained : sent
+  if (cached !== undefined && cached.key === key) return cached.found
+  if (namesOtherRow(messages, rowMid)) {
+    cache.set(messages, { key, found: -1 })
+    return -1
   }
-  cache.set(messages, { workId, found })
+  let named = rowMid ? messages.findLastIndex(m => m.role === 'user' && m.meta?.mid === rowMid) : -1
+  if (named < 0 && queueIds?.length) {
+    const ids = new Set(queueIds)
+    named = messages.findLastIndex(m => {
+      const id = m.meta?.queuedEntryId
+      return m.role === 'user' && typeof id === 'string' && ids.has(id)
+    })
+  }
+  if (named < 0 && workId) named = messages.findLastIndex(m => m.role === 'user' && m.meta?.sharedCrewWork === workId)
+  const found = named >= 0 || !queueIds ? named : messages.findLastIndex(m => m.role === 'user' && !m.meta?.queuedEntryId && !m.meta?.optimistic && !m.meta?.queuedBubble)
+  cache.set(messages, { key, found })
   return found
 }
 
@@ -38,9 +61,12 @@ export function queuedLabelRow(
   admissionQueued: boolean,
   workId: string,
   prev: QueuedLabelAnchor | null,
+  queueIds?: readonly string[],
+  rowMid = '',
 ): { row: number; anchor: QueuedLabelAnchor | null } {
-  const live = queuedAdmissionRow(messages, admissionQueued, workId)
+  const live = queuedAdmissionRow(messages, admissionQueued, workId, queueIds, rowMid)
   if (live >= 0) return { row: live, anchor: { slot, ts: messages[live].ts || '', workId } }
+  if (admissionQueued && namesOtherRow(messages, rowMid)) return { row: -1, anchor: null }
   if (!prev || prev.slot !== slot || !prev.ts) return { row: -1, anchor: null }
   const row = messages.findLastIndex(m => m.role === 'user' && m.ts === prev.ts)
   if (row < 0) return { row: -1, anchor: null }

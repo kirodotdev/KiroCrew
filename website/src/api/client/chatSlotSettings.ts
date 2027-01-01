@@ -55,6 +55,16 @@ export interface ChatSteering {
   files: ChatSteeringFile[]
 }
 
+/** A chat's "Use workflows" option (Kiro Agent's `workflowLaunch`), as
+ *  `selection-capabilities` and the `workflow-launch` write carry it. `value` is
+ *  the chat's live session's value, or, before the chat has a session, the value
+ *  its first session will be set to. Each option is a value id with the agent's
+ *  own name for it, which only a live session knows. */
+export interface SlotWorkflowLaunch {
+  value: string
+  options: { value: string; name?: string }[]
+}
+
 /** What `GET /api/chat/slots/follow-default` answers. */
 export interface FollowDefaultCount {
   count: number
@@ -91,6 +101,9 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** `true` when that pair was checked for the level a slot with no pick
          *  inherits; absent for a pair checked for the slot's own pick. */
         effort_inherited?: boolean
+        /** The level Default runs when the harness chose it itself (Claude Code's own
+         *  settings); absent when it chose none, so the model decides. */
+        effort_harness_default?: string
         model_effort_pair_ids?: boolean
         /** Present when this session's harness lists other models than the configured backend. */
         models_backend?: string
@@ -109,6 +122,9 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
          *  present only while the session offers it. */
         approve_for_me?: boolean
         pin_row?: { pin: string; row: string }
+        /** The chat's "Use workflows" option; present only while the chat offers one,
+         *  a chat with no session yet included. */
+        workflow_launch?: SlotWorkflowLaunch
       }>,
     /** The steering files this chat receives, read-only (`handlers/chat_steering.py`). */
     chatSlotSteering: (slot: string, signal?: AbortSignal) =>
@@ -146,9 +162,11 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
      *  `agent_pct` when the session's agent declares one, else `global_pct`).
      *  `harness_managed` names the backend when the session compacts on its
      *  own (KAS); there the global threshold is left to the backend, and an
-     *  override or agent default compacts sooner. */
+     *  override or agent default compacts sooner.
+     *  `manual_compact_unsupported` names the backend when the session takes
+     *  no manual `/compact`; null where the command compacts. */
     chatSlotAutocompact: (slot: string, signal?: AbortSignal) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', signal ? { signal } : undefined).then(j) as Promise<{ pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null; harness_managed?: string | null; min: number; max: number }>,
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', signal ? { signal } : undefined).then(j) as Promise<{ pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null; harness_managed?: string | null; manual_compact_unsupported?: string | null; min: number; max: number }>,
     /** Set (number) or clear (null) this slot's auto-compact threshold override. */
     setChatSlotAutocompact: (slot: string, pct: number | null) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', { pct }).then(j) as Promise<{ ok?: boolean; pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null }>,
@@ -192,6 +210,13 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
      *  Answers `auto_mode: false` once the session has left it. */
     chatSlotLeaveAutoMode: (slot: string) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/auto-mode', { enabled: false }).then(j) as Promise<{ ok: boolean; auto_mode: boolean }>,
+    /** Set this chat's "Use workflows" value (a value id the chat offers). Answers the
+     *  option as it now reads, the agent's read-back for a live session; no
+     *  `workflow_launch` when the agent's reply dropped the option. `not_saved: true`:
+     *  the live session took the value and this chat keeps it, but it could not be saved
+     *  as the value new chats start on. */
+    chatSlotWorkflowLaunch: (slot: string, value: string) =>
+      post('/api/chat/slots/' + encodeURIComponent(slot) + '/workflow-launch', { value }).then(j) as Promise<{ ok: boolean; workflow_launch?: SlotWorkflowLaunch; not_saved?: boolean }>,
     /** Which Session Environment this slot's session runs on (`profile: null` =
      *  this machine) plus the configured profiles to choose from. Owner-only. */
     chatSlotEnvironment: (slot: string, signal?: AbortSignal) =>

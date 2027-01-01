@@ -5,7 +5,7 @@ import { api, type KasBundleStatus, type KasLoginSourceAccount, type KasLoginSou
 import { isPermissionRefusal } from '../../api/apiError'
 import { ACP_BACKEND_KAS, KAS_API_KEY_SETTING, type AcpBackendConfig } from '../../api/acpBackend'
 import { accountProviderLabel } from '../../components/kasProviderLabel'
-import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
+import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/kiroAccountUsage'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { clearCachedModels } from '../../providers/adapters/acp'
@@ -13,6 +13,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsLink } from '../../components/SettingsLink'
 import { SettingRef } from '../../components/settingRef/LazySettingRef'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from '../../hooks/useRelayViewerCrews'
+import { setHiddenProfiles } from '../../lib/hiddenProfilesNotice'
 import { i18nT } from '../../i18n/t'
 import { AGENT_HARNESS_SETTINGS_TAB } from './kiroSignInLink'
 
@@ -86,6 +87,7 @@ export function useKiroSignOut(identity: string) {
   return useMutation({
     mutationFn: () => api.kasLoginLogout(identity),
     onSuccess: () => {
+      setHiddenProfiles(0)
       // Open relay Crew windows ran as this sign-in: close them now, not at
       // their next renewal.
       void closeRelayCrews()

@@ -1,5 +1,6 @@
 ---
 title: Python+Rust hybrid backend — share managed MCP servers by default, then a native stub
+summary: "Accepted 2026-10-13: [#19611](https://github.com/kirodotdev/KiroCrew/pull/19611) approved and merged by chenmingwei23, acceptance recorded by the maintainer iamwhatever. Nothing built on main yet; Phase 3's stub has an open draft, [#19627](https://github.com/kirodotdev/KiroCrew/pull/19627). This document lands first because it changes a default (a default install starts the MCP broker and shares Kiro Crew's own servers) and adds a native package, and the First Principles lane reads that decision from the base branch. Verified at `207ed5ae4c`: `stub_servers` and `mcp_gateway.enabled` default to empty and false in `config/integration_sections.py`, the stub refuses a daemon whose code fingerprint differs (`StaleGenerationError` in `mcp_gateway/stub_link.py`), and the repository holds no `Cargo.toml`. §2.4 records the 2026-10-18 measurement of the three unknowns §2.3 listed Re-audited 2026-11-14 against `1d08e941b3`: Phase 3's stub draft [#19627](https://github.com/kirodotdev/KiroCrew/pull/19627) closed unmerged on 2026-11-02."
 status: accepted
 revision: v1
 author: zejiangg (iamwhatever), with Kiro

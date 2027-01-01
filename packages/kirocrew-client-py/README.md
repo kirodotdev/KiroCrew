@@ -11,15 +11,14 @@ assistant service, with Bots, chats and memory. This package holds:
 - the host-local helpers (`kirocrew_client.host_local`), standard-library copies
   of the Backend SDK helpers an app's own process can run without importing
   `kiro_crew`: process-tree kills, pid liveness, link-safe opens, fixed-folder
-  tool lookup, a thread pool and git hook disabling. They call no gateway. They
-  are not in `1.0.0a1`.
+  tool lookup, a thread pool and git hook disabling. They call no gateway.
 
 ## Preview
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. An endpoint the
 [reference](https://github.com/kirodotdev/KiroCrew/tree/main/docs/reference/crew-api)
-marks **Planned** (schedules, webhooks, channels, boards) has no function here
+marks **Planned** (webhook subscriptions, channels, boards) has no function here
 yet.
 
 ## Install
@@ -28,7 +27,7 @@ Releases are pre-releases. Pin the version, so pip takes the pre-release of
 this package only:
 
 ```bash
-pip install kirocrew-client==1.0.0a1
+pip install kirocrew-client==1.0.0a2
 ```
 
 Python 3.10 or newer.
@@ -307,7 +306,26 @@ the status.
 | `401 invalid_token` | The access token expired | Refresh, then call again. If refresh fails with `invalid_grant`, forget the tokens and ask for a new grant |
 | `403 grant_paused` | The owner paused the grant | Tell the user; `api.get_grant` still answers |
 | `403 insufficient_scope` | The grant lacks the scope this call needs | Ask for a new grant with that scope |
+| `403 trusted_front_refused` | The gateway's [trusted-front port](https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#trusted-front) did not accept the credential; it may have expired | Get a new credential and call once more. If the answer is the same, stop |
 | `404 model_not_found` | `model` is not a Bot of this grant | Use an `id` from `api.list_bots` |
+
+On the trusted-front port, a call that changes something needs an `Origin` header
+with an address the port allows; with no `Origin`, the port checks `Referer`. To
+send one:
+
+```python
+with httpx.Client(headers={"Origin": "https://crew.example.com"}, timeout=60) as http:
+    crew = Crew(base_url, token=token, http_client=http)
+    bots = api.list_bots(crew).data
+```
+
+`Crew` does not close an HTTP client you pass in, so the `with` block does. `token`
+is sent only as `Authorization: Bearer`. If the port's verifier reads the credential
+from another header, leave `token` out and set that header next to `Origin`.
+
+For a long turn on that port, call `api.create_response` with `background: True` and
+read the result with `api.get_response`. `stream_response` always streams, and the
+gateway refuses `background: true` on a stream.
 
 ## More
 
@@ -319,5 +337,10 @@ the status.
 - `stream_events` follows `GET /v1/crew/events`, for one conversation with
   `conversation=` or, for the machine owner, one dashboard chat with `chat=`;
   `resume_response` picks a turn's stream up again after a dropped connection.
+- With the machine owner's credential, `api.create_chat_message` sends a message
+  to an existing dashboard chat, `stream_chat` follows its turn and
+  `api.cancel_chat_turn` stops that turn by its `response_id`. The gateway can
+  stop a turn when `features.chat_cancel` is true in the answer of
+  `api.get_capabilities`.
 - The source and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/kirocrew-client-py).

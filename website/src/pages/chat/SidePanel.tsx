@@ -272,6 +272,8 @@ interface SidePanelProps {
    *  history in, which only ChatPage's transcript state can drive. */
   pins?: ChatPin[]
   pinsLoading?: boolean
+  /** The pins list read failed (`useChatPins().listFailed`). */
+  pinsLoadFailed?: boolean
   onJumpToPin?: (messageTs: string, mid?: string) => void
   onPutPinInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin?: (id: string) => void
@@ -382,7 +384,7 @@ export default function SidePanel({
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
-  pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin,
+  pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
@@ -777,13 +779,14 @@ export default function SidePanel({
     const dirtyIds = new Set(dirty.map(t => t.id))
     const lastCopyLive = lastCopy.filter(t => !dirtyIds.has(t.id))
     const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
-    // A mounted file tab's open comment draft, or comments a full localStorage
-    // refused, exist only in its panel, which the batch unmounts without its
-    // own close guard. They are named here and, once confirmed, discarded
-    // through that panel so a draft's saved copy does not come back on reopen.
+    // A mounted file or artifact tab's comment draft, or comments a full
+    // localStorage refused, are lost or left behind when the batch unmounts its
+    // panel without that panel's own close guard. They are named here and,
+    // once confirmed, discarded through that panel so a draft's saved copy
+    // does not come back on reopen.
     const withComments = liveTargets.flatMap(tab => {
       const handle = panelHandles.current.get(tab.id)
-      return handle && 'hasUnsavedComments' in handle && handle.hasUnsavedComments() ? [{ tab, handle }] : []
+      return handle?.hasUnsavedComments() ? [{ tab, handle }] : []
     })
     const ask = batchCloseConfirm(
       dirty.map(tab => ({ name: tab.title, path: tab.path })),
@@ -1421,7 +1424,7 @@ export default function SidePanel({
                   onFileOpen={onFileOpen}
                   onFolderOpen={openSideChatFolder}
                   onArtifactOpen={onArtifactOpen}
-                  pins={pins} pinsLoading={pinsLoading} onJumpToPin={onJumpToPin} onPutPinInComposer={onPutPinInComposer} onUnpin={onUnpin}
+                  pins={pins} pinsLoading={pinsLoading} pinsLoadFailed={pinsLoadFailed} onJumpToPin={onJumpToPin} onPutPinInComposer={onPutPinInComposer} onUnpin={onUnpin}
                   slotTitle={slotTitle} chatMode={chatMode}
                   remoteEnvironmentName={remoteEnvironment?.name}
                   navLinks={navLinks} navResolving={navResolving}

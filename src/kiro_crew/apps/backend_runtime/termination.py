@@ -22,7 +22,7 @@ from kiro_crew.apps.backend_runtime.pidfile import (
     _forget_app_pid_if,
     _proc_start_time,
 )
-from kiro_crew.apps.backend_runtime.ports import _allocated_ports
+from kiro_crew.apps.backend_runtime.ports import _allocated_ports, _retire_adopted_locked
 from kiro_crew.apps.backend_runtime.probe import _health_probe
 from kiro_crew.apps.backend_runtime.tracking import (
     _LIFECYCLE_STOP,
@@ -377,6 +377,7 @@ def stop_app_backend(
             if _expected is not None and _processes.get(app_name) is not _expected:
                 return False
             _advance_lifecycle_locked(app_name, _LIFECYCLE_STOP)
+            _retire_adopted_locked(app_name, _processes.get(app_name))
             ap = _processes.pop(app_name, None)
             _allocated_ports.pop(app_name, None)
             _restart_attempts.pop(app_name, None)

@@ -1,5 +1,6 @@
 # The agent's browser may reach the sign-in hosts with its own sign-in session
 
+Summary: Requests to an edition's sign-in hosts go on in Kiro's own Chromium and its bulk `cookies()` may seed the person's own sign-in session there; the background signer goes first, a site it cannot sign falls back to the browser's own session, an unusable session shows a static page naming the site and what to do, once, and a site behind a sign-in proxy on the same host gets a second, different sign-in in the window and one more re-open. Supersedes the 2026-12-02 no-domain-list entry's rule that the sign-in host is never reached, and the 2026-12-01 page-request and 2026-12-02 page-move entries' rule that a page's own request to a sign-in host is failed, and the page-move entry's rule that a navigate re-opens again only for a new host.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 Supersedes: 2026-12-02-the-agent-browser-signs-in-without-a-domain-list.md, 2026-12-01-a-page-request-signs-the-listed-origin-it-names.md, 2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md

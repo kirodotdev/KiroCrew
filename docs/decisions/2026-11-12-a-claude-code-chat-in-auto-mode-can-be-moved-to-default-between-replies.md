@@ -1,5 +1,6 @@
 # A Claude Code chat in auto mode can be moved to default between replies
 
+Summary: A dashboard chat whose Claude Code session runs in `auto` gets a control, usable between replies, that moves the live session to `default`; there is no dashboard switch into `bypassPermissions` or any other Claude Code mode that approves calls on its own.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-12
 

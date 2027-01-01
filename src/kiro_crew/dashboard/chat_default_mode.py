@@ -9,7 +9,9 @@ route (``chat_api/slot_create.py``) calls :func:`seed_new_chat` once, on a slot 
 just minted, before the slot's first frame, and only when the create asks for it
 (``start_mode_default: true``): the browser sends that from the person's own New
 chat entry points (``createSlot``'s ``startModeDefault``, implied by
-``crewModeDefault``), so an app page's create through the same client never gets it. The mode goes through
+``crewModeDefault``), so an app page's create through the same client never gets it. A
+person's fork (``chat_fork.api_chat_slot_fork``, Keep this chat included) is a new chat
+too and calls it the same way, before the child's first frame. The mode goes through
 :func:`slot_approval_seed.seed_slot_approval`, the seed a crewmate's thread and a
 Slack code channel take, never through ``apply_approval_mode``: that is a person's
 press, and its Reads ends a declared YOLO grant, which opening a chat must not do.
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -94,19 +97,19 @@ def _still_acting(request: Any, slot: Any) -> bool:
     return teammate_still_acting(request, slot)
 
 
-def _audit_teammate_seed(teammate: str, slot: Any, mode: str) -> None:
-    """Record a teammate's new chat taking the default under their own name. Never raises."""
+def _audit_seed(caller: str, slot: Any, mode: str) -> None:
+    """Record a new chat taking *mode*, by *caller*. Never raises."""
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
-            caller=f"{SEED_CALLER}:{teammate}",
+            caller=caller,
             operation=f"mode_change:{mode}",
             outcome="enabled",
             resources=str(getattr(slot, "key", "")),
         )
     except Exception:  # noqa: BLE001 -- the seed stands; the audit failure is logged
-        logger.warning("SEL audit failed for a teammate's new chat start mode")
+        logger.warning("SEL audit failed for a new chat's start mode")
 
 
 async def seed_new_chat(
@@ -173,6 +176,53 @@ async def seed_new_chat(
     return ""
 
 
+def panel_may_hold(request: Any, mode: str) -> bool:
+    """Whether the owner's new Ask Kiro Crew chat may start on *mode* now, ``""`` never. A
+    memory read. What takes reads is asked before (``desktop_chat_defaults``)."""
+    from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if not mode or not session_mode_permitted(mode):
+        return False
+    if not _owner_browser_request(request) or relayed_by_pane(request):
+        return False
+    return mode == "trust_reads" or engine_supported()
+
+
+def seed_panel_chat(state: Any, request: Any, slot: Any, mode: str, *, order: int) -> None:
+    """Put the owner's new Ask Kiro Crew chat *slot* on *mode*, in the step that makes it.
+    Never raises. *mode* is on record for it; one set for every chat since *order*, or
+    on its way, wins. It may have missed this chat, so the doubt ends on Normal."""
+    from kiro_crew.dashboard import approve_for_me, late_press
+    from kiro_crew.dashboard.chat_trust_restart import ended_modes
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.sel_off_loop import write_off_loop
+
+    try:
+        if not panel_may_hold(request, mode) or late_press.every_chat_since(state, order):
+            return
+        if ended_modes(state).get(mode, 0) > order:  # in every chat: YOLO for the gateway did
+            return
+        if mode == "trust_reads":
+            from kiro_crew.dashboard.slot_approval_seed import seed_slot_approval
+
+            log = SimpleNamespace(
+                log_api_access=lambda **_row: write_off_loop(
+                    lambda: _audit_seed(SEED_CALLER, slot, mode)
+                )
+            )
+            seed_slot_approval(
+                state, slot, mode, caller=SEED_CALLER, sel=lambda: log, owner_set=True
+            )
+        elif approve_for_me.offered_on(slot):
+            approve_for_me.approve_for_me_keys(state).add(effective_session_key(slot))
+            slot._panel_mode = mode
+            write_off_loop(lambda: _audit_seed(SEED_CALLER, slot, mode))
+    except Exception:
+        logger.warning("Could not seed the mode of panel chat %s", slot.key, exc_info=True)
+
+
 async def _seed_approve_for_me(
     state: Any, request: Any, slot: Any, cfg: Any, execution: Any, *, teammate: str = ""
 ) -> str:
@@ -212,7 +262,7 @@ async def _seed_approve_for_me(
             saved.release()
         if teammate and turned_on:
             # Recorded only when it took effect: a check at activation can still refuse it.
-            _audit_teammate_seed(teammate, slot, "approve_for_me")
+            _audit_seed(f"{SEED_CALLER}:{teammate}", slot, "approve_for_me")
     except Exception:
         logger.warning("Could not start new chat %s on Approve for me", slot.key, exc_info=True)
     return ""

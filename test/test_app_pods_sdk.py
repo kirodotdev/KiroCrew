@@ -64,7 +64,11 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
 )
-from kiro_crew.dashboard.instance_pane_route_class import _DENY_LISTED, OWNER_ONLY_READS
+from kiro_crew.dashboard.instance_pane_route_class import (
+    _DENY_LISTED,
+    APP_REFUSED_READS,
+    OWNER_ONLY_READS,
+)
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.pod import read_json
@@ -1189,6 +1193,108 @@ def test_every_owner_only_read_is_refused_through_the_seam(
                 assert code == pods.CREDENTIAL_ROUTE, (read, spelled)
     assert events == []
     assert {(r["outcome"], r["error"]) for r in rows} == {("denied", pods.CREDENTIAL_ROUTE)}
+
+
+def test_every_app_refused_read_is_refused_through_the_seam_and_says_why(
+    granted, rows, events, checkout, minted
+) -> None:
+    """A listing or a search of the pod computer's files, the audit rows and a whole export
+    of the pod's memory, chats, knowledge or prompts are refused as a credential route
+    with nothing minted and nothing sent, for both reads and any spelling. The refusal
+    and its audit row name the read and the owner's own command."""
+    for (_method, canonical), kind in sorted(APP_REFUSED_READS.items()):
+        path = re.sub(r"\{[^{}]*\}", "x", canonical)
+        said = f"{pods.CREDENTIAL_ROUTE}: {kind} is the owner's to read, with `kirocrew pod api`"
+        short = path.removeprefix("/api")
+        for read in pods.READ_METHODS:
+            for spelled in (path, short, "/api" + short.upper() + "/", path + "?path=/etc/x"):
+                with pytest.raises(pods.AppPodRefused) as caught:
+                    _run(_api(checkout, read, spelled))
+                assert (caught.value.code, str(caught.value)) == (pods.CREDENTIAL_ROUTE, said)
+                row = rows.pop()
+                assert (row["outcome"], row["error"]) == ("denied", said), (read, spelled)
+    # A spelling the owner-only set already refused keeps that refusal's exact words.
+    with pytest.raises(pods.AppPodRefused) as caught:
+        _run(_api(checkout, "GET", "/api/chat/slots/..%2F..%2Foutbox/export"))
+    assert str(caught.value) == pods.CREDENTIAL_ROUTE
+    assert rows.pop()["error"] == pods.CREDENTIAL_ROUTE
+    assert events == [] and rows == []
+
+
+_EXPORT_SAID = "a chat's export is the owner's to read, with `kirocrew pod api`"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "detail"),
+    [
+        ("GET", "/api/chat/slots/../export", _EXPORT_SAID),
+        ("HEAD", "/chat/slots/./export?format=md", _EXPORT_SAID),
+        ("GET", "/api/c%68at/slots/%2e%2e/export", _EXPORT_SAID),
+        ("GET", "/api/skills/../-/file", ""),
+        ("GET", "/api/outbox/..", ""),
+        ("DELETE", "/api/connections/oauth-clients/..", ""),
+    ],
+)
+def test_a_route_reached_through_a_dot_token_is_refused_as_that_route_is(
+    granted, rows, events, checkout, minted, method: str, path: str, detail: str
+) -> None:
+    """The pod's router resolves no dot segment, so a token written ``.`` or ``..`` is one
+    segment of the route. Such a path gets the refusal every other spelling of the
+    route gets, a write included, with nothing minted and nothing sent."""
+    said = f"{pods.CREDENTIAL_ROUTE}: {detail}" if detail else pods.CREDENTIAL_ROUTE
+    with pytest.raises(pods.AppPodRefused) as caught:
+        _run(_api(checkout, method, path))
+    assert (caught.value.code, str(caught.value)) == (pods.CREDENTIAL_ROUTE, said)
+    assert events == []
+    assert [(row["outcome"], row["error"]) for row in rows] == [("denied", said)]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/skills/../steering",
+        "/api/cloud/launch/..%2F..%2Fsteering",
+        "/api/cloud/launch/..%2F..%2Fsteering/task",
+    ],
+)
+def test_a_path_that_climbs_from_one_listed_read_into_another_is_refused(
+    granted, rows, events, checkout, minted, path: str
+) -> None:
+    """A token that holds ``..`` matches the listed route it sits in and, once resolved,
+    another listed route. The call is refused as a credential route with nothing minted
+    and nothing sent. Which of the two entries' words it carries is not pinned here."""
+    for read in pods.READ_METHODS:
+        with pytest.raises(pods.AppPodRefused) as caught:
+            _run(_api(checkout, read, path))
+        assert caught.value.code == pods.CREDENTIAL_ROUTE, (read, path)
+    assert events == []
+    assert {row["outcome"] for row in rows} == {"denied"}
+    assert all(row["error"].startswith(pods.CREDENTIAL_ROUTE) for row in rows)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/health",
+        "/kas-login",
+        "/kas-bundle",
+        "/status",
+        "/version",
+        "/sessions",
+        "/brand-new-feature",
+        "/browse-filesx",
+        "/chat/slots/s1/exports",
+    ],
+)
+def test_a_read_beside_the_app_refused_ones_is_sent_as_before(
+    granted, rows, events, checkout, minted, path: str
+) -> None:
+    """A read the app's docs name, a route this gateway does not know and a route spelled
+    near a refused one go to the pod as they did."""
+    assert _run(_api(checkout, "GET", path)).status == 200
+    # The fake pod records a read of its version by that one word.
+    sent = "version" if path == "/version" else f"pod_api GET /api{path} write=False data="
+    assert events == ["lock", "pin", sent, "unlock"]
 
 
 def test_the_webhook_list_is_refused_as_a_channel_config_is_and_no_other_webhook_route(

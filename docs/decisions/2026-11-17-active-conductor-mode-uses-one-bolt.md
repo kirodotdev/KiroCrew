@@ -1,5 +1,6 @@
 # Active conductor mode uses one bolt in the composer and Sessions title
 
+Summary: An active conductor mode chat shows only one coloured bolt in the composer, and its Sessions row shows only one coloured bolt before the title; the labelled control that turns the mode on keeps its name (supersedes the earlier active-state labels).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-17
 Supersedes: 2026-10-30-the-ultra-mode-name-wears-the-purple-to-blue-gradient.md (in part: the active composer label and Sessions row label)

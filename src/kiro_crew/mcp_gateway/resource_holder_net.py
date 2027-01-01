@@ -2,16 +2,21 @@
 
 :mod:`kiro_crew.mcp_gateway.resource_holder_http` gives each upstream MCP session
 a bounded cookie jar (:func:`_bounded_cookie_jar`), turns on TCP keepalive for its
-listen stream (:func:`_keep_alive`), and remembers a server's ``Retry-After`` per
+listen stream (:func:`_keep_alive`), vets and pins its url
+(:func:`vetted_connector`), and remembers a server's ``Retry-After`` per
 endpoint and sign-in past the link that heard it (:func:`note_retry_after`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
+import socket
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from kiro_crew.mcp_gateway.resource_holder import REQUEST_TIMEOUT_SECS
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.resource_holder_http")
 
@@ -39,6 +44,15 @@ def _bounded_cookie_jar(aiohttp: Any) -> Any:
                 super().update_cookies(cookies)
             else:
                 super().update_cookies(cookies, response_url)
+
+        def update_cookies_from_headers(self, headers: Any, response_url: Any) -> None:
+            # aiohttp 3.12+ stores a response's Set-Cookie fields through this method,
+            # which in CookieJar skips update_cookies. The abstract jar's version parses
+            # them and calls update_cookies, so they meet the same bound; only an aiohttp
+            # that has this method calls it.
+            from aiohttp.abc import AbstractCookieJar
+
+            AbstractCookieJar.update_cookies_from_headers(self, headers, response_url)
 
         def update_cookies(self, cookies: Any, response_url: Any = None) -> None:
             items = list(cookies.items()) if hasattr(cookies, "items") else list(cookies)
@@ -132,3 +146,52 @@ def retry_after_left(key: str) -> float:
         _RETRY_UNTIL.pop(key, None)
         return 0.0
     return left
+
+
+class AddressLookupUnavailable(Exception):
+    """The url's host could not be resolved right now (a temporary resolver failure
+    or a timeout): its addresses were not checked, so nothing connects, but the
+    entry itself is not refused."""
+
+
+#: ``getaddrinfo`` answers that mean "try again", not "no such host" (POSIX
+#: ``EAI_AGAIN``, Windows ``WSATRY_AGAIN``).
+_TRANSIENT_LOOKUP_ERRNOS = frozenset({getattr(socket, "EAI_AGAIN", -3), 11002})
+
+
+def _resolve_or_unavailable(host: str, port: int) -> list[str]:
+    from kiro_crew.link_unfurl import _default_resolve
+
+    try:
+        return _default_resolve(host, port)
+    except socket.gaierror as exc:
+        if exc.errno in _TRANSIENT_LOOKUP_ERRNOS:
+            raise AddressLookupUnavailable(host) from None
+        raise
+    except TimeoutError:
+        raise AddressLookupUnavailable(host) from None
+
+
+async def vetted_connector(url: str, *, limit: int = 1) -> Callable[[], Any]:
+    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result,
+    each with at most *limit* connections.
+
+    A resolver that cannot answer right now raises :class:`AddressLookupUnavailable`;
+    any other failure of the vet is a refusal (``UnfurlRejected``).
+    """
+    from kiro_crew.link_unfurl import pinned_connector, vet_unfurl_url
+
+    try:
+        vetted = await asyncio.wait_for(
+            asyncio.to_thread(
+                vet_unfurl_url,
+                url,
+                allow_any_port=True,
+                allow_private=True,
+                resolve=_resolve_or_unavailable,
+            ),
+            REQUEST_TIMEOUT_SECS,
+        )
+    except asyncio.TimeoutError:
+        raise AddressLookupUnavailable(url) from None
+    return lambda: pinned_connector(vetted, limit=limit)

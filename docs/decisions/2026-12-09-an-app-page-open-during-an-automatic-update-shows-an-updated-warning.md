@@ -1,5 +1,6 @@
 # An app page open during an automatic update shows an "updated" warning above the running app
 
+Summary: When an automatic update replaces an open app page's files, a dismissible warning above the running app says it was updated, with a Reload page button; it never reloads or replaces the app by itself, a kept background page shows it when back on screen, and an update a person starts is unchanged.
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-09
 

@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING, AbstractSet, Any
 
+from kiro_crew.agent_sdk.engine_sign_in import launch_sign_in_off_loop, launch_signs_in_otherwise
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.kiro_prerequisite import (
     identity_component_dropped,
@@ -28,6 +29,7 @@ from kiro_crew.kiro_prerequisite import (
     spawned_on_other_credential,
     spawned_under,
 )
+from kiro_crew.messaging.link import canonical_key
 from kiro_crew.metrics.sessions import END_REASON_RETIRED, record_sessions_ended
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
@@ -119,6 +121,11 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
     spawns a replacement under the live account rather than demuxing
     fresh sessions onto the wrong-account process, and the parked
     runtime is killed by a later pass once its in-flight work drains.
+
+    The background runtime's half never makes the caller wait for that runtime's
+    own start, which holds its lock for a second or more: a person's first message
+    after a gateway start passes this gate, and the chat does not run on that
+    runtime. The check then follows the start (:func:`_check_bg_stamp_after_start`).
     """
 
     if not live:
@@ -163,13 +170,16 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
     retired: list[str] = []
     await self._retire_kiro_subagent_runtimes(should_retire=_mismatched, retired=retired)
     flagged.extend(f"subagent-runtime:{parent_key}" for parent_key in retired)
-    bg_retired: list[str] = []
-    await self._retire_kiro_bg_runtime(
-        should_retire=_mismatched,
-        retired=bg_retired,
-        reason="spawn identity mismatch retirement",
-    )
-    flagged.extend(bg_retired)
+    if owner._bg_runtime_lock.locked():
+        _check_bg_stamp_after_start(self, live)
+    else:
+        bg_retired: list[str] = []
+        await self._retire_kiro_bg_runtime(
+            should_retire=_mismatched,
+            retired=bg_retired,
+            reason=_BG_STAMP_MISMATCH,
+        )
+        flagged.extend(bg_retired)
     if flagged:
         self._deps.logger.info(
             "Flagged %d holder(s) whose child spawned under a different "
@@ -178,6 +188,84 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
             ", ".join(sorted(flagged)),
         )
     return flagged
+
+
+#: What the process record says of a background runtime ended by its stamp.
+_BG_STAMP_MISMATCH = "spawn identity mismatch retirement"
+
+
+def _check_bg_stamp_after_start(lifecycle: SessionLifecycleService, live: str) -> None:
+    """Check the background runtime's stamp once whoever holds its lock is done.
+
+    The check takes its place in the lock's queue before anything else runs, so a
+    background session asked for later finds the runtime already checked. One check
+    waits at a time and compares against the account the newest caller read.
+    """
+    waiting = bool(lifecycle.state.bg_stamp_check_live)
+    lifecycle.state.bg_stamp_check_live = live
+    if waiting:
+        return
+
+    async def _check() -> None:
+        retired: list[str] = []
+        try:
+            await lifecycle._retire_kiro_bg_runtime(
+                should_retire=lambda runtime: identity_stamp_mismatch(
+                    getattr(runtime, "spawn_identity", ""), lifecycle.state.bg_stamp_check_live
+                ),
+                retired=retired,
+                reason=_BG_STAMP_MISMATCH,
+            )
+        except Exception:
+            lifecycle._deps.logger.warning(
+                "The account check of the background runtime failed after its start", exc_info=True
+            )
+        finally:
+            lifecycle.state.bg_stamp_check_live = ""
+        if retired:
+            lifecycle._deps.logger.info(
+                "The background runtime started under a different account than the live one"
+            )
+
+    # Eager: it stands in the lock's queue before a caller that is ready to run does.
+    task = asyncio.eager_task_factory(asyncio.get_running_loop(), _check())
+    lifecycle._owner._background_tasks.add(task)
+    task.add_done_callback(lifecycle._owner._background_tasks.discard)
+
+
+def _check_companions_after_starts(lifecycle: SessionLifecycleService) -> None:
+    """Check the companion runtimes still starting once each has published.
+
+    Never waited on by the sweep. A runtime a launch now would sign in otherwise is
+    parked, never killed on this pass: its starter is about to claim it.
+    """
+    owner = lifecycle._owner
+    starting = [(key, lock) for key, lock in owner._subagent_runtime_locks.items() if lock.locked()]
+    if not starting:
+        return
+
+    # One per start, so a published runtime never waits on a slower one.
+    async def _check(key: str, lock: asyncio.Lock) -> None:
+        try:
+            # Read before the lock: held across a read, it would look like a start.
+            now = await launch_sign_in_off_loop()
+            async with lock:
+                if now is None or owner._subagent_runtime_locks.get(key) is not lock:
+                    return
+                runtime = owner._subagent_runtimes.get(key)
+                if runtime is not None and launch_signs_in_otherwise(runtime, now):
+                    del owner._subagent_runtimes[key]
+                    mark_identity_parked(runtime, lifecycle._deps.monotonic())
+                    owner._draining_subagent_runtimes.append(runtime)
+        except Exception:
+            lifecycle._deps.logger.warning(
+                "The sign-in check of runtimes after their start failed", exc_info=True
+            )
+
+    for key, lock in starting:
+        task = asyncio.get_running_loop().create_task(_check(key, lock))
+        lifecycle._owner._background_tasks.add(task)
+        task.add_done_callback(lifecycle._owner._background_tasks.discard)
 
 
 async def retire_kiro_identity_sessions(
@@ -276,6 +364,7 @@ async def retire_kiro_identity_sessions(
     # already-unregistered parent's children running on the logged-out
     # credential). Both conditions must hold at once, which is why the drain
     # is a method-level finally after the lock rather than under it.
+    now_signs_in = None if defer_sessions else await launch_sign_in_off_loop()
     try:
         async with self._identity_sweep_lock:
             # Before the barrier, and before any key becomes claimable: every
@@ -397,7 +486,7 @@ async def retire_kiro_identity_sessions(
                         owner._compact_timeout_backoff.pop(key, None)
                         self._suppress_replay.discard(key)
                         self._origin_links.pop(key, None)
-                        self.state.stop_requests.pop(key, None)
+                        self.state.stop_requests.pop(canonical_key(key), None)
                         self._discard_replay_gap(key)
                         # ``orphaned_holders`` is kept, as in ``remove``: a holder an
                         # earlier reset recorded still owes its late release.
@@ -407,12 +496,19 @@ async def retire_kiro_identity_sessions(
                         # Do not clear _compact_pending_verdict: the identity
                         # recycle preserves that deferred verdict.
                         doomed.append((key, sess.provider))
-                    if defer_sessions:
-                        # Every Kiro engine process, a founder's too: it publishes inside
-                        # its permit but registers its chat after this scan.
-                        RUNTIME_OWNERSHIP.close_runtimes_to_joins(
-                            self._deps.provider_uses_kiro_identity_store
+                    # Every Kiro engine process a new chat would sign in otherwise than
+                    # (all of them on a priority switch), a founder's too: it publishes
+                    # inside its permit but registers its chat after this scan.
+                    RUNTIME_OWNERSHIP.close_runtimes_to_joins(
+                        lambda runtime: self._deps.provider_uses_kiro_identity_store(runtime)
+                        and (
+                            defer_sessions
+                            or (
+                                now_signs_in is not None
+                                and launch_signs_in_otherwise(runtime, now_signs_in)
+                            )
                         )
+                    )
                     # Same lock hold as the removals, not down in the shutdown
                     # loop below: that loop awaits, and a replacement session can
                     # register under a retired key while it does. Recorded as one
@@ -560,7 +656,7 @@ async def retire_kiro_identity_sessions(
                             owner._compact_timeout_backoff.pop(key, None)
                             self._suppress_replay.discard(key)
                             self._origin_links.pop(key, None)
-                            self.state.stop_requests.pop(key, None)
+                            self.state.stop_requests.pop(canonical_key(key), None)
                             self._discard_replay_gap(key)
                             # ``orphaned_holders`` is kept, as in ``remove``.
                             # Selection only -- the committed fence is already open
@@ -667,6 +763,9 @@ async def retire_kiro_identity_sessions(
             async with lock:
                 pass
         await self._retire_kiro_subagent_runtimes(should_retire=lambda _runtime: True)
+    else:
+        # A companion starting during the change may not have published its runtime yet.
+        _check_companions_after_starts(self)
     # Warm-pool policy remains owned by the pool service; route through the
     # facade to retain direct manager monkeypatches and its fill-lock policy.
     if not await owner._retire_kiro_warm_pool():
@@ -768,6 +867,8 @@ async def _retire_kiro_subagent_runtimes(
     owner = self._owner
     logger = self._deps.logger
     complete = True
+    # What a launch now would sign in with; only the unfiltered sweep asks.
+    now_signs_in = await launch_sign_in_off_loop() if should_retire is None else None
     # Reap parked displaced runtimes whose work has drained. Runs on
     # every caller (the per-turn gate and the sweep), mirroring the bg
     # drain reap at the top of _retire_kiro_bg_runtime. A runtime the
@@ -809,7 +910,8 @@ async def _retire_kiro_subagent_runtimes(
         runtime = owner._subagent_runtimes.get(parent_key)
         if runtime is None or not self._deps.provider_uses_kiro_identity_store(runtime):
             continue
-        if should_retire is None and spawned_under(runtime, live):
+        moved = now_signs_in is not None and launch_signs_in_otherwise(runtime, now_signs_in)
+        if should_retire is None and spawned_under(runtime, live) and not moved:
             continue
         if should_retire is not None and not should_retire(runtime):
             continue
@@ -820,7 +922,7 @@ async def _retire_kiro_subagent_runtimes(
         if should_retire is not None or (
             busy
             and self.state.identity_sweep_fingerprint == live
-            and spawned_on_other_credential(runtime, live)
+            and (moved or spawned_on_other_credential(runtime, live))
         ):
             # Proven wrong-account: make it unclaimable NOW and drain it
             # in the park -- busy or idle alike. Killing on the same pass
@@ -919,6 +1021,7 @@ async def _retire_kiro_bg_runtime(
     """
     owner = self._owner
     logger = self._deps.logger
+    now_signs_in = await launch_sign_in_off_loop() if should_retire is None else None
     async with owner._bg_runtime_lock:
         await owner._reap_drained_bg_runtimes_locked()
         complete = not any(
@@ -929,7 +1032,8 @@ async def _retire_kiro_bg_runtime(
         runtime = owner._bg_runtime
         if runtime is None or not self._deps.provider_uses_kiro_identity_store(runtime):
             return complete
-        if should_retire is None and spawned_under(runtime, live):
+        moved = now_signs_in is not None and launch_signs_in_otherwise(runtime, now_signs_in)
+        if should_retire is None and spawned_under(runtime, live) and not moved:
             return complete
         if should_retire is not None and not should_retire(runtime):
             return complete
@@ -938,7 +1042,7 @@ async def _retire_kiro_bg_runtime(
         if should_retire is not None or (
             busy
             and self.state.identity_sweep_fingerprint == live
-            and spawned_on_other_credential(runtime, live)
+            and (moved or spawned_on_other_credential(runtime, live))
         ):
             # Proven wrong-account: free the slot NOW so the next
             # acquisition spawns under the live account, and park the

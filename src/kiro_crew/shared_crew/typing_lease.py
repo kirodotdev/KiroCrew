@@ -38,6 +38,7 @@ lease, which of their connections are drafting, and when it was last renewed.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -163,6 +164,11 @@ class TypingLeaseRegistry:
     @property
     def idle_seconds(self) -> float:
         return self._idle
+
+    def set_idle_seconds(self, idle_seconds: float) -> None:
+        """Adopt a new idle window; a lease's next renewal or expiry check uses it."""
+        with self._lock:
+            self._idle = float(idle_seconds)
 
     # -- reports ---------------------------------------------------------------
 
@@ -352,6 +358,18 @@ def _configured_idle_seconds() -> int:
     except Exception:  # noqa: BLE001 -- an unreadable config keeps the default window
         logger.debug("typing idle window unreadable; using the default", exc_info=True)
         return DEFAULT_IDLE_SECONDS
+
+
+async def apply_configured_idle_seconds(state: Any) -> None:
+    """Hand a saved ``typing_idle_seconds`` to the gateway's registry, if it has one.
+
+    Read through the preview gate off the loop, as the registry's first use reads it;
+    a gateway that has not built its registry yet builds it with the saved value.
+    """
+    registry = getattr(state, "_shared_crew_typing_lease", None)
+    if not isinstance(registry, TypingLeaseRegistry):
+        return
+    registry.set_idle_seconds(await asyncio.to_thread(_configured_idle_seconds))
 
 
 def typing_lease_for(state: Any) -> TypingLeaseRegistry:

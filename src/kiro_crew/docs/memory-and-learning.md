@@ -177,6 +177,30 @@ lesson saved on purpose through `learn_add`, the dashboard or `kirocrew learn ad
 `consolidation` for one extracted from a conversation. `learn_list` and the
 Lessons table on the Memory page show it.
 
+### Bracketed names in saved text
+
+A saved lesson, fact or experience can hold a bracketed name from the table
+below. When Kiro Crew builds the blocks in that row, it writes `[marker-removed]`
+in place of the name. The stored lesson, fact or experience keeps its text.
+
+| Saved | Blocks | Names |
+|---|---|---|
+| A lesson | `[Learned corrections` and `[Learned experience` at the start of a session, the same blocks sent again after a compaction, and the lessons added per message (`memory.inject_lessons_per_turn`) | `[PERMANENT RULES]`, `[Skill:`, `[Learned corrections`, `[Learned experience` |
+| A fact | `[Semantic Memory` and `[Task facts` | `[Semantic Memory`, `[Task facts`, `[Episodic Memory`, `[Memory tools]` |
+| An experience | `[Episodic Memory` | `[Semantic Memory`, `[Task facts`, `[Episodic Memory`, `[Memory tools]` |
+
+For example, the lesson `Rules in the [PERMANENT RULES] block come first` is
+placed as `Rules in the [marker-removed] block come first`. A fact whose value
+is `the [Task facts] block is built first` has it placed as
+`the [marker-removed]] block is built first`: the name `[Task facts` ends
+before the closing bracket, so that bracket stays. Letter case makes no
+difference to these names. More names are replaced than the table lists:
+`[MEMBER IDENTITY]` in a lesson is one.
+
+To have the agent read one of the table's names in these blocks, write it
+without the square brackets: `PERMANENT RULES`, `(Task facts)` or
+`` `Task facts` ``.
+
 ## How instructions rank
 
 Steering, preferences, lessons and memory reach a session as separate blocks, and
@@ -212,7 +236,7 @@ Switches that change what is written or injected:
 | `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the default of both (default `false` consolidates as before) | Unchanged |
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
-| `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
+| `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order; `"newest_first"` also puts your 5 most recently saved or changed standing rules at the head of the block, newest first) |
 | `memory.member_lesson_dedup: "enforce"` (default) | A private store skips a lesson that copies a stored one, and retires a new near-copy of a rule you taught, or of a newer one, before a dashboard turn sees it (turning it off restores them); a near-copy of an older inferred rule is kept and the rule block shows the newer one; lessons you taught are never folded (`"off"` keeps every copy) | Unchanged |
 | `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
 | `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status, old untagged rules, experiences no chat used for 30 days, and groups of three or more rules that say one topic in different words that it would clean up; read the list with `kirocrew memory dream list`, and mark a sample agree or disagree with `kirocrew memory dream label`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
@@ -282,7 +306,10 @@ sessions. `enforce` shows it; `off` turns it off again.
 To see which stored lessons no recorded prompt has carried, run
 `kirocrew memory shown`: per group it counts them stored, shown and never
 shown, and lists up to `--limit N` (default 20) of the never-shown ones.
-`--since`, `--store` and `--json` work as above. Receipts: dashboard turns only.
+It also counts, per stored lesson, how often a newly taught lesson came
+close to it (in any scope), and lists up to `--limit N` of them.
+`--since`, `--store` and `--json` work as above. Prompt receipts: dashboard
+turns only; a re-teach is also recorded for a lesson saved outside a chat turn.
 
 ## Memory Modes
 
@@ -441,7 +468,10 @@ model's context instead of failing it.
 - **Your text goes to the server.** A loopback URL keeps it on this machine. To
   use another host, set `memory.ollama_allow_remote` to `true` and give an
   `https://` URL; a plain `http://` remote host is refused. An SSH tunnel to a
-  loopback port is the simplest way to reach a server elsewhere.
+  loopback port is the simplest way to reach a server elsewhere. A WSL gateway
+  on the default NAT network cannot use a plain `http://` host address for the
+  Windows host; set `networkingMode=mirrored` in the Windows `.wslconfig`, so
+  Windows Ollama answers on the distro's `127.0.0.1`.
 - **Switching re-embeds everything.** The vector space is `ollama:<model>` at
   `memory.embedding_dim`, so switching provider or model regenerates every
   stored embedding in the background, the same as a model change in Settings.

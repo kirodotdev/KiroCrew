@@ -244,6 +244,7 @@ _FLOOR_PARTS = (
     "conftest_floor_git",
     "conftest_floor_read_budget",
     "conftest_floor_facades",
+    "conftest_floor_monkeypatch",
 )
 
 
@@ -508,7 +509,9 @@ if _READ_BUDGET_RAISE:
 # Every mirrored facade imported once per worker, before any test can patch a source name.
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
+    _restore_owner_gate_bindings,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard
@@ -968,7 +971,7 @@ def _join_telemetry_consent_worker() -> "BaseException | None":
     Same place and same reason as :func:`_join_install_receipt_workers`: the
     ``tryfirst`` teardown hook runs before any fixture unwinds, so the pins still hold
     and the worker's read lands in the home of the test that scheduled it. The module
-    is found by thread name rather than imported, so a run that never builds a
+    is looked up rather than imported, so a run that never builds a
     recorder pays one ``threading.enumerate``. Bounded by ``_EXECUTOR_JOIN_SECS``; a
     worker still alive past it is RETURNED as the failure to raise after the
     hookwrapper's ``yield`` (see :func:`_retire_crew_log_eager_fold` for why it is not
@@ -976,13 +979,13 @@ def _join_telemetry_consent_worker() -> "BaseException | None":
     wedged config read, and the next test would otherwise start with a live thread
     able to create its home at any moment.
     """
-    workers = _live_telemetry_consent_workers()
-    if not workers:
+    if not _live_telemetry_consent_workers():
         return None
-    deadline = time.monotonic() + _EXECUTOR_JOIN_SECS
-    for worker in workers:
-        worker.join(max(0.0, deadline - time.monotonic()))
-    still_alive = [t.name for t in workers if t.is_alive()]
+    # The test's pins still hold here, and by a clock that it pinned the bound never comes.
+    monotonic, sleep = (_WAIT_CLOCKS or (time.monotonic, time.sleep))[:2]
+    deadline = monotonic() + _EXECUTOR_JOIN_SECS
+    while (still_alive := _live_telemetry_consent_workers()) and monotonic() < deadline:
+        sleep(0.001)
     if not still_alive:
         return None
     return AssertionError(
@@ -1157,12 +1160,12 @@ def pytest_runtest_teardown(item, nextitem):
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
     # After the loop join: its cancels are what let go of shielded pool work.
+    _cancel_session_tree_checkpoints()  # else the join waits out each armed 1 s debounce
     _join_shared_pool_work()
-    # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
-    # jobs and drains the crew-log writer, and the ``finally`` blocks that run as they
-    # unwind APPEND -- which reaches ``note_commit``, and an enqueue after a stop starts a
-    # fresh daemon nothing holds a handle to. Stopping the worker once its producers are
-    # quiescent is what makes the stop final.
+    # LAST, and the order is load-bearing: everything above cancels tasks, joins executor jobs and
+    # drains the crew-log writer, and the ``finally`` blocks that run as they unwind APPEND -- which
+    # reaches ``note_commit``, and an enqueue after a stop starts a fresh daemon nothing holds a
+    # handle to. Stopping the worker once its producers are quiescent is what makes the stop final.
     wedged_eager_fold = _retire_crew_log_eager_fold()
     # After the fold worker is stopped: it is the fold that arms these, so a write armed
     # by its last entries is cancelled here rather than re-armed after the cancel.
@@ -1230,8 +1233,8 @@ _probe_attempted = False
 
 
 #: The session's own ``time.monotonic``, ``time.sleep`` and ``asyncio.sleep``, taken in
-#: ``pytest_sessionstart`` (after every plugin's configure, before any test can patch
-#: them): what :func:`_publish_runner_timeout` hands back to ``kiro_crew.testing.wait``.
+#: ``pytest_sessionstart`` (after every plugin's configure, before any test can patch them):
+#: for ``kiro_crew.testing.wait`` (:func:`_publish_runner_timeout`) and the consent join.
 _WAIT_CLOCKS: tuple | None = None
 
 

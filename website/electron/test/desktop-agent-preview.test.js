@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { BOUNDED, harness } = require("./desktop-agent-test-helpers");
-const { ENABLED_KEY, HOTKEY_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS } = require("../runtime/desktop-agent/index");
+const { ENABLED_KEY, HOTKEY_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS, PANEL_LOAD_MS } = require("../runtime/desktop-agent/index");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
 const { STATE_PATH, STOP_PATH } = require("../runtime/desktop-agent/run-stop");
 
@@ -237,6 +237,26 @@ test("a stop tried again later asks first: a run that ended meanwhile gets none,
   }
 });
 
+test("a stop is not done while a request waits for its turn, which would start by itself", BOUNDED, async () => {
+  const { createRunStopper } = require("../runtime/desktop-agent/run-stop");
+  const stopWith = async (mayHaveEnded, before, after) => {
+    const asked = [];
+    const stopper = createRunStopper({
+      backendUrl: "http://127.0.0.1:7788",
+      mintLocalToken: async () => "token",
+      fetchFn: async (_url, init) => {
+        asked.push(init.method);
+        const stopped = asked.includes("POST");
+        return { ok: true, json: async () => ({ run: { state: stopped ? "stopped" : "idle" }, waiting: stopped ? after : before }) };
+      },
+    });
+    return [await stopper.stop({ mayHaveEnded }), asked.filter((method) => method === "POST").length];
+  };
+  assert.deepEqual(await stopWith(true, 1, 0), [true, 1], "the retried stop goes out for what waits");
+  assert.deepEqual(await stopWith(true, 0, 0), [true, 0], "nothing waits and nothing runs");
+  assert.deepEqual(await stopWith(false, 1, 1), [false, 1], "one still waits after the stop");
+});
+
 test("a live run's lost panel has its stop tried again though the shortcut was cleared", BOUNDED, async (t) => {
   const after = clock(t);
   const { h, win } = await liveThen(async () => true);
@@ -338,6 +358,171 @@ test("the shell reads the preview from the gateway's State: only a literal true 
   unsigned.state.token = "";
   await unsigned.agent.refresh();
   assert.deepEqual(held(unsigned), []);
+});
+
+test("a routine that is due soon has the panel's page loaded at once and nothing shown, and only then", BOUNDED, async () => {
+  const run = { state: "idle", reason: "", target_app: "" };
+  for (const [body, enabled, loaded] of [
+    [{ run, preview: true, routine_due: true }, true, 1],
+    [{ run, preview: true, routine_due: false }, true, 0],
+    [{ run, preview: true }, true, 0],
+    [{ run, preview: false, routine_due: true }, true, 0],
+    [{ run, preview: true, routine_due: true }, false, 0],
+  ]) {
+    const name = JSON.stringify([body, enabled]);
+    const h = harness({ storeValues: { ...STORED, [ENABLED_KEY]: enabled }, preview: null });
+    for (let read = 0; read < 2; read += 1) {
+      h.gateway.hold();
+      const refreshed = h.agent.refresh({ quiet: read > 0 });
+      (await h.gateway.next()).respond({ body });
+      await refreshed;
+      assert.equal(h.made.length, loaded, `${name}: one window at most`);
+    }
+    assert.equal(h.made.some((win) => win.visible), false, name);
+    h.agent.dispose();
+  }
+});
+
+test("the panel's page is loaded a moment after the agent can be used, and nothing is shown", BOUNDED, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const run = { state: "idle", reason: "", target_app: "" };
+  for (const [preview, enabled, loaded] of [[true, true, 1], [false, true, 0], [true, false, 0]]) {
+    const name = JSON.stringify({ preview, enabled });
+    const h = harness({ storeValues: { ...STORED, [ENABLED_KEY]: enabled }, preview: null });
+    const read = async (quiet) => {
+      h.gateway.hold();
+      const refreshed = h.agent.refresh({ quiet });
+      (await h.gateway.next()).respond({ body: { run, preview } });
+      await refreshed;
+    };
+    await read(false);
+    await read(true);
+    t.mock.timers.tick(PANEL_LOAD_MS - 1);
+    assert.equal(h.made.length, 0, `${name}: the app's own page starts first`);
+    t.mock.timers.tick(1);
+    assert.equal(h.made.length, loaded, name);
+    // One whose page went away meanwhile is there again at the next read.
+    if (loaded) {
+      h.panel().webContents.emit("render-process-gone", {}, { reason: "crashed" });
+      await read(true);
+      assert.equal(h.made.length, 2, name);
+    }
+    assert.equal(h.made.some((win) => win.visible), false, `${name}: nothing shows`);
+    h.agent.dispose();
+  }
+  const early = harness({ storeValues: STORED });
+  await early.agent.refresh();
+  early.agent.dispose();
+  t.mock.timers.tick(PANEL_LOAD_MS);
+  assert.equal(early.made.length, 0, "none after the app's quit");
+});
+
+test("a page that was loaded hidden hears that nobody sees it, until the panel shows and no lock covers it", BOUNDED, async () => {
+  const h = harness({ storeValues: STORED, preview: null });
+  h.gateway.hold();
+  const refreshed = h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "idle" }, preview: true, routine_due: true } });
+  await refreshed;
+  const wc = h.panel().webContents;
+  await wc.loaded;
+  const shown = () => h.invoke("desktop-agent:is-panel-shown", wc);
+  assert.equal(await shown(), false);
+  assert.equal(h.agent.ask(), true);
+  assert.equal(await shown(), true);
+  h.powerMonitor.emit("lock-screen");
+  assert.equal(await shown(), false);
+  h.powerMonitor.emit("unlock-screen");
+  assert.equal(await shown(), true);
+  h.panel().hide();
+  assert.equal(await shown(), false);
+});
+
+test("a page for a routine that failed to load is loaded again at the next read, in the same window", BOUNDED, async () => {
+  const h = harness({ storeValues: STORED, preview: null });
+  h.gateway.hold();
+  const read = async () => {
+    const refreshed = h.agent.refresh({ quiet: true });
+    (await h.gateway.next()).respond({ body: { run: { state: "idle" }, preview: true, routine_due: true } });
+    await refreshed;
+    await new Promise((resolve) => { setImmediate(resolve); });
+  };
+  await read();
+  const wc = h.panel().webContents;
+  const loads = () => wc.loads.length;
+  await wc.loaded;
+  assert.equal(loads(), 1);
+  for (const [code, main, then] of [[-3, true, 1], [-102, false, 1], [-102, true, 2]]) {
+    wc.emit("did-fail-load", {}, code, "", "", main);
+    await read();
+    assert.equal(loads(), then, `${code} ${main}`);
+  }
+  await read();
+  assert.equal(loads(), 2, "the one that is on its way is left alone");
+  wc.emit("did-fail-load", {}, -102, "", "", true);
+  assert.equal(h.agent.ask(), true);
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(loads(), 3, "and by the person who opens the panel then");
+  assert.equal(h.made.length, 1);
+});
+
+test("a page that is loaded and never reports is loaded again as the panel is opened, or for a routine", BOUNDED, async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const due = async (h) => {
+    const refreshed = h.agent.refresh({ quiet: true });
+    (await h.gateway.next()).respond({ body: { run: { state: "idle" }, preview: true, routine_due: true } });
+    await refreshed;
+  };
+  const opened = async (h) => { assert.equal(h.agent.ask(), true); };
+  for (const [name, open] of [["the person", opened], ["a routine", due]]) {
+    const h = harness({ storeValues: STORED, preview: null });
+    h.gateway.hold();
+    await due(h);
+    const wc = h.panel().webContents;
+    const again = async () => {
+      wc.sent.length = 0;
+      await open(h);
+      await new Promise((resolve) => { setImmediate(resolve); });
+      return wc.loads.length;
+    };
+    await wc.loaded;
+    now += 60_000;
+    assert.equal(await again(), 1, `${name}: still loading`);
+    wc.emit("did-finish-load");
+    now += 5_000;
+    assert.equal(await again(), 1, `${name}: it has a moment to start`);
+    now += 60_000;
+    assert.equal(await again(), 2, `${name}: it is no working panel`);
+    assert.deepEqual(wc.sent.filter(([channel]) => channel === "desktop-agent:shortcut"), [], `${name}: the press waits for the new page`);
+    assert.equal(await again(), 2, `${name}: the new one is on its way`);
+    wc.emit("did-finish-load");
+    assert.equal(await h.invoke("desktop-agent:state", wc, { live: false }), true);
+    now += 60_000;
+    assert.equal(await again(), 2, `${name}: one that reported stays`);
+    assert.equal(h.made.length, 1, name);
+    h.agent.dispose();
+  }
+});
+
+test("no page is loaded for a routine while a lost panel's run is still being stopped", BOUNDED, async () => {
+  const h = harness({ storeValues: STORED, preview: null });
+  const read = async () => {
+    const refreshed = h.agent.refresh({ quiet: true });
+    (await h.gateway.next()).respond({ body: { run: { state: "running" }, preview: true, routine_due: true } });
+    await refreshed;
+  };
+  h.gateway.hold();
+  await read();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  assert.equal(await h.invoke("desktop-agent:state", win.webContents, { live: true }), true);
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  const stop = await h.gateway.next();
+  await read();
+  assert.equal(h.made.length, 1, "not beside the stop that is out");
+  stop.respond({ body: { run: { state: "stopped" } } });
+  await h.agent.whenStopSettled();
 });
 
 /** The answer to a request signed in with a token: its session, and what is not one. */

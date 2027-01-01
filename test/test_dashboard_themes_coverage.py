@@ -817,14 +817,14 @@ class TestDoInstallFailureCleanup:
                 None,
             ),
         )
-        real_replace = Path.replace
+        real_replace = th.replace_with_retry
 
-        def _replace(self: Path, target: object) -> Path:
-            if self.name.startswith(".install-staging-"):
+        def _replace(src: object, dst: object, **kw: object) -> None:
+            if Path(str(src)).name.startswith(".install-staging-"):
                 raise OSError("cross-device rename")
-            return real_replace(self, target)  # type: ignore[arg-type]
+            real_replace(src, dst, **kw)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(Path, "replace", _replace)
+        monkeypatch.setattr(th, "replace_with_retry", _replace)
         with pytest.raises(OSError):
             th._do_install("local", {"path": str(src)})
         # The previous pack is back where it was, and nothing is left staged.
@@ -937,8 +937,9 @@ class TestDoInstallPromotion:
         assert theme["source"] == "local"
         assert theme["level"] == 0
         assert (themes_dir / "lcars" / "theme.json").is_file()
-        # No staging or backup residue is left behind.
-        assert [p.name for p in themes_dir.iterdir()] == ["lcars"]
+        # No staging or backup residue is left behind: only the pack and the
+        # directory of source records.
+        assert sorted(p.name for p in themes_dir.iterdir()) == [".sources", "lcars"]
 
     def test_reinstall_replaces_the_installed_pack(
         self, themes_dir: Path, tmp_path: Path
@@ -949,7 +950,7 @@ class TestDoInstallPromotion:
         theme, err, status = th._do_install("local", {"path": str(src)})
         assert err is None and status == 200 and theme is not None
         assert (themes_dir / "lcars" / "readme.md").is_file()
-        assert [p.name for p in themes_dir.iterdir()] == ["lcars"]
+        assert sorted(p.name for p in themes_dir.iterdir()) == [".sources", "lcars"]
 
     def test_custom_record_with_the_same_slug_is_409(
         self, themes_dir: Path, tmp_path: Path
@@ -994,7 +995,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_audit_theme_install_governance",
-            lambda outcome, decision, reason="": audits.append((outcome, reason)),
+            lambda outcome, decision, reason="", **_kw: audits.append((outcome, reason)),
         )
         resp = await th.api_themes_install(_request("POST", "/api/themes/install"))
         assert resp.status == 403
@@ -1015,7 +1016,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_audit_theme_install_governance",
-            lambda outcome, decision, reason="": audits.append((outcome, reason)),
+            lambda outcome, decision, reason="", **_kw: audits.append((outcome, reason)),
         )
         resp = await th.api_themes_install(_request("POST", "/api/themes/install"))
         assert resp.status == 403
@@ -1394,6 +1395,21 @@ class TestApiThemeDetailGet:
         body = _body(resp)
         assert body["error"] == "invalid installed theme"
         assert body["code"] == "invalid_installed_theme"
+        # The finding itself goes beside it, for Settings > Display.
+        assert "formatVersion" in body.get("reason", "")
+
+    @pytest.mark.asyncio
+    async def test_the_reason_names_no_folder_on_disk(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manifest = themes_dir / "lcars" / "theme.json"
+        _write_json(manifest, {"name": "LCARS"})
+        err = f"cannot read theme.json: {PermissionError(13, 'Permission denied', str(manifest))}"
+        monkeypatch.setattr(th, "_validate_theme_dir", lambda *a, **k: (None, err))
+        body = _body(await th.api_theme_detail(_detail("GET", "lcars")))
+        assert body["reason"].startswith("cannot read theme.json: ")
+        assert "Permission denied" in body["reason"]
+        assert themes_dir.name not in body["reason"] and "lcars" not in body["reason"]
 
     @pytest.mark.asyncio
     async def test_manifest_read_failure_falls_back_to_an_empty_manifest(

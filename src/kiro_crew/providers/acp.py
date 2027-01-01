@@ -345,6 +345,9 @@ class AcpProvider(LLMProvider):
         # carried only for a harness that clears effort live (the factory's
         # ``inherited_effort``): such a clear must land where a cold start does.
         self._inherited_effort: str = inherited_effort or ""
+        # The model the session started on and the level the harness chose for it
+        # before Crew wrote one (``""``: none), which a live clear puts back.
+        self._started_effort: tuple[str, str] = ("", "")
         # The process ``apply_turn_effort`` last pushed a turn-kind level to.
         self._turn_effort_client: Any = None
         self._turn_effort_restore: str = ""
@@ -400,6 +403,11 @@ class AcpProvider(LLMProvider):
         actually exposes, never the one it was asked for.
         """
         return self._client.work_scratch_dir
+
+    @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        return self._client.sandbox_level
 
     @property
     def sandbox_mode(self) -> str | None:
@@ -1746,6 +1754,7 @@ class AcpProvider(LLMProvider):
     _advertised_effort_levels = _acp_model_effort._advertised_effort_levels
     accepts_effort_level = _acp_model_effort.accepts_effort_level
     effort_left_unapplied = _acp_model_effort.effort_left_unapplied
+    harness_default_effort = _acp_model_effort.harness_default_effort
     supports_effort = _acp_model_effort.supports_effort
     _resolve_effort = _acp_model_effort._resolve_effort
     _set_effort_config_option = _acp_model_effort._set_effort_config_option

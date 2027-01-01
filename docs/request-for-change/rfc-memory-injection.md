@@ -1,5 +1,6 @@
 ---
 title: Memory lifecycle for the session-start memory block
+summary: "Only R1 is signed, and R1's authority order is on main from [#35222](https://github.com/kirodotdev/KiroCrew/pull/35222). Shadow-first code for other stages is also on main, each behind a default-off flag and unsigned (#34260, #35194, #35211 for R3, #35231, #35460, #35461, #35789 for Dreaming); those stages are not decided. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: iamwhatever
 created: 2026-11-09

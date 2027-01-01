@@ -26,11 +26,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Check, ExternalLink, Lock, Pin, Users } from 'lucide-react'
-import type { RelayCrewEntry } from '../api/client'
+import { api, type RelayCrewEntry } from '../api/client'
+import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import {
   clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
   relayRefusalText, useRelayViewerCrews, RELAY_DOMAIN_SETTING,
@@ -388,7 +389,13 @@ export default function TeamCrewsSwitcher({ variant, compact = false }: { varian
   const [openRefusal, dismissOpenRefusal, openCrew] = useOpenFromNote(crews)
   // The hook sends an account only with a loaded list.
   const accountLabel = account ? accountProviderLabel(account.accountType, account.startUrl) : ''
-  const showGroup = !(hidden || (crews.length === 0 && !accountLabel && !failed && !offDomain))
+  // The bar's own instances read, through the shared cache. With Remote Crew off an
+  // empty group would be the only thing keeping the bar up, so the account alone
+  // does not mount it then.
+  const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances() })
+  // Held until that read answers, so the empty group does not show and then go.
+  const instancesOff = instancesQuery.isPending || isInstancesDisabledError(instancesQuery.error)
+  const showGroup = !(hidden || (crews.length === 0 && (!accountLabel || instancesOff) && !failed && !offDomain))
   // The rows the group draws; while hidden it draws none, so an open Crew keeps the bar's row.
   const listedKey = showGroup ? crews.map(c => c.endpointId).join('\n') : ''
   const listedRelayCrews = useMemo(() => new Set(listedKey ? listedKey.split('\n') : []), [listedKey])
@@ -404,7 +411,8 @@ export default function TeamCrewsSwitcher({ variant, compact = false }: { varian
       extraNew={!hidden && crews.some(c => c.unseen)}
       // Nothing while hidden or loading, or for an empty list with no account
       // label, so the bar stays as it is without the relay. A loaded empty list with an
-      // account label still mounts the group, so it says there is nothing to open.
+      // account label still mounts the group, so it says there is nothing to open,
+      // unless Remote Crew is off.
       extraGroups={!showGroup ? undefined : (close, headed) => (
         <TeamCrewsGroup crews={crews} failed={failed} offDomain={offDomain} close={close} headed={headed} />
       )}

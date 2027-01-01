@@ -21,6 +21,7 @@ import NoticeCard from '../NoticeCard'
 import { isProjectHooksNotice } from '../projectHooksNoticeMatch'
 import { formatTs, quoteMessageFor, renderAssistantBubble, type MessageRenderer } from '../../../app-sdk/messageRenderers'
 import UserMessage from '../UserMessage'
+import { resolveWakeCard } from '../RecoveryCard'
 import { renderUserContent } from '../ChatPageMessageContent'
 import { fmtMessageTimeFull } from '../messageTime'
 import { createTranscriptRenderers } from '../transcriptRenderers'
@@ -39,7 +40,7 @@ export function crewWindowSlot(instanceId: string, key: string): string {
 export const PEER_SAFE_ROWS: ReadonlySet<string> = new Set([
   'skill_load', 'subagent_completion', 'tool', 'tool_completion', 'thinking_block',
   'nudge', 'system_notice', 'workflow_completion', 'error', 'recovery_inject',
-  'warm_task_brief_claim', 'crew_dispatch_notice', 'crew_paused_notice',
+  'warm_task_brief_claim', 'conversation_reset', 'crew_dispatch_notice', 'crew_paused_notice',
 ])
 
 /** The peer's file name, by the same record check every `file` row uses
@@ -75,6 +76,7 @@ export function createCrewWindowRenderers(o: {
     {
       id: 'user',
       roles: ['user'],
+      match: m => resolveWakeCard(m) === null,
       // The local chat's bubble and hover row (Quote, Copy, and Edit & Resend
       // while it can rewind; More only for app actions). No copy link or pin:
       // each names a session or record on THIS machine.

@@ -337,6 +337,7 @@ class TestWorkThatStaysStopped:
             ("[Nightly build] Task 2 needs input", "waiting"),
             ("[Nightly build] Task 2 denied", "waiting"),
             ("[Nightly build] Run not auto-resumed", "waiting"),
+            ("[Nightly build] Error: Task not saved", "waiting"),
             # The approval itself is listed; its notice would list it twice.
             ("[Nightly build] Task 2 requires approval", "held"),
             ("[Nightly build] Task completed", "held"),
@@ -569,6 +570,19 @@ class TestWorkThatStaysStopped:
         state = _state()
         _report_lost_queued_prompts(state, "chat-1", 2, "chat-1-history")
         assert _last(state)["inbox"] == "waiting"
+
+    @pytest.mark.asyncio
+    async def test_a_programs_message_a_closed_chat_never_ran_waits(self, home, smart):
+        from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND
+        from kiro_crew.dashboard.slot_close_handoff import _notify_unsaved_messages
+
+        smart(True)
+        state = _state()
+        closed = state.get_or_create_slot("chat-1")
+        closed.queue_append("backup is done", kind=CRON_NOTIFICATION_KIND)
+        state._slots.pop("chat-1")
+        await _notify_unsaved_messages(state, closed)
+        assert (_last(state)["body"], _last(state)["inbox"]) == ("backup is done", "waiting")
 
     def test_an_updated_app_whose_setup_script_failed_waits(self, home, smart):
         from kiro_crew.apps.routes_lifecycle import _note_on_enable_failed_after_update_to

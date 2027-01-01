@@ -67,6 +67,7 @@ from typing import Any, Iterable
 
 from aiohttp import web
 
+from kiro_crew.chat_list_pool import chat_list_pool_off_loop
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import tab_waits
@@ -88,7 +89,6 @@ from kiro_crew.dashboard.mate_folders import is_mate_home, mate_home_subtree_ids
 from kiro_crew.dashboard.mate_subfolder_delete import is_person_browser
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
-from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -416,7 +416,7 @@ def _unreadable(exc: Exception) -> web.Response:
 def _cron_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "scheduled jobs could not be read, so no folder was deleted",
+            "error": "Scheduled jobs could not be read. Try again.",
             "code": "cron_unreadable",
         },
         status=503,
@@ -426,7 +426,7 @@ def _cron_unreadable() -> web.Response:
 def _config_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "channel settings could not be read, so no folder was deleted",
+            "error": "Channel settings could not be read. Try again.",
             "code": "config_unreadable",
         },
         status=503,
@@ -436,7 +436,7 @@ def _config_unreadable() -> web.Response:
 def _history_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "archived sessions could not be read, so no folder was deleted",
+            "error": "Archived sessions could not be read. Try again.",
             "code": "history_unreadable",
         },
         status=503,
@@ -578,7 +578,7 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         # off the loop like the folder list read does.
         loop = asyncio.get_running_loop()
         history, listed = await loop.run_in_executor(
-            discovery_executor(), archived_folder_counts, state
+            await chat_list_pool_off_loop(), archived_folder_counts, state
         )
         if not listed:
             return _unreadable(_HistoryUnreadable())
@@ -653,7 +653,7 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         jobs, default_ids, referents["names"] = await _referents()
         loop = asyncio.get_running_loop()
         history, listed = await loop.run_in_executor(
-            discovery_executor(), archived_folder_counts, state
+            await chat_list_pool_off_loop(), archived_folder_counts, state
         )
         if not listed:
             raise _HistoryUnreadable()

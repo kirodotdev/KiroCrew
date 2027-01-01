@@ -1,5 +1,6 @@
 ---
 title: Background compaction for KAS chats — write the summary early, switch at a turn start
+summary: "Answers [#54458](https://github.com/kirodotdev/KiroCrew/issues/54458). The owner answered its four questions on 2026-12-17 (section 7): switch on a warm cache, only between two turns; the summary on the chat's own model; every KAS dashboard chat except cron, first behind the `background_compaction` Feature Preview (default off) and, by the owner's 2026-12-25 decision 9, on by default now on every channel with LTS included, as the setting `session.background_compaction` (Settings > Chat > Advanced; an old preview value is not carried over), with context-cap chats keeping their cap; switch at the autocompact setting held at 80%, start 10 points below; only at a setting of 50% or more and a window of 400K tokens or more; the seed held to half the switch line, with no new attempt until the reading grows 10 points past a switch's landing; a default-on bar of two weeks' attempt logs, superseded by decision 9. Phase 1 landed in [#54693](https://github.com/kirodotdev/KiroCrew/pull/54693); the default-on change is [#59524](https://github.com/kirodotdev/KiroCrew/pull/59524), not yet on main. Verified at `0f99788055a`: on KAS, `_gate_rung` in `session_compaction.py` declines Crew's threshold at the global setting and KAS summarizes mid-turn at about 80%; the only Crew-owned switch is the context cap (`dashboard/chat_turn/context_cap.py`)."
 status: in-progress
 author: zejiangg
 created: 2026-12-16
@@ -47,7 +48,8 @@ main. Every other harness is out of scope and keeps today's path unchanged.
 | `codex` | codex | yes, `/compact`, inline | only with `model_auto_compact_token_limit` set | inferred | no | out of scope |
 | `opencode`, `goose`, `pi`, `copilot`, `mimocode` | the harness | yes, inline | not recorded | inferred | no | out of scope |
 | `deepseek` | nobody | no | no | yes: Crew recycles it (`ACP_BACKENDS_CONTEXT_RECYCLE`) with a text replay and no summary | recycle only | out of scope |
-| `strands`, `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
+| `strands` | Crew's gate module inside the Strands worker | yes, inline | the project's own context manager, not recorded | inferred | no | out of scope |
+| `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
 
 On every out-of-scope backend, and on KAS whenever any condition in section 4.3 fails,
 compaction is exactly today's: Crew's threshold `/compact`, the harness's own

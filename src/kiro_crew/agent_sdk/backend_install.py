@@ -47,7 +47,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Tuple
 
-from kiro_crew import env
+from kiro_crew import env, platform_compat
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
@@ -194,6 +194,10 @@ class BackendInstallState:
     ``install_tool_missing`` is non-empty only on a ``MISSING`` verdict whose
     ``install_command`` needs a tool this host lacks (goose's needs ``bzip2``): the
     card says to install that tool first.
+
+    ``required_version`` is non-empty only on an ``INSTALLED`` verdict whose release
+    could not be read while the session start accepts only one (OpenCode's ``1.x``,
+    for an install without npm): the card names it in place of "ready to use".
     """
 
     backend: str
@@ -206,6 +210,7 @@ class BackendInstallState:
     install_instructions: str = ""
     present_components: Tuple[str, ...] = ()
     install_tool_missing: str = ""
+    required_version: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -387,6 +392,9 @@ def _probe_self_served(backend: str) -> BackendInstallState:
             policy_id,
             INSTALLED,
             restart_required=acp_driver.self_served_cached_negative(backend),
+            required_version=(
+                acp_driver.self_served_verified_release(backend) if found is None else ""
+            ),
         )
     return BackendInstallState(
         backend,
@@ -454,7 +462,7 @@ def _probe_pi() -> BackendInstallState:
         missing.append(COMPONENT_PI_CLI)
 
     policy_id = _policy_id(ACP_BACKEND_PI)
-    if pi_present and env.checking_rescanned_node_dirs():
+    if pi_present and (platform_compat.IS_WINDOWS or env.checking_rescanned_node_dirs()):
         # A restart would not make this pi usable. No command: npm would act on the
         # terminal's Node, and refuses the new package beside pi's old name.
         found, floor = acp_driver.pi_too_old()

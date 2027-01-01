@@ -8,13 +8,11 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { NativeSelect } from '../../components/ui/native-select'
-import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { fmtNumber } from '../../i18n/format'
 import { reportForError } from '../../utils/errorReport'
-import { refusalText } from '../../utils/toolGrantRefusal'
 import type { ConnectionServerRow } from './connectionsPageApi'
 import { McpToolOffInFile } from '../overview/McpDisabledWhere'
-import { revokeToolGrant, toolGrantRef, toolGrantsKey, useToolGrants } from '../overview/McpToolAlwaysAllow'
+import { ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
 
 type ToolChoice = 'always' | 'ask' | 'off'
 
@@ -25,10 +23,10 @@ export function ConnectionTools({ server }: { server: ConnectionServerRow }) {
   const { t } = useTranslation()
   const [all, setAll] = useState(false)
   const { data: grants, error: grantsError } = useToolGrants(server.name)
-  const held = useOwnerOnlyAction('security_policy.write')
   const tools = server.tools ?? []
   if (tools.length === 0) return null
-  const refusal = held ? t('sharedCrew.owner_only') : refusalText(grants?.refusal)
+  // A teammate writes a tool grant as the owner does (no owner-only row covers it).
+  const refusal = toolGrantsNote(grants)
   const shown = all ? tools : tools.slice(0, FIRST_TOOLS)
   return (
     <section aria-label={t('pages.connectionsPage.tools')}>
@@ -73,19 +71,16 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
   const ref = toolGrantRef(server.name, tool)
   const off = !!server.disabledTools?.includes(tool)
   const offInFile = !!server.disabledToolsShared?.includes(tool)
-  const granted = !!ref && !!data?.grants.some(grant => grant.ref.toLowerCase() === ref.toLowerCase())
+  const { granted, onlyListed, canAsk } = toolGrantState(data, server.name, tool)
   const current: ToolChoice = off ? 'off' : granted ? 'always' : 'ask'
-  // `set_elsewhere` is a list this page may not change in either direction.
-  const held = useOwnerOnlyAction('security_policy.write')
-  const locked = held || data?.refusal === 'set_elsewhere'
   const set = useMutation({
     mutationFn: async (next: ToolChoice) => {
       // The permission goes first when it is taken away and last when it is given,
       // so a half-done change never leaves a tool freer than the user asked.
-      // Before a tool that is off comes back with Ask, the permissions are read again:
-      // one given in another tab would let it run without asking.
-      if (next === 'ask' && off) await revokeToolGrant(server.name, ref)
-      else if (granted && !locked && next !== 'always') await api.mcpToolGrantSet(ref, false)
+      // Ask reads the permissions again and stops where one is left: one given in another
+      // tab, or by another setting, would let the tool run without asking.
+      if (next === 'ask') await revokeToolGrant(server.name, tool)
+      else if (next === 'off' && canAsk && onlyListed) await api.mcpToolGrantSet(ref, false)
       const followed = (next === 'off') === off || await applyTool(server.name, tool, next !== 'off')
       if (!granted && next === 'always') await api.mcpToolGrantSet(ref, true)
       return followed
@@ -99,6 +94,7 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
     <div className="border-t border-border px-3 py-1.5 first:border-t-0">
       <div className="flex items-center justify-between gap-3">
         <code className="min-w-0 truncate font-mono text-[12px] text-text" title={tool}>{tool}</code>
+        {granted && !canAsk && <ToolAskLocked data={data} />}
         <NativeSelect
           aria-label={t('pages.connectionsPage.approval_for', { tool })}
           value={set.isPending ? set.variables : current}
@@ -109,17 +105,17 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
           wrapperStyle={{ flexShrink: 0 }}
           variant="compact"
         >
-          <option value="always" disabled={offInFile || (!granted && (!ref || !data || held || !!data.refusal))}>{t('pages.connectionsPage.tool_always')}</option>
+          <option value="always" disabled={offInFile || (!granted && (!ref || !data || !!data.refusal))}>{t('pages.connectionsPage.tool_always')}</option>
           {/* A tool that is off can still hold an Always allow. While the list of
               those is not read, On with "ask" could let it run without asking. */}
-          <option value="ask" disabled={offInFile || (granted && locked) || (off && !data)}>{t('pages.connectionsPage.tool_ask')}</option>
+          <option value="ask" disabled={offInFile || (granted && !canAsk) || (off && !data)}>{t('pages.connectionsPage.tool_ask')}</option>
           <option value="off">{t('pages.connectionsPage.tool_off')}</option>
         </NativeSelect>
       </div>
       {offInFile && <McpToolOffInFile />}
       {/* No hand-off: an unsaved setup draft on this page would be lost. */}
       {set.isError && (
-        <ErrorNotice variant="inline" message={t('pages.connectionsPage.tool_change_failed', { tool })} report={reportForError(set.error)} className="mt-1" />
+        <ErrorNotice variant="inline" message={toolGrantErrorText(set.error, server.name, t('pages.connectionsPage.tool_change_failed', { tool }))} report={reportForError(set.error)} className="mt-1" />
       )}
       {set.data === false && <AgentSpecNotRewrittenNotice askAgent={false} className="mt-1" />}
     </div>

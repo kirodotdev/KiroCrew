@@ -398,6 +398,41 @@ def is_under(path, root):
     return target == base or target.startswith(base.rstrip("\\/") + os.sep)
 
 
+def is_inside_entry(path, root, strict=False, *, match_absent=True):
+    """:func:`is_under`, where the folder on *path*'s way whose name folds to *root*'s
+    must also be *root* itself: a case-sensitive folder can hold ``Hooks`` and
+    ``hooks`` side by side, and only one of them is *root*. A hide rule keeps
+    :func:`is_under`, so a name that folds to a hidden one is hidden too.
+
+    shortcut: while either name does not exist yet, its folded name alone decides, as
+    in :func:`is_under`; enough where a wrong yes only makes the mask stricter. A caller
+    that leaves something off the mask on a yes passes *strict*: two names spelled
+    differently, of which one exists, are then two entries. Before creating a folder,
+    pass ``match_absent=False`` to distinguish the spellings even when both are absent.
+    """
+    if not is_under(path, root):
+        return False
+    base = os.path.normpath(_fold_loopback_admin_share(_plain(root)))
+    head = os.path.normpath(_fold_loopback_admin_share(_plain(path)))
+    while os.path.normcase(head) != os.path.normcase(base):
+        if os.path.dirname(head) == head:
+            return True
+        head = os.path.dirname(head)
+    try:
+        return os.path.samefile(head, base)
+    except OSError:
+        if strict and head != base:
+            return match_absent and not (os.path.lexists(head) or os.path.lexists(base))
+        return True
+
+
+def is_entry(path, named):
+    """Whether *path* is the entry *named* itself, and not its case sibling."""
+    return os.path.normcase(path) == os.path.normcase(named) and is_inside_entry(
+        path, named, strict=True
+    )
+
+
 def program_folders(plan):
     """The folders the gateway's own program runs from.
 
@@ -436,9 +471,9 @@ def project_refusal(
     the third), and a folder that is one of *kiro_home*, the Kiro homes that hold them.
     A folder that only holds one of them, or what a link at one of them leads to, is
     not refused: an ordinary repository can hold its ``KIRO_HOME``, and a dotfiles
-    folder the target of such a link. Its label reaches what it holds, so the mask
-    does not cover that layout, except that the configured hooks folder in it keeps Low
-    out (:meth:`Mask._write_label`) while its own name can still be replaced. The rule
+    folder the target of such a link. Its label reaches what it holds, except that each
+    of *kiro_cli* in it, and the configured hooks folder, keeps Low out
+    (:meth:`Mask._write_label`) while its own name can still be replaced. The rule
     is the same for every folder the harness is given, and *what* names which one the sentence is about: a state folder comes from
     a variable (``CODEX_HOME``) that can point anywhere.
     """
@@ -448,13 +483,13 @@ def project_refusal(
     if os.path.dirname(folder) == folder:
         return f"{what} is a drive root"
     for name, protected in (("your user folder", home), ("the Kiro Crew data folder", data_home)):
-        if is_under(protected, folder):
+        if is_inside_entry(protected, folder):
             return f"{what} is, or contains, {name}"
-    if any(is_under(part, folder) or is_under(folder, part) for part in program):
+    if any(is_inside_entry(part, folder) or is_inside_entry(folder, part) for part in program):
         return f"{what} holds, or is inside, the Kiro Crew program this gateway runs"
-    if any(is_under(folder, part) for part in kiro_cli):
+    if any(is_inside_entry(folder, part) for part in kiro_cli):
         return f"{what} is, or is inside, a folder {_KIRO_FOLDERS}"
-    if any(is_under(folder, part) and is_under(part, folder) for part in kiro_home):
+    if any(is_inside_entry(folder, part) and is_inside_entry(part, folder) for part in kiro_home):
         return f"{what} is the Kiro home, which holds the folders {_KIRO_FOLDERS}"
     return ""
 
@@ -529,7 +564,7 @@ def read_only_keeping(label):
 
 
 def exposed_by_plans(folder):
-    """Every file a plan in *folder* exposes, normalised for comparison.
+    """Every file a plan in *folder* exposes, as spelled (:func:`is_entry` compares them).
 
     A session's exposed files (its MCP hand-off file, ``known_hosts``) sit inside
     folders every other masked session hides. Each launcher therefore keeps readable
@@ -554,7 +589,7 @@ def exposed_by_plans(folder):
             continue
         files = plan.get("expose") if isinstance(plan, dict) else None
         if isinstance(files, list) and _abs_list(files):
-            exposed.update(os.path.normcase(os.path.normpath(_plain(path))) for path in files)
+            exposed.update(os.path.normpath(_plain(path)) for path in files)
     return exposed
 
 
@@ -893,8 +928,10 @@ class Mask:
         self._plan_stamp_due = clock() + PLAN_REFRESH_S
         #: Where the gateway keeps the plans of every live masked spawn.
         self._plan_folder = os.path.dirname(plan_path) if plan_path else None
-        self._own_expose = {os.path.normcase(os.path.normpath(p)) for p in plan.get("expose", [])}
+        #: The exposed files, as spelled, and their folded names, which a walk asks first.
+        self._own_expose = {os.path.normpath(p) for p in plan.get("expose", [])}
         self._expose = set(self._own_expose)
+        self._expose_names = {os.path.normcase(p) for p in self._expose}
         #: The plan files the exposed set was last read from, as (name, mtime) pairs;
         #: ``False`` until the first read, ``None`` for a folder that cannot be listed.
         self._plans_seen: object = False
@@ -903,9 +940,14 @@ class Mask:
         #: The configured hooks folder, links resolved, which a write folder labels
         #: read-only instead of writable (:meth:`_write_label`).
         self._kiro_hooks = [os.path.normpath(p) for p in plan.get("kiro_hooks", [])]
+        #: Every folder a write folder labels read-only: the configured hooks folder and
+        #: the folders Kiro loads hooks, agents and settings from (the plan's ``kiro_cli``).
+        self._kiro_read_only = [
+            *self._kiro_hooks,
+            *(os.path.normpath(p) for p in plan.get("kiro_cli", [])),
+        ]
         #: The policy files the governance variables name, as spelled (:meth:`_ceiling_held`).
         self._ceiling_paths = [os.path.normpath(p) for p in plan.get("ceiling", [])]
-        self._ceiling = {os.path.normcase(path) for path in self._ceiling_paths}
         self._state = state_folders(plan.get("state", []), environ, self._home)
         own_state = {_fold_loopback_admin_share(folder) for folder in self._state}
         self._other_state = [
@@ -928,19 +970,23 @@ class Mask:
                 folders.append(folder)
         return folders
 
+    def _kiro_rules(self):
+        """The folders besides the two homes that :func:`project_refusal` keeps out."""
+        return {
+            "program": program_folders(self._plan),
+            "kiro_cli": [os.path.normpath(p) for p in self._plan.get("kiro_cli", [])],
+            "kiro_home": [os.path.normpath(p) for p in self._plan.get("kiro_home", [])],
+        }
+
     def apply(self, user):
         """Label everything once, before the harness starts. Raises :class:`Refusal`."""
-        program = program_folders(self._plan)
-        kiro_cli = [os.path.normpath(p) for p in self._plan.get("kiro_cli", [])]
-        kiro_home = [os.path.normpath(p) for p in self._plan.get("kiro_home", [])]
+        rules = self._kiro_rules()
         project = self._plan.get("project", "")
         reason = project_refusal(
             project and _plain(os.path.realpath(project)),
             self._home,
             self._plan["data_home"],
-            program=program,
-            kiro_cli=kiro_cli,
-            kiro_home=kiro_home,
+            **rules,
         )
         if reason:
             # A folder below one of Kiro's folders is refused too.
@@ -956,13 +1002,11 @@ class Mask:
                 self._home,
                 self._plan["data_home"],
                 "a folder the harness writes",
-                program,
-                kiro_cli,
-                kiro_home,
+                **rules,
             )
             if not reason and any(is_under(folder, hidden) for hidden in self._hide):
                 reason = "a folder the harness writes is on the credential mask"
-            if not reason and any(is_under(path, folder) for path in ceiling):
+            if not reason and any(is_inside_entry(path, folder) for path in ceiling):
                 reason = "a folder the harness writes holds a governance policy file"
             if reason:
                 # No path: a state folder's location can come from the environment.
@@ -973,7 +1017,7 @@ class Mask:
                 self.grant(os.path.realpath(folder), user)
             for folder in self._state:
                 os.makedirs(folder, exist_ok=True)
-            self._make_kiro_hooks()
+            self._make_kiro_folders()
             for folder in self.write_folders():
                 self.label_writable(folder)
             self.label_kiro_hooks()
@@ -1038,6 +1082,7 @@ class Mask:
             return  # The same plans as on the last tick: nothing to read again.
         self._plans_seen = seen
         self._expose = self._own_expose | exposed_by_plans(self._plan_folder)
+        self._expose_names = {os.path.normcase(p) for p in self._expose}
         # A file a plan stopped or started exposing can sit deep in a hidden folder.
         self._trees_due = 0.0
 
@@ -1048,7 +1093,7 @@ class Mask:
         would break its running session, so the folder is left as it is.
         """
         for folder in self._other_state:
-            if not is_under(path, folder):
+            if not is_inside_entry(path, folder):
                 continue
             try:
                 current = self._label_of(folder)
@@ -1133,10 +1178,11 @@ class Mask:
         return True
 
     def _hide_label(self, path, is_dir):
-        """A hidden folder is hidden; a file in it is, unless a live plan exposes it."""
-        if not is_dir and os.path.normcase(path) in self._expose:
-            return EXPOSE
-        return HIDE
+        """A hidden folder is hidden; a file in it is, unless a live plan exposes that
+        very file (:func:`is_entry`)."""
+        if is_dir or os.path.normcase(path) not in self._expose_names:
+            return HIDE
+        return EXPOSE if any(is_entry(path, exposed) for exposed in self._expose) else HIDE
 
     def _hide_path(self, path, failed=None, deep=True):
         """Hide *path* and what is below it. Raises ``OSError``; a path that is not
@@ -1192,7 +1238,9 @@ class Mask:
                 # written. Labelling through it would mark whatever it points at.
                 raise OSError(0, "the hidden path is a link")
         except OSError as exc:
-            spared = exc.errno == _ERROR_ACCESS_DENIED and os.path.normcase(path) in self._ceiling
+            spared = exc.errno == _ERROR_ACCESS_DENIED and any(
+                is_entry(path, policy) for policy in self._ceiling_paths
+            )
             if not spared or not self._ceiling_held(path, leaf=True):
                 raise
 
@@ -1217,38 +1265,60 @@ class Mask:
             target = os.path.realpath(link)
         except OSError:
             return False
-        return any(is_under(target, hidden) for hidden in self._hide)
+        return self._is_hidden(target)
+
+    def _is_hidden(self, path, *, match_absent=True):
+        """Whether *path* is a hidden path, or inside one, and not at its case sibling."""
+        return any(
+            is_inside_entry(path, hidden, strict=True, match_absent=match_absent)
+            for hidden in self._hide
+        )
 
     def _write_label(self, path, _is_dir):
         """Everything in a write folder is writable, but a hidden path inside it, also
         when the folder is named through a loopback share, which is left to the hide pass,
-        and the configured hooks folder (the plan's ``kiro_hooks``) with everything in it,
-        which keeps Low out and lifts nothing its label already denies
-        (:func:`read_only_keeping`).
+        and each folder Kiro loads hooks, agents and settings from, the configured hooks
+        folder too, with everything in it, which keeps Low out and lifts nothing its label
+        already denies (:func:`read_only_keeping`).
 
-        shortcut: the hooks folder's own name is still in a Low folder, so the harness can
-        rename or replace it from there, as it can the default hooks folder. A name holds
-        only when every folder above it keeps Low out too (:meth:`_ceiling_held`), so
-        refusing the session is the only stronger answer, and a project start is never
-        refused for it.
+        shortcut: such a folder's own name is still in a Low folder, so the harness can
+        rename or replace it from there. A name holds only when every folder above it keeps
+        Low out too (:meth:`_ceiling_held`), so refusing the session is the only stronger
+        answer, and a project start is never refused for it.
         """
         hidden = os.path.normcase(_fold_loopback_admin_share(path)) in self._hidden
-        if hidden:
+        read_only = any(is_inside_entry(path, folder) for folder in self._kiro_read_only)
+        # A hidden path's case sibling is not made writable either, but in a Kiro folder
+        # it keeps Low out like the rest of it.
+        if hidden and (not read_only or self._is_hidden(path)):
             return None
-        return EXPOSE if any(is_under(path, hooks) for hooks in self._kiro_hooks) else WRITABLE
+        return EXPOSE if read_only else WRITABLE
 
-    def _make_kiro_hooks(self):
-        """Create each absent configured hooks folder before anything is labelled, as the
-        Linux and macOS launchers do, so the labels below reach it: one the harness made
-        after the start would inherit a write folder's writable label. A folder that
-        cannot be made is passed by, since nothing here refuses a session."""
-        for hooks in self._kiro_hooks:
-            if any(is_under(hooks, hidden) for hidden in self._hide):
+    def _make_kiro_folders(self):
+        """Create each absent configured hooks folder, and each absent folder Kiro loads
+        hooks, agents and settings from that a write folder holds, before anything is
+        labelled, as the Linux and macOS launchers do for the hooks folders, so the labels
+        below reach it: one the harness made after the start would inherit a write
+        folder's writable label. One a write folder holds that is still absent afterwards
+        raises ``OSError``, which refuses the session (:meth:`apply`), because the harness
+        could create it there and write in it. A configured hooks folder no write folder
+        holds is passed by when it cannot be made."""
+        write = self.write_folders()
+        for folder in self._kiro_read_only:
+            held = any(is_inside_entry(folder, root) for root in write)
+            if folder not in self._kiro_hooks and not held:
                 continue
-            try:
-                self._make_folder(hooks)
-            except OSError:
+            if self._is_hidden(folder, match_absent=False):
                 continue
+            if not held:
+                try:
+                    self._make_folder(folder)
+                except OSError:
+                    pass
+                continue
+            self._make_folder(folder)
+            if not os.path.lexists(folder):
+                raise OSError(_ERROR_PATH_NOT_FOUND, "a Kiro folder could not be made")
 
     def _make_folder(self, path):
         """Create *path* and its missing parents without following a link on the way.
@@ -1290,23 +1360,22 @@ class Mask:
                 close_entry(self._kernel32, handle)
 
     def label_kiro_hooks(self):
-        """Label each configured hooks folder that no write folder holds read-only, with
-        what is in it, as :meth:`_write_label` does inside one. An earlier session whose
-        project held the folder left it writable, and this session's walk never reaches it.
+        """Label configured hooks folders and the Kiro folders held by write folders.
 
-        A hidden path and a file with a second name are left as they are, as in a write
-        folder's walk, and a hooks folder on the credential mask is left to the hide pass.
-        A missing folder, a link, or an entry that cannot be labelled is passed by, since
-        nothing here refuses a session.
+        Visit them directly: a write walk can stop at a case sibling above them.
+        Keep hidden entries and files with a second name as they are. A missing
+        folder, a link, or an entry that cannot be labelled is passed by.
         """
         writes = self.write_folders()
-        for hooks in self._kiro_hooks:
-            if any(is_under(hooks, folder) for folder in writes):
-                continue  # Its write folder's walk has labelled it.
-            if any(is_under(hooks, hidden) for hidden in self._hide):
+        for folder in self._kiro_read_only:
+            if folder not in self._kiro_hooks and not any(
+                is_inside_entry(folder, root) for root in writes
+            ):
+                continue
+            if self._is_hidden(folder):
                 continue
             try:
-                held = open_entry(self._kernel32, hooks)
+                held = open_entry(self._kernel32, folder)
             except OSError:
                 continue
             if held is None:
@@ -1315,8 +1384,8 @@ class Mask:
                 # Held, it and every folder above it stay put, so the walk labels the
                 # folder named and not one a link put on the way meanwhile.
                 real = final_path(self._kernel32, held[0])
-                if os.path.normcase(real) == os.path.normcase(hooks):
-                    self._walk(hooks, self._write_label, lambda _entry, _error: None)
+                if os.path.normcase(real) == os.path.normcase(folder):
+                    self._walk(folder, self._write_label, lambda _entry, _error: None)
             except OSError:
                 continue
             finally:
@@ -1331,7 +1400,8 @@ class Mask:
         read, not written. An entry that cannot be labelled is left as it is: the
         harness cannot write it, which is the safe side. A folder that is a hidden
         path, or sits in one, is refused: labelling it would open, until the hide
-        pass, what another running session must not read.
+        pass, what another running session must not read. So is a held folder
+        :func:`project_refusal` refuses.
         shortcut: a file moved in while the session runs stays read-only for the
         harness until the next spawn; the keeper could walk these folders too.
         """
@@ -1350,6 +1420,13 @@ class Mask:
             real = final_path(self._kernel32, held[0])
             if os.path.normcase(real) != os.path.normcase(folder):
                 raise OSError(_ERROR_PATH_NOT_FOUND, "the folder is reached through a link")
+            # Judged again on the held folder: the one judged before it was held can
+            # since have been swapped for a link to a folder Kiro loads from.
+            reason = project_refusal(
+                real, self._home, self._plan["data_home"], "the folder", **self._kiro_rules()
+            )
+            if reason:
+                raise OSError(0, reason)
             if not self._walk(folder, self._write_label, lambda _entry, _error: None):
                 raise OSError(_ERROR_PATH_NOT_FOUND, "the folder is a link")
         finally:
@@ -1796,7 +1873,7 @@ def _own_temp(mask, environ):
     a folder of its own, removed when it exits.
     """
     current = environ.get("TEMP", "")
-    if current and any(is_under(current, folder) for folder in mask.write_folders()):
+    if current and any(is_inside_entry(current, folder) for folder in mask.write_folders()):
         return None
     return tempfile.mkdtemp(prefix="kirocrew-mask-")
 

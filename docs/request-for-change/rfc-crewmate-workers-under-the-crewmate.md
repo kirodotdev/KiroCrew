@@ -1,5 +1,6 @@
 ---
 title: A crewmate's sessions live under the crewmate — out of the sidebar, in a grouped status view, closed by the AI that opened them
+summary: "On main: [#26952](https://github.com/kirodotdev/KiroCrew/pull/26952) (`mate_root` stamps), [#28869](https://github.com/kirodotdev/KiroCrew/pull/28869) (Crew panel routes accept a mate root), [#28931](https://github.com/kirodotdev/KiroCrew/pull/28931) (the Sessions tab) and [#30220](https://github.com/kirodotdev/KiroCrew/pull/30220) (first behind the mate sessions preview; [#37713](https://github.com/kirodotdev/KiroCrew/pull/37713) retired the preview and made it the default, per the 2026-11-15 decision entry, with a per-Bot \"Show in my Sessions list\" switch, removed by the 2026-11-16 entry). Migration PR 7, taking the folder grants out, is not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: iamwhatever
 created: 2026-10-31

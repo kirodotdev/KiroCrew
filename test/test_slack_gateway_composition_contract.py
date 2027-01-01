@@ -261,6 +261,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "mcp_broker": (
         ("_init_mcp_discovery", "method", "(self) -> 'None'"),
         (
+            "_on_mcp_subscription_config_change",
+            "async method",
+            "(self, change: 'ConfigChange') -> 'None'",
+        ),
+        (
             "_schedule_mcp_launch_approval_persist",
             "method",
             "(self, approvals: 'LaunchApprovals') -> 'None'",
@@ -279,6 +284,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, poll_secs: 'float' = 15.0, wait: 'Callable[[float], Awaitable[None]] | None' = None, *, pending: 'bool' = False, baseline: 'tuple[Any, Any, Any] | None' = None) -> 'None'",
         ),
+        ("_apply_mcp_declarations_now", "async method", "(self) -> 'bool'"),
         (
             "_init_mcp_gateway",
             "async method",
@@ -289,6 +295,17 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "method",
             "(self, manager: 'GatewayManager', approvals: 'LaunchApprovals', "
             "socket_path: 'Path', stubs: 'frozenset[str]', sharing: 'bool') -> 'None'",
+        ),
+        (
+            "_start_remote_only_subscriptions",
+            "method",
+            "(self, pending: 'frozenset[str]' = frozenset()) -> 'None'",
+        ),
+        (
+            "_start_resource_subscriptions",
+            "method",
+            "(self, socket_path: 'Callable[[], Path | None]', *, remote_only: 'bool' = False, "
+            "pending: 'frozenset[str] | set[str]' = frozenset()) -> 'None'",
         ),
         ("_mcp_gateway_start_retry_delay", "method", "(self, attempt: 'int') -> 'float'"),
         (
@@ -309,6 +326,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, target_env: 'dict[str, str]', *, force: 'bool' = False) -> 'dict[str, str]'",
         ),
         ("_refresh_mcp_resolutions", "async method", "(self) -> 'dict'"),
+        ("_stop_resource_subscriptions", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker_for_exit", "async method", "(self) -> 'None'"),
         (
@@ -319,13 +337,15 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_replace_mcp_targets",
             "async method",
-            "(self, servers: 'Collection[str]') -> 'dict'",
+            "(self, servers: 'Collection[str]' = ()) -> 'dict'",
         ),
+        ("_lift_withheld_mcp_servers", "async method", "(self) -> 'None'"),
         ("_apply_mcp_gateway_enabled", "async method", "(self, enabled: 'bool') -> 'dict'"),
         (
             "_apply_mcp_stub",
             "async method",
-            "(self, *, launch_approved: 'bool' = False) -> 'dict'",
+            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = (), "
+            "restart: 'bool' = False, in_place_only: 'bool' = False) -> 'dict'",
         ),
         ("_wire_mcp_gateway_dashboard", "method", "(self) -> 'None'"),
     ),
@@ -434,19 +454,23 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_fire_dashboard_nudge",
             "async method",
-            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'bool | MonitorDispatchResult'",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None, *, briefs: 'str | None' = None, last_gate: 'Callable[[], Awaitable[bool]] | None' = None, still_may: 'Callable[[], bool] | None' = None) -> 'bool | MonitorDispatchResult'",
         ),
         (
             "_start_dashboard_wake_turn",
             "async method",
-            "(self, loop: 'NudgeLoop', slot: 'Any', wake_message: 'str | None', tagged: 'str', visible: 'str', trigger_text: 'str | None', fired_generation: 'int') -> 'MonitorDispatchResult'",
+            "(self, loop: 'NudgeLoop', slot: 'Any', wake_message: 'str | None', tagged: 'str', visible: 'str', trigger_text: 'str | None', fired_generation: 'int', *, waits_for_start: 'bool' = False, last_gate: 'Callable[[], Awaitable[bool]] | None' = None) -> 'MonitorDispatchResult'",
         ),
         (
             "_work_ledger_wake_loop",
             "method",
             "(self, loop: 'NudgeLoop', wake_message: 'str | None') -> 'bool'",
         ),
-        ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
+        (
+            "_work_ledger_wake_text",
+            "async method",
+            "(self, loop: 'NudgeLoop', briefs: 'str | None' = None) -> 'str'",
+        ),
         (
             "_work_ledger_needs_you",
             "async method",
@@ -455,7 +479,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_work_ledger_wake",
             "async method",
-            "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str') -> 'bool'",
+            "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str', *, still_may: 'Callable[[], bool] | None' = None) -> 'bool'",
         ),
         (
             "_dashboard_mode_admits",
@@ -697,7 +721,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_post_to_launch_channel",
             "async method",
             "(self, job: 'CronJob', message: 'str', launch_channel: 'str',"
-            " launch_thread: 'str') -> 'None'",
+            " launch_thread: 'str', *, failure_meta: 'dict[str, str | float | bool]',"
+            " waits_on_person: 'bool') -> 'None'",
         ),
         ("_cron_run_script", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         ("_live_internal_secret", "method", "(self) -> 'str'"),
@@ -760,7 +785,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
             "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
-            "uncounted: 'bool' = False, changed_script: 'bool' = False) -> 'bool'",
+            "uncounted: 'bool' = False, changed_script: 'bool' = False, "
+            "once: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",
@@ -967,6 +993,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, change: 'ConfigChange') -> 'None'",
         ),
         ("_register_config_appliers", "method", "(self) -> 'None'"),
+        (
+            "_on_channel_servers_config_change",
+            "async method",
+            "(self, change: 'ConfigChange') -> 'None'",
+        ),
         (
             "_start_channel_transports",
             "async method",

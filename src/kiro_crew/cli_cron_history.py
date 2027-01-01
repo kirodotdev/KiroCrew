@@ -38,7 +38,7 @@ def _keep(row: dict[str, Any], status: str | None) -> bool:
     if status is None:
         return True
     if status == "error":
-        return row.get("status") != "success"
+        return row.get("status") not in ("success", "skipped", "stopped")
     return row.get("status") == status
 
 

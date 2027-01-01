@@ -16,6 +16,7 @@ from typing import Any
 import anyio
 import pytest
 
+from kiro_crew.slack import no_stream_reply
 from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.server import create_server
 
@@ -108,6 +109,22 @@ def test_slack_tokens_reach_the_block_unchanged(slack) -> None:
     _call(mcp, "send_message", conversation="C1", text=text)
     assert _posted(fake)[0]["blocks"][0]["text"] == text
     assert _posted(fake)[0]["text"] == text
+
+
+@pytest.mark.parametrize("fmt", slack_md.FORMATS)
+def test_a_channel_or_group_ping_is_broken_in_a_post_and_in_an_edit(slack, fmt: str) -> None:
+    fake, mcp = slack
+    pings = "<!channel> <!here|here> <!Everyone> <!subteam^S012AB> `<!here>`"
+    kept = " <@U1> (?<!channel) <!DOCTYPE html>"
+    _call(mcp, "send_message", conversation="C1", text=pings + kept, format=fmt)
+    mid = _call(mcp, "send_message", conversation="C1", text="draft")["message_id"]
+    _call(mcp, "update_message", conversation="C1", message_id=mid, text=pings + kept, format=fmt)
+    for m in _posted(fake):
+        sent = [m["text"], *(b["text"] for b in m["blocks"] or [])]
+        assert len(sent) == (2 if fmt == "markdown" else 1)
+        assert set(sent) == {pings.replace("<!", "<\u200b!") + kept}
+    # The built-in reply path breaks the same tokens.
+    assert slack_md._BROADCAST_TOKEN == no_stream_reply._BROADCAST_TOKEN
 
 
 def test_an_edit_keeps_the_markdown_block_and_mrkdwn_drops_it(slack) -> None:
@@ -406,6 +423,36 @@ def test_a_rate_limited_post_is_retried_only_while_posting_is_allowed(still_allo
         with pytest.raises(Exception, match="does not let this bot use this channel now"):
             anyio.run(call)
         assert len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "wait", ["\u00b2", "9" * 5000, "abc"], ids=["superscript-two", "5000-digits", "letters"]
+)
+def test_an_unusable_retry_after_waits_the_default(
+    monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    # "\u00b2" passes ``str.isdigit`` and ``int`` refuses it, as it refuses 4300+ digits.
+    from kirocrew_channel_slack import server as slack_server
+    from kirocrew_channel_slack.server import SlackApi
+
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(slack_server.anyio, "sleep", sleep)  # flake-ok: delay recorder, no clock
+    replies = [
+        {"ok": False, "error": "ratelimited", "retry_after": wait},
+        {"ok": True, "ts": "2.0"},
+    ]
+    api = SlackApi(SimpleNamespace())  # type: ignore[arg-type]
+    api._post = lambda m, b: replies.pop(0)  # type: ignore[method-assign]
+    try:
+        result = anyio.run(lambda: api.web_call("chat.postMessage", channel="C1", text="x"))
+    except ValueError as exc:
+        pytest.fail(f"an unusable Retry-After raised {exc!r}")
+    assert result["ts"] == "2.0"
+    assert slept == [1]
 
 
 def test_a_post_whose_connection_drops_is_not_resent_once_posting_is_revoked(

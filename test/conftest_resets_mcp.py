@@ -275,7 +275,8 @@ def _reset_operator_deny_unlisted_servers():
 
     ``platform.operator_deny_grants`` remembers, process-wide, each server a grant
     writer found withheld by a deny rule with no cached tool list, so the rebuild
-    runs again once the list arrives. One test's server would otherwise make a later
+    runs again once the list arrives, and the tool list each server's exact grants were
+    written from. One test's server would otherwise make a later
     test's session start rebuild a spec it never scheduled.
     """
 
@@ -284,6 +285,8 @@ def _reset_operator_deny_unlisted_servers():
         if module is not None:
             with module._UNLISTED_LOCK:
                 module._UNLISTED.clear()
+                module._WRITTEN_FROM.clear()
+            module._BUILD.lists = None
 
     clear()
     try:
@@ -432,3 +435,34 @@ def _no_call_meta_provider_kept(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", None)
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_FAILED_SAID", False)
+
+
+@per_test_guard
+def _no_inherited_reply_limit(_floor_monkeypatch):
+    """Keep the reply limit of the process that started pytest out of every test.
+
+    ``mcp_reply_limit`` reads ``KIROCREW_TOOL_REPLY_LIMIT`` on every call of a tool, so
+    an inherited value would page and trim answers a test expects whole. A test of a
+    limit sets the variable itself.
+    """
+    _floor_monkeypatch.delenv("KIROCREW_TOOL_REPLY_LIMIT", raising=False)
+
+
+@per_test_guard
+def _reset_saved_answer_sweep():
+    """Start each test with no sweep of old saved answers done.
+
+    ``mcp_reply_limit`` looks for them at most hourly per process, so a sweep in one
+    test would keep the next from doing its own.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_reply_limit")
+        if module is not None:
+            module._swept_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

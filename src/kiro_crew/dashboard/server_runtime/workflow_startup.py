@@ -50,10 +50,14 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
         # The idle chats that stop left to wake; their record stays on the disk until
         # the loop holds them below.
         wakes.extend(interrupted_job_turns.take_wake())
+        from kiro_crew.dashboard.handlers.chat_workflow_launch import (  # noqa: F401
+            own_pick_reader,
+        )
         from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter  # noqa: F401
         from kiro_crew.dashboard.kas_workflow_triggers import (  # noqa: F401
             install_kas_workflow_triggers,
         )
+        from kiro_crew.kas_workflows.launch_setting import install_own_picks  # noqa: F401
         from kiro_crew.kas_workflows.router import install_turn_starter  # noqa: F401
 
     # Until the saved interrupted jobs are read, a stop keeps that file as it is
@@ -74,13 +78,17 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
         if wakes:
             interrupted_job_turns.wake_after_start(state, wakes[0], wakes[1])
         # Loaded by the thread above, so these imports only read sys.modules.
+        from kiro_crew.dashboard.handlers.chat_workflow_launch import own_pick_reader
         from kiro_crew.dashboard.handlers.kas_workflows import (
             observe_turn_starter,
             start_kas_boot_recovery,
         )
         from kiro_crew.dashboard.kas_workflow_triggers import install_kas_workflow_triggers
+        from kiro_crew.kas_workflows.launch_setting import install_own_picks
         from kiro_crew.kas_workflows.router import install_turn_starter
 
+        # A chat's session start sets the session to the chat's "Use workflows" pick.
+        install_own_picks(own_pick_reader(state))
         # A KAS workflow run's end is shown in its chat as an observe turn; the
         # router (created only on first use) sends it through the chat slots.
         install_turn_starter(observe_turn_starter(state))
@@ -108,7 +116,7 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
     attachment_started = False
     try:
         from kiro_crew.dashboard.handlers import workflows as wf_handlers
-        from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
+        from kiro_crew.dashboard.workflow_inject import DELIVERY_TASK, inject_bound_workflow_result
         from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
         from kiro_crew.workflows.service import WorkflowService
@@ -188,7 +196,8 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
 
             try:
                 delivery = asyncio.create_task(
-                    inject_bound_workflow_result(state, run_id, snapshot, on_injected=_auto_turn)
+                    inject_bound_workflow_result(state, run_id, snapshot, on_injected=_auto_turn),
+                    name=f"{DELIVERY_TASK}{snapshot.get('session_key')}",
                 )
                 state._background_tasks.add(delivery)
                 delivery.add_done_callback(state._background_tasks.discard)
@@ -214,18 +223,29 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
             logger.debug("workflow run-ceiling config unavailable; using default", exc_info=True)
 
         async def _wf_nudge_authorizer(
-            *, slot_key: str, message: str, idle_secs: int, max_cycles: int
+            *,
+            slot_key: str,
+            message: str,
+            idle_secs: int,
+            max_cycles: int,
+            follows: bool = False,
+            lends: Any = None,
         ) -> str | None:
-            """Keep workflow nudges on the shared authorization/audit chokepoint."""
-            _loop, error, _status = await authorize_and_add_nudge(
-                svc=_autonudge_get(),
-                state=state,
-                slot_key=slot_key,
-                message=message,
-                idle_secs=idle_secs,
-                max_cycles=max_cycles,
-                source="workflow",
-            )
+            """Keep workflow nudges on the shared authorization/audit chokepoint. *follows*
+            is whether the turn that started the run followed the chat's mode; *lends* says
+            whether it still does, asked again while the loop's grant is signed."""
+            from kiro_crew.autonudge import arming
+
+            with arming(follows=follows is True, lends=lends):
+                _loop, error, _status = await authorize_and_add_nudge(
+                    svc=_autonudge_get(),
+                    state=state,
+                    slot_key=slot_key,
+                    message=message,
+                    idle_secs=idle_secs,
+                    max_cycles=max_cycles,
+                    source="workflow",
+                )
             if error is not None:
                 logger.info("workflow ctx.nudge not armed for %s: %s", slot_key, error)
             return error
@@ -350,10 +370,12 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
         # and history reads; it is stopped here with the workflow service.
         from kiro_crew.dashboard.handlers.kas_workflows import cancel_kas_boot_recovery
         from kiro_crew.dashboard.kas_workflow_triggers import uninstall_kas_workflow_triggers
+        from kiro_crew.kas_workflows.launch_setting import install_own_picks
         from kiro_crew.kas_workflows.router import close_router, install_turn_starter
 
         cancel_kas_boot_recovery()
         install_turn_starter(None)
+        install_own_picks(None)
         uninstall_kas_workflow_triggers()
         from kiro_crew.dashboard import background_tasks
 

@@ -713,7 +713,7 @@ describe('ArtifactsPage', () => {
 
       await user.click(screen.getByText('relative-plan.md'))
       const dialog = await screen.findByRole('dialog')
-      expect(within(dialog).getByText(/can't be opened safely from here/)).toBeInTheDocument()
+      expect(within(dialog).getByText(/Open it from the session that created it/)).toBeInTheDocument()
       // The refusal is client-side and absolute: nothing was requested.
       expect(fetchSpy).not.toHaveBeenCalled()
       // Not retryable — retrying cannot make the path safe.
@@ -747,7 +747,7 @@ describe('ArtifactsPage', () => {
 
       await user.click(screen.getByText('plan.md'))
       const dialog = await screen.findByRole('dialog')
-      expect(within(dialog).getByText(/can't be opened safely from here/)).toBeInTheDocument()
+      expect(within(dialog).getByText(/Open it from the session that created it/)).toBeInTheDocument()
       expect(fetchSpy).not.toHaveBeenCalled()
     })
 
@@ -978,6 +978,11 @@ describe('ArtifactsPage', () => {
     await waitFor(() => expect(screen.getByText('cr queue')).toBeInTheDocument())
     const search = screen.getByPlaceholderText(/Filter by name/i) as HTMLInputElement
     await userEvent.type(search, 'queue')
+    expect(screen.getByText('cr queue')).toBeInTheDocument()
+    expect(screen.queryByText('ticket board')).not.toBeInTheDocument()
+    // A space behind the word stays in the box and changes no result.
+    await userEvent.type(search, ' ')
+    expect(search.value).toBe('queue ')
     expect(screen.getByText('cr queue')).toBeInTheDocument()
     expect(screen.queryByText('ticket board')).not.toBeInTheDocument()
   })

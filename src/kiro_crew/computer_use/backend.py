@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
+    ERR_LAUNCH_RUNNING_OFF_SCREEN,
     ERR_LAUNCH_RUNNING_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
@@ -161,6 +162,14 @@ class ComputerUseBackend(abc.ABC):
     @abc.abstractmethod
     def list_apps(self) -> DriverResult:
         """Applications with an on-screen window, resolved from the window list."""
+
+    def with_windows(self, apps: "tuple[AppRef, ...]") -> "tuple[AppRef, ...]":
+        """*apps* of :meth:`list_apps`, each followed by its windows that ``app`` can name.
+
+        Apart from the list, since it asks each app and only a model that chooses needs it.
+        This default names none.
+        """
+        return apps
 
     @abc.abstractmethod
     def resolve_app(self, query: str) -> DriverResult:
@@ -425,6 +434,10 @@ class ComputerUseBackend(abc.ABC):
     #: is still checked.
     lookup_checks_drift: bool = False
 
+    #: True when a snapshot ends its walk after ``SnapshotRequest.max_secs``. Only then is the
+    #: window walked again for a change that comes a moment later (``what_changed``).
+    ends_walk_in_time: bool = False
+
     #: True when two walks of a window that did not change give each row the same
     #: index, role, subrole and depth: the walk reads the window the snapshot names and
     #: numbers rows in containment order (the native macOS and Windows drivers). With
@@ -442,6 +455,10 @@ class ComputerUseBackend(abc.ABC):
     #: control there is still the one resolved, before it acts: another window or
     #: control may have come on top since.
     point_click_roles: frozenset[str] = frozenset()
+
+    #: True when a point with no control to press by element is posted to the app as an
+    #: event, on the backend's own ``auto`` route. False refuses such a point.
+    posts_points: bool = False
 
     def point_target(
         self,
@@ -489,7 +506,15 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def as_shown_now(self, app: AppRef) -> AppRef:
+        """*app* with ``AppRef.off_screen`` as it is now, after an action that shows its window.
+
+        Unchanged when the app does not say, and by default: only macOS hands out a window
+        that is off the screen. Must never raise, since the action is done.
+        """
+        return app
+
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """*app*'s top-level windows on screen, front to back, as ``apps``.
 
         Read before and after every mutating action by ``window_change``, which says
@@ -499,6 +524,9 @@ class ComputerUseBackend(abc.ABC):
         title, and the window acted on is listed while it is on screen. ``ok=False`` is
         "unknown" and reports nothing. Must never raise. The default answers unknown, so
         a backend that does not list its windows keeps its replies as they are.
+
+        With *max_secs* what is not read by then is unknown, also when the app hangs. Only a
+        backend that :attr:`ends_walk_in_time` is asked for that.
         """
         return DriverResult(ok=False)
 
@@ -745,8 +773,10 @@ def _shown_title(app: AppRef) -> str:
 def running_refusal(name: str, running: AppRef) -> RunningResult:
     """The refusal for a launch of *name* while it has the window *running*."""
     fact = (
-        ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
-    ).format(app=name, title=_shown_title(running))
+        ERR_LAUNCH_RUNNING_OFF_SCREEN
+        if running.off_screen
+        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+    ).format(app=name, title=_shown_title(running), state=running.off_screen)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
@@ -782,6 +812,7 @@ def run_launch(
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
     running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     launched_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
+    in_front: "Callable[[LaunchIdentity], bool] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -825,6 +856,10 @@ def run_launch(
 
     *launched_unread* asks the same once the wait for a window is over, so that a window that
     may not be driven is not reported as none.
+
+    *in_front* is asked just before the spawn whether that identity already is the app in
+    front, which an app with no window can be. The result carries the answer
+    (``was_front``), so the launch is not then reported as taking the front.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
@@ -896,6 +931,9 @@ def run_launch(
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
+    # Read ahead of the gate: the gate stays the last thing before the spawn, so a stop
+    # pressed during this read still refuses the launch.
+    was_front = in_front is not None and in_front(who)
     structured.gate()
     try:
         spawn(target)
@@ -946,6 +984,7 @@ def run_launch(
     return DriverResult(
         ok=True,
         app=appeared,
+        was_front=was_front,
         text=(LAUNCH_RESULT_OTHER_SPACE if appeared.other_space else LAUNCH_RESULT).format(
             app=name, title=_shown_title(appeared), secs=waited
         ),

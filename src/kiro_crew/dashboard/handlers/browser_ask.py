@@ -159,6 +159,7 @@ async def run_ask(
     ask.target_id = str(stream.target_id)
     assert sess is not None
     sess.ask = ask
+    sess.ask_lapsed = None
     _record(hub, key, ask, "ask", "pending")
     _audit("browser_ask", "pending", spec.kind)
     await hub.ask_changed(key)
@@ -170,11 +171,27 @@ async def _finish(hub: LiveHub, key: str, ask: qa.QuickAsk, action: str, outcome
     if not ask.settle(outcome):
         return
     sess = hub.get(key)
+    if outcome == qa.TIMED_OUT and sess is not None:
+        # Before anything is waited for: the agent's poll, woken by the settling, reads it.
+        sess.offer_again(ask.id, ask.spec.kind)
     if ask.claimed and sess is not None and sess.lock.held() and sess.lock.owner == USER:
         await hub.release(key)
     _record(hub, key, ask, action, outcome)
     _audit("browser_ask_answer", outcome, f"{ask.spec.kind}:{action}")
     await hub.ask_changed(key)
+
+
+async def taken_over(hub: LiveHub, key: str) -> None:
+    """The person took the browser on the card's own bar while an ask waits: its time starts
+    again, as :func:`_take_over` starts it. Not a ``confirm``'s, which waits for a press."""
+    sess = hub.get(key)
+    ask = sess.ask if sess is not None else None
+    if ask is None or ask.outcome or ask.phase != qa.PHASE_WAITING or ask.spec.kind == "confirm":
+        return
+    now = asyncio.get_running_loop().time()
+    if now < ask.deadline:
+        ask.start_clock(now)
+        await hub.ask_changed(key)
 
 
 async def handed_back(hub: LiveHub, key: str) -> None:
@@ -276,7 +293,10 @@ async def api_browser_ask_poll(request: web.Request) -> web.Response:
         return web.json_response({"done": False})
     if sess is not None and sess.ask is ask:
         sess.ask = None
-    return web.json_response({"done": True, "outcome": ask.outcome})
+    answer: dict[str, Any] = {"done": True, "outcome": ask.outcome}
+    if sess is not None and sess.ask_lapsed is not None and sess.ask_lapsed["id"] == ask.id:
+        answer["again"] = True  # the card offers it again
+    return web.json_response(answer)
 
 
 def _ok(**fields: Any) -> web.Response:
@@ -310,6 +330,8 @@ async def api_browser_ask_answer(request: web.Request) -> web.Response:
     key = _owned_session_key(request, body)
     hub = get_live_hub()
     sess = hub.get(key) if key else None
+    if body.get("action") == "reopen":
+        return await _reopen(request, hub, key, str(body.get("ask_id") or ""))
     ask = sess.ask if sess is not None else None
     if key is None or ask is None or ask.outcome or ask.id != body.get("ask_id"):
         return _fail(409, "stale")
@@ -371,6 +393,26 @@ async def api_browser_ask_answer(request: web.Request) -> web.Response:
         )
 
 
+async def _reopen(request: web.Request, hub: LiveHub, key: str | None, ask_id: str) -> web.Response:
+    """The person is back for an ask, or a step's card, that ran out: the agent asks again.
+
+    Not the old ask: the page has moved on and the agent's turn is over, so a new turn
+    looks at the page and asks with fresh refs (``dashboard/browser_continue.py``).
+    """
+    from kiro_crew.dashboard import browser_continue
+
+    sess = hub.get(key) if key else None
+    lapsed = sess.ask_lapsed if sess is not None else None
+    if key is None or lapsed is None or lapsed["id"] != ask_id:
+        return _fail(409, "stale")
+    # The row goes once the turn starts: until then it can be pressed again.
+    refused = browser_continue.ask_again(request.app["state"], key, lapsed["kind"])
+    if refused:
+        return _fail(409, refused)
+    _audit("browser_ask_answer", "reopened", lapsed["kind"])
+    return _ok()
+
+
 async def _act(
     hub: LiveHub,
     key: str,
@@ -415,17 +457,20 @@ async def _act(
             if ask.outcome or asyncio.get_running_loop().time() >= ask.deadline:
                 return _fail(409, "stale")
             hub.page_used(key)
-            if action == "fill" and ask.spec.sign_in_takeover:
-                assert values is not None
-                await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))
-                outcome = qa.SUBMITTED
-            elif action == "fill":
-                assert values is not None
-                await qa.fill(probe, ask, values)
-                outcome = qa.FILLED
-            else:  # confirm: exactly one click, then the ask is spent
-                await qa.click_once(probe, ask)
-                outcome = qa.CONFIRMED
+            try:
+                if action == "fill" and ask.spec.sign_in_takeover:
+                    assert values is not None
+                    await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))
+                    outcome = qa.SUBMITTED
+                elif action == "fill":
+                    assert values is not None
+                    await qa.fill(probe, ask, values)
+                    outcome = qa.FILLED
+                else:  # confirm: exactly one click, then the ask is spent
+                    await qa.click_once(probe, ask)
+                    outcome = qa.CONFIRMED
+            finally:
+                hub.note_input(key, person=True)
         if vault_item:
             _vault_audit(vault_fill.OP_FILL, outcome, vault_item, ask)
         if save is not None and values is not None and not ask.outcome:
@@ -505,6 +550,9 @@ async def _take_over(hub: LiveHub, key: str, ask: qa.QuickAsk, probe: qa.PagePro
     # The card zooms onto the box it is told about: the one measured just now.
     ask.bindings[0].rect = rect
     ask.phase = qa.PHASE_TAKEN_OVER
+    # The person is at it now: the time starts again, so it never ends under their hands
+    # because they came late.
+    ask.start_clock(asyncio.get_running_loop().time())
     _record(hub, key, ask, "take_over", "taken_over")
     await hub.ask_changed(key)
     return _ok()

@@ -70,6 +70,7 @@ from kiro_crew.dashboard import (  # noqa: F401
     members_roster_goals,
     slot_retention,
     tailnet,
+    tailnet_live,
     tailnet_serve,
     watchdog_reasons,
 )
@@ -181,6 +182,8 @@ from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
     PROBE_PATHS,
+    TRUSTED_FRONT_AUDIT_LABEL,
+    TRUSTED_FRONT_MODE_ENV,
     bind_address_for,
     build_allowed_origins,
     check_host,
@@ -188,6 +191,7 @@ from kiro_crew.dashboard.origin import (  # noqa: F401
     dashboard_socket_path,
     frame_ancestors_value,
     is_proxied_request,
+    is_trusted_front_request,
     mark_audit_claimed,
     resolve_dashboard_host,
     should_canonicalize_host,
@@ -686,7 +690,8 @@ async def start_dashboard(
     schedule_memory_preparation: "Callable[[DashboardState], asyncio.Task[None] | None] | None" = None,
     approval_mode: str | None = None,
     headless: bool = False,
-    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
+    gateway_approval_mode: str = "",  # --approval; empty follows agent.approval_mode live
+    builtin_skills_sync_task: "asyncio.Future[Any] | None" = None,
     agent_specs_ready: "Callable[[], Awaitable[None]] | None" = None,
     on_page_ready: "Callable[[int], None] | None" = None,
     on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
@@ -756,6 +761,7 @@ async def start_dashboard(
             task_runner=task_runner,
             slack_client=slack_client,
         )
+    state.builtin_skills_sync_task = builtin_skills_sync_task
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     if listener is None:  # else it has begun (``first_stage_chat.open_state``)
         # Before anything can serve a request: until _restore_dashboard_sessions has
@@ -1014,6 +1020,25 @@ async def start_dashboard(
             else None
         )
         entry_gate.configured_port(_cfg.dashboard.entry_port, _served_port, _entry_ssm_port)
+        # The trusted-front port's deployment settings, read at the same point for
+        # the same reason: a value that cannot be served stops the start here. Only
+        # when the environment names a mode: otherwise nothing of the feature is
+        # imported, held or put in the chain (no-new-work-on-gateway-boot-path).
+        _front: Any = None
+        _front_sites: list[Any] = []
+        if os.environ.get(TRUSTED_FRONT_MODE_ENV, "") not in ("", "off"):
+            from kiro_crew.dashboard import trusted_front
+
+            # In a worker: the origin policy it asks reads the audit store.
+            _front_settings = await asyncio.to_thread(trusted_front.load_settings, os.environ)
+            _front_taken = {
+                "the gateway's own port": _served_port,
+                "dashboard.entry_port": _cfg.dashboard.entry_port,
+                "dashboard.shared_crew.ssm_port": _entry_ssm_port,
+            }
+            trusted_front.check_ports(_front_settings, _front_taken)
+            if _front_settings.mode != trusted_front.MODE_OFF:
+                _front = trusted_front
 
         await _agents_warm
         await _settle_apps(app, state)
@@ -1127,10 +1152,10 @@ async def start_dashboard(
         # acquire one validated origin after a Tailscale/Gateway boot race.
         app["tailnet_host"] = _tailnet_host
         app["tailnet_resolved_at"] = int(time.time()) if _tailnet_host else 0
-        # The governance-filtered identity-trust value the middleware was built
-        # with, for handlers the middleware bypasses (POST /api/auth/refresh must
-        # re-bind a rotated access token to the same verified peer identity).
-        app["tailnet_trust"] = _tailnet_trust
+        # The governance-filtered identity trust, held for the middleware and for the
+        # handlers it lets through (POST /api/auth/refresh must re-bind a rotated
+        # access token to the same verified peer identity), and followed live.
+        _held_trust = tailnet_live.install(app, _tailnet_trust, resolve=_resolve_tailnet_trust)
         # The pane-relay capability store's slot (RFC rfc-remote-crew-pane-relay),
         # reserved while the app is built so its typed AppKey is never written
         # after aiohttp freezes the application. The store is created on first
@@ -1214,6 +1239,12 @@ async def start_dashboard(
         # The entry port's gate holder, empty until the port is bound after the
         # gateway's own (dashboard/entry_gate.py).
         _entry_ref = app[entry_gate.ENTRY_GATE_APP_KEY] = entry_gate.GateRef()
+        # The trusted-front port's gate holder, filled in the same way
+        # (dashboard/trusted_front.py). Present only when a mode is set: the chain
+        # installs the port's layer when it finds the holder.
+        if _front is not None:
+            _front_ref = app[_front.TRUSTED_FRONT_APP_KEY] = _front.GateRef()
+            app.on_response_prepare.append(_front.note_socket)
 
         # The ordered chain and the dashboard_url token-auth invariant live with the
         # headless chain in one owner, so the two cannot drift apart unseen.
@@ -1226,7 +1257,7 @@ async def start_dashboard(
             internal_secret=_internal_secret,
             port=port,
             local_only=local_only,
-            tailnet_trust=_tailnet_trust,
+            tailnet_trust=_held_trust,
             tailnet_host=_tailnet_host,
             tailnet_https_port=_tailnet_https_port,
             configured_host=configured_host,
@@ -1329,6 +1360,10 @@ async def start_dashboard(
             _served_port,
             ssm_port=_entry_ssm_port,
         )
+        # The trusted-front port, when the deployment set one. Inside this guard
+        # for the same reason.
+        if _front is not None:
+            _front_sites = await _front.start(_front_ref, runner, _front_settings, _front_taken)
     except BaseException:
         # Every post-reservation failure must give back what this start took before
         # another process can claim its trusted origin: the apps it holds as starting,
@@ -1390,6 +1425,10 @@ async def start_dashboard(
     # port is closed, is untrue. After the check above, so nothing is
     # awaited between a listener's start and the question about it.
     await entry_gate.clear_closed_note(state)
+    # The trusted-front port's listeners get their guards here: after the entry
+    # port's and before the second loopback's, the order they are stopped in.
+    if _front is not None:
+        _front.arm_listener_guards(runner, _front_sites, _front_ref)
     # Read which tabs were open, in a worker thread beside the rest of the start. The
     # restore below builds from this one read.
     from kiro_crew.dashboard import boot_tabs
@@ -1573,6 +1612,11 @@ async def start_dashboard(
 
     # Surface any prior crash dump from a previous gateway session.
     await _report_prior_crash_dump(state)
+
+    # Post-bind, after the config watcher's prime: learned Bot note rules, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
 
     # Refresh config.json's meta stamp when an upgrade left it naming the
     # previous build. Post-bind and fire-and-forget (never awaited on

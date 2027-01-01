@@ -1,5 +1,6 @@
 # The Bot share file is a `.kirobot` file; old `.crewjam` and `.crewmate` files still import
 
+Summary: Export writes the share file as `.kirobot` (`kirocrew.kirobot`, `kirobot.json`); import keeps taking the older `.crewjam` and `.crewmate` forms through the same checks (supersedes the 2026-10-31 `.crewjam` entry).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-11-04
 Supersedes: 2026-10-31-the-share-file-is-a-crewjam-file.md

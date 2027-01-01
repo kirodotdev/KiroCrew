@@ -1,5 +1,6 @@
 ---
 title: Crewmate dynamic dashboard -- a project report beside every crewmate's chat
+summary: "`src/kiro_crew/dashboard_templates/` carries `manifest.py`, `catalog.py`, `instance.py`, `instance_adopt.py` and `builtin/` from [#17507](https://github.com/kirodotdev/KiroCrew/pull/17507), [#17998](https://github.com/kirodotdev/KiroCrew/pull/17998), [#18014](https://github.com/kirodotdev/KiroCrew/pull/18014) and [#18994](https://github.com/kirodotdev/KiroCrew/pull/18994); [#19659](https://github.com/kirodotdev/KiroCrew/pull/19659) removed the Feature Preview. The prose status line names what remains. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: chenmingwei23, with kirocrew-lead
 created: 2026-10-03

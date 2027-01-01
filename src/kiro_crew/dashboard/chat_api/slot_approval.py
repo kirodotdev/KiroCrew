@@ -269,6 +269,8 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     the shape every cron-gate refusal on the chat routes shares.
     """
     state: DashboardState = request.app["state"]
+    # Before any wait: a YOLO asked for before an off-switch never outlives it.
+    off_fence = safety_override().off_epoch
     denied = await deny_session_approval_caller(request, "chat_mode")
     if denied is not None:
         return denied
@@ -493,12 +495,13 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             still_live=mode_scope.apply_fence(undo_pick, slot, mode),
             clears_wake_mark=wake_since,
             admitted=still,
+            off_fence=off_fence,
         )
     except BaseException:
         undo_pick()
         raise
     if answer.status == 200:
-        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
+        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick, mode=mode)
     else:
         undo_pick()
         if still is not None and not still():
@@ -521,6 +524,7 @@ async def apply_approval_mode(
     clears_wake_mark: int | None = None,
     ends_yolo: bool = True,
     admitted: Callable[[], bool] | None = None,
+    off_fence: int | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -553,7 +557,12 @@ async def apply_approval_mode(
 
     *ends_yolo* False leaves the gateway's YOLO on, for a mode chosen before it was turned
     on and written only now: the chat has that mode once YOLO ends.
+
+    *off_fence* is ``SafetyOverride.off_epoch`` as read when the request arrived
+    (here when the caller passes none): ``yolo`` is refused after a later off-switch.
     """
+    if off_fence is None and mode == "yolo":
+        off_fence = safety_override().off_epoch
     if admitted is not None:
         fence, admitted_now = still_live, admitted
         still_live = lambda: admitted_now() and (fence is None or fence())  # noqa: E731
@@ -632,7 +641,11 @@ async def apply_approval_mode(
             safety_override().deactivate("dashboard")
             return True
 
-        if not await asyncio.to_thread(_deactivate_if_still):
+        from kiro_crew.dashboard.background_grant_end import ends_wait_for_pick
+
+        with ends_wait_for_pick(mode):
+            ended_yolo = await asyncio.to_thread(_deactivate_if_still)
+        if not ended_yolo:
             return web.json_response(
                 {
                     "ok": False,
@@ -653,25 +666,29 @@ async def apply_approval_mode(
         )
 
     _stop_of: Callable[..., str] | None = None
+    _deny_enabled: bool | None = None
     if mode == "yolo":
         # Each rule's stop as saved now, read in the same worker call that arms the
         # grant, so this request yields to the loop once, as before, and never
         # between the arm and the sweeps: a YOLO sweep answers an override card by
         # it (``_sweep_pending_approvals``).
+        from kiro_crew.dashboard.deny_override import deny_override_enabled
         from kiro_crew.security import deny_scope as _deny_scope
 
-        def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
-            stops = _deny_scope.rule_stops_now()
+        def _read_stops_then_arm() -> tuple[Callable[..., str], bool, Any]:
+            stops, enabled = _deny_scope.rule_stops_now(), deny_override_enabled()
             if admitted is not None and not admitted():
-                return stops, None
-            return stops, safety_override().activate("dashboard")
+                return stops, enabled, None
+            return stops, enabled, safety_override().activate("dashboard", off_fence=off_fence)
 
-        _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
+        _stop_of, _deny_enabled, result = await asyncio.to_thread(_read_stops_then_arm)
         if result is None:
             from kiro_crew.dashboard.deny_override import teammate_access_ended
 
             return teammate_access_ended()
-        if not result.active:
+        # An off-switch that ran after the arm went in refuses it too: nothing below
+        # may write a grant's effects for a grant already ended.
+        if not result.active or safety_override().off_epoch != off_fence:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent
             # policy answer (403, same code the picker already understands),
@@ -682,6 +699,12 @@ async def apply_approval_mode(
                     operation="mode_change:yolo",
                     mode="yolo",
                     resource=slot_key or "",
+                )
+            if safety_override().off_epoch != off_fence:
+                from kiro_crew.dashboard.mode_scope import refuse_yolo_off
+
+                return await refuse_yolo_off(
+                    audit_caller("dashboard:chat_mode"), "mode_change:yolo", slot_key or ""
                 )
             return web.json_response(
                 {"ok": False, "error": "safety override activation refused"},
@@ -982,7 +1005,10 @@ async def apply_approval_mode(
                 # when a live YOLO would have drawn no card for the call (the
                 # decision on cards YOLO would not have drawn); the run judges it again.
                 sweep_yolo_override_cards(
-                    state, lambda aid: _audit_yolo_override(audit_caller, aid), stop_of=_stop_of
+                    state,
+                    lambda aid: _audit_yolo_override(audit_caller, aid),
+                    stop_of=_stop_of,
+                    enabled=_deny_enabled,
                 )
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
@@ -1111,6 +1137,7 @@ def sync_session_policies(state: DashboardState) -> None:
     from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     ended = chat_yolo.take_unsynced()
+    written: set[str] = set()
     for slot in list(state._slots.values()):
         # A chat's own YOLO reaches its sub-agents too (``chat_yolo``), also while a
         # ceiling install masks it: the mask is no withdrawal, and a "" here would
@@ -1121,7 +1148,12 @@ def sync_session_policies(state: DashboardState) -> None:
         )
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
-    chat_yolo.mark_synced(ended)
+        written.add(effective_session_key(slot))
+    # A chat's session no slot holds now (one closing) stays unsynced: its stored "auto"
+    # stays refused until its close revokes it (``yolo_lineage.note_closed``).
+    chat_yolo.mark_synced(
+        {key for key in ended if key in written or not key.startswith("dashboard:")}
+    )
 
 
 def _sweep_pending_approvals(
@@ -1149,6 +1181,7 @@ def _sweep_pending_approvals(
         return
     from kiro_crew import web_ask_rule
     from kiro_crew.aws_vend.state import note_answered_by
+    from kiro_crew.dashboard.background_grant_end import note_denied_call
     from kiro_crew.dashboard.deny_override import (
         DENY_OVERRIDE_KEY_SHOWN_AS,
         DENY_OVERRIDE_META_KEY,
@@ -1188,7 +1221,7 @@ def _sweep_pending_approvals(
             if _is_deny_override_card(slot, aid) and (
                 stop_of is None
                 or deny_scope.applies_in(
-                    override_card_stop(
+                    _stop := override_card_stop(
                         stop_of,
                         fut,
                         _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY),
@@ -1203,7 +1236,11 @@ def _sweep_pending_approvals(
                 # was not read: the card stays open for a person.
                 continue
             _swept = True
-            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+            if _is_deny_override_card(slot, aid):
+                answer = DENY_OVERRIDE_ONCE
+                _call = _get_pattern_from_pending(slot, aid, "tool_call_id")
+                _rule = _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY)
+                note_denied_call(slot, _call, _rule, _stop)
         elif (
             mode == "trust"
             and aid not in _elicitations

@@ -1,5 +1,6 @@
 # A worker's job wake keeps its Trust when only its verified creator wrote in it
 
+Summary: With the `kas_background_jobs` preview on, a turn a background job starts takes the chat's Trust where, besides the owner, only the chat's gateway-verified creator wrote by a live send, seed, broadcast or steer; any other writer, a queued or restored entry, a tainted creator, a Bot's chat and the Shared Crew preview still make it ask, a restart keeps that state with a kept mode through the signed kept-grant record only, and deny-rule override cards on it are unchanged (narrows the background-jobs RFC's wake rule).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-20
 

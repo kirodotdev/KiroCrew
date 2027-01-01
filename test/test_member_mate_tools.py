@@ -123,7 +123,7 @@ def test_the_goal_nudges_follow_the_tools() -> None:
     rec = {"goals": [GOAL], "key_results": [], "schedules": {}}
     assert "set_key_results" in goal_setup.kickoff_prompt(rec, "g1")
     bare = goal_setup.kickoff_prompt(rec, "g1", has_mate_tools=False)
-    assert bare is not None and "set_key_results" not in bare and "Goals tab" in bare
+    assert bare is not None and "set_key_results" not in bare and "KAS as Agent harness" in bare
     krs = {**rec, "key_results": [{"id": "k1", "text": "notes out", "goal_ids": ["g1"]}]}
     assert "set_check_ins" in goal_setup.milestones_prompt(krs)
     off = goal_setup.milestones_prompt(krs, has_mate_tools=False)
@@ -199,6 +199,101 @@ def test_a_template_file_outside_its_folder_is_not_read(tmp_path, monkeypatch) -
     monkeypatch.setattr(agent, "_spec_path_is_safe", lambda *_a: False)
     assert member_mate_tools._read_template("parent", "default") is None
     assert member_mate_tools._read_template("nobody", "default") is None
+
+
+def _agents_dir(monkeypatch):
+    """The user-level agents folder, with no project folder in front of it."""
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr("kiro_crew.config.loader.default_project_dir", lambda _: "")
+    agents = paths.kiro_agents_dir()
+    agents.mkdir(parents=True, exist_ok=True)
+    return agents
+
+
+def _write_spec(agents, stem: str, name: str, **over) -> None:
+    spec = {
+        "name": name,
+        "mcpServers": {"kirocrew-work": {"command": "kirocrew", "args": ["mcp-work"]}},
+        "tools": ["@kirocrew-work"],
+        **over,
+    }
+    (agents / f"{stem}.json").write_text(json.dumps(spec), encoding="utf-8")
+
+
+@pytest.mark.parametrize("bound", ["app--cos", "cos"])
+def test_a_bot_on_an_app_agent_reads_the_file_its_chat_runs(monkeypatch, bound) -> None:
+    """An app's agent is written as ``<app>--<name>.json`` declaring ``<name>``, and a
+    Bot bound by either name chats on that file."""
+    agents = _agents_dir(monkeypatch)
+    _write_spec(agents, "app--cos", "cos")
+    binding = SimpleNamespace(kiro_agent=bound, workspace="")
+    assert member_mate_tools.binding_ledger_off_reason(binding) == ""
+    _write_spec(agents, "app--cos", "cos", excludedTools=["@kirocrew-work"])
+    off = member_mate_tools.binding_ledger_off_reason(binding)
+    assert off == member_mate_tools.LEDGER_OFF_CONFIG
+
+
+def test_a_bot_on_an_agent_named_after_its_file_reads_that_file(monkeypatch) -> None:
+    agents = _agents_dir(monkeypatch)
+    _write_spec(agents, "plain", "plain")
+    binding = SimpleNamespace(kiro_agent="plain", workspace="")
+    assert member_mate_tools.binding_ledger_off_reason(binding) == ""
+    _write_spec(agents, "plain", "plain", excludedTools=["@kirocrew-work"])
+    off = member_mate_tools.binding_ledger_off_reason(binding)
+    assert off == member_mate_tools.LEDGER_OFF_CONFIG
+
+
+@pytest.mark.parametrize("bound", ["app--cos", "cos"])
+def test_a_missing_or_broken_agent_file_still_reads_as_unreadable(monkeypatch, bound) -> None:
+    agents = _agents_dir(monkeypatch)
+    binding = SimpleNamespace(kiro_agent=bound, workspace="")
+    unreadable = member_mate_tools.LEDGER_OFF_UNREADABLE
+    assert member_mate_tools.binding_ledger_off_reason(binding) == unreadable
+    (agents / "app--cos.json").write_text('{"name": "cos", ', encoding="utf-8")
+    assert member_mate_tools.binding_ledger_off_reason(binding) == unreadable
+
+
+@pytest.mark.parametrize("bound", ["app--cos", "cos"])
+def test_two_files_declaring_the_name_differently_read_as_unreadable(monkeypatch, bound) -> None:
+    """A session refuses to pick one of them, so the chat runs neither."""
+    agents = _agents_dir(monkeypatch)
+    _write_spec(agents, "app--cos", "cos")
+    _write_spec(agents, "other--cos", "cos", excludedTools=["@kirocrew-work"])
+    binding = SimpleNamespace(kiro_agent=bound, workspace="")
+    off = member_mate_tools.binding_ledger_off_reason(binding)
+    assert off == member_mate_tools.LEDGER_OFF_UNREADABLE
+
+
+@pytest.mark.parametrize(
+    "opt_out",
+    [{"excludedTools": ["@mcp"]}, {"managedToolPolicy": {"excludeServers": ["kirocrew-work"]}}],
+    ids=["excludedTools-@mcp", "managedToolPolicy-excludeServers"],
+)
+def test_an_app_agent_that_withholds_the_ledger_server_whole_reads_as_config(
+    monkeypatch, opt_out
+) -> None:
+    """A session mutes a server its spec withholds whole, so the chat is not taught it."""
+    agents = _agents_dir(monkeypatch)
+    _write_spec(agents, "app--cos", "cos", tools=["*"], **opt_out)
+    binding = SimpleNamespace(kiro_agent="app--cos", workspace="")
+    off = member_mate_tools.binding_ledger_off_reason(binding)
+    assert off == member_mate_tools.LEDGER_OFF_CONFIG
+
+
+def test_a_project_spec_declaring_the_name_does_not_replace_the_app_agent(
+    monkeypatch, tmp_path
+) -> None:
+    """A session runs the user-level agent and takes only switch-offs from the project."""
+    agents = _agents_dir(monkeypatch)
+    _write_spec(agents, "app--cos", "cos", excludedTools=["@kirocrew-work"])
+    project = tmp_path / "proj"
+    (project / ".kiro" / "agents").mkdir(parents=True)
+    _write_spec(project / ".kiro" / "agents", "team--cos", "cos")
+    monkeypatch.setattr("kiro_crew.config.loader.default_project_dir", lambda _: str(project))
+    binding = SimpleNamespace(kiro_agent="app--cos", workspace="default")
+    off = member_mate_tools.binding_ledger_off_reason(binding)
+    assert off == member_mate_tools.LEDGER_OFF_CONFIG
 
 
 @pytest.mark.parametrize(

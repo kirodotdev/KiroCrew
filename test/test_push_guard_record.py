@@ -34,7 +34,7 @@ from push_guard_helpers import (
     _run_push_guard,
     _write_message,
 )
-from skill_script_helpers import skill_text
+from skill_script_helpers import load_skill_script, skill_text
 
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
@@ -699,24 +699,19 @@ class TestPushGuardContracts:
             assert re.search(rf"\b{code}\b", row.rsplit("|", 2)[-2]), code
 
     def test_no_line_trips_the_portability_gate(self):
-        """The Cross-Platform Portability step greps added lines for POSIX-only calls; these scripts pass."""
-        workflow = (REPO_ROOT / ".github" / "workflows" / "pr-policy.yml").read_text(
-            encoding="utf-8"
+        """PR Policy scans added lines for POSIX-only calls; every line of these scripts passes."""
+        scan = load_skill_script(
+            "portability_scan_for_push_guard",
+            REPO_ROOT / ".github" / "scripts" / "portability_scan.py",
         )
-        rule = r"\b(os\.(fork|kill|getuid|geteuid|setsid|getpgid|killpg)|signal\.(SIGKILL|SIGHUP|SIGUSR[12]|SIGCHLD))\b"
-        assert rule in workflow, "the gate's rule moved; re-pin it here"
-        # The manual '/' path-assembly rule, as the gate's grep spells it.
-        assert "Manual '/' path assembly" in workflow, "the gate's rule moved; re-pin it here"
-        joins = r"""\.(split|join|rsplit)\(["']/["']\)|\+\s*["']/["']\s*\+"""
+        named = ("POSIX-only process/signal primitive", "Manual '/' path assembly")
+        rules = [rule for message, rule in scan.RULES if message.startswith(named)]
+        assert len(rules) == 2, "the gate's rules moved; name them here again"
         owners = sorted(path.name for path in PUSH_GUARD_DIR.glob("push_guard_*.py"))
         for script in ("push_guard.py", "preflight.py", *owners):
-            code = [
-                line
-                for line in (PUSH_GUARD_DIR / script).read_text(encoding="utf-8").splitlines()
-                if not line.lstrip().startswith("#")
-            ]
-            assert not [line for line in code if re.search(rule, line)], script
-            assert not [line for line in code if re.search(joins, line)], script
+            text = (PUSH_GUARD_DIR / script).read_text(encoding="utf-8")
+            code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+            assert not [line for line in code if any(r.search(line) for r in rules)], script
 
     def test_annotations_are_never_evaluated_so_python_3_9_imports_it(self):
         """``list[str] | None`` raises TypeError at import on 3.9 unless left unevaluated."""

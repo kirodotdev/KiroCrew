@@ -137,6 +137,8 @@ from kiro_crew.cli_doctor_parts.mcp_sections import (
     _doctor_mcp_tools,
     _doctor_unused_own_entries,
     _doctor_whoami_governance,
+    _probe_env,
+    _shown,
     _spec_gate_closed,
 )
 from kiro_crew.cli_doctor_parts.model_section import (
@@ -961,6 +963,8 @@ def _doctor(
         print("  config:      ❌ not found (run kirocrew setup)")
         issues.append("agent config")
 
+    agents._doctor_unusable_settings(issues)
+
     # Model pins across ALL specs, not just the default one. A pin kiro-cli
     # cannot serve kills every session and subagent using that agent seconds
     # after startup, and nothing else reports it before something spawns: the
@@ -988,6 +992,7 @@ def _doctor(
     agents._doctor_unreadable_allowed_commands(cfg, proj or None, issues)
     # The same specs' shell and write allowlists, which a Codex session does not apply.
     agents._doctor_codex_unenforced_allowlists(cfg, proj or None, issues)
+    agents._doctor_rejected_hooks_dir(issues)
 
     # ── Config ──
     dashboard = services._doctor_configuration(
@@ -1172,6 +1177,7 @@ def _doctor(
     install._doctor_sqlite_fts5(issues)
     install._doctor_tz_data(issues)
     install._doctor_tls_trust(issues)
+    install._doctor_long_paths()
 
     # ── Source Checkout (source/editable installs only) ──
     # Gated on the checkout markers themselves (setup.cfg + src/kiro_crew, via

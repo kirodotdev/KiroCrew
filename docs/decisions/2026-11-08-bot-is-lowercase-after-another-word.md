@@ -1,5 +1,6 @@
 # In English copy, "Bot" is lowercase after another word and capitalized only alone or at a sentence start
 
+Summary: In English copy, "Bot" is lowercase after another word and capitalized only alone or at a sentence start. Supersedes the casing of the 2026-10-30 Bot entry.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-08
 Supersedes: 2026-10-30-the-standing-agent-is-called-a-bot.md

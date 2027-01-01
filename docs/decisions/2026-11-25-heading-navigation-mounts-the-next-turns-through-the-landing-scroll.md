@@ -1,5 +1,6 @@
 # Heading navigation mounts the chat transcript's next turns through the landing scroll
 
+Summary: The chat transcript mounts only its window; a screen reader that scrolls the heading it lands on into view moves the transcript, which mounts the next turns, so the heading key reaches them; there is no offscreen heading per unmounted turn.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

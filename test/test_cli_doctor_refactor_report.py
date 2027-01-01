@@ -884,8 +884,8 @@ Runtime
   tz data:     ⚠️  out of date (older than IANA tzdb 2026b)
                It still moves America/Vancouver back to UTC-8 on
                2026-11-01, so a job in that zone runs an hour late.
-               Fix: update the operating system's timezone data
-               (the tzdata package), then restart the gateway.
+               Fix: install your operating system's updates (on Linux, its
+               tzdata package), then restart the gateway.
   <<_doctor_source_checkout>>
 
 Vector Memory (in-process embeddings)
@@ -938,8 +938,11 @@ Connectivity
                Fix: `kirocrew restart` (the gateway still runs the old code)
 
   💡 Remote access: Run on your LOCAL machine:
-     ssh -NL 9999:localhost:9999 <the host you ssh to>
+     ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9999:127.0.0.1:9999 -L "[::1]:9999:127.0.0.1:9999" <the host you ssh to>
      (this machine calls itself devbox)
+     If ssh says a port is in use, do not open the link. Close your earlier ssh forward, or
+     remove its LocalForward line from your ssh config, and run it again.
+     No IPv6 on your computer? Leave out the -L that starts with [::1].
      Then run: kirocrew token
   auth check:  ❌ external access allowed without token!
 

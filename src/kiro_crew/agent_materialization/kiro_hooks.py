@@ -1639,6 +1639,28 @@ def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None
     return resolved, None
 
 
+def _kiro_hooks_dir_verdict(custom_dir: str) -> tuple[Path | None, str | None]:
+    """The folder ``agent.kiro_hooks_dir`` names, resolved, and why it is rejected (or ``None``)."""
+    from kiro_crew.config.paths import kiro_hooks_dir_as_written, kiro_hooks_dir_has_parent_segment
+
+    try:
+        requested = kiro_hooks_dir_as_written(custom_dir)
+    except (OSError, ValueError, RuntimeError):
+        requested = Path(custom_dir)
+    # The ``..`` rule reads the setting as written, as the seal and the fence do, so an
+    # expanded ``~`` cannot change the decision.
+    resolved, failure = (
+        (None, _PARENT_SEGMENT_REJECTION)
+        if kiro_hooks_dir_has_parent_segment(custom_dir)
+        else _kiro_hooks_dir_path_rules(requested)
+    )
+    if failure is None and agent_mod.is_sensitive_path(str(resolved)):
+        failure = "it is a sensitive location (or could not be checked in time)"
+    if failure is None and resolved is None:
+        failure = "it cannot be resolved"
+    return resolved, failure
+
+
 def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     """The ``~/.kiro/hooks`` directory for *agent_cfg*, HOME-contained.
 
@@ -1677,23 +1699,8 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     # failure, log + SEL audit and fall back to the default (~/.kiro/hooks)
     # rather than turning the directory off entirely - the safe default is still
     # available.
-    from kiro_crew.config.paths import kiro_hooks_dir_as_written, kiro_hooks_dir_has_parent_segment
-
-    try:
-        requested = kiro_hooks_dir_as_written(custom_dir)
-    except (OSError, ValueError, RuntimeError):
-        requested = Path(custom_dir)
-    # The ``..`` rule reads the setting as written, as the seal and the fence do, so an
-    # expanded ``~`` cannot change the decision.
-    resolved, failure = (
-        (None, _PARENT_SEGMENT_REJECTION)
-        if kiro_hooks_dir_has_parent_segment(custom_dir)
-        else _kiro_hooks_dir_path_rules(requested)
-    )
-    if failure is None and agent_mod.is_sensitive_path(str(resolved)):
-        failure = "it is a sensitive location (or could not be checked in time)"
+    resolved, failure = _kiro_hooks_dir_verdict(custom_dir)
     if failure is not None or resolved is None:
-        failure = failure or "it cannot be resolved"
         # The person's own hooks in that folder stop running, so say so on every
         # install and when the per-turn rejection fingerprint changes.
         fingerprint = hashlib.sha256(

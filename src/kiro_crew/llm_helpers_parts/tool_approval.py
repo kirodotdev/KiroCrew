@@ -44,7 +44,7 @@ from kiro_crew.hooks import (
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
-from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
+from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals, persons_yes_watch
 from kiro_crew.llm_helpers_parts.tool_input_denials import (
     _MAX_SCANNABLE_TOOL_INPUT_CHARS,
     _edit_target_denial,
@@ -771,10 +771,15 @@ async def _ask_person(
     async def _asked() -> Answer:
         with (
             approval_expiry_watch() as expired,
+            persons_yes_watch() as by_person,
             mate_held_rules.held_call(held) if held else nullcontext(),
         ):
             approved = bool(await on_tool_approval(event))
-        return Answer(approved=approved, expired=not approved and bool(expired))
+        return Answer(
+            approved=approved,
+            expired=not approved and bool(expired),
+            by_person=approved and by_person(),
+        )
 
     if late is None:
         return await _asked()
@@ -801,6 +806,7 @@ async def _resolve_permission(
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
     late: LateApprovals | None = None,
+    auto_holds: Callable[[], bool] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
 
@@ -811,6 +817,10 @@ async def _resolve_permission(
     ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
     Crew's own read-only tools), as a dashboard chat on Reads does. A scheduled
     job on Reads passes it.
+
+    *auto_holds*, when given, is asked once per ``AUTO_APPROVE`` request of a turn
+    with an approver: False judges that call as ``HOOK_BASED``, so a grant that ends
+    mid-turn leaves the hook gate's approvals and asks for the rest.
 
     *deny_waivers*, when given, are deny-rule refusal keys the turn's owner allowed
     (a cron job's allowed rules, ``dashboard.cron_deny_allow``). A sub-agent's
@@ -878,6 +888,15 @@ async def _resolve_permission(
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
     from kiro_crew.wrapper_chain import effective_agent
+
+    # Only with an approver: ``HOOK_BASED`` without one approves what the gate allows.
+    if (
+        policy == ToolApprovalPolicy.AUTO_APPROVE
+        and auto_holds is not None
+        and on_tool_approval is not None
+        and not auto_holds()
+    ):
+        policy = ToolApprovalPolicy.HOOK_BASED
 
     _waived = (
         await asyncio.to_thread(request_waivers, deny_waivers)
@@ -983,7 +1002,7 @@ async def _resolve_permission(
         """Tell the turn how the send ended; True when it already wrote this approval's row."""
         return turn_approval_answered is not None and turn_approval_answered(sent)
 
-    async def _approve(**approved: Any) -> bool:
+    async def _approve(outcome: str = "auto_approved", **approved: Any) -> bool:
         """Send the approval and audit it; True once sent. Refused if the turn withdraws it.
 
         A withdrawn approval writes nothing (the transport puts the request back), so it
@@ -1001,7 +1020,7 @@ async def _resolve_permission(
             try:
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
                 if approval_sent is not False:
-                    _log("auto_approved", audited=_turn_recorded(True), **approved)
+                    _log(outcome, audited=_turn_recorded(True), **approved)
                     if late is not None:
                         late.note_approved(event, provider)
                 else:
@@ -1546,6 +1565,8 @@ async def _resolve_permission(
             _log("rejected", metadata={"reason": "interactive_rejected"})
             await provider.reject_tool(event.request_id)
             return False
+        if answer.by_person:
+            return await _approve("approved", metadata={"reason": "interactive_approved"})
 
     # Default: auto-approve
     return await _approve()

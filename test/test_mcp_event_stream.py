@@ -53,7 +53,9 @@ class _Listener:
     async def on_trouble(self, row_ids: list[str], reason: str) -> None:
         self.trouble.append(reason)
 
-    async def on_error(self, row_id: str, reason: str, kind: str) -> bool:
+    async def on_error(
+        self, row_id: str, reason: str, kind: str, provider: str = "", provider_reason: str = ""
+    ) -> bool:
         """As the Event service: the row ends (stored) on these errors."""
         self.ended.append(kind)
         return True

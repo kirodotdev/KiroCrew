@@ -86,7 +86,7 @@ export function CuedMenuContent({ children, ...props }: Omit<ComponentPropsWitho
   useLayoutEffect(() => { remeasure() })
   const contentRef = useCallback((node: HTMLDivElement | null) => { attachContent(node) }, [attachContent])
   return (
-    <DropdownMenuContent ref={setEl} {...props} {...edgeAttrs(edges)} className="min-w-[240px] max-w-[min(420px,calc(100vw-2rem))] data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-below]:[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-above]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] data-[more-above]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] [&[data-more-above][data-more-below]]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [&[data-more-above][data-more-below]]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]">
+    <DropdownMenuContent ref={setEl} {...props} {...edgeAttrs(edges)} className="min-w-[min(240px,calc(100vw-16px))] max-w-[min(420px,calc(100vw-2rem))] data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-below]:[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-above]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] data-[more-above]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] [&[data-more-above][data-more-below]]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [&[data-more-above][data-more-below]]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]">
       <div ref={contentRef}>{children}</div>
     </DropdownMenuContent>
   )
@@ -105,7 +105,7 @@ export { COMMAND_WRAP }
 /** Longest string split into per-token boxes; past it the text renders as is.
  *  shortcut: a payload this long is a file body, not a command; upgrade only if
  *  long payloads turn out to wrap badly. */
-const TOKEN_BOX_LIMIT = 20_000
+export const TOKEN_BOX_LIMIT = 20_000
 
 /** *text* as given, each run between whitespace in its own inline box, with
  *  hidden characters drawn as their code (`showInvisible`): this is where an

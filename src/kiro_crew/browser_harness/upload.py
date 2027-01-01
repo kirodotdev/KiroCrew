@@ -15,7 +15,10 @@ files; a leading ``~/`` is the user's home. ``via`` says how the page takes them
   for a drop zone with no input.
 
 Neither of the last two delivers into a frame from another page: a chooser that
-opens in one, or a drop point over one, is ``frame_refused``.
+opens in one, or a drop point over one, is ``frame_refused``. ``input`` does, by the
+field's own frame ref (:func:`_give_frame`), and the files are then for that frame's
+site: the card names it, and a site grant or an Allow counts for it, not for the page
+around it (:func:`frame_of`).
 
 A folder goes to a drop zone, where the page gets its files under their paths inside
 it, or to a folder field (``webkitdirectory``, the walker's ``directory``), where each
@@ -25,16 +28,18 @@ itself, and a field whose own ``input`` event never fires is
 ``folder_field_unsupported``, nothing reported sent. A glob gives its matching files,
 as if each were listed.
 
-The gateway and the browser run outside the agent's sandbox, so a file the browser
-reads is one the agent itself might not be allowed to read. The op therefore never
-hands the browser the agent's path. Each file is copied with
-``hooks.safe_copy_file_nolink`` (one descriptor, refused unless it is a regular file
-with one link whose OPENED real path is outside every sensitive location) into a
-staging leaf the agent cannot read or write (``OpContext.upload_dir``, under the
-hidden IPC leaf), and the browser gets the COPY: what was checked is what the page
-gets. Before the copy, :func:`_check_path` names the refusal: absolute, the shared
-path screen, one regular file by ``lstat`` (not a link, a folder or a device), at
-most :data:`UPLOAD_MAX_BYTES`.
+The gateway and the browser run outside the agent's sandbox, so the chat's own side
+expands the entries and reads the files (:func:`pack`), and what it cannot open is not
+sent. Each file is read with ``hooks.open_file_nolink`` (one descriptor, refused unless
+it is a regular file with one link whose OPENED real path is outside every sensitive
+location) into a sealed copy (``upload_copy``). The gateway puts that copy in a staging
+leaf the agent cannot read or write (``OpContext.upload_dir``, under the hidden IPC
+leaf), and the browser gets the staged files. Before the read, :func:`_check_path` names
+the refusal: absolute, the shared path screen, one regular file by ``lstat`` (not a
+link, a folder or a device), at most :data:`UPLOAD_MAX_BYTES`.
+
+The one file the gateway reads itself is in a folder the strict sandbox hides, once the
+person allowed it on a card that says so (:func:`_files`).
 
 Inside a folder or a glob's matches, dot entries, links and anything not a
 regular file are skipped (counted in ``skipped``), never followed; a protected file
@@ -55,6 +60,7 @@ the content. ``ops._upload`` reaches this module by a call-time import.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fnmatch
 import glob
 import json
@@ -66,25 +72,30 @@ import shutil
 import stat
 import time
 import unicodedata
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import browser_host_trust
 from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import ops as _ops
-from kiro_crew.browser_harness import pointer_ops
-from kiro_crew.browser_harness.frames import split_frame_ref
+from kiro_crew.browser_harness import pointer_ops, upload_copy
+from kiro_crew.browser_harness.daemon_line import expression_fits
+from kiro_crew.browser_harness.frames import FrameOps, split_frame_ref
+from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, not_copied_hint
 from kiro_crew.platform_compat import lstat_is_name_surrogate
 
 logger = logging.getLogger(__name__)
 
-#: Largest total one ``upload`` sends. A test fixture or a document is far below it.
+#: Largest total one ``upload`` sends. The browser reads the files itself, so the bound is
+#: the copy that is made on the way (``upload_copy``): the chat's side has
+#: ``mcp_sent_file._COPY_TIMEOUT_SECS`` (20 s) to read and seal it, which 200 MiB meets on a
+#: disk that gives 10 MiB/s, and for a moment it stands on the disk three times.
 #: shortcut: one fixed cap; make it a setting if real apps need larger files.
-UPLOAD_MAX_BYTES = 25 * 1024 * 1024
-#: Most entries in ``path``.
-UPLOAD_MAX_FILES = 10
+UPLOAD_MAX_BYTES = 200 * 1024 * 1024
+#: Most entries in ``path``: as many as the files one call sends at most.
+UPLOAD_MAX_FILES = 100
 #: Most files one call sends once folders and globs are expanded
 #: (``helper_worker._MAX_FILES`` is the same, kept equal by a test).
 UPLOAD_MAX_TREE_FILES = 100
@@ -94,9 +105,14 @@ UPLOAD_MAX_WALK = 10_000
 #: the stack of every recursive step the staged copy later meets (``shutil.rmtree``).
 UPLOAD_MAX_DEPTH = 64
 #: Staged copies kept for the page to read when its form submits: the newest
-#: :data:`UPLOAD_KEEP`, none older than :data:`UPLOAD_KEEP_S`.
+#: :data:`UPLOAD_KEEP`, none older than :data:`UPLOAD_KEEP_S`. Those older than
+#: :data:`UPLOAD_FRESH_S` are together at most :data:`UPLOAD_KEEP_BYTES`, what 20 uploads of
+#: 25 MiB took before one could be larger. A younger one has its form open or is still on its
+#: way to the page: it is neither dropped nor counted for its size.
 UPLOAD_KEEP = 20
+UPLOAD_KEEP_BYTES = 500 * 1024 * 1024
 UPLOAD_KEEP_S = 24 * 3600
+UPLOAD_FRESH_S = 600
 #: The three ways a page takes files.
 VIAS = ("input", "chooser", "drop")
 
@@ -119,6 +135,8 @@ class _Group:
     name: str
     folder: bool
     files: list[tuple[str, str]] = field(default_factory=list)
+    #: Each file's size in the chat's copy; empty when the gateway reads the files.
+    sizes: list[int] = field(default_factory=list)
 
 
 def _audit(path: str, size: int | None, outcome: str) -> None:
@@ -138,6 +156,27 @@ def _audit(path: str, size: int | None, outcome: str) -> None:
         logger.debug("browser upload audit failed", exc_info=True)
 
 
+_REFUSED_TEXT = (
+    "{} is a protected location, has another hard link or changed while it was checked; "
+    "it is not uploaded"
+)
+_ALONE_HINT = "Upload files from a folder the sandbox hides in a call of their own."
+_ENTRIES_TEXT = f"`path` is one absolute path or a list of 1 to {UPLOAD_MAX_FILES}"
+
+
+def _too_large() -> _PathRefused:
+    return _PathRefused(
+        "file_too_large", f"the files come to more than {UPLOAD_MAX_BYTES // 2**20} MiB"
+    )
+
+
+def _not_copied(token: str) -> _PathRefused:
+    """The gateway has no copy it can use for *token*, which says nothing about the files."""
+    return _PathRefused(
+        "not_copied", f"the files could not be copied for the upload. {not_copied_hint(token)}"
+    )
+
+
 #: The refusal an upload with no card answers for a strict-hidden path: the op
 #: route turns it into the person's card (``browser_ops.run_browser_op``).
 NEEDS_CARD = "needs_card"
@@ -155,7 +194,22 @@ _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev
 _APPDATA_HIDDEN: tuple[str, ...] = ("GitHub CLI", "gcloud")
 
 
-def _strict_hidden(path: str) -> bool:
+def _real_text(path: str) -> str | None:
+    """*path*, which an open descriptor named, in the one spelling the folder check
+    compares; ``None`` when its text alone cannot place it. Never touches the disk."""
+    from kiro_crew import hooks
+
+    if os.sep == "\\":
+        path = path.replace("/", "\\")
+        if path[:8].upper() == "\\\\?\\UNC\\":
+            path = "\\\\" + path[8:]
+        path = hooks._fold_extended_length_local(path)
+        if path[:4] in ("\\\\?\\", "\\\\.\\") or not os.path.splitdrive(path)[0]:
+            return None
+    return path if os.path.isabs(path) and ".." not in path.split(os.sep) else None
+
+
+def _strict_hidden(path: str, *, real: bool = False) -> bool:
     """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in
     gh's or gcloud's Windows folder (:data:`_APPDATA_HIDDEN`), or in a kernel pseudo
     file system (:data:`_PSEUDO_FS`).
@@ -166,11 +220,21 @@ def _strict_hidden(path: str) -> bool:
     Both sides are taken as spelled and as resolved (a home that is itself a link,
     a link on the way), and compared without case, as the floor compares. The
     strict list is the platform seam's, so an edition that hides more refuses more.
+    *real* is a path an open descriptor already named: it is compared as text and never
+    resolved, since on Windows resolving a share's path opens a connection to that host.
+    One its text cannot place (:func:`_real_text`) counts as hidden.
     """
     from kiro_crew.sandbox_tiers import _sandbox_policy
 
     home = os.path.expanduser("~")
-    seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
+    if real:
+        text = _real_text(path)
+        if text is None:
+            return True
+        # Not ``abspath``: Windows' own rewrites a name such as ``NUL`` to the device.
+        seen = {_folded(os.path.normpath(text))}
+    else:
+        seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
     appdata = os.environ.get("APPDATA", "")
     if os.path.isabs(appdata):
@@ -293,9 +357,7 @@ class _Walk:
             # Gone or swapped since the check above.
             raise _PathRefused("path_missing", f"no file at {path}") from None
         if self.bytes > UPLOAD_MAX_BYTES:
-            raise _PathRefused(
-                "file_too_large", f"the files come to more than {UPLOAD_MAX_BYTES // 2**20} MiB"
-            )
+            raise _too_large()
         return path
 
     def _listing(self, folder: str) -> list[str]:
@@ -500,8 +562,27 @@ def _owner_only_dir(directory: Path) -> None:
         pass
 
 
-def _prune(upload_dir: Path, now: float) -> None:
-    """Drop staged copies past :data:`UPLOAD_KEEP_S`, then all but the newest few."""
+def prune_by_size(upload_dir: Path) -> None:
+    """After a copy reached its page: the copies kept are bounded by size too."""
+    _prune(upload_dir, time.time(), staging=False)
+
+
+def prune_behind(upload_dir: Path) -> None:
+    """Now, and again once the newest copy is too old to be kept for its open form alone.
+    After an upload, and as the gateway starts, since the timer ends with the one before."""
+    loop = asyncio.get_running_loop()
+
+    def prune() -> None:
+        loop.run_in_executor(None, prune_by_size, upload_dir)
+
+    prune()
+    loop.call_later(UPLOAD_FRESH_S + 1, prune)
+
+
+def _prune(upload_dir: Path, now: float, *, staging: bool = True) -> None:
+    """Drop staged copies past :data:`UPLOAD_KEEP_S`, then all but the newest few, by count
+    and by size. *staging*: before a copy is made, which needs one place and keeps every
+    earlier copy whatever its size, as the copy may fail."""
     try:
         entries = sorted(
             (p for p in upload_dir.iterdir() if p.is_dir() and not p.is_symlink()),
@@ -510,10 +591,17 @@ def _prune(upload_dir: Path, now: float) -> None:
         )
     except OSError:
         return
+    total = 0
     for index, entry in enumerate(entries):
         try:
-            # shortcut: a form left unsubmitted past the 20th later upload loses its copy.
-            if index >= UPLOAD_KEEP - 1 or now - entry.stat().st_mtime > UPLOAD_KEEP_S:
+            age = now - entry.stat().st_mtime
+            if not staging and age > UPLOAD_FRESH_S:
+                found = (f.lstat() for f in entry.rglob("*"))
+                total += sum(f.st_size for f in found if stat.S_ISREG(f.st_mode))
+            full = index >= UPLOAD_KEEP - staging or total > UPLOAD_KEEP_BYTES
+            # shortcut: a form left unsubmitted past the later uploads that fill either
+            # bound loses its copy.
+            if full or age > UPLOAD_KEEP_S:
                 shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
@@ -530,20 +618,168 @@ class Staged:
     has_folder: bool
 
 
+def _pour(path: str, write: Callable[[bytes], object], room: int) -> tuple[int, str]:
+    """Write the file at *path* in pieces, at most *room* bytes: its size, and the real
+    path of the file that was opened."""
+    from kiro_crew import hooks
+
+    opened = hooks.open_file_nolink(path, links_only=True)
+    if opened is None:
+        raise _PathRefused("path_refused", _REFUSED_TEXT.format(path))
+    size = 0
+    try:
+        while chunk := os.read(opened[0], 1 << 20):
+            size += len(chunk)
+            if size > room:
+                raise _too_large()
+            write(chunk)
+    finally:
+        os.close(opened[0])
+    return size, opened[1]
+
+
+def pack(token: str, args: dict[str, Any]) -> None:
+    """In the chat: seal a copy of the files *args* names, or the refusal, under *token*."""
+    asked: list[str] = []
+    opened: list[str] = []
+
+    def note(path: str) -> bool:
+        asked.append(path)
+        return True
+
+    def pour(write: Callable[[bytes], object]) -> dict[str, Any]:
+        try:
+            entries = _entries(args)
+            if entries is None:
+                raise _PathRefused("bad_path", _ENTRIES_TEXT)
+            # The policy is the gateway's to ask, of every path the walk looked at.
+            groups, skipped = expand(entries, read_allowed=note)
+            room = UPLOAD_MAX_BYTES
+            for group in groups:
+                for source, _rel in group.files:
+                    size, real = _pour(source, write, room)
+                    group.sizes.append(size)
+                    opened.append(real)
+                    room -= size
+        except _PathRefused as exc:
+            return {"code": exc.code, "error": exc.error, "asked": asked}
+        listed = {"groups": [asdict(g) for g in groups], "skipped": skipped}
+        return {**listed, "asked": asked, "opened": opened}
+
+    upload_copy.write(token, pour)
+
+
+def _groups(listed: dict[str, Any]) -> list[_Group]:
+    """The groups in a chat's list. ``ValueError`` unless each name stays in its folder."""
+    groups = [_Group(**group) for group in listed["groups"]]
+    sizes = [size for group in groups for size in group.sizes]
+    if not groups or len(sizes) > UPLOAD_MAX_TREE_FILES or sum(sizes) > UPLOAD_MAX_BYTES:
+        raise ValueError("no files, or too many")
+    for group in groups:
+        for (source, rel), size in zip(group.files, group.sizes, strict=True):
+            parts = Path(rel if group.folder else group.name).parts
+            if (
+                parts[:1] != (group.name,)
+                or ".." in parts
+                or Path(group.name).anchor
+                or not (group.folder or rel == "")
+                or len(parts) > UPLOAD_MAX_DEPTH + 1
+                or "\0" in source + rel + group.name
+                or type(size) is not int
+                or size < 0
+            ):
+                raise ValueError("a file has no usable name")
+        if not group.files or not (group.folder or len(group.files) == 1):
+            raise ValueError("a group has the wrong files")
+    return groups
+
+
+def _from_chat(ctx: _ops.OpContext, strict: bool) -> tuple[list[_Group], int]:
+    """What the chat's copy holds, as :func:`expand` answers it, or the chat's refusal."""
+    from cryptography.exceptions import InvalidTag
+
+    walk = _Walk(False, ctx.read_allowed)
+    try:
+        listed = upload_copy.read_list(ctx.upload_copy)
+        for path in listed["asked"]:
+            walk._allowed(str(path))
+        if "code" in listed:
+            code, error = str(listed["code"]), str(listed["error"])
+            if code in ("path_missing", "path_unreadable"):
+                error += f". {NOT_OPENED_HINT}"
+            raise _PathRefused(code, error)
+        groups, skipped = _groups(listed), int(listed["skipped"])
+        opened = [str(path) for path in listed["opened"]]
+    except (OSError, ValueError, TypeError, KeyError, InvalidTag) as exc:
+        logger.warning("a chat's copy of an upload was refused (%s)", type(exc).__name__)
+        raise _not_copied(ctx.upload_copy) from exc
+    for group in groups:
+        for source, _rel in group.files:
+            walk._allowed(source)
+            _screen(source, strict=strict)
+    # Asked of the files the chat opened too: a parent folder swapped for a link and back
+    # leaves the name as it was, and the card is still owed.
+    for path in opened if strict else ():
+        if _strict_hidden(path, real=True):
+            raise _needs_card(path)
+    return groups, skipped
+
+
+def _hidden(entry: Any) -> bool:
+    """Whether *entry* is in a folder the strict sandbox hides."""
+    try:
+        _screen(_entry_path(entry), strict=True)
+    except _PathRefused as exc:
+        return exc.code == NEEDS_CARD
+    return False
+
+
+def _files(ctx: _ops.OpContext, entries: list[Any], *, strict: bool) -> tuple[list[_Group], int]:
+    """The files *entries* name, as the chat read them.
+
+    A file the chat cannot open is refused, unless it is in a folder the strict sandbox
+    hides: that one goes on the person's card, and the gateway reads it once allowed.
+    """
+    try:
+        groups, skipped = _from_chat(ctx, strict)
+    except _PathRefused as refused:
+        hidden = [_hidden(entry) for entry in entries]
+        if refused.code == NEEDS_CARD or not any(hidden):
+            raise
+        if not all(hidden):
+            raise _PathRefused(refused.code, f"{refused.error} {_ALONE_HINT}") from None
+        groups, skipped = expand(entries, strict=strict, read_allowed=ctx.read_allowed)
+        if not all(_strict_hidden(source) for group in groups for source, _rel in group.files):
+            raise
+    # The browser is handed every copy's path in one request (:func:`stage` makes them).
+    copies = (f"{ctx.upload_dir}/{'0' * 16}/{i}/{group.name}" for i, group in enumerate(groups))
+    if not expression_fits('", "'.join(copies)):
+        raise _PathRefused(
+            "too_many_files", "the names of these files are too long for one call; send fewer"
+        )
+    return groups, skipped
+
+
 def stage(
-    groups: list[_Group], upload_dir: Path, *, now: float | None = None, strict: bool = False
+    groups: list[_Group], upload_dir: Path, *, now: float | None = None, token: str = ""
 ) -> Staged:
-    """Copy every file of *groups* into ONE fresh owner-only folder under *upload_dir*.
+    """Put every file of *groups* in ONE fresh owner-only folder under *upload_dir*.
 
     Each group gets a folder of its own, so two names the disk treats as one (case,
     Unicode normalization, a trailing dot) never replace each other; a folder group
-    keeps its layout under its own name. Every copy is ``hooks.safe_copy_file_nolink``'s,
-    read through one descriptor it judged. Together the files are at most
-    :data:`UPLOAD_MAX_BYTES`. Raises :class:`_PathRefused` and leaves nothing staged.
+    keeps its layout under its own name. The files come from the chat's copy (*token*).
+    A group with no sizes is a hidden one the person allowed: the gateway copies it with
+    ``hooks.safe_copy_file_nolink``, read through one descriptor it judged. Together the
+    files are at most :data:`UPLOAD_MAX_BYTES`. Raises :class:`_PathRefused` and leaves
+    nothing staged.
     """
+    from cryptography.exceptions import InvalidTag
+
     from kiro_crew import hooks
 
     _owner_only_dir(upload_dir)
+    # By size only once a copy reached its page (:func:`prune_by_size`): a failed one keeps
+    # every earlier copy.
     _prune(upload_dir, time.time() if now is None else now)
     folder = upload_dir / secrets.token_hex(8)
     _owner_only_dir(folder)
@@ -554,38 +790,43 @@ def stage(
         for index, group in enumerate(groups):
             own = folder / str(index)
             _owner_only_dir(own)
-            for source, rel in group.files:
+            for position, (source, rel) in enumerate(group.files):
                 target = own / (rel or group.name)
                 _owner_only_dir(target.parent)
+                if group.sizes:
+                    files.append((source, target, group.sizes[position]))
+                    continue
                 copy = hooks.safe_copy_file_nolink(
                     source,
                     str(target.parent),
                     links_only=True,
                     # Judged again on the descriptor it opened: a parent folder
-                    # swapped for a link after the walk cannot reach one.
-                    refuse=_strict_hidden if strict else None,
+                    # swapped for a link after the walk cannot lead out of the
+                    # hidden folders the person allowed.
+                    refuse=lambda opened: not _strict_hidden(opened),
                 )
-                if copy is None and strict and _strict_hidden(source):
-                    raise _needs_card(source)
                 if copy is None:
-                    raise _PathRefused(
-                        "path_refused",
-                        f"{source} is a protected location, has another hard link or changed "
-                        "while it was checked; it is not uploaded",
-                    )
+                    raise _PathRefused("path_refused", _REFUSED_TEXT.format(source))
                 size = os.stat(copy).st_size
                 total += size
                 # shortcut: the helper copies the whole file, so one that grows past the
                 # cap after the lstat is refused only once copied; add a byte limit to
                 # the helper if that disk use matters.
                 if total > UPLOAD_MAX_BYTES:
-                    raise _PathRefused(
-                        "file_too_large",
-                        f"the files come to more than {UPLOAD_MAX_BYTES // 2**20} MiB",
-                    )
+                    raise _too_large()
                 os.replace(copy, target)
                 files.append((source, target, size))
             deliver.append(own / group.name)
+        if any(group.sizes for group in groups):
+            try:
+                # An Allow is for the sizes its card listed. Another call's copy may hold
+                # the same names at other sizes, and would be cut in the wrong places.
+                if _groups(upload_copy.read_list(token)) != groups:
+                    raise ValueError("the copy holds other files than the ones allowed")
+                upload_copy.read_files(token, [(target, size) for _src, target, size in files])
+            except (OSError, ValueError, TypeError, KeyError, InvalidTag) as exc:
+                logger.warning("a chat's copy of an upload was refused (%s)", type(exc).__name__)
+                raise _not_copied(token) from exc
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -599,9 +840,9 @@ _CARD_NAME_MAX = 60
 
 
 def card_preview(
-    args: dict[str, Any], read_allowed: Callable[[str], bool]
+    args: dict[str, Any], ctx: _ops.OpContext
 ) -> tuple[list[_Group], int] | dict[str, Any]:
-    """The files the card shows for *args*, expanded as the op would; or the refusal.
+    """The files the card shows for *args*, as the op would send them; or the refusal.
 
     The person allows exactly this list, and the op sends it as it is
     (``OpContext.upload_groups``), so a file added to a folder after the card is
@@ -609,11 +850,9 @@ def card_preview(
     """
     entries = _entries(args)
     if entries is None:
-        return _ops.refusal(
-            "bad_path", f"`path` is one absolute path or a list of 1 to {UPLOAD_MAX_FILES}"
-        )
+        return _ops.refusal("bad_path", _ENTRIES_TEXT)
     try:
-        return expand(entries, read_allowed=read_allowed)
+        return _files(ctx, entries, strict=False)
     except _PathRefused as exc:
         for entry in entries:
             _audit(entry if isinstance(entry, str) else "", None, exc.code)
@@ -633,8 +872,11 @@ def card_summary(groups: list[_Group]) -> str:
     names: list[str] = []
     total = 0
     for group in groups:
+        total += sum(group.sizes)
         for src, rel in group.files:
             names.append(rel or group.name)
+            if group.sizes:
+                continue
             try:
                 total += os.lstat(src).st_size
             except OSError:
@@ -678,7 +920,8 @@ _DELIVERY_REFUSALS: dict[str, tuple[str, str]] = {
     "not_multiple": ("not_multiple", "the file picker takes one file"),
     "frame_refused": (
         "frame_refused",
-        "that point is inside a frame from another page; files go only to this page",
+        "that point is inside a frame from another page, where a file picker or a drop does "
+        "not go; for a [file] field in that frame give its own ref, with no `via`",
     ),
     "not_folder_input": (
         "not_folder_input",
@@ -690,6 +933,53 @@ _DELIVERY_REFUSALS: dict[str, tuple[str, str]] = {
         "on the page's drop zone (via: drop)",
     ),
 }
+
+
+#: A frame with no http(s) site (``about:srcdoc``, ``data:``): no card can name who gets the files.
+_NO_SITE = (
+    "frame_refused",
+    "that frame has no site of its own, so nothing says who would get the files",
+)
+
+
+async def frame_of(ctx: _ops.OpContext, args: dict[str, Any]) -> str | dict[str, Any] | None:
+    """The address of the cross-origin frame the ``ref`` of *args* is in, which is where the
+    files go; ``None`` for a field of the page itself; or the refusal of that frame."""
+    framed = split_frame_ref(args.get("ref"))
+    if framed is None:
+        return None
+    if args.get("via", "input") != "input":
+        return _ops.refusal(
+            "bad_ref",
+            "a file picker or a drop zone in a frame from another site is not supported; give "
+            "the ref of the frame's own [file] field, with no `via`",
+        )
+    frames = ctx.frames()
+    url = str(await frames.url_for_ref(framed[0])) if frames is not None else ""
+    if not url:
+        return _ops.refusal(
+            "ref_stale", f"ref {args['ref']} is not on the current page; re-snapshot"
+        )
+    return await _refuse_frame(ctx, url) or url
+
+
+async def _refuse_frame(ctx: _ops.OpContext, url: str) -> dict[str, Any] | None:
+    """The refusal of files for a frame that is at *url* now, or ``None``.
+
+    The browser's record of where a document came from is the tab's, and a frame that went
+    on by itself is not in it. So a site this computer cannot look up is refused here."""
+    host = browser_host_trust.page_host(url)
+    if not host:
+        return _ops.refusal(*_NO_SITE)
+    if ctx.approved_host and host != ctx.approved_host:
+        return browser_host_trust.scope_changed(ctx.approved_host)
+    if await _ops.url_passes(ctx, url, found=True):
+        return None
+    return _ops.refusal(
+        "frame_refused",
+        f"that frame is on {host}, which this browser may not open or this computer cannot "
+        "look up, so it gets no file",
+    )
 
 
 async def _landing(
@@ -760,6 +1050,51 @@ def _fits(via: str, found: dict[str, Any], groups: list[_Group]) -> dict[str, An
     return None
 
 
+async def _give_frame(
+    frames: FrameOps,
+    framed: tuple[int, str],
+    files: list[str],
+    refuse: Callable[[str], Awaitable[dict[str, Any] | None]],
+) -> dict[str, Any]:
+    """Give the visible file field *framed* (a frame's tag and its own ref) the staged *files*.
+
+    The field is held before *refuse* judges the frame's address, so a frame that goes
+    to another page takes the field with it and that page gets no file. A frame or a
+    field that is gone is ``{"ok": False}``. Nothing is awaited once the field has the
+    files: a takeover that cut such a wait short would drop the copy the form still needs.
+    """
+    from kiro_crew.browser_harness.relay import CdpError
+
+    tag, local_ref = framed
+    frame_id = frames.frame_of(tag)
+    where = await frames.where(frame_id) if frame_id else None
+    if where is None:
+        return {"ok": False}
+    session, world = where
+    script = f"{frames.walker}.fileInput({json.dumps(local_ref)}, true)"
+    obj = None
+    try:
+        out = await frames._send(
+            "Runtime.evaluate", {"expression": script, "contextId": world}, session
+        )
+        found = out.get("result") or {}
+        obj = found.get("objectId")
+        url = await frames.url(frame_id)
+        if found.get("subtype") != "node" or not obj or not url:
+            return {"ok": False}
+        if (refused := await refuse(url)) is not None:
+            return refused
+        await frames._send("DOM.setFileInputFiles", {"files": files, "objectId": obj}, session)
+        obj = None  # freed with its document
+    except CdpError:  # the frame's document, and the field with it, is gone
+        return {"ok": False}
+    finally:
+        if obj:
+            with contextlib.suppress(Exception):  # gone with its document: nothing to free
+                await frames._send("Runtime.releaseObject", {"objectId": obj}, session)
+    return {"ok": True}
+
+
 async def _deliver(
     ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any], staged: Staged
 ) -> Any:
@@ -779,6 +1114,11 @@ async def _deliver(
         return await ctx.helper("chooser_files", x=found["x"], y=found["y"], files=files)
     if via == "drop":
         return await ctx.helper("drop_files", x=found["x"], y=found["y"], files=files)
+    if (framed := split_frame_ref(ref)) is not None:
+        frames = ctx.frames()
+        if frames is None:
+            return {"ok": False}
+        return await _give_frame(frames, framed, files, lambda url: _refuse_frame(ctx, url))
     return await ctx.helper(
         "set_files",
         expression=f"{_ops.WALKER_SOURCE}.fileInput({json.dumps(ref)}, true)",
@@ -801,13 +1141,12 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
                 "also takes `x`,`y` pixels instead)",
             )
         ref = str(raw_ref)
-        if split_frame_ref(ref) is not None:
-            return _ops.refusal("bad_ref", "upload into a cross-origin frame is not supported")
+    frame = await frame_of(ctx, args)
+    if isinstance(frame, dict):
+        return frame
     entries = _entries(args)
     if entries is None:
-        return _ops.refusal(
-            "bad_path", f"`path` is one absolute path or a list of 1 to {UPLOAD_MAX_FILES}"
-        )
+        return _ops.refusal("bad_path", _ENTRIES_TEXT)
     if ctx.upload_dir is None:
         return _ops.refusal("not_available", "upload is not available on this gateway")
     found = await _target(ctx, via, ref, args)
@@ -817,11 +1156,16 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     if via == "input" and len(entries) > 1 and not found.get("multiple"):
         # Before any file is read: the field's own answer decides it.
         return _ops.refusal("not_multiple", "the file input takes one file")
+    if frame is not None and found.get("directory"):
+        # The browser lists a folder only for the tab in front, read back by the helper.
+        return _ops.refusal(
+            "folder_field_unsupported", "a folder field in a frame from another site is not filled"
+        )
     shown = [p if isinstance(p, str) else "" for p in entries]
     upload_dir = ctx.upload_dir
     try:
         # The list the person allowed on the card, as it was then; with no card
-        # (an act grant), the entries are expanded here.
+        # (an act grant), the chat's own list.
         if ctx.upload_groups is not None:
             groups, skipped = ctx.upload_groups
             # The same files, asked of the policy again: it may have changed while the
@@ -829,10 +1173,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(_still_allowed, groups, ctx.read_allowed)
         else:
             groups, skipped = await asyncio.to_thread(
-                expand,
-                entries,
-                strict=ctx.upload_strict,
-                read_allowed=ctx.read_allowed,
+                _files, ctx, entries, strict=ctx.upload_strict
             )
     except _PathRefused as exc:
         for path in shown:
@@ -844,7 +1185,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             _audit(path, None, str(unfit.get("code")))
         return unfit
     try:
-        staged = await asyncio.to_thread(stage, groups, upload_dir, strict=ctx.upload_strict)
+        staged = await asyncio.to_thread(stage, groups, upload_dir, token=ctx.upload_copy)
     except _PathRefused as exc:
         for path in shown:
             _audit(path, None, exc.code)
@@ -852,16 +1193,16 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     names = ", ".join(path.name for path in staged.deliver)
     refused = None
     try:
-        if ctx.upload_grant_host:
+        if ctx.approved_host and frame is None:  # a frame's is judged as the files go
             # Staging takes a while; a chooser or a drop acts on whatever page is there.
             refused = await browser_host_trust.recheck(
-                ctx.upload_grant_host, "upload", args, ctx.helper
+                ctx.approved_host, "upload", args, ctx.helper
             )
         refused = refused or await _landing(ctx, via, ref, found)
         if refused is None:
             await _ops._step(ctx, f"Upload {names} to {where}"[:120])
             result = await _deliver(ctx, via, ref, found, staged)
-            if isinstance(result, dict) and result.get("code") == "site_not_allowed":
+            if isinstance(result, dict) and "error" in result:
                 refused = result
     except BaseException:
         # Off the loop and not awaited: a folder tree can be large, and a cancelled
@@ -882,6 +1223,8 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         _audit_all(staged, code)
         return _ops.refusal(code, error)
     _audit_all(staged, "ok")
+    # Not awaited: the page has its files, and a slow disk must not make that a timeout.
+    prune_behind(upload_dir)
     out: dict[str, Any] = (
         {"ok": True, "ref": ref} if ref else {"ok": True, "at": [found["x"], found["y"]]}
     )

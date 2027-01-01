@@ -94,6 +94,7 @@ beforeEach(() => {
   vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
   vi.mocked(api.kasApiKeySave).mockReset().mockResolvedValue({ ok: true })
   vi.mocked(api.kasApiKeyRemove).mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(api.kasLoginBeginLoopback).mockReset()
 })
 
 describe('KiroSignInCard', () => {
@@ -431,6 +432,27 @@ describe('KiroSignInCard', () => {
     expect(api.kasApiKeySave).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['shown', '', 'Use a Kiro API key instead, or choose another way to sign in.'],
+    ['hidden by a saved key', 'env_file', 'Choose another way to sign in.'],
+  ])('a Work account on another computer, API key button %s: names the key only beside the button', async (_label, source, ending) => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_OUT, transport: 'loopback' })
+    // An empty address: this browser cannot reach the gateway.
+    vi.mocked(api.kasLoginBeginLoopback).mockResolvedValueOnce({
+      login_id: 'lb-1', authorize_url: 'https://example.invalid/a', expires_at: '2099-01-01T00:00:00Z', reach_url: '', reach_check: '',
+    } as Awaited<ReturnType<typeof api.kasLoginBeginLoopback>>)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_source: source })
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Work account — sign in with my work email' }))
+    fireEvent.submit(await screen.findByTestId('kas-login-org-form', {}, { timeout: 15_000 }))
+    const notice = await screen.findByTestId('kas-login-begin-error')
+    expect(notice).toHaveTextContent(`is running on a different computer. ${ending}`)
+    expect(screen.queryAllByTestId('kiro-api-key-choice')).toHaveLength(source ? 0 : 1)
+  })
+
   it('signed out with the key first: no sign-in choices, since a sign-in here would not be used', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_OUT)
     const { queryClient } = renderWithProviders(<KiroSignInCard />)
@@ -691,7 +713,7 @@ describe('KiroSignInCard', () => {
 
   it.each([
     // Signed out: the line says the whole step that makes the key the sign-in.
-    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.'],
+    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true.'],
     // Signed in: the stored sign-in wins, and the line says only that.
     ['signed in', SIGNED_IN, 'kiro-sign-in-summary', 'Your Kiro sign-in is used instead of KIRO_API_KEY.'],
   ])('%s with a KIRO_API_KEY that Kiro Agent does not use: one line says so', async (_label, status, shown, line) => {
@@ -905,7 +927,7 @@ describe('KiroSignInCard', () => {
       expect(note).toBeNull()
       expect(expiry).toBeNull()
     } else {
-      expect(note).toHaveTextContent("This sign-in can't renew itself")
+      expect(note).toHaveTextContent('This sign-in cannot renew itself')
       expect(expiry).toHaveTextContent('Access token expires')
     }
   })

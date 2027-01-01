@@ -1,5 +1,6 @@
 ---
 title: Channel card catalog — one validated, redacted card spec rendered to Slack, Teams, Discord and plain text
+summary: "Phase 1 is on main from [#35974](https://github.com/kirodotdev/KiroCrew/pull/35974): the `messaging/cards` package (spec, Slack renderer, limits) and the Stop/working builders in `slack/blocks.py`. Phase 2 (`send`, plain text) onward is not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: kseam
 created: 2026-11-10
@@ -441,10 +442,31 @@ with the first card that uses it:
   card with variable text.
 - `Fit.CUT`: Phase 2 (the 2,800 summary and the 200 fallback). `Fit.MARKED`:
   Phase 3 (the OPTIONS labels). `Fit.SPLIT`: the first card that splits.
-- `Confirm`: Phase 2 (the Archive button). The `code` text style: Phase 4 (an
-  approval card's tool input). `Fields`, `Table`, `Divider`, `Card.title`, the
+- `Confirm`: Phase 2 (the Archive button). Landed ahead of it with the change
+  card's Apply on a card that widens trust (same section): Slack's `confirm`
+  object, each part redacted and held to Slack's caps (title 100, text 300,
+  each button 30, `confirm_*` in `Limits`). Discord has no such dialog, so the
+  change card draws no Apply there on a card that widens, and links to the
+  dashboard; the Archive button keeps its own text when
+  Phase 2 moves it. The `code` text style: Phase 4 (an approval card's tool
+  input). `Fields`, `Table`, `Divider`, `Card.title`, the
   `plain` style and the `primary` button style: the first card that uses each.
-- `links` and the `Link` run: the first card that carries a link.
+- `links` and the `Link` run: the first card that carries a link. Landed with
+  the change card shown in a Slack thread
+  ([messaging § Change cards in a channel](../system-specs/modules/messaging.md#change-cards-in-a-channel)):
+  one builder, `gateway_link`, for a page of the gateway's own dashboard. It
+  takes `http` as well as `https`, because a loopback dashboard's origin is
+  `http`, and refuses a link-grammar character, a URL over 3,000 characters and
+  one the redactor would change. The pull-request and permalink builders land
+  with their first cards.
+- The Discord renderer: landed ahead of Phase 3 with the change card shown in a
+  Discord direct message or thread (same section), as Open question 3
+  recommends: markdown `content` plus button rows, under `DISCORD_LIMITS`. Every
+  markdown character in a shown string is escaped except the builder's
+  `**bold**`, a link is `[label](url)` and refuses a URL holding `(`, `)`, `[`,
+  `]`, `<`, `>` or whitespace, and a context line is `-# ` subtext. A button
+  value, a `Confirm` and a block id have no Discord field and are not sent.
+  The OPTIONS card still moves onto it in Phase 3.
 
 Decided while building Phase 1 (2026-11-12):
 

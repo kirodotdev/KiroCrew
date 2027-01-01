@@ -559,6 +559,39 @@ describe('popping a side-panel file out to its own window', () => {
         await waitFor(() => expect(closeSelf).toHaveBeenCalledTimes(1))
       })
 
+      it('keeps the passage draft when the window cancels its final close prompt', async () => {
+        sessionStorage.setItem(COMPOSER_DRAFT, JSON.stringify({ '6|gamma': 'half a thought' }))
+        mount(query('chat-1'))
+        expect(await screen.findByText('needs a citation')).toBeInTheDocument()
+        typeInstruction('be brief')
+
+        pressClose()
+        fireEvent.click(await screen.findByRole('button', { name: i18nT('components.markdownPanel.discard_comment_button') }))
+        // FilePopoutFrame still has the overall instruction to guard.
+        const cancels = await screen.findAllByRole('button', { name: i18nT('components.confirmDialog.cancel') })
+        fireEvent.click(cancels[cancels.length - 1])
+
+        expect(closeSelf).not.toHaveBeenCalled()
+        expect(sessionStorage.getItem(COMPOSER_DRAFT)).toContain('half a thought')
+        // Keep this test's intentionally retained instruction out of the next case.
+        fireEvent.change(instruction()!, { target: { value: '' } })
+      })
+
+      it('asks over a stored image box comment whose image has not loaded, and Cancel keeps it', async () => {
+        disk = { text: 'alpha beta gamma\n\n![Fully configured](states/fully-configured.png)\n', status: 200 }
+        const stored = JSON.stringify({
+          [`0|${IMAGE_BOX_DRAFT_SLOT}`]: serializeImageBoxDraft({ src: 'states/fully-configured.png', x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, 'boxed thought'),
+        })
+        sessionStorage.setItem(imageBoxDraftStoreKey(popoutEntry('chat-1')), stored)
+        mount(query('chat-1'))
+        // The image never loads, so the box is not on screen for the panel to ask about.
+        expect(await screen.findByRole('img', { name: 'Fully configured' })).toBeInTheDocument()
+        expect(closeAsks()).toBe(true)
+
+        await closeAsksAndCancel()
+        expect(sessionStorage.getItem(imageBoxDraftStoreKey(popoutEntry('chat-1')))).toContain('boxed thought')
+      })
+
       it("asks once, not twice, when the panel's close has asked about a typed image box comment", async () => {
         disk = { text: 'alpha beta gamma\n\n![Fully configured](states/fully-configured.png)\n', status: 200 }
         // The box layer measures the image's offset box, which jsdom leaves at 0.

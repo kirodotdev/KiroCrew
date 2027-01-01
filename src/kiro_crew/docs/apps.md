@@ -264,9 +264,13 @@ kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data
 kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another directory
+kirocrew app update my-app --approve-permissions         # allow what the new version adds without being asked
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+When a new version of an app can do more than the one you have, **Update** and **Sync** first
+list what is new and ask once. The command lists it too and waits for your answer.
 
 `app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
 approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in

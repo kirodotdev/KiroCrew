@@ -526,6 +526,7 @@ async def request_approval(
     soft_confirm: str = "",
     soft_confirm_why: str = "",
     session_allow: str = "",
+    safety_flagged: str = "",
     deny_override: dict[str, str] | None = None,
     requester: str = "",
 ) -> bool:
@@ -535,8 +536,8 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
-    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
-    and *requester*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *safety_flagged*,
+    *deny_override* and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -558,6 +559,7 @@ async def request_approval(
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
         session_allow=session_allow,
+        safety_flagged=safety_flagged,
         deny_override=deny_override,
         requester=requester,
     )
@@ -588,6 +590,28 @@ def linked_session_busy(self: DashboardState, session_key: str) -> bool:
     except Exception:
         logger.debug("linked_session_busy: probe failed for %s", session_key, exc_info=True)
         return False
+
+
+def linked_session_provider(self: DashboardState, session_key: str) -> object | None:
+    """The engine *session_key*'s live session runs on, or None when it has none.
+
+    A session that replaced another has its own, so ``crew_pause`` tells a turn on it from
+    one on the session a Stop tore down. None too while a turn holds the key in a replay
+    gap, which it does until it ends: that turn changes engine and is still the same turn.
+    Read only; never raises.
+    """
+    sessions = getattr(self, "sessions", None)
+    read = getattr(sessions, "get_provider", None)
+    if not session_key or not callable(read):
+        return None
+    try:
+        gap_probe = getattr(sessions, "has_open_replay_gap", None)
+        if callable(gap_probe) and gap_probe(session_key) is True:
+            return None
+        return read(session_key)
+    except Exception:
+        logger.debug("linked_session_provider: probe failed for %s", session_key, exc_info=True)
+        return None
 
 
 def pending_coordinator_approvals(self: DashboardState, slot_key: str) -> list[dict]:
@@ -1198,6 +1222,11 @@ async def acknowledge_visible_notifications(
     """Persist, then acknowledge the unread notes *hidden* does not withhold: their stamps,
     or ``None`` when they could not be written."""
     return await _notifications_for(self).acknowledge_visible(self, hidden)
+
+
+async def set_notification_feedback(self: DashboardState, ts: str, answer: str) -> bool | None:
+    """Persist, then store *answer* on the note *ts*; ``None`` for no such note."""
+    return await _notifications_for(self).set_feedback(self, ts, answer)
 
 
 def ensure_context_snapshots_loaded(self: DashboardState) -> bool:

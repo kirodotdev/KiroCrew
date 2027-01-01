@@ -15,6 +15,7 @@ from acp_runtime_helpers import _feed, _make_runtime, _next, _register, _start_r
 
 from kiro_crew.acp import runtime as runtime_mod
 from kiro_crew.acp.client import _OVERSIZE_DRAIN_MAX_BYTES
+from kiro_crew.acp.transport_framing import _OVERSIZE_TAIL_BYTES
 from kiro_crew.acp.types import METHOD_SESSION_LOAD, METHOD_SESSION_NEW
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until
@@ -488,3 +489,315 @@ def test_the_oversize_frame_id_is_read_from_the_tail_when_the_payload_comes_firs
     assert rid(head, b'"}]},"b":{"id":4}}\n') is None
     assert rid(head, b'"}]},"method":"x","id":4}\n') is None
     assert rid(head) is None
+
+
+#: The ``_meta`` the engine closes a tool result with (``test/fixtures/acp_frames/kas/``).
+_ENGINE_META = b',"_meta":{"kiro":{"toolOrigin":"default"}}'
+
+
+def _oversize_tool_result(
+    session_id: str, *, status: bytes = b'"status":"completed",', meta: bytes = _ENGINE_META
+) -> bytes:
+    """A ``tool_call_update`` too large for one frame, in the engine's field order
+    (``test/fixtures/acp_frames/kas/``), its output past the head a drain keeps."""
+    return (
+        b'{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'
+        + session_id.encode()
+        + b'","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1",'
+        + status
+        + b'"title":"Running: cat build.log","content":[{"type":"content","content":'
+        + b'{"type":"text","text":"'
+        + _FILL
+        + b'"}}]'
+        + meta
+        + b"}}}\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_tool_result_reaches_its_session_as_a_too_large_notice():
+    """The dropped update closed a tool call. Its session gets a stand-in for that
+    call in its place, in stdout order, so the call shows why it has no output
+    instead of an empty finished result. The session's handle reads it as output
+    that was dropped: hooks see it cut, and no facts are measured from it."""
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA")
+    task = await _start_reader(rt)
+    try:
+        frame = _oversize_tool_result("sA")
+        reader.feed_data(frame)
+        _feed(reader, {"method": "session/update", "params": {"sessionId": "sA", "n": 2}})
+        stand_in = await _next(q["sA"])
+        assert stand_in.method == "session/update"
+        assert stand_in.params["sessionId"] == "sA"
+        assert stand_in.output_dropped is True
+        update = stand_in.params["update"]
+        assert update["sessionUpdate"] == "tool_call_update"
+        assert update["toolCallId"] == "tc_1"
+        assert update["status"] == "completed"
+        events = AcpSessionHandle("sA", q["sA"], rt)._handle_update(stand_in)
+        [event] = [e for e in events if e.kind == "tool_result"]
+        assert event.tool_call_id == "tc_1"
+        assert (event.tool_output_dropped, event.hook_tool_output_cut) == (True, True)
+        assert (event.tool_output_digest, event.tool_output_bytes) == ("", -1)
+        mb = 1024 * 1024
+        assert event.tool_output == (
+            f"This tool result was too large to show (frame {len(frame) / mb:.1f} MB, "
+            f"limit {runtime_mod._STDOUT_BUFFER_LIMIT / mb:.0f} MB)."
+        )
+        assert update["_meta"] == {"kiro": {"toolOrigin": "default"}}
+        after = await _next(q["sA"])
+        assert after.params["n"] == 2
+        assert after.output_dropped is False
+        assert not rt._dead
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [b"", b'"status":"pending",', b'"status":"in_progress",'],
+    ids=["no-status", "pending", "in-progress"],
+)
+async def test_an_oversize_update_of_an_unfinished_call_gets_no_stand_in(status):
+    """Only a finished call's update is its result: a pending one is oversize for
+    its input, and an in-progress one is output still coming."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        reader.feed_data(_oversize_tool_result("sA", status=status))
+        await _handled(reader, q["sMark"])
+        assert q["sA"].empty()
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frame",
+    [
+        # A message chunk is not a tool result, whatever its text quotes.
+        b'{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sA",'
+        b'"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text",'
+        b'"text":"{\\"sessionUpdate\\":\\"tool_call_update\\",\\"toolCallId\\":\\"tc_9\\"'
+        + _FILL
+        + b'"}}}}\n',
+        # A tool result for a session this runtime does not host.
+        _oversize_tool_result("sGone"),
+        # A tool result with no ``_meta`` closing it: one may sit in the dropped middle.
+        _oversize_tool_result("sA", meta=b""),
+        # A reply whose payload quotes a tool result.
+        b'{"jsonrpc":"2.0","result":{"method":"session/update","params":{"sessionId":"sA",'
+        b'"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1","x":"'
+        + _FILL
+        + b'"}}},"id":40}\n',
+    ],
+    ids=["message-chunk", "unknown-session", "no-closing-meta", "reply-payload"],
+)
+async def test_an_oversize_frame_that_is_no_tool_result_gets_no_stand_in(frame):
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        reader.feed_data(frame)
+        await _handled(reader, q["sMark"])
+        assert q["sA"].empty()
+        assert not rt._dead
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_sub_agent_tool_result_stand_in_keeps_the_sub_agents_meta():
+    """The engine writes ``_meta`` last, so it is in the drained tail. A sub-agent's
+    call keeps its ``agentSubtaskId`` and stays the sub-agent's, not the parent's."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA")
+    task = await _start_reader(rt)
+    try:
+        meta = b',"_meta":{"kiro":{"agentSubtaskId":"sub-1","toolOrigin":"default"}}'
+        reader.feed_data(_oversize_tool_result("sA", meta=meta))
+        update = (await _next(q["sA"])).params["update"]
+        assert update["toolCallId"] == "tc_1"
+        assert update["_meta"] == {"kiro": {"agentSubtaskId": "sub-1", "toolOrigin": "default"}}
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_tool_result_whose_routing_meta_is_cut_gets_no_stand_in():
+    """A ``_meta`` too long for the tail names a replay the stand-in cannot carry,
+    so the update is dropped as before rather than shown as a live call's."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        meta = (
+            b',"_meta":{"kiro":{"messageId":"'
+            + b"m" * (_OVERSIZE_TAIL_BYTES + 1)
+            + b'","replay":true}}'
+        )
+        reader.feed_data(_oversize_tool_result("sA", meta=meta))
+        await _handled(reader, q["sMark"])
+        assert q["sA"].empty()
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending",
+    [
+        # Inside a content block: that block's, not the update's.
+        b'"},"_meta":{"kiro":{"agentSubtaskId":"sub-1"}}}]}}}\n',
+        # The update's own, with a member after it.
+        b'"}}],"_meta":{"kiro":{"agentSubtaskId":"sub-1"}},"title":"done"}}}\n',
+    ],
+    ids=["content-block", "mid-update"],
+)
+async def test_an_oversize_tool_result_with_a_meta_that_does_not_close_it_gets_no_stand_in(
+    ending,
+):
+    """Only a ``_meta`` that closes the update can be told for the update's own, so
+    any other ``_meta`` in the tail leaves the update dropped as before."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        frame = _oversize_tool_result("sA", meta=b"").replace(b'"}}]}}}\n', ending)
+        assert frame.endswith(ending)
+        reader.feed_data(frame)
+        await _handled(reader, q["sMark"])
+        assert q["sA"].empty()
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_tool_result_with_meta_ahead_of_its_output_gets_no_stand_in():
+    """A ``_meta`` written ahead of the output is not one that closes the update, so
+    the stand-in could not carry it."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        frame = _oversize_tool_result("sA", meta=b"").replace(
+            b'"title":', b'"_meta":{"kiro":{"agentSubtaskId":"sub-1"}},"title":'
+        )
+        reader.feed_data(frame)
+        await _handled(reader, q["sMark"])
+        assert q["sA"].empty()
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_tool_result_stand_in_is_not_recorded(monkeypatch):
+    """The frame corpus records what the host sent; the stand-in is Crew's own."""
+    recorded: list[dict] = []
+
+    async def _record(_backend, data, _size):
+        recorded.append(data)
+
+    monkeypatch.setattr(runtime_mod, "record_frame", _record)
+    rt, _, proc = _make_runtime()
+    rt.recording_allowed = True
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        reader.feed_data(_oversize_tool_result("sA"))
+        assert (await _next(q["sA"])).params["update"]["toolCallId"] == "tc_1"
+        await _handled(reader, q["sMark"])
+        assert [d["params"]["sessionId"] for d in recorded] == ["sMark"]
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        # A nested object's sessionId ahead of the envelope's own.
+        (b'"params":{"sessionId":"sA",', b'"params":{"m":{"sessionId":"sA"},"sessionId":"sA",'),
+        # A nested object's update ahead of the envelope's own.
+        (
+            b'"params":{"sessionId":"sA",',
+            b'"params":{"sessionId":"sA","m":{"update":{"sessionUpdate":"tool_call_update",'
+            b'"toolCallId":"tc_9"}},',
+        ),
+        # A nested object's toolCallId ahead of the update's own.
+        (b'"toolCallId":"tc_1",', b'"rawInput":{"toolCallId":"tc_1"},"toolCallId":"tc_1",'),
+    ],
+    ids=["nested-session-id", "nested-update", "nested-tool-call-id"],
+)
+async def test_an_oversize_tool_result_names_its_call_only_from_its_own_members(old, new):
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    task = await _start_reader(rt)
+    try:
+        frame = _oversize_tool_result("sA")
+        assert old in frame
+        reader.feed_data(frame.replace(old, new, 1))
+        await _handled(reader, q["sMark"])
+        assert q["sA"].empty()
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_tool_result_reads_its_status_past_a_bracket_in_a_string():
+    """A ``[`` or ``{`` inside a string member is text, not the output's opening."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA")
+    task = await _start_reader(rt)
+    try:
+        old = b'"title":"Running: cat build.log",'
+        frame = _oversize_tool_result("sA", status=b"")
+        assert old in frame
+        frame = frame.replace(old, b'"title":"Running: cat {a}[1].log","status":"failed",')
+        reader.feed_data(frame)
+        update = (await _next(q["sA"])).params["update"]
+        assert update["status"] == "failed"
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_tool_result_stand_in_keeps_a_meta_that_nests_another():
+    """The closing ``_meta`` is taken whole, with any ``_meta`` nested inside it."""
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA")
+    task = await _start_reader(rt)
+    try:
+        meta = b',"_meta":{"kiro":{"agentSubtaskId":"sub-1"},"ext":{"_meta":{"x":1}}}'
+        reader.feed_data(_oversize_tool_result("sA", meta=meta))
+        update = (await _next(q["sA"])).params["update"]
+        assert update["_meta"] == {"kiro": {"agentSubtaskId": "sub-1"}, "ext": {"_meta": {"x": 1}}}
+    finally:
+        await _stop_reader(task)

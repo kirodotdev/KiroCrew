@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew.validation_parts.text_sanitizer import sanitize_string
+from kiro_crew.validation_parts.text_sanitizer import sanitize_keeping_edges, sanitize_string
 
 # ── Exceptions ──
 
@@ -119,6 +119,9 @@ class FieldSpec:
     # ``normalize_tag`` NFC-normalizes and refuses hidden characters itself, so
     # that work lives in the one shared rule rather than in this field pass.
     item_no_sanitize: bool = False
+    # For a text that goes on as it is, such as one typed into an app: a space or a line
+    # break at its start or end is part of it. It is cleaned like any other, but not trimmed.
+    keep_edges: bool = False
     # False for a field kept only so an old caller is not refused: the tool list
     # does not serve it, so an unknown-field refusal does not list it either.
     advertised: bool = True
@@ -364,7 +367,7 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
     # String validation
     if isinstance(value, str):
         if not spec.item_no_sanitize:
-            value = sanitize_string(value)
+            value = (sanitize_keeping_edges if spec.keep_edges else sanitize_string)(value)
         if not value and spec.required:
             raise ValidationError(spec.name, "required (empty after sanitization)")
         if spec.max_len and len(value) > spec.max_len:
@@ -468,10 +471,41 @@ def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -
     return f"also unknown: {cut([str(name) for name in others])}; {accepted}"
 
 
+def _call_level_hint(
+    exc: ValidationError, spec: FieldSpec, call_fields: set[str]
+) -> ValidationError:
+    """*exc*, or when it refuses an item's unknown field that the call itself
+    takes (``include_memory`` inside ``spawn_run.tasks[]``), *exc* saying so."""
+    name = exc.field.rsplit(".", 1)[-1]
+    item_fields = {s.name for s in spec.item_schema.fields} if spec.item_schema else set()
+    if (
+        spec.item_schema is None
+        or not exc.message.startswith("unknown field")
+        or name not in call_fields
+        or name in item_fields
+    ):
+        return exc
+    return ValidationError(
+        exc.field,
+        f"{exc.message}. `{name}` is a field of the call, not of one item: set it "
+        f"beside `{spec.name}`",
+    )
+
+
+#: The reserved purpose-note keys (``acp.types.TOOL_PURPOSE_KEYS``, spelled here so
+#: validation imports nothing from ``acp``; a test holds the two equal).
+_TOOL_PURPOSE_KEYS = frozenset({"__tool_use_purpose", "__toolUsePurpose"})
+
+
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
     """Validate all tool arguments against a schema. Returns cleaned args dict."""
     if not isinstance(args, dict):
         raise ValidationError("args", "must be a JSON object")
+
+    # The purpose note a harness asks the model to add to a tool call is not an
+    # argument of any tool, so it is dropped here rather than refused as unknown.
+    if not _TOOL_PURPOSE_KEYS.isdisjoint(args):
+        args = {k: v for k, v in args.items() if k not in _TOOL_PURPOSE_KEYS}
 
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}
@@ -489,7 +523,10 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
         # Only process fields that are explicitly in args OR are required
         if spec.name in args:
             raw = args[spec.name]
-            cleaned[spec.name] = validate_field(raw, spec)
+            try:
+                cleaned[spec.name] = validate_field(raw, spec)
+            except ValidationError as exc:
+                raise _call_level_hint(exc, spec, known_fields) from exc
         elif spec.required:
             # Required field missing - validate_field will raise error
             cleaned[spec.name] = validate_field(None, spec)

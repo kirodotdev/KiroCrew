@@ -85,18 +85,13 @@ def _transcript_tail_rows(path: Path, max_rows: int, mtime: float) -> list[tuple
     keyed by a fixed-size digest of its call id, so memory stays bounded whatever
     the file holds.
     """
-    from kiro_crew.jsonl_util import bounded_records
+    from kiro_crew.history_late_results import saved_rows
 
     # Insertion-ordered: the first key is the least recently seen entry.
     rows: dict[object, list] = {}
     with open(path, "rb") as handle:
-        for position, line in enumerate(bounded_records(handle, path, label="security-audit")):
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict) or entry.get("_type") == "metadata":
-                continue
+        # A call's command can come after its row, and is then saved on a later one.
+        for position, entry in enumerate(saved_rows(handle, path, label="security-audit")):
             command = _row_shell_command(entry)
             warning = audit_bash_command(command) if command else None
             snippet = command[:_HISTORY_SNIPPET_CHARS] if command and warning else ""
@@ -489,6 +484,8 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
             continue
         try:
             row = json.loads(line)
+        except RecursionError:  # nested past the decoder: its raw text stands in for the row
+            row = {"rule": line if _helpers._contains_injection(line) else _Undecoded(line)}
         except json.JSONDecodeError:
             continue
         if not isinstance(row, dict):
@@ -497,7 +494,8 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
             (
                 value
                 for value in (row.get("rule"), row.get("negative"))
-                if isinstance(value, str) and _helpers._contains_injection(value)
+                if isinstance(value, _Undecoded)
+                or (isinstance(value, str) and _helpers._contains_injection(value))
             ),
             None,
         )
@@ -510,7 +508,7 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
                 # text is the poisoned content itself, so it is the ``value``.
                 "key": f"{path.name}:{lineno}",
                 "value": matched[:_MEMORY_AUDIT_VALUE_CHARS],
-                "warning": "Injection pattern detected",
+                "warning": _audit_warning([matched]),
                 "store": store_name,
             }
         )

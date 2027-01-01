@@ -43,14 +43,13 @@ from aiohttp import web
 from kiro_crew.dashboard import owed_tabs, short_list_boot
 from kiro_crew.dashboard import short_list_store as store
 from kiro_crew.dashboard.short_list_boot import LastRows
-from kiro_crew.dashboard.short_list_store import Saved, SavedRow
+from kiro_crew.dashboard.short_list_store import DirectoryIdentity, Saved, SavedRow
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from kiro_crew.dashboard.state import DashboardState
     from kiro_crew.history import ConversationLog
-    from kiro_crew.history_files import CacheIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +115,7 @@ class _Book:
         self.kept: dict[str, _Kept] = {}
         #: The transcripts' directory when ``kept`` was made, if it was settled: while it
         #: stands, no line of theirs was replaced.
-        self.looked: CacheIdentity | None = None
+        self.looked: DirectoryIdentity | None = None
         #: What the file holds; ``None`` until it is read or written.
         self.saved: Saved | None = None
         #: The text of those rows: redaction gave it back, so it gives it back again.
@@ -222,7 +221,7 @@ def _save(state: Any, force: bool) -> None:
 
 def _collect(
     state: Any, log: ConversationLog, book: _Book, *, last: bool
-) -> tuple[dict[str, _Kept], CacheIdentity | None]:
+) -> tuple[dict[str, _Kept], DirectoryIdentity | None]:
     """Every open tab's row and, when it stood still meanwhile, the transcripts' directory.
 
     The directory is looked at before the tabs are, and again after the last of them, so a

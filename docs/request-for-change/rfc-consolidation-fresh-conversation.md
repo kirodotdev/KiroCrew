@@ -1,5 +1,6 @@
 ---
 title: Every global history-consolidation job starts on an empty conversation
+summary: "Shipped in [#22207](https://github.com/kirodotdev/KiroCrew/pull/22207): `background_turn(fresh_conversation=True)` and `_start_fresh_conversation` in `llm_helpers_parts/background_turns.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: chenmingwei23
 created: 2026-10-19

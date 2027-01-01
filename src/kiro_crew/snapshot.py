@@ -41,7 +41,7 @@ from enum import Enum  # noqa: F401 - facade re-exports
 from pathlib import Path, PurePosixPath, PureWindowsPath  # noqa: F401 - facade re-exports
 from typing import TYPE_CHECKING, Any, Callable  # noqa: F401 - facade re-exports
 
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import mcp_file_save, pinned_fs, platform_compat
 from kiro_crew.jsonl_util import (  # noqa: F401 - facade re-exports
     RECORD_CAP,
     UndecodableRecord,
@@ -98,6 +98,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _copy_database_consistently,
     _copytree_safe,
     _could_not_carry,
+    _count_bundle_trees,
     _data_filter,
     _dir_flags_nofollow,
     _entries_refusal,
@@ -128,6 +129,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     archive_byte_bound,
 )
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
+    _DOMAIN_QUALIFIED_ACCOUNTS,
     _build_snapshot,
     _caller_name,
     _configured_named_workspace_trees,
@@ -136,6 +138,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _report_app_data_left_out,
     _report_named_workspaces_left_out,
     _staged_trees,
+    plain_account_name,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _AGENT_CONFIG_NAMES,
@@ -207,6 +210,7 @@ from kiro_crew.snapshot_left_out import (  # noqa: F401 - facade re-exports
     _LONGEST_NAME,
     _SQLITE_HEADER,
     _VIEW_FILES,
+    EVENT_SOURCES_LEFT_OUT,
     LeftOut,
     _brings,
     _is_in,
@@ -215,6 +219,7 @@ from kiro_crew.snapshot_left_out import (  # noqa: F401 - facade re-exports
     _manifest,
     _redaction_entry,
     _report_redacted_bundle,
+    bot_files_left_out,
     brings_no_memory,
     lost_in_staging,
     never_missed,
@@ -254,6 +259,7 @@ from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _write_merged_crons,
 )
 from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
+    _check_merge_components,
     _copy_notifications,
     _do_merge,
 )
@@ -391,6 +397,8 @@ def _warn_if_transcripts_left_behind(mc: Path, components: list[str] | None) -> 
         f"sessions/ (the dashboard's chats), so {mc / 'sessions'} is left as it is and chats "
         "from the source machine will not appear."
     )
+    print("⚠️  WARNING: " + bot_files_left_out(restoring=True))
+    print("⚠️  WARNING: " + EVENT_SOURCES_LEFT_OUT)
 
 
 def _report_chats_left_out(selected: list[str]) -> None:
@@ -404,6 +412,8 @@ def _report_chats_left_out(selected: list[str]) -> None:
         "ℹ️  Chat history is not in this bundle: no component carries sessions/ (the "
         "dashboard's chats), so a restore leaves the destination's chats as they are."
     )
+    print("ℹ️  " + bot_files_left_out(restoring=False))
+    print("ℹ️  " + EVENT_SOURCES_LEFT_OUT)
 
 
 def _report_unredacted_upload() -> None:
@@ -851,6 +861,7 @@ def snapshot_main(
                     f"{'y' if unreadable == 1 else 'ies'} while estimating the size",
                     file=sys.stderr,
                 )
+        mcp_file_save.finish_interrupted()
         outfile = _build_snapshot(
             mc,
             out,
@@ -892,10 +903,9 @@ def snapshot_main(
         _audit("snapshot_rejected", f"reason=unpinnable_staging detail={exc}")
         print(f"❌ {exc}")
         return 1
-    except UnsafeComponentRoot as e:
-        # Raised before the archive was published, so this is a clean refusal rather than
-        # a crash. Reported as one, for the same reason as the refusal above.
-        _audit("snapshot_rejected", f"reason=unsafe_component_root detail={e}")
+    except (UnsafeComponentRoot, mcp_file_save.HalfSaved, BlockingIOError) as e:
+        reason = "unsafe_component_root" if isinstance(e, UnsafeComponentRoot) else "mcp_unreadable"
+        _audit("snapshot_rejected", f"reason={reason} detail={e}")
         print(f"❌ {e}")
         return 1
     except DatabaseCopyFailed as e:
@@ -1370,7 +1380,7 @@ def _print_replace_settings_notice(
     print(
         "Warning: This archive may not come from this install. Its config can change sandbox, "
         "approval and channel settings, and a running gateway applies it within seconds "
-        "(agent.approval_mode, agent.jail and agent.dangerously_skip_permissions need a restart)."
+        "(agent.jail needs a restart)."
     )
 
 
@@ -1788,6 +1798,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
 
         _strip_host_local_store_state(snap)
         try:
+            if mode == "merge":
+                _check_merge_components(components)
             # Replace installs everything it carries; merge installs only what the
             # destination is missing. Both are validated for exactly what they will put in
             # place, so neither mode can install a database it never checked.
@@ -1796,6 +1808,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 components,
                 mc_for_merge=None if mode == "replace" else mc,
             )
+        except ComponentRefused as e:
+            _audit("state_restore_rejected", f"reason=mode_unsupported detail={e}")
+            print(f"❌ {e}")
+            return 1
         except SourceComponentUnsound as e:
             _audit(
                 "state_restore_rejected",
@@ -1807,6 +1823,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         # command on its own is installed switched off -- the same rule the dashboard
         # import applies. Done on the staged copy, after the source checks above have
         # judged the files as the archive carried them, and before either mode reads it.
+        mcp_file_save.finish_interrupted()
         try:
             held_back = _hold_back_executables(snap, mc, components, mode, guard, include_config)
             held_back["agent_config"], held_back["notes"] = _hold_back_agent_config(
@@ -1866,13 +1883,6 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # remain), so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
-            print(f"❌ {e}")
-            return 1
-        except ComponentRefused as e:
-            # A mode that cannot restore what was asked for, raised at the top of the merge
-            # before any mutation. Same clean-refusal contract as the branch above; the
-            # message names the mode that can.
-            _audit("state_restore_rejected", f"reason=mode_unsupported detail={e}")
             print(f"❌ {e}")
             return 1
         except NamedStoresInUse as e:

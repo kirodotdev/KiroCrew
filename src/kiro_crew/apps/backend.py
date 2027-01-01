@@ -32,7 +32,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.apps import builtin_host_grants as _host_grants
 from kiro_crew.apps import deps_boot as _deps_boot_module
 from kiro_crew.apps import legacy_state_moves as _legacy_state_moves
@@ -46,7 +46,11 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
-from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
+from kiro_crew.apps.registry_pipeline.subprocess_env import (
+    NPMRC_NOT_READ_HINT,
+    isolated_user_config,
+    without_gateway_site_pythonpath,
+)
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
@@ -111,6 +115,8 @@ from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
 )
 from kiro_crew.apps.backend_runtime.provisioning import (  # noqa: E402
     _deps_tree_stamp_current,
+    _is_asgi_entry,
+    _is_shell_entry,
     provision_app_deps,
 )
 from kiro_crew.apps.backend_runtime.registration import _set_backend_health  # noqa: E402
@@ -237,7 +243,8 @@ def _find_node_tool(name: str) -> str | None:
     nvm_path = _resolve_nvm_path(name)
     if nvm_path:
         return nvm_path
-    found = shutil.which(name)
+    inherited = env_wsl.path_without_windows_drives()
+    found = shutil.which(name, path=inherited)
     if found:
         return found
     from kiro_crew import env, soffice_discovery
@@ -265,40 +272,8 @@ def _npm_child_path(node: str, path: str) -> str:
 
     Appended, so a node *path* already holds keeps winning.
     """
+    path = env_wsl.path_without_windows_drives(path)
     return os.pathsep.join(p for p in (path, os.path.dirname(node)) if p)
-
-
-def _is_asgi_entry(entry: Any) -> bool:
-    """Heuristic: check if a Python entry point looks like an ASGI app."""
-    try:
-        content = entry.read_text(encoding="utf-8", errors="replace")
-        return "FastAPI(" in content and "uvicorn" in content.lower()
-    except OSError:
-        return False
-
-
-def _is_shell_entry(entry: Path) -> bool:
-    """Heuristic: is this entry point a shell launcher script?
-
-    True for a ``.sh`` file, or an extensionless file whose first line
-    is a non-Python shebang (e.g. ``bin/<name>`` with
-    ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
-    ``.js``, ...) and python-shebang launchers are NOT shell entries — they
-    keep their existing interpreter branches. The execute bit does not count:
-    a launcher without it (lost in transit, or a noexec mount) is still a shell
-    script, and the exec branch runs it through its shebang interpreter.
-    """
-    name = entry.name
-    if name.endswith(".sh"):
-        return True
-    if "." in name:
-        return False  # some other extension — not a bare launcher
-    try:
-        with open(entry, "rb") as fh:
-            first_line = fh.readline(256)
-    except OSError:
-        return False
-    return first_line.startswith(b"#!") and b"python" not in first_line
 
 
 def _exec_backend_windows_refusal_text(app_name: str, entry_str: str) -> str:
@@ -1104,8 +1079,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 continue
             if npm_run.returncode != 0:
                 logger.warning(
-                    "Failed to install npm deps for app %s in %s: npm exited %s",
-                    app_name, pkg_dir, npm_run.returncode,
+                    "Failed to install npm deps for app %s in %s: npm exited %s%s",
+                    app_name, pkg_dir, npm_run.returncode, NPMRC_NOT_READ_HINT if user_cfg else "",
                 )
 
     # --- Module-style Python builtin (e.g. kiro_crew.apps.builtins.<name>) ---
@@ -1198,6 +1173,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             executable=python_bin,
         )
         cwd = str(root)
+
+    # The gateway's own package directories on an inherited PYTHONPATH would
+    # reach every Python program the backend starts ahead of its own packages.
+    without_gateway_site_pythonpath(env, cwd)
 
     # Provisioned-deps launch shim: PYTHONPATH entries are not site dirs, so
     # .pth files in the deps tree (editable installs, namespace shims, import
@@ -1764,10 +1743,13 @@ if _typing.TYPE_CHECKING:
         retire_windows_app_tracking,
     )
     from kiro_crew.apps.backend_runtime.ports import (  # noqa: F401
+        _INCONCLUSIVE_OWNER,
         _PID_ANCESTRY_MAX_DEPTH,
         _PORT_PROBE_TIMEOUT,
         _SPAWN_SURVIVAL_CHECKS,
         _SPAWN_SURVIVAL_INTERVAL,
+        _adopted_owner_live,
+        _adopted_records_locked,
         _exited_root_left_workers,
         _find_free_port,
         _leads_recorded_session,
@@ -1775,12 +1757,19 @@ if _typing.TYPE_CHECKING:
         _pid_is_self_or_descendant_of,
         _port_is_listening,
         _prune_exited_children_locked,
+        _retire_adopted_locked,
+        _retiring_adopted,
         _spawn_attribution_lock,
         _spawn_owns_listener,
         _spawned_children,
         _spawned_job_members,
         _spawned_job_roots,
         _spawned_sessions,
+        _verified_adopted,
+        adopted_backend_apps,
+        backend_process_apps,
+        backend_process_candidates,
+        backends_may_be_running,
         known_backend_owner,
         port_shortage,
         process_ancestry,
@@ -1887,6 +1876,7 @@ if _typing.TYPE_CHECKING:
         _start_backends,
         _take_down,
         _take_down_apps_turned_off_since,
+        boot_latch,
         concurrent,
         list_apps,
         start_enabled_app_backends,

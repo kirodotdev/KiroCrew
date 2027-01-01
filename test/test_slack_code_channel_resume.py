@@ -1339,6 +1339,7 @@ def test_a_resumed_conductor_turn_keeps_channel_authority(world, monkeypatch):
     (report,) = _restart(world)
     assert sorted(report.resumed) == sorted([world.slot.key, worker.key])
     (entry,) = world.slot._queue
+    assert entry["content"].startswith("[Continue — automatic]")
     assert entry.get("_directive_channel_origin") is True
     (worker_entry,) = worker._queue
     assert worker_entry.get("_directive_channel_origin") is not True
@@ -1355,6 +1356,7 @@ def test_a_pressed_resume_keeps_the_conductors_channel_authority(world, monkeypa
     asyncio.run(resume.handle_resume_click(None, _click(OWNER, ts, button)))
     (entry,) = world.slot._queue
     assert entry.get("_directive_channel_origin") is True
+    assert entry["content"].startswith("[Continue — requested by the user]")
 
 
 @pytest.mark.parametrize("who", ["conductor", "worker"])
@@ -1622,6 +1624,19 @@ def test_stop_leaves_a_sub_agent_completion_turn_alone(world, stops):
     asyncio.run(resume.handle_stop_click(None, _click(OWNER, ts, button)))
     assert stops == []
     assert any(a[1] == resume.STOP_OPERATION and "a newer turn" in a[4] for a in world.audits)
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_resume_all_does_not_continue_what_the_notices_stop_ended(world, stops, runs):
+    from kiro_crew import crew_pause
+
+    ts, button = _auto_notice(world)
+    if runs:
+        _running(world.slot)
+    assert not crew_pause.stop_pressed(world.slot)
+    asyncio.run(resume.handle_stop_click(None, _click(OWNER, ts, button)))
+    assert [k for k, _ in stops] == ([world.slot.key] if runs else [])
+    assert crew_pause.stop_pressed(world.slot)
 
 
 def test_a_failed_stop_gives_the_button_back(world, monkeypatch):

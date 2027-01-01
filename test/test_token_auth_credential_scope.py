@@ -286,7 +286,7 @@ async def test_app_token_refused_on_a_held_back_entry_is_told_how_to_fix_it(monk
     import kiro_crew.dashboard.token_auth as _ta
     from kiro_crew.dashboard.app_scope_refusal import GrantFacts
 
-    stamp = time.time()
+    stamp = time.monotonic()
     # The scope check pins a not owner-enabled app to an empty allowlist first.
     monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(_ta, "_app_perms_cache", {"file-explorer": (stamp, ("/api/sessions",))})
@@ -642,11 +642,17 @@ async def test_the_frozen_chat_completions_route_keeps_the_html_refusal() -> Non
 async def test_an_api_route_without_a_credential_keeps_the_flat_refusal() -> None:
     import json
 
+    from kiro_crew.dashboard.crew_api_errors import SESSION_HINT
+
     mw = token_auth_middleware()
     resp = await mw(_make_request(path="/api/members"), _ok_handler)
     assert resp.status == 403
     assert resp.headers["X-Auth-Required"] == "true"
-    assert json.loads(resp.body) == {"error": "Token required", "code": "forbidden"}
+    assert json.loads(resp.body) == {
+        "error": "Token required",
+        "code": "forbidden",
+        "hint": SESSION_HINT,
+    }
     assert "X-Request-Id" not in resp.headers
 
 

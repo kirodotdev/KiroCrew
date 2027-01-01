@@ -401,6 +401,8 @@ def session_skill_globs(
     allow by name (``agent_sdk.named_skill_allows.with_named_skill_allows``).
     *skills* is the loader whose catalog serves the session's ``skill_search``. Only
     a call that passes it adds those skills.
+    A Bot's own chat that is told to read the ``decision-cards`` skill has that skill
+    too, whatever template it runs (``decision_cards_note.scope_with_skill``).
     """
     from kiro_crew.execution_context import read_session_execution
 
@@ -427,6 +429,10 @@ def session_skill_globs(
     )
     if not mapped and is_whole_catalog_template(template):
         return None
+    if session_key and pinned is None:
+        from kiro_crew.decision_cards_note import scope_with_skill
+
+        mapped = scope_with_skill(session_key, fallback_agent, mapped)
     return with_companion_skills(mapped)
 
 

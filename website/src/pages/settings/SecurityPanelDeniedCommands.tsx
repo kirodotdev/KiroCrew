@@ -778,11 +778,8 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
             says so before the reader takes an off switch for a broken one. */}
         {/* data-setting-label: deep-link anchor for the manual registry entry
             (settingsManual.ts) — the highlight hook queries the rendered label. */}
-        <div className="text-[12px] text-muted mt-1 leading-relaxed" data-testid="denied-builtins-ship-off" data-setting-label={i18nT('pages.settings.securityPanel.denied_commands')}>
+        <div className="text-[12px] text-muted mt-1 mb-2 leading-relaxed" data-testid="denied-builtins-ship-off" data-setting-label={i18nT('pages.settings.securityPanel.denied_commands')}>
           {i18nT('pages.settings.securityPanel.built_in_rules_ship_off')}
-        </div>
-        <div className="text-[12px] text-muted mt-1 mb-2 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.disabling_a_rule_that_overlaps_an_always_on_cont')}
         </div>
 
         {!dc ? (

@@ -362,6 +362,21 @@ async def test_a_minted_document_is_served_once_and_then_gone() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_refused_address_shows_a_blank_page_and_the_same_one_every_time() -> None:
+    """It is painted inside the frame, so a person would read its words. An empty
+    body would make Chromium paint an error page of its own there."""
+    doc_id, token = await _mint("<p>once</p>")
+    await sd.serve_sandbox_doc(_serve_req(doc_id, token))
+    seen = set()
+    for bad in ((doc_id, token), (doc_id, "nonsense"), ("never-stashed", token)):
+        with pytest.raises(web.HTTPNotFound) as refused:
+            await sd.serve_sandbox_doc(_serve_req(*bad))
+        assert refused.value.content_type == "text/html"
+        seen.add(refused.value.text)
+    assert seen == {"<!doctype html><title></title>"}
+
+
+@pytest.mark.asyncio
 async def test_a_dashboard_page_at_the_frames_ceiling_fits_one_document() -> None:
     """The frame measures the PAGE; this stash holds the whole DOCUMENT built from it.
 

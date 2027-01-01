@@ -42,8 +42,10 @@ from kiro_crew.sandbox_delegation import (
 from kiro_crew.sandbox_probe import (
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,
+    REMEDY_CONTAINER_APPARMOR_USERNS,
     REMEDY_MOUNT_DENIED,
     REMEDY_USERNS_CAP_ZERO,
+    REMEDY_WSL_NO_USER_NS,
     _inside_kirocrew_sandbox,
     _inside_macos_sandbox,
     _linux_remedy_guidance,
@@ -74,6 +76,7 @@ from kiro_crew.sandbox_unavailable import (
     _allow_unsandboxed_exec,
     _classify_unavailable,
     _config_not_read,
+    _config_unread_cause,
     _first_party_no_backend_passthrough,
     _forward_for_effective_tier,
     _no_backend_guidance,
@@ -689,6 +692,7 @@ def wrap_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
+    applied_tier_out: list[str] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
@@ -715,6 +719,8 @@ def wrap_argv(
             this wrap applies is appended to it: *forward_ssh_auth_sock*
             re-judged on the tier after the governance floor clamp, so it can
             only turn True into False.
+        applied_tier_out: Append the tier a Crew wrap builds, or "off";
+            other paths leave it unchanged.
         extra_hidden_dirs: Additional absolute directory trees to deny.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
@@ -867,11 +873,19 @@ def wrap_argv(
             )
             _note_unsealed_spawn()
             if unset_args:
-                return [_pinned_env_bin(), *unset_args, *argv], None
-            return list(argv), None
+                off_argv = [_pinned_env_bin(), *unset_args, *argv]
+                if applied_tier_out is not None:
+                    applied_tier_out.append("off")
+                return off_argv, None
+            off_argv = list(argv)
+            if applied_tier_out is not None:
+                applied_tier_out.append("off")
+            return off_argv, None
         # Fix #3: Make the degradation loud — both layers are inactive.
         _warn_mode_off_unconfined(argv, kiro_spawn_off)
         _note_unsealed_spawn()
+        if applied_tier_out is not None:
+            applied_tier_out.append("off")
         return argv, None
 
     # Already inside a Kiro Crew sandbox (script cron, sandboxed agent child, app
@@ -1047,6 +1061,14 @@ def wrap_argv(
     #
     # The passthrough tiers above return before this point, which is deliberate: with no
     # sandbox at all Crew claims no seal, so there is nothing here to be bypassed.
+    #
+    # The warning is this spawn's first read under the data home, so the bounded check the
+    # launchers make runs first: a data home or hooks folder on a share that stopped
+    # answering refuses the spawn here instead of holding it with no deadline.
+    from kiro_crew import sandbox_seals  # call time: the data home as the warning reads it
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(sandbox_seals.config_dir()))
     _warn_aliased_strict_leaves()
 
     # macOS sandbox mutual exclusion: kiro-cli >= 2.13's internal sandbox cannot
@@ -1083,7 +1105,7 @@ def wrap_argv(
             # macOS keeps the outer seatbelt. Windows falls through to its
             # no-backend policy and fail-closes unless explicitly opted in.
             if sys.platform == "darwin":
-                return sandbox_exec_argv(
+                built = sandbox_exec_argv(
                     argv,
                     sandbox_level,
                     strip_python_env=strip_python_env,
@@ -1098,6 +1120,9 @@ def wrap_argv(
                     extra_expose_files=extra_expose_files,
                     project_folder=project_folder,
                 )
+                if applied_tier_out is not None:
+                    applied_tier_out.append(sandbox_level)
+                return built
         else:
             delegated = _delegate_to_kiro_internal_sandbox(
                 argv,
@@ -1112,13 +1137,16 @@ def wrap_argv(
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
                 # refused, Kiro Crew's own seatbelt remains the safe owner.
-                return sandbox_exec_argv(
+                built = sandbox_exec_argv(
                     argv,
                     sandbox_level,
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     project_folder=project_folder,
                 )
+                if applied_tier_out is not None:
+                    applied_tier_out.append(sandbox_level)
+                return built
 
     backend = detect_backend(config_mode=mode)
 
@@ -1181,7 +1209,10 @@ def wrap_argv(
         # interpreter flags, NOT a hardcoded index: the interpreter head can be a
         # dynamic loader with its options, and the flags can change, so a fixed index
         # leaks the tempfile and hands the caller a program or a flag to unlink.
-        return wrapped, _launcher_script_of(wrapped)
+        cleanup = _launcher_script_of(wrapped)
+        if applied_tier_out is not None:
+            applied_tier_out.append(sandbox_level)
+        return wrapped, cleanup
     if backend == "sandbox-exec":
         if (
             extra_hidden_dirs
@@ -1193,7 +1224,7 @@ def wrap_argv(
             or extra_expose_files
             or project_folder
         ):
-            return sandbox_exec_argv(
+            built = sandbox_exec_argv(
                 argv,
                 sandbox_level,
                 strip_python_env=strip_python_env,
@@ -1208,12 +1239,18 @@ def wrap_argv(
                 extra_expose_files=extra_expose_files,
                 project_folder=project_folder,
             )
-        return sandbox_exec_argv(
+            if applied_tier_out is not None:
+                applied_tier_out.append(sandbox_level)
+            return built
+        built = sandbox_exec_argv(
             argv,
             sandbox_level,
             strip_python_env=strip_python_env,
             forward_ssh_auth_sock=forward_ssh_auth_sock,
         )
+        if applied_tier_out is not None:
+            applied_tier_out.append(sandbox_level)
+        return built
 
     if backend == "none":
         # Reaching here while the kernel says this process IS sandboxed means the
@@ -1372,6 +1409,16 @@ def wrap_argv(
                         + "Full sandbox troubleshooting guide: "
                         "https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/docker.md"
                     )
+                elif probe_remedy == REMEDY_CONTAINER_APPARMOR_USERNS:
+                    # The host's own restriction, so neither seccomp nor an
+                    # unconfined AppArmor option lifts it: only a host profile does.
+                    guidance = (
+                        f"{_linux_remedy_guidance(probe_remedy)}\nChoose one of:\n"
+                        "  (a) After you load the profile on the host:\n"
+                        "        docker run --security-opt apparmor=kirocrew-docker "
+                        "--security-opt seccomp=kirocrew-seccomp.json ...\n"
+                        + container_optin_options
+                    )
                 else:
                     guidance = (
                         "Running inside a Docker/OCI container where the runtime's "
@@ -1404,6 +1451,8 @@ def wrap_argv(
                 # Ubuntu, or the generic "install a backend" step) -- the floor
                 # forbids unsandboxed exec, not a working sandbox.
                 guidance = _no_backend_guidance(include_optout=not floor_mandates_sandbox)
+                if probe_remedy == REMEDY_WSL_NO_USER_NS:
+                    guidance = _linux_remedy_guidance(probe_remedy) + guidance
             # When a mandating floor is what refused, the guidance above may point
             # at a lever the floor makes powerless: agent.sandbox_allow_unsandboxed_exec
             # cannot relax the floor whatever its value, so the config-key options
@@ -1474,8 +1523,10 @@ def wrap_argv(
                     refusal = (
                         "Sandbox backend unavailable and Kiro Crew could not read "
                         f"{config_file} (or config.local.json), so it refuses "
-                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
-                        "the file readable, valid JSON (the gateway log says why after "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). "
+                    ) + (
+                        _config_unread_cause()
+                        or "Make the file readable, valid JSON (the gateway log says why after "
                         "'Failed to load config' or 'Config is not a JSON object'). "
                     )
                     if sys.platform == "win32":

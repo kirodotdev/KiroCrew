@@ -1,7 +1,8 @@
-"""A chat opened from an old ``dashboard_dashboard_<name>`` file says when it cannot save.
+"""A chat opened from an old file name says when it cannot save, and a start adds none of
+its rows to an open tab.
 
-Every save of a chat goes to ``dashboard_<name>.jsonl``. A chat whose only file has the
-old name is read from that file, and each later message is dropped, because the save
+Every save of a chat goes to ``dashboard_<tab name>.jsonl``. A chat whose only file has
+another name is read from that file, and each later message is dropped, because the save
 finds no file of its own and takes the chat for deleted.
 """
 
@@ -16,14 +17,17 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew import history_patience
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.dashboard import chat_handlers, chat_persistence, chat_runner
 from kiro_crew.dashboard import slot_window_tail as _window_tail
+from kiro_crew.dashboard import unsaved_notice
 from kiro_crew.dashboard.chat_persistence import (
     restore_recent_sessions_async,
     save_slot_off_loop,
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.relay_archive import relay_archive_refusal
 from kiro_crew.dashboard.slot_persistence import write_guards
 from kiro_crew.dashboard.state import load_window_off_loop
 from kiro_crew.dashboard.system_notices import SESSION_RELOAD_KIND, TRUST_KEPT_NOTICE_KIND
@@ -99,6 +103,7 @@ async def _is_saved(state, slot):
         ("schedule", True),
         ("channel", True),
         ("letters the tab name drops", True),
+        ("such letters and one prefix", True),
         ("linked to another session", True),
         ("another chat has the plain name", True),
         ("the same chat has the plain name", False),
@@ -111,6 +116,7 @@ async def test_a_chat_says_it_is_not_saved_exactly_when_it_is_not(state, door, c
         "schedule": "dashboard_dashboard_cron-0123abcd",
         "channel": "dashboard_dashboard_slack_1700000000.000100",
         "letters the tab name drops": "dashboard_dashboard_café",
+        "such letters and one prefix": "dashboard_café",
         "plain name only": PLAIN,
     }.get(case, OLD)
     link = {"linked_session_key": LINK} if case == "linked to another session" else {}
@@ -290,23 +296,13 @@ async def test_the_line_gives_an_empty_chat_no_time(state, door):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("plain", ["none", "another chat", "replayed onto the open tab"])
-async def test_the_page_shows_the_line_when_a_waiting_tab_opens(state, monkeypatch, plain):
+@pytest.mark.parametrize("plain", ["none", "another chat"])
+async def test_the_page_shows_the_line_when_a_waiting_tab_opens(state, plain):
     """The page asks for the newest rows only, which leaves a waiting tab's rows on disk."""
     log = state.conversation_log
-    path = await asyncio.to_thread(_write, log)
+    await asyncio.to_thread(_write, log)
     if plain == "another chat":
         await asyncio.to_thread(_write_older_plain, log)
-    elif plain == "replayed onto the open tab":
-        own = await asyncio.to_thread(_write, log, PLAIN, created_at="2026-01-01T00:00:00Z")
-        newer = own.stat().st_mtime + 60
-        os.utime(path, (newer, newer))
-        monkeypatch.setenv("KIROCREW_HOME", str(log._dir.parent))
-        (log._dir.parent / "open_slots.json").write_text(
-            json.dumps({"keys": [NAME], "ts": 0.0}), encoding="utf-8"
-        )
-        monkeypatch.setattr(chat_persistence, "EAGER_WINDOW_RESTORES", 0)
-        assert await chat_persistence.restore_open_slots_async(state) == 1
     await restore_recent_sessions_async(state)
     (slot,) = state._slots.values()
     assert slot.window_pending
@@ -408,8 +404,8 @@ async def test_a_start_loads_a_waiting_tab_once_beside_an_old_copy(state, monkey
     assert slot.window_pending
     await load_window_off_loop(slot)
     texts = [m["content"] for m in slot.messages]
-    assert texts == ["blue door", "noted", *([] if same_chat else [UNSAVED_TEXT])]
-    assert await _is_saved(state, slot) is same_chat
+    assert texts == ["blue door", "noted"]
+    assert await _is_saved(state, slot)
 
 
 @pytest.mark.asyncio
@@ -423,34 +419,72 @@ async def test_a_start_adds_no_second_line_to_an_open_tab(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("same_chat", [True, False])
+@pytest.mark.parametrize("old", ["dashboard_dashboard_{}", "dashboard_dashboard_dashboard_{}"])
 @pytest.mark.parametrize("bot", [False, True])
-async def test_an_open_tab_says_so_when_a_start_stops_its_saves(state, bot):
-    """The start replays an old copy onto the open tab of the same name."""
+async def test_a_start_adds_no_row_of_an_old_copy_to_an_open_tab(state, bot, old, same_chat):
     log = state.conversation_log
-    name, meta, text = NAME, {}, UNSAVED_TEXT
+    name, meta = NAME, {}
     if bot:
-        name, meta, text = (
-            member_slot_key("ada"),
-            {"mode": "member", "agent": "ada"},
-            UNSAVED_BOT_TEXT,
-        )
+        name, meta = member_slot_key("ada"), {"mode": "member", "agent": "ada"}
         await asyncio.to_thread(write_dm_binding, "ada", member="ada", slot_key=name)
-    await asyncio.to_thread(_write, log, f"dashboard_{name}", **meta)
+    own = await asyncio.to_thread(_write, log, f"dashboard_{name}", **meta)
     slot, texts = await _open(state, "start")
-    assert text not in texts and await _is_saved(state, slot)
-    old = {**meta, "created_at": "2020-01-01T00:00:00Z"}
-    path = await asyncio.to_thread(_write, log, f"dashboard_dashboard_{name}", **old)
-    newer = log._path(f"dashboard_{name}").stat().st_mtime + 60
-    os.utime(path, (newer, newer))
+    copy = log._path(old.format(name))
+    if same_chat:
+        copy.write_bytes(own.read_bytes())
+    else:
+        other = {**meta, "created_at": "2020-01-01T00:00:00Z"}
+        await asyncio.to_thread(_write, log, copy.stem, **other)
+    newer = own.stat().st_mtime + 60
+    os.utime(copy, (newer, newer))
+    content = copy.read_bytes()
 
     for _start in range(2):
         await restore_recent_sessions_async(state)
 
     assert list(state._slots.values()) == [slot]
-    said = [m for m in slot.messages if m["content"] in (UNSAVED_TEXT, UNSAVED_BOT_TEXT)]
-    token = "bot_chat_not_saved" if bot else "chat_not_saved"
-    assert [(m["content"], m["meta"]["notice"]) for m in said] == [(text, token)]
-    assert not await _is_saved(state, slot)
+    assert [m["content"] for m in slot.messages] == texts == ["blue door", "noted"]
+    assert await _is_saved(state, slot)
+    assert own.read_text(encoding="utf-8").count("blue door") == 1
+    assert copy.read_bytes() == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tab_is_open", [True, False])
+async def test_a_start_builds_the_file_the_tab_saves_to(state, tab_is_open):
+    """Both files open as the tab ``caf-``, which saves to ``dashboard_caf-.jsonl``."""
+    log = state.conversation_log
+    await asyncio.to_thread(log.append, "dashboard_caf-", "user", "own row")
+    await asyncio.to_thread(log.update_metadata, "dashboard_caf-", {"pinned": True})
+    own = log._path("dashboard_caf-")
+    if tab_is_open:
+        await _open(state, "start")
+    other = await asyncio.to_thread(_write, log, "dashboard_café")
+    newer = own.stat().st_mtime + 60
+    os.utime(other, (newer, newer))
+    content = other.read_bytes()
+
+    slot, texts = await _open(state, "start")
+
+    assert (slot.key, texts) == ("caf-", ["own row"])
+    assert await _is_saved(state, slot)
+    assert other.read_bytes() == content
+
+
+@pytest.mark.asyncio
+async def test_a_bots_thread_that_cannot_be_saved_names_no_new_chat(state):
+    log = state.conversation_log
+    name = member_slot_key("ada")
+    await asyncio.to_thread(write_dm_binding, "ada", member="ada", slot_key=name)
+    path = await asyncio.to_thread(_write, log, f"dashboard_{name}", mode="member", agent="ada")
+    slot, _texts = await _open(state, "start")
+    await asyncio.to_thread(rename_with_retry, path, log._path(f"dashboard_dashboard_{name}"))
+
+    assert await unsaved_notice.note(state, slot, f"dashboard_dashboard_{name}")
+
+    row = slot.messages[-1]
+    assert (row["content"], row["meta"]["notice"]) == (UNSAVED_BOT_TEXT, "bot_chat_not_saved")
 
 
 @pytest.mark.asyncio
@@ -473,6 +507,37 @@ async def test_a_failed_read_is_tried_again_and_then_claims_nothing(
     slot, _texts = await _open(state, door)
 
     assert (len(asked), _count(slot)) == (2, lines)
+
+
+@pytest.mark.asyncio
+async def test_a_task_runs_transcript_that_cannot_be_saved_says_so(state):
+    stem = "taskrunner_run_0a1b2c3d"
+    path = await asyncio.to_thread(_write, state.conversation_log, stem)
+    content = path.read_bytes()
+
+    slot, texts = await _open(state, "reopen", stem)
+
+    assert texts[-1] == UNSAVED_TEXT
+    assert not await _is_saved(state, slot)
+    assert path.read_bytes() == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "door, stem, meta",
+    [
+        ("reopen", "cron_0a1b2c3d_writer", {"origin": "cron"}),
+        ("start", OLD, {"executor": "remote", "instance_id": "peer", "remote_slot": "chat-1"}),
+    ],
+    ids=["cron run", "relay archive"],
+)
+async def test_a_read_only_chat_gets_no_line(state, door, stem, meta):
+    await asyncio.to_thread(_write, state.conversation_log, stem, **meta)
+
+    slot, texts = await _open(state, door, stem)
+
+    assert relay_archive_refusal(slot) is not None
+    assert UNSAVED_TEXT not in texts
 
 
 @pytest.mark.asyncio

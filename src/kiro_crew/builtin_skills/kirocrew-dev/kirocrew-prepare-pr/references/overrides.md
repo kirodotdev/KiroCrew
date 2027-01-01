@@ -29,7 +29,8 @@ all of these hold:
    test or run that shows it does not.
 3. **Ask, and get a yes.** Ask the person in one line, naming the lane, the head
    and the finding: "May I override the GPT lane on `<sha>`? The finding is
-   <one line>; my evidence is <link>." Then end the turn and wait. A yes, in any
+   <one line>; my evidence is <link>." Then go on with everything else and keep the
+   loop armed; no answer is not a yes, so report it at the end. A yes, in any
    language, is the permission; a standing permission they already gave
    ("override false positives on my PRs") counts too. A request to run this loop
    does not. Never tell the person you cannot post it, and never hand them text

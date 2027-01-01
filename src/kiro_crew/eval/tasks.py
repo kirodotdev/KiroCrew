@@ -1609,13 +1609,15 @@ def _served_models(out: Path) -> list[str]:
     Read from the transcripts copied into *out*: the root chat and, for a conductor,
     each worker chat. A footer that names no model counts as ``""``.
     """
+    from kiro_crew.history_late_results import merged
+
     models: set[str] = set()
     paths = [out / "transcript.jsonl"]
     crew = out / "crew"
     if crew.is_dir() and not crew.is_symlink():
         paths += sorted(crew.rglob("*.jsonl"))
     for path in paths:
-        for row in _jsonl_objects(path):
+        for row in merged(_jsonl_objects(path)):
             meta = row.get("meta")
             stats = meta.get("turn_stats") if isinstance(meta, dict) else None
             if isinstance(stats, dict):

@@ -8,8 +8,9 @@ amounts (:func:`paying`, published as ``extra_credits``), and the dashboard read
 answer instead of inferring one from the rows.
 
 A reading of usage windows counts what is left to spend, so an expired grant is not in it.
-The monthly view counts every grant the service lists. Imports only the standard library
-and the stdlib-only contract module.
+The monthly view counts every grant the service lists, except a free trial the plan pool
+nests, which counts in either view only while it runs (:func:`_trial`). Imports only the
+standard library and the stdlib-only contract module.
 """
 
 from __future__ import annotations
@@ -29,14 +30,20 @@ from kiro_crew import usage_limit_contract as contract
 # browser), and still rejects an int32-max "unlimited" placeholder
 # (2,147,483,647). The overage rate, overage charges and bonus grants share it.
 MAX_CREDITS = 1_000_000_000.0
+#: The service's "no personal limit" stand-in; matched exactly.
+NO_LIMIT_PLACEHOLDER = 999_999.0
 #: The most bonus rows a reading carries, and the longest name of one.
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
 #: Longest ``days_left`` a nested grant reports, matching the text parser's bound.
 _MAX_BONUS_DAYS_LEFT = 3_650
+#: ``resourceType`` markers of a pool that is the account's free trial.
+_TRIAL_MARKERS = ("FREE_TRIAL", "FREETRIAL")
 #: ``resourceType`` markers of a bonus-like pool listed beside the plan. The exact label
 #: is not documented, so an unrelated quota (e.g. TOKEN) matches none of them.
-_BONUS_MARKERS = ("FREE_TRIAL", "FREETRIAL", "TRIAL", "BONUS", "PROMO", "GIFT", "WELCOME")
+_BONUS_MARKERS = (*_TRIAL_MARKERS, "TRIAL", "BONUS", "PROMO", "GIFT", "WELCOME")
+#: The row name of a nested free trial: the one a ``FREE_TRIAL`` pool's row takes.
+_TRIAL_NAME = "Free Trial"
 
 
 class Grant(NamedTuple):
@@ -47,15 +54,36 @@ class Grant(NamedTuple):
     total: float
 
 
+class Trial(Grant):
+    """The running free trial a plan pool nests (:func:`_trial`), a bonus with a row past the cut."""
+
+    __slots__ = ()
+
+
 def bounded(value: object) -> float | None:
     """Coerce to a finite float within the safe range, else None."""
     try:
         f = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(f) or f < 0 or f > MAX_CREDITS:
         return None
     return f
+
+
+def pool_limit(pool: dict) -> float | None:
+    """A pool's limit: the precision field when it is a real limit, else the legacy one.
+
+    A precision value that is missing, unreadable, zero or below, or the no-limit
+    placeholder falls back to ``usageLimit``, so a zero precision field never hides
+    a legacy limit the service still sends.
+    """
+    limit = bounded(pool.get("usageLimitWithPrecision"))
+    if limit is None or limit <= 0 or limit == NO_LIMIT_PLACEHOLDER:
+        legacy = bounded(pool.get("usageLimit"))
+        if legacy is not None:
+            return legacy
+    return limit
 
 
 def _amounts(item: Mapping[str, Any], used_key: str, limit_key: str) -> dict[str, float]:
@@ -97,16 +125,38 @@ def _entries(listed: object, *, windows: bool) -> list[dict]:
 
 
 def _bonus(entry: dict) -> Grant | None:
-    """*entry* with its precise amounts, or the plain ones; ``None`` without a usable pair."""
+    """*entry* with its precise used amount, or the plain one; ``None`` without a usable pair.
+
+    Its limit is read as a pool's (:func:`pool_limit`), and the no-limit placeholder is none.
+    """
     used = bounded(entry.get("currentUsageWithPrecision"))
     if used is None:
         used = bounded(entry.get("currentUsage"))
-    limit = bounded(entry.get("usageLimitWithPrecision"))
-    if limit is None:
-        limit = bounded(entry.get("usageLimit"))
-    if used is None or limit is None or limit <= 0:
+    limit = pool_limit(entry)
+    if used is None or limit is None or not 0 < limit != NO_LIMIT_PLACEHOLDER:
         return None
     return Grant(entry, used, limit)
+
+
+def _trial(credit: dict) -> tuple[Trial | None, bool]:
+    """The free trial *credit* nests (``freeTrialInfo``) while it runs, and whether it has ended.
+
+    A ``freeTrialStatus`` that is present and not ``ACTIVE`` ends it, and so does a
+    ``freeTrialExpiry`` (epoch seconds) at or before now. A missing, zero or negative
+    expiry neither ends it nor gives it an end, so a running trial is read as a nested
+    grant that expires at that time or never.
+    """
+    block = credit.get("freeTrialInfo")
+    if not isinstance(block, dict):
+        return None, False
+    status = block.get("freeTrialStatus")
+    stopped = status is not None and str(status).upper() != "ACTIVE"
+    at = _expiry({"expiresAt": block.get("freeTrialExpiry")})
+    if stopped or 0 < at <= time.time():
+        return None, True
+    entry = {**block, "displayName": _TRIAL_NAME, "expiresAt": at if 0 < at < math.inf else None}
+    grant = _bonus(entry)
+    return (Trial(*grant) if grant else None), False
 
 
 def bonus_grants(breakdowns: list[dict], credit: dict, *, windows: bool) -> list[Grant]:
@@ -114,15 +164,21 @@ def bonus_grants(breakdowns: list[dict], credit: dict, *, windows: bool) -> list
 
     A nested grant (``bonuses``) whose ``status`` is present and not ``ACTIVE`` is over.
     GetUsageLimits can also carry a promotional, welcome or free-trial pool as a breakdown
-    entry of its own (:data:`_BONUS_MARKERS`), spent before the plan.
+    entry of its own (:data:`_BONUS_MARKERS`), spent before the plan. A running trial
+    nested under *credit* follows the nested grants, and while it runs or once it has
+    ended a free-trial pool is the same trial, so it is left out.
     """
     nested = [
         e
         for e in _entries(credit.get("bonuses"), windows=windows)
         if e.get("status") is None or str(e["status"]).upper() == "ACTIVE"
     ]
+    trial, ended = _trial(credit)
     pools = [b for b in breakdowns if b is not credit and _bonus_pool_type(b)]
-    return [grant for e in (*nested, *pools) if (grant := _bonus(e)) is not None]
+    if trial or ended:
+        pools = [b for b in pools if not any(m in _bonus_pool_type(b) for m in _TRIAL_MARKERS)]
+    listed = [*map(_bonus, nested), trial, *map(_bonus, pools)]
+    return [grant for grant in listed if grant is not None]
 
 
 def _bonus_pool_type(entry: Mapping[str, Any]) -> str:
@@ -136,16 +192,25 @@ def bonus_rows(grants: list[Grant]) -> list[dict[str, object]]:
 
     A nested grant names itself in ``displayName`` and carries its days left and money;
     ``bonusCode`` is a redemption code and is never shown. A pool is named by its title,
-    its ``displayName`` or its type. A grant with no printable name has no row.
+    its ``displayName`` or its type. A grant with no printable name has no row. The first
+    :data:`_MAX_BONUS_GRANTS` rows of the others are kept, and the nested trial's row
+    (:class:`Trial`) is kept beside them, so it never takes the place of one.
     """
     out: list[dict[str, object]] = []
-    for entry, used, total in grants:
-        pool = _bonus_pool_type(entry)
+    kept = 0
+    for grant in grants:
+        entry, used, total = grant
+        trial = isinstance(grant, Trial)
+        pool = "" if trial else _bonus_pool_type(entry)
         name = entry.get("displayName")
         if pool:
             name = entry.get("title") or name or pool.replace("_", " ").title()
         if not isinstance(name, str) or not name or not name.isprintable():
             continue
+        if not trial:
+            if kept == _MAX_BONUS_GRANTS:
+                continue
+            kept += 1
         row: dict[str, object] = {
             "name": name[:_MAX_BONUS_NAME_CHARS],
             "used": used,
@@ -155,7 +220,7 @@ def bonus_rows(grants: list[Grant]) -> list[dict[str, object]]:
             row.update(_days_left(entry))
             row.update(_amounts(entry, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
         out.append(row)
-    return out[:_MAX_BONUS_GRANTS]
+    return out
 
 
 def _packs(entries: list[dict]) -> list[Grant]:

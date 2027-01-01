@@ -49,7 +49,7 @@ for (const theme of ['dark', 'light']) {
   })
   logPageProblems(page)
   await page.goto(`${base}/settings?tab=instances`, { waitUntil: 'domcontentloaded' })
-  const enable = page.getByRole('button', { name: 'Enable remote crew management' })
+  const enable = page.getByRole('switch', { name: 'Use Remote Crew' })
   const card = page.getByTestId('shared-crews-card')
   await enable.waitFor({ timeout: 20000 })
   await card.waitFor({ timeout: 20000 })

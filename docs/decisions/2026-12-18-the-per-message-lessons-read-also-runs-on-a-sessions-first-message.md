@@ -1,5 +1,6 @@
 # The per-message lessons read also runs on a session's first message
 
+Summary: With `memory.inject_lessons_per_turn` at `shadow` or `enforce`, the per-message lessons read also runs on a fresh session's first message, against the session-start block as sent: at most three lessons and 2,000 characters whose lines that block does not hold. A slim resume gets none; `off` and the taught-first rule order stay as they are.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

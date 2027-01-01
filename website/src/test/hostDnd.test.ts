@@ -5,7 +5,7 @@
  * notes stay unread in the pane's bell. The crew's own Do Not Disturb is off
  * throughout. Driven through the real bridge and the dashboard socket.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, renderHook, act } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { Provider } from 'react-redux'
@@ -45,6 +45,7 @@ vi.mock('../lib/embedded', async (importOriginal) => ({
 }))
 
 import EmbeddedHostBridge from '../components/EmbeddedHostBridge'
+import { hostDndActive } from '../hooks/hostDnd'
 import { useNativeNotification } from '../hooks/useNativeNotification'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
@@ -201,6 +202,16 @@ describe("the hub's Do Not Disturb in a loaded crew pane", () => {
     note(ws, { title: 'Second report', ts: '2026-11-06T21:01:00Z' })
     expect(alerts()).toEqual([1, 1])
     expect(postNativeNotification).toHaveBeenLastCalledWith('Second report', expect.anything())
+  })
+
+  it('a relay Crew page follows the state its desktop app wrote', () => {
+    const page = window as { __kiroCrewHostDnd?: unknown }
+    onTestFinished(() => { delete page.__kiroCrewHostDnd })
+    expect(hostDndActive()).toBe(false)
+    page.__kiroCrewHostDnd = { until: null, manual: true }
+    expect(hostDndActive()).toBe(true)
+    page.__kiroCrewHostDnd = 'on'
+    expect(hostDndActive()).toBe(false)
   })
 
   it.each([

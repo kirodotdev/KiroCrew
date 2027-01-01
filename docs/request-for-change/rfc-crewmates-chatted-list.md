@@ -1,5 +1,6 @@
 ---
 title: Crewmates list — only the crewmates the user chatted with, newest first
+summary: "Superseded by [rfc-session-template-vs-crewmate.md](rfc-session-template-vs-crewmate.md) §3 rules 3 and 4, built in [#18342](https://github.com/kirodotdev/KiroCrew/pull/18342): the list follows the DM thread's messages, whoever sent them, so a crewmate that only ran in the background is listed once its thread holds a message, and `crew_recency.json` and `last_chat_ts` are removed. Its 2026-10-07 decision listed only crewmates the user sent a message or created, built in [#17808](https://github.com/kirodotdev/KiroCrew/pull/17808). Verified at `e86fbdc606`: `listedByDefault` in `website/src/pages/members/rosterFilter.ts` lists starred rows, Mate, created crewmates (restored by [#24987](https://github.com/kirodotdev/KiroCrew/pull/24987)), the `default` row once the person sent it a message, and any other row once its thread holds a message."
 status: superseded
 author: iamwhatever
 created: 2026-10-07

@@ -156,7 +156,7 @@ def assemble(fx: dict[str, Any], member: str) -> dict[str, str]:
         "first_welcome": mate_welcome.welcome_kickoff(
             entry, has_other_crewmates=True, has_mate_tools=tools
         ),
-        "goal_welcome": mate_welcome.goal_kickoff(entry, member, "", has_mate_tools=tools),
+        "goal_welcome": mate_welcome.goal_kickoff(entry, member, slug, has_mate_tools=tools),
         "upgrade_notice": mate_upgrade_notice.NOTICE_PROMPT,
         "dispatch_note": cc.dispatch_summary({}, {}),
     }

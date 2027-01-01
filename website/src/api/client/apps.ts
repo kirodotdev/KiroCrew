@@ -37,6 +37,10 @@ export interface InstallStreamResult {
    * proof (`updateApp(name, 'registry:' + name, trustRepository)`).
    */
   trustRepository?: string
+  /** What the new version gains at once (`updateAsk.ts`), when the update waits for a yes to it. */
+  version?: string
+  added?: unknown
+  consent?: string
   /** On a `git_unavailable` refusal: git's download page for the gateway host's OS. */
   downloadUrl?: string
   needsClientInstall?: boolean
@@ -135,7 +139,7 @@ export interface AppBrowserSites {
 export type AppBrowserSiteAction = 'add' | 'remove' | 'disable'
 
 /** The surfaces a contributed file-menu row can appear on. */
-export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row'
+export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row' | 'file-change-row'
 
 /**
  * What core POSTs to a row's endpoint when it is activated.
@@ -195,12 +199,14 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     setAppOwnerCeiling: (name: string, file: string, values: Record<string, unknown>, revision: string) => put('/api/apps/' + encodeURIComponent(name) + '/owner-ceilings/' + encodeURIComponent(file), { values, revision }).then(j) as Promise<AppOwnerCeiling>,
     installApp: (source: string) => post('/api/apps/install', { source }).then(j),
     // grantsConsent names the staged entries the owner was shown; only those are approved.
-    enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[]; bots?: string[]; linkPreviewHosts?: string[]; linkPreviewTextPatterns?: string[]; linkPreviewFullUrl?: string[]; messageActions?: string[]; linkOpenHosts?: string[]; linkOpenFullUrl?: string[]; composerActions?: string[]; selectionActions?: string[]; workerAutoApprove?: string[]; members?: string[]; unattended?: string[]; slack?: string[]; pods?: string[]; pullRequests?: string[]; hosts?: string[]; webhookConnections?: string[]; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; frameSources?: string[]; browserSites?: string[]; kiroOperations?: string[]; harnessRequirements?: string[]; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; hostData?: string[]; browserRecipes?: string[]; browserRecipeWatch?: string[]; browser?: string[]; agentTools?: string[]; ownerActions?: string[] }, memberThreadsConsent = false) => post('/api/apps/' + encodeURIComponent(name) + '/enable', {
+    enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[]; bots?: string[]; linkPreviewHosts?: string[]; linkPreviewTextPatterns?: string[]; linkPreviewFullUrl?: string[]; messageActions?: string[]; linkOpenHosts?: string[]; linkOpenFullUrl?: string[]; composerActions?: string[]; selectionActions?: string[]; workerAutoApprove?: string[]; members?: string[]; unattended?: string[]; slack?: string[]; pods?: string[]; pullRequests?: string[]; hosts?: string[]; webhookConnections?: string[]; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; frameSources?: string[]; browserSites?: string[]; kiroOperations?: string[]; connectionCalls?: string[]; harnessRequirements?: string[]; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; hostData?: string[]; browserRecipes?: string[]; browserRecipeWatch?: string[]; browser?: string[]; agentTools?: string[]; ownerActions?: string[] }, memberThreadsConsent = false, connectionCallGrants?: Record<string, string>) => post('/api/apps/' + encodeURIComponent(name) + '/enable', {
       sessionApprovalConsent,
       // Only a consent whose disclosure named member threads says so; the
       // server refuses a consent that omits a scope the live manifest declares.
       ...(sessionApprovalConsent && memberThreadsConsent ? { memberThreadsConsent: true } : {}),
       ...(grantsConsent ? { grantsConsent } : {}),
+      // The sign-in each approved Connection tool was shown under; the server refuses a stale one.
+      ...(connectionCallGrants ? { connectionCallGrants } : {}),
     }).then(j),
     // Takes approved `agentTools` entries out; owner only, and it does not enable the app.
     revokeAgentTools: (name: string, entries: string[]) => post('/api/apps/' + encodeURIComponent(name) + '/enable', { agentToolsRevoke: entries }).then(j),
@@ -228,9 +234,10 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     // `trustRepository` is the consent proof from an `app_trust_local_only`
     // refusal, sent with `source: registry:<name>` to switch the app's local-only
     // grant to that repository for this update (the server puts it back on failure).
-    updateApp: (name: string, source?: string, trustRepository?: string) => post(
+    // `permissionsConsent` is the yes to what the new version adds (`updateAsk.ts`).
+    updateApp: (name: string, source?: string, trustRepository?: string, permissionsConsent?: string) => post(
       '/api/apps/' + encodeURIComponent(name) + '/update',
-      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}) },
+      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}), ...(permissionsConsent ? { permissionsConsent } : {}) },
     ).then(j),
     migrateCleanup: (name: string) => del('/api/apps/' + encodeURIComponent(name) + '/migrate-cleanup').then(j),
     // apps is intentionally `any[]`: each page (AppsPage/MigrationPage/AppDetailPage)
@@ -262,12 +269,13 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
       agentToolsConsent?: string[],
       // The `pods`, `api`, `hosts` and `ownerActions` entries the same card listed (`listedGrantsConsent`).
       grantsConsent?: Record<string, string[]>,
+      permissionsConsent?: string,
     ): Promise<InstallStreamResult> => {
       const listed = grantsConsent && Object.values(grantsConsent).some(entries => entries.length)
       const res = await fetch('/api/apps/registry/install-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ..._sk },
-        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}) }),
+        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}), ...(permissionsConsent ? { permissionsConsent } : {}) }),
         signal,
       })
       if (!res.ok) {

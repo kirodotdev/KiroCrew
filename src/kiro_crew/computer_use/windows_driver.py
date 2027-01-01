@@ -105,7 +105,9 @@ from kiro_crew.computer_use import (
     floors,
     keymap,
     launch_windows,
+    line_breaks,
     live_capture_windows,
+    point_click,
     point_click_windows,
     point_hit_windows,
     scroll_windows,
@@ -148,10 +150,12 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
+    NoSuchLaunchTarget,
     PermissionProbe,
     SnapshotRequest,
 )
@@ -638,6 +642,12 @@ class WindowsBackend(ComputerUseBackend):
         That list leaves out a minimized window and one on another virtual desktop, so
         ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
         before the spawn: the app is running, and a launch would start a second copy.
+
+        The catalog does not name every program: Notepad has no ``App Paths`` entry. A
+        query it cannot resolve gets the same answer when a parked window's app has that
+        name and none of its windows is on screen, so the reply does not say that a
+        minimized Notepad is not there. The policy is asked about the program and about
+        the window, whose title a deny rule can name.
         """
 
         def running_parked(who: LaunchIdentity) -> "str | None":
@@ -645,10 +655,27 @@ class WindowsBackend(ComputerUseBackend):
                 return None
             return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
 
+        def resolve(name: str) -> "tuple[str, str]":
+            try:
+                return launch_windows.resolve_target(name)
+            except NoSuchLaunchTarget:
+                parked = apps_windows.find_parked_window_for(name)
+                shown = apps_windows.find_window_for(name)
+                if parked is None or (shown and shown.bundle_id == parked.bundle_id):
+                    raise
+                who = LaunchIdentity(display=parked.name, key=parked.bundle_id)
+                refusal = permit(who) if permit is not None else None
+                if not refusal and refuse_launched is not None:
+                    refusal = refuse_launched(parked)
+                raise ComputerUseError(
+                    refusal
+                    or ERR_LAUNCH_RUNNING_PARKED.format(app=parked.name, tool=TOOL_LIST_APPS)
+                ) from None
+
         def run() -> DriverResult:
             return run_launch(
                 query,
-                resolve=launch_windows.resolve_target,
+                resolve=resolve,
                 find=apps_windows.find_window_for,
                 spawn=launch_windows.spawn_detached,
                 permit=permit,
@@ -676,7 +703,7 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
 
         def run() -> DriverResult:
@@ -1033,7 +1060,7 @@ class WindowsBackend(ComputerUseBackend):
             )
         else:
             result = self._press_element(app, rec, budget, confirm=confirm)
-        return point_click_windows.named(result, rec, x, y)
+        return point_click.named(result, rec, x, y)
 
     def _click_global(self, app: AppRef, req: ClickRequest) -> DriverResult:
         """THE pointer-moving path: warp the operator's real cursor and click.
@@ -1220,24 +1247,30 @@ class WindowsBackend(ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
+            words, left_out = line_breaks.without_edges(
+                line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+            )
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
                 if refusal is not None:
                     return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
-                sent = windows_ffi.send_text(text)
+                sent = windows_ffi.send_text(words)
             target = "the focused element" if rec is None else f"element {rec.index}"
-            if sent < len(text):
+            if sent < len(words):
                 # A short accept means the system input queue rejected the tail, so
                 # the field may hold a PARTIAL value, even at 0 whole characters.
                 # Reporting success would leave the model believing it typed something
                 # it did not.
-                return DriverResult(
-                    ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
-                )
+                short = _ERR_TEXT_SHORT.format(sent=sent, total=len(words))
+                counted = line_breaks.counted(text, words)
+                return DriverResult(ok=False, text=f"{short}. {counted}" if counted else short)
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
+                ok=True,
+                text=f"typed {len(words)} character(s) into {target}"
+                f"{left_out}{line_breaks.as_characters(words)}",
+                app=app,
             )
 
         result = _guarded("type_text", run)

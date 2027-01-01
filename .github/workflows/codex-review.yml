@@ -1504,7 +1504,8 @@ jobs:
             #     reviews-read-recorded-decisions-from-the-base,
             #     an-agent-record-quotes-the-persons-permission,
             #     one-reaper-for-an-asyncio-child,
-            #     a-per-platform-list-runs-every-branch, and the
+            #     a-per-platform-list-runs-every-branch,
+            #     a-platform-branch-pins-the-tests-that-reach-it, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:

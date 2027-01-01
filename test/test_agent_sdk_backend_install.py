@@ -441,6 +441,19 @@ class TestPiVerdicts:
         assert state.installed == probe.INSTALLED
         assert state.restart_required is True
 
+    def test_windows_checks_the_release_floor_without_a_rescan(self, monkeypatch):
+        from kiro_crew.agent_sdk.drivers import acp as driver
+
+        _stub_resolvers(monkeypatch)
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+        monkeypatch.setattr(probe.env, "checking_rescanned_node_dirs", lambda: False)
+        monkeypatch.setattr(driver, "pi_too_old", lambda: ("1.0.9", "1.1.0"))
+        state = probe.probe_backend(ACP_BACKEND_PI)
+        assert state.installed == probe.MISSING
+        assert state.missing_components == (f"{probe.COMPONENT_PI_CLI} 1.1.0",)
+        assert state.found_version == "1.0.9"
+        assert state.install_command == ""
+
 
 # ── The codex driver seams ──
 
@@ -1043,6 +1056,8 @@ class TestEndpointPayloadShape:
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
+                # Non-empty only on an INSTALLED OpenCode whose release is unreadable.
+                "required_version",
                 # The harness's own CLI beside a missing ACP adapter; MISSING-only.
                 "present_components",
                 "restart_required",
@@ -1074,7 +1089,11 @@ class TestEndpointPayloadShape:
             # Sign-in is the harness's own third fact, so every row carries it --
             # including a row whose harness this build cannot serve, which is the
             # one an operator is most likely to be asking about.
-            assert set(row["auth"]) == {"sign_in_remedy", "signs_in_separately"}
+            assert set(row["auth"]) == {
+                "sign_in_remedy",
+                "signs_in_separately",
+                "sign_in_steps",
+            }
             # Every row carries the WHOLE card, including a harness this build
             # cannot serve: an operator comparing two harnesses is reading the
             # same questionnaire for each, and a row short of a line would make
@@ -1105,6 +1124,7 @@ class TestEndpointPayloadShape:
             "install_tool_missing": "",
             "install_instructions": "",
             "found_version": "",
+            "required_version": "",
             "present_components": [],
             "restart_required": False,
             # Compared against the declaration rather than a literal copy of the
@@ -1114,6 +1134,7 @@ class TestEndpointPayloadShape:
             "auth": {
                 "sign_in_remedy": host_auth.declaration_for("kas").sign_in_remedy,
                 "signs_in_separately": False,
+                "sign_in_steps": [],
             },
             # Compared against the projection for the same reason: the card is
             # DERIVED from capability membership, so a literal copy here would
