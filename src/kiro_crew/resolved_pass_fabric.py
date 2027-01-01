@@ -94,6 +94,21 @@ def undelivered_record(name: str) -> Path | None:
     return store._contained(folder, name)
 
 
+def resolved_in_folder(path: Path, folder: Path) -> tuple[Path, Path]:
+    """*path* and *folder* resolved, when the caller found no link at *path* itself.
+
+    A name that is no link, directly in the folder, lies in the folder's real place under
+    that same name. So the folder alone is resolved, each time it is asked. Windows
+    resolves a name to the spelling on the disk, so there both are resolved. The answer
+    is about the moment of the caller's look, as a resolve is about its own: the spec
+    readers judge the file they open themselves, so a link put there later meets them.
+    """
+    real = folder.resolve()
+    if os.name != "nt" and path.parent == folder and path.name not in ("", ".."):
+        return real / path.name, real
+    return path.resolve(), real
+
+
 def is_registry(path: Path) -> bool:
     """Whether *path* is in ``mcp_file_save._sealed``, the map of the two MCP registries.
 

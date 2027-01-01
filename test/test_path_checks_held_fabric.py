@@ -1,9 +1,10 @@
 """Runtime fabric: a folder that was just checked is not resolved again, and every refusal stands.
 
 With the switch on the crew log root, a unit's folder, a ledger folder and a worker's two
-record paths are answered without resolving the data home again. These tests put every
-kind of thing at every one of those names, after a first answer was given and kept, and
-hold the answer beside the one main gives for the same disk.
+record paths are answered without resolving the data home again, and an agent spec is
+judged with one resolve, its folder's. These tests put every kind of thing at every one
+of those names, after a first answer was given and kept, and hold the answer beside the
+one main gives for the same disk.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import requires_symlinks
+from kiro_crew import agent as agent_mod
 from kiro_crew import crew_log as lg
 from kiro_crew import resolved_pass_fabric
 from kiro_crew import session_ledger as sl
@@ -395,3 +397,76 @@ def test_every_disk_gives_the_answer_main_gives(
         _clear(named)
         (away / "moved").rename(named)
         assert _verdict(ask) == warm, state.__name__
+
+
+# -- the fence an agent spec is judged by ----------------------------------------------
+
+
+def _spec_verdicts(path: Path, folder: Path, monkeypatch) -> list[object]:
+    """Why *path* is refused as a spec in *folder*, with the switch on and with it off."""
+    verdicts: list[object] = []
+    for switch in ("1", "0"):
+        monkeypatch.setenv(RUNTIME_FABRIC_ENV, switch)
+        try:
+            verdicts.append(agent_mod._spec_path_shape_refusal(path, folder))
+        except (OSError, RuntimeError) as exc:
+            verdicts.append(type(exc))
+    return verdicts
+
+
+@requires_symlinks
+@pytest.mark.parametrize("folder", ["agents", "linked", "agents/sub/..", "linked/sub/.."])
+def test_a_spec_is_refused_for_what_main_refuses_it(folder, tmp_path, monkeypatch):
+    (tmp_path / "agents" / "sub").mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(tmp_path / "agents", target_is_directory=True)
+    asked = tmp_path / folder
+    names = ("bot.json", "sub/bot.json", "../bot.json")
+    for state, name in itertools.product(STATES, names):
+        away = tmp_path / f"away{state.__name__}-{name.replace('/', '-')}"
+        (away / "moved").mkdir(parents=True)
+        state(asked / name, away)
+        on, off = _spec_verdicts(asked / name, asked, monkeypatch)
+        assert on == off, (state.__name__, name)
+        if name == "bot.json":
+            plain = state in (_absent, _folder, _file)
+            assert on == (None if plain else "a link stands at the spec's name")
+        _clear(asked / name)
+    for path in (asked, asked / "..", asked / "sub" / ".."):
+        on, off = _spec_verdicts(path, asked, monkeypatch)
+        assert on == off is not None, path
+
+
+@requires_symlinks
+@pytest.mark.parametrize("folder", ["missing", "missing/../agents", "dangling", "loop"])
+def test_a_spec_in_a_folder_that_cannot_hold_it_is_judged_as_main_judges_it(
+    folder, tmp_path, monkeypatch
+):
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "dangling").symlink_to(tmp_path / "nothing", target_is_directory=True)
+    (tmp_path / "loop").symlink_to(tmp_path / "loop", target_is_directory=True)
+    on, off = _spec_verdicts(tmp_path / folder / "bot.json", tmp_path / folder, monkeypatch)
+    assert on == off
+
+
+@requires_symlinks
+def test_a_spec_folder_that_leads_to_a_secret_is_refused(tmp_path, monkeypatch):
+    secrets = Path.home() / ".ssh"
+    (tmp_path / "agents").symlink_to(secrets, target_is_directory=True)
+    for folder in (secrets, tmp_path / "agents"):
+        verdicts = _spec_verdicts(folder / "bot.json", folder, monkeypatch)
+        assert verdicts == ["the path resolves to a sensitive target"] * 2
+
+
+@posix_only
+def test_a_spec_is_judged_with_the_one_resolve_of_its_folder(tmp_path, resolves):
+    for name in ("one.json", "two.json"):
+        assert agent_mod._spec_path_shape_refusal(tmp_path / name, tmp_path) is None
+    assert [path for path in resolves if path.is_relative_to(tmp_path)] == [tmp_path] * 2
+
+
+@pytest.mark.usefixtures("as_windows")
+def test_windows_resolves_a_spec_as_well_as_its_folder(tmp_path, resolves):
+    """There a resolve gives the spelling on the disk, which the folder alone does not tell."""
+    spec = tmp_path / "bot.json"
+    assert agent_mod._spec_path_shape_refusal(spec, tmp_path) is None
+    assert {spec, tmp_path} <= set(resolves)

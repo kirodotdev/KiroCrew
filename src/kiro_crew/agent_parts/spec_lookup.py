@@ -149,8 +149,15 @@ def _spec_path_shape_refusal(path: Path, agents_dir: Path) -> str | None:
     probe = platform_compat.stat_unless_absent(path, follow_symlinks=False)
     if probe is not None and stat.S_ISLNK(probe.st_mode):
         return "a link stands at the spec's name"
-    resolved = path.resolve()
-    agents_resolved = agents_dir.resolve()
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import resolved_in_folder  # noqa: PLC0415 -- on only
+
+        resolved, agents_resolved = resolved_in_folder(path, agents_dir)
+    else:
+        resolved = path.resolve()
+        agents_resolved = agents_dir.resolve()
     if resolved.parent != agents_resolved:
         # Booleans, never a path: Windows can resolve one side alone to its
         # extended-length spelling, which this comparison reads as an escape.
