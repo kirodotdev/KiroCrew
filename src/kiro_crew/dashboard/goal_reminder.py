@@ -710,9 +710,38 @@ _HEARTBEAT_SMALL_STEPS = (
 #: Both hand-offs: the cadence itself is the patrol, and a hidden turn is not
 #: one a person opened, so ``monitor_start`` refuses inside it.
 _HEARTBEAT_PATROL = (
-    "Your next heartbeat is the patrol: it brings you back to this work on its "
-    "own, so this wake ends once its step is done, with no monitor loop or "
+    "Your next heartbeat is the patrol: it comes once something changes (a "
+    "worker's report, a message from the user, a time that comes due) and brings "
+    "you back to this work on its own, so this wake ends once its step is done, with no monitor loop or "
     "wait to arm (a heartbeat turn cannot start a monitor loop). "
+)
+
+
+#: What a wake the gate let through says first (``heartbeat_gate.change_line``).
+def _heartbeat_change_line(changes: str) -> str:
+    what = f" This time: {changes}." if changes else ""
+    return (
+        f"It comes only when something changed since your last one.{what} Start from what changed. "
+    )
+
+
+#: The next-step sentence's head: after a change, and on an ungated wake (no session
+#: tools, small steps), where every wake looks for the next step.
+_HEARTBEAT_MET_CHANGED = (
+    "When what changed leaves every milestone met, the next step can be the next "
+    "improvement the goal calls for, "
+)
+_HEARTBEAT_MET_EVERY = (
+    "Milestones that are all met, or work that waits on the user, still leave a next "
+    "step that needs no one: the next improvement the goal calls for, "
+)
+
+
+#: The heartbeat's time line: ``[CURRENT DATE]`` rides on every turn; this says to use it.
+_HEARTBEAT_TIME = (
+    "The [CURRENT DATE] line of this message is the time now. Compare it with the "
+    "wake_at of your open work items and with any time you promised the user: work "
+    "that is due, or soon due, comes first in this wake. "
 )
 
 
@@ -790,6 +819,7 @@ def heartbeat_prompt(
     stale: str = "",
     upgrade: str = "",
     needs_you: str = "",
+    changes: str | None = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -806,7 +836,10 @@ def heartbeat_prompt(
     wake can move, so a quiet heartbeat does not end with the page still out of date.
     *upgrade* is ``page_upgrade.note_for``'s hint: a question for the owner, never a
     page change. *needs_you* is :func:`needs_you_for`, the open work items that wait on this
-    conductor; it goes in the same place for the same reason.
+    conductor; it goes in the same place for the same reason. *changes* is the wake gate's
+    sentence naming what changed since the last wake (``heartbeat_gate.change_line``);
+    ``None`` for an ungated wake (a thread without the session tools), which keeps
+    looking for the next step on every wake.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
     new_milestones = "" if milestones_waiting else _HEARTBEAT_NEW_MILESTONES
@@ -820,13 +853,17 @@ def heartbeat_prompt(
         + (f"{needs_you}\n\n" if needs_you else "")
         + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
-        "work moving while the user is away. Look at your goals and milestones "
-        "above and at the open items in your work ledger, then move forward "
-        "whatever you can without the user: one thing or several, as the work "
-        "calls for. Milestones that are all met, or work that waits on the user, "
-        "still leave a next step that needs no one: the next improvement the goal "
-        f"calls for, {new_milestones}or a draft the "
-        "user can review and undo. " + waiting + "That is this wake's work. Only a step that "
+        "work moving while the user is away. "
+        + (_heartbeat_change_line(changes) if changes is not None else "")
+        + "Look at your goals and milestones above and at the open items in "
+        "your work ledger, then move forward whatever you can without the user: one "
+        "thing or several, as the work calls for. "
+        + (_HEARTBEAT_MET_CHANGED if changes is not None else _HEARTBEAT_MET_EVERY)
+        + f"{new_milestones}or a draft the user can review and undo. "
+        + waiting
+        + "That is this wake's work. "
+        + _HEARTBEAT_TIME
+        + "Only a step that "
         "cannot be undone or that reaches outside (a push, a merge, a release, a "
         "message to someone else) waits for the user, recorded on your Dashboard "
         "tab. "
@@ -1117,6 +1154,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
     retro = False
     learn = True
     open_items: int | None = None
+    gate_fp: dict[str, list[str]] | None = None
     if cadence == member_goals.CADENCE_DAILY:
         from kiro_crew.member_mate_tools import member_has_mate_tools
 
@@ -1167,6 +1205,26 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
+        # The wake gate: no model turn unless the Bot's own state changed since its
+        # last wake (heartbeat_gate). Its own writes are read by no part. A thread
+        # without the session tools works in small steps, one per wake, and its own
+        # note of where it stopped is no change, so it is not gated.
+        from kiro_crew.dashboard import heartbeat_gate
+
+        changed: tuple[str, ...] = (heartbeat_gate.UNGATED,)
+        if has_tools:
+            gate_fp = await asyncio.to_thread(
+                lambda: heartbeat_gate.fingerprint(
+                    rec, slot_key, slot, slug=slug, member=member, upgrade=upgrade
+                )
+            )
+            changed = heartbeat_gate.changes(state, slug, gate_fp, slot)
+            if not changed:
+                # Nothing new, but what left (a stall that ended, a wait entered) is
+                # kept as seen, so its return or a change in it counts later.
+                heartbeat_gate.remember(state, slug, gate_fp)
+                return heartbeat_gate.UNCHANGED_SKIP
+        await _after_gate(state, slug, member, slot_key, rec, changed)
         prompt = heartbeat_prompt(
             rec,
             has_session_tools=has_tools,
@@ -1175,6 +1233,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             stale=stale,
             upgrade=upgrade,
             needs_you=needs_you,
+            changes=heartbeat_gate.change_line(changed) if has_tools else None,
         )
     else:
         prompt = reminder_prompt(
@@ -1217,6 +1276,13 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         return bot_pause.PAUSED_SKIP
     if cadence == member_goals.CADENCE_HEARTBEAT and _monitor_loop_drives(slot_key):
         return LOOP_SKIP
+    from kiro_crew.dashboard import heartbeat_gate
+
+    if cadence != member_goals.CADENCE_HEARTBEAT:
+        # This turn's landing would read as the pending Heartbeat's: settle that one now.
+        heartbeat_gate.settle(state, slug, slot)
+    # The landings so far: only one after this dispatch acknowledges its wake.
+    landed_before = heartbeat_gate.landed(slot_key)
     started = dispatch_hidden_turn(
         state,
         slot,
@@ -1231,7 +1297,24 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         from kiro_crew.dashboard import page_upgrade
 
         await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
+    if gate_fp is not None and started:
+        # The next Heartbeat compares with this wake once its turn reached the model.
+        heartbeat_gate.sent(state, slug, gate_fp, landed_before)
     return "started"
+
+
+async def _after_gate(
+    state: Any, slug: str, member: str, slot_key: str, rec: dict[str, Any], changed: Any
+) -> None:
+    """The recommendation hook (``heartbeat_hooks.after_gate``); a raise is logged and ignored."""
+    from kiro_crew.dashboard import heartbeat_hooks
+
+    try:
+        await heartbeat_hooks.after_gate(
+            state, slug=slug, member=member, slot_key=slot_key, rec=rec, changes=tuple(changed)
+        )
+    except Exception:
+        logger.warning("heartbeat hook for %s failed", slug, exc_info=True)
 
 
 #: The run-log line of a heartbeat that fired while the gateway was stopping.

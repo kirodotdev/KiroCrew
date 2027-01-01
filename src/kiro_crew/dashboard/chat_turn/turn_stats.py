@@ -1127,6 +1127,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     else:
         _cache_verdict = ""
     _cache_judged = not event.synthetic_completion and not turn._compaction_completed
+    if turn._goal_checkin and _landed_normally:
+        # The check-in's wake landed on the model: the Heartbeat's gate may count it seen.
+        from kiro_crew.dashboard import heartbeat_gate
+
+        heartbeat_gate.reached(slot.key)
     turn._turn_cache_rewrite = _cache_judged and _cache_verdict == CACHE_REWRITE
     turn._turn_cache_likely = _cache_judged and _cache_verdict == CACHE_LIKELY
     # One shared predicate across every persist gate: a
