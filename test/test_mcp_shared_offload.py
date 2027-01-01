@@ -333,6 +333,7 @@ def test_a_call_waiting_for_a_pool_thread_stays_in_the_inflight_report():
     stub = MagicMock()
     fabric.service_deferred(
         deferred=table,
+        pending=stub,
         cancelled_ids=set(),
         harvest=lambda key, made: None,  # neither step has finished
         run_step=stub,
@@ -549,6 +550,7 @@ def test_a_call_waiting_for_a_pool_of_stuck_threads_is_aged(cancelled):
     def service() -> list[Any]:
         fabric.service_deferred(
             deferred=table,
+            pending=None,
             cancelled_ids=set(),
             harvest=lambda key, entry: None,
             run_step=lambda entry: None,

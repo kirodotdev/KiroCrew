@@ -1457,3 +1457,8 @@ async def _teardown_connection(
         writer_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await writer_task
+    if backend is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+        # Last: it waits on the server's pipe, and everything the connection held is undone.
+        await connection_fabric.tell_session_ended(backend, conn.tenant_nonce)

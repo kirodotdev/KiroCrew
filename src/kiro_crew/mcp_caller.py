@@ -118,6 +118,12 @@ INFLIGHT_CAPABILITY_KEY = "kirocrew.inflight-report"
 #: ``mcp_gateway.backend.Backend._apply_inflight_report`` (receiver).
 INFLIGHT_NOTIFICATION = "notifications/kirocrew/inflight"
 
+#: Gateway->server notification, with the runtime fabric on: the session whose connection
+#: number its ``_meta`` carries (:data:`TENANT_META_KEY`) has ended, so a shared server may
+#: drop what it kept under that number (``mcp_shared_policy_fabric``). Never answered, and a
+#: server that keeps nothing by session ignores it.
+SESSION_ENDED_NOTIFICATION = "notifications/kirocrew/session_ended"
+
 #: Current schema version of the caller identity block. Bump when fields
 #: change in a non-additive way. Additive changes (new optional fields) do
 #: NOT bump this version — consumers MUST ignore unknown fields.
@@ -659,6 +665,10 @@ class CallerContext:
     #: conductors, else empty (``kiro_crew.call_origin``). Queue order only, never an
     #: authority: a shared backend answers such a caller's queued call first.
     origin: str = ""
+    #: The number of the connection this call came on (:data:`TENANT_META_KEY`), with the
+    #: runtime fabric on: what a server shared by every chat keeps one session's tool rules
+    #: under. A separator, never an identity, and never written back into a block.
+    tenant_nonce: str = ""
     #: The Bot thread whose helper this caller is, set only by ``api_cron_tools``
     #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
     #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
@@ -692,9 +702,13 @@ class CallerContext:
             return None
         from kiro_crew.edition_locks import runtime_fabric_on
 
-        # The origin is the runtime fabric's queue order: off, main's context, with none.
+        # The origin (queue order) and the connection's number (whose tool rules) are the
+        # runtime fabric's: off, main's context, with neither.
         fabric: dict[str, Any] = (
-            {"origin": str(block.get("origin")) if block.get("origin") in ORIGINS else ""}
+            {
+                "origin": str(block.get("origin")) if block.get("origin") in ORIGINS else "",
+                "tenant_nonce": tenant_nonce_from_meta(meta),
+            }
             if runtime_fabric_on()
             else {}
         )

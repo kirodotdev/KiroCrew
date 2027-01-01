@@ -147,6 +147,7 @@ _LISTING_IMPORTS = (
     "mcp_reply_limit.py",
     "mcp_shared.py",
     "mcp_shared_policy.py",
+    "mcp_shared_policy_fabric.py",
     "mcp_shared_wire.py",
     "mcp_tools/_limits.py",
     "member_goals.py",

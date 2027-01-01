@@ -3,26 +3,34 @@ loaded only with the switch on.
 
 The loop reads the switch once, when it starts, and with it on builds one
 :class:`LoopFabric`. Each place where the fabric changes the loop is one call on it:
-calls offloaded whole onto the step pool, ``tools/list`` answered on its own pool, the
-buffered queue taken a person's call first and bounded in wait, the bigger bounds, and
-the parked calls serviced through the ask watch, in per-session order and ranked. With
-the switch off the loop never imports this module and runs main's body.
+calls offloaded whole onto the step pool, ``tools/list`` answered on its own pool, a
+session's tool rules read there too while its calls wait, the buffered queue taken a
+person's call first and bounded in wait, the bigger bounds, and the parked calls serviced
+through the ask watch, in per-session order and ranked. With the switch off the loop never
+imports this module and runs main's body.
 """
 
 from __future__ import annotations
 
+import bisect
 import concurrent.futures
 import functools
 import logging
+import math
 import time
 import types
 from typing import Any, Callable
 
 from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
-from kiro_crew import mcp_shared_calls
-from kiro_crew.mcp_caller import CURRENT_CALL_META
+from kiro_crew import mcp_shared_calls, mcp_shared_listing, mcp_shared_policy_fabric
+from kiro_crew.mcp_caller import (
+    CURRENT_CALL_META,
+    SESSION_ENDED_NOTIFICATION,
+    CallerContext,
+    tenant_nonce_from_meta,
+)
 from kiro_crew.mcp_frame_bytes import WIRE_BYTES
-from kiro_crew.mcp_shared_calls import DeferredTool
+from kiro_crew.mcp_shared_calls import DeferredTool, _DeferredEntry
 from kiro_crew.mcp_shared_calls_fabric import (
     FABRIC_DEFERRED_PARKED_MAX,
     FABRIC_PENDING_CALLS_MAX,
@@ -31,12 +39,14 @@ from kiro_crew.mcp_shared_calls_fabric import (
     RankedStepPool,
 )
 from kiro_crew.mcp_shared_dispatch_queue import _answer_waited_too_long, _take_next_call
+from kiro_crew.mcp_shared_policy import ToolPolicy
 from kiro_crew.validation_parts.wire_envelopes import JSONRPC_INTERNAL_ERROR
 
 logger = logging.getLogger("kiro_crew.mcp_shared")
 
-#: Threads answering ``tools/list`` for a server that offloads its calls: its own pool, so
-#: long calls never hold a list and a list's gateway reads never hold the read loop.
+#: Threads answering ``tools/list`` for a server that offloads its calls, and reading the
+#: tool rules a call waits for: their own pool, so long calls never hold a list or a read,
+#: and no gateway read holds the read loop.
 LIST_STEP_WORKERS = 16
 
 #: ``tools/list`` requests that wait for or run on those threads. Each is one session's
@@ -79,6 +89,35 @@ def _orders(entry: Any) -> bool:
     """
     deferred = entry.deferred
     return isinstance(deferred, OnStepPool) and deferred.whole_call
+
+
+class RulesRead(DeferredTool):
+    """One call that waits for its session's tool rules, which are read off the read loop.
+
+    ``LoopFabric._serve_unread`` runs the read and then sends the call on.
+    """
+
+    def __init__(self, caller: CallerContext, params: dict[str, Any]) -> None:
+        self.caller = caller
+        self.params = params
+        self.policy: ToolPolicy | None = None  # set by the read
+        self.held_bytes = _size(getattr(params.get("arguments"), "wire_bytes", 0))
+
+    def due_at(self) -> float:
+        return math.inf
+
+    def step(self) -> None:
+        self.policy = mcp_shared_policy_fabric.session_rules(self.caller)
+
+
+class _Judged(dict[str, Any]):
+    """A waited call's ``params`` with what its session's read answered.
+
+    It rides on the call because not every answer is kept for the session, and as an
+    attribute because no client can send one.
+    """
+
+    policy: ToolPolicy
 
 
 class LoopFabric:
@@ -130,6 +169,8 @@ class LoopFabric:
         #: The lists on that pool, one token each: the read loop adds, a pool thread
         #: takes off (each call is one step under the GIL).
         self._lists: set[object] = set()
+        #: The sessions (connection numbers) with a call parked as a :class:`RulesRead`.
+        self._unread: set[str] = set()
         #: The parked-ask watch (``mcp_ask_watch``), made with the first parked call.
         self._ask_watch: Any = None
         #: Set at EOF: a call parked past its whole-call step takes no further step.
@@ -188,29 +229,115 @@ class LoopFabric:
                 return
             mcp_shared_wire.respond(req_id, {"tools": tools})
 
-        if self.offload_calls:
-            if self._list_pool is None:
-                try:
-                    self._list_pool = RankedStepPool(LIST_STEP_WORKERS, f"{self.server_name}-list")
-                except Exception:  # noqa: BLE001 - no threads: list inline, as before
-                    logger.warning("%s: no list pool; listing on the read loop", self.server_name)
-            if self._list_pool is not None:
-                rank = step_rank(types.SimpleNamespace(caller_ctx=caller))
-                if len(self._lists) >= LIST_PENDING_MAX:
-                    logger.warning(
-                        "%s: %d tools/list wait; one refused", self.server_name, LIST_PENDING_MAX
-                    )
-                    message = "Server busy: too many tools/list requests are waiting; retry"
-                    mcp_shared_wire.respond(
-                        req_id, None, error={"code": -32000, "message": message}
-                    )
-                    return
-                token = object()
-                self._lists.add(token)
-                queued = self._list_pool.submit(answer, req_id, caller, rank=rank)
-                queued.add_done_callback(lambda _: self._lists.discard(token))
+        pool = self._read_pool()
+        if pool is not None:
+            rank = step_rank(types.SimpleNamespace(caller_ctx=caller))
+            if len(self._lists) >= LIST_PENDING_MAX:
+                logger.warning(
+                    "%s: %d tools/list wait; one refused", self.server_name, LIST_PENDING_MAX
+                )
+                message = "Server busy: too many tools/list requests are waiting; retry"
+                mcp_shared_wire.respond(req_id, None, error={"code": -32000, "message": message})
                 return
+            token = object()
+            self._lists.add(token)
+            queued = pool.submit(answer, req_id, caller, rank=rank)
+            queued.add_done_callback(lambda _: self._lists.discard(token))
+            return
         answer(req_id, caller)
+
+    def _read_pool(self) -> RankedStepPool | None:
+        """The pool a server that offloads lists and reads tool rules on, made on first use;
+        ``None`` for one that does not, and without threads for it."""
+        if self.offload_calls and self._list_pool is None:
+            try:
+                self._list_pool = RankedStepPool(LIST_STEP_WORKERS, f"{self.server_name}-list")
+            except Exception:  # noqa: BLE001 - no threads: on the read loop, as main
+                logger.warning("%s: no list pool; listing on the read loop", self.server_name)
+        return self._list_pool
+
+    # -- whose tool rules ------------------------------------------------------------
+
+    def call_policy(
+        self,
+        req_id: Any,
+        params: dict[str, Any],
+        caller: CallerContext | None,
+        received_at: float,
+        *,
+        applies_policy: bool,
+    ) -> ToolPolicy | None:
+        """The policy that judges one call; ``None`` when the call is parked until its
+        session's rules are read.
+
+        The read waits up to 5 s for the gateway; on the read loop it would hold every other
+        session's call, list and ping, once for each session the gateway is slow to answer.
+        """
+        if isinstance(params, _Judged):
+            return params.policy
+        if applies_policy and caller is not None and caller.tenant_nonce and req_id is not None:
+            number = caller.tenant_nonce
+            # An earlier call of the session still waits: this one runs after it.
+            policy = None if number in self._unread else mcp_shared_policy_fabric.known(caller)
+            if policy is not None:
+                return policy
+            read = RulesRead(caller, params)
+            if self._read_pool() is not None and len(self.deferred) < self.parked_max(read):
+                self._unread.add(number)
+                self.deferred[str(req_id)] = _DeferredEntry(
+                    req_id, params["name"], caller, number, read, received_at=received_at
+                )
+                return None
+        return mcp_shared_listing.caller_tool_policy(caller, applies_policy=applies_policy)
+
+    def _serve_unread(
+        self,
+        key: str,
+        entry: Any,
+        unread: set[str],
+        pending: Any,
+        harvest: Callable[[str, Any], Any],
+        run_step: Callable[[Any], Any],
+        wake: Callable[..., None],
+    ) -> None:
+        """One pass over a call parked for its session's rules: start the read, or once they
+        are read move the call to the tool queue, in the place its arrival gives it.
+
+        *unread* gathers the sessions that still wait. A session reads once at a time and its
+        calls leave in the order they came, so a later one takes the rules the first one read,
+        or asks itself when they were not kept.
+        """
+        read, number = entry.deferred, entry.tenant_nonce
+        if entry.stepping is not None and harvest(key, entry):
+            return  # cancelled while it read, or the read raised and was answered
+        if entry.stepping is None and read.policy is None and number not in unread:
+            read.policy = mcp_shared_policy_fabric.known(read.caller)
+            if read.policy is None:
+                pool = self._read_pool()
+                assert pool is not None  # the call parked because there is one
+                entry.step_queued = time.monotonic()
+                entry.stepping = pool.submit(run_step, entry, rank=step_rank(entry))
+                entry.stepping.add_done_callback(wake)
+        if entry.stepping is not None or number in unread:
+            unread.add(number)
+            return
+        del self.deferred[key]
+        judged = _Judged(read.params)
+        judged.policy = read.policy
+        req = {"jsonrpc": "2.0", "id": entry.req_id, "method": "tools/call", "params": judged}
+        req[WIRE_BYTES] = read.held_bytes
+        place = bisect.bisect_right(pending, entry.received_at, key=lambda queued: queued[1])
+        pending.insert(place, (req, entry.received_at))
+        self.note_pending(req)
+
+    def session_ended(self, method: str, req_id: Any, params: dict[str, Any]) -> bool:
+        """Drop an ended session's tool rules; whether this message was that notice. A
+        request of its name is not one and gets its answer. The gateway writes the number
+        into every frame it forwards, so a client can end its own session's only."""
+        if method != SESSION_ENDED_NOTIFICATION or req_id is not None:
+            return False
+        mcp_shared_policy_fabric.session_ended(tenant_nonce_from_meta(params.get("_meta")))
+        return True
 
     # -- the buffered queue ----------------------------------------------------------
 
@@ -253,6 +380,7 @@ class LoopFabric:
         self,
         *,
         deferred: dict[str, Any],
+        pending: Any,
         cancelled_ids: set,
         harvest: Callable[[str, Any], Any],
         run_step: Callable[[Any], Any],
@@ -275,9 +403,13 @@ class LoopFabric:
         # thread: one still in its whole-call step holds the same session's later
         # ones back (``deferred`` keeps arrival order). Other sessions do not wait.
         busy_sessions: set[str] = set()
+        unread: set[str] = set()
         pool_stuck, _held = self._stuck(now)
         for key, entry in list(deferred.items()):
             try:
+                if isinstance(entry.deferred, RulesRead):
+                    self._serve_unread(key, entry, unread, pending, harvest, run_step, wake)
+                    continue
                 if entry.stepping is not None:
                     harvest(key, entry)
                     if key in deferred and _orders(entry):
@@ -332,6 +464,7 @@ class LoopFabric:
                         None,
                         error={"code": JSONRPC_INTERNAL_ERROR, "message": "Internal error"},
                     )
+        self._unread = unread
         if self._ask_watch is not None:
             self._ask_watch.service(deferred, self.step_pool)
 

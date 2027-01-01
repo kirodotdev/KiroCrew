@@ -660,7 +660,19 @@ def _run_stdio_dispatch_loop(
             # Defense-in-depth: reject calls to excluded tools even if
             # the LLM somehow attempts to call them (hallucination).
             # Per-call caller identity keys the policy in pooled backends.
-            _policy = caller_tool_policy(_caller_ctx, applies_policy=_applies_tool_policy)
+            if fabric is not None:
+                _read = fabric.call_policy(
+                    req_id,
+                    params,
+                    _caller_ctx,
+                    received_at,
+                    applies_policy=_applies_tool_policy,
+                )
+                if _read is None:
+                    return  # parked until its session's rules are read, off this loop
+                _policy = _read
+            else:
+                _policy = caller_tool_policy(_caller_ctx, applies_policy=_applies_tool_policy)
             _policy_session = _caller_ctx.session_key if _caller_ctx else _ambient_audit_session()
             if _policy.unresolved and _policy.unresolved not in _UNRESOLVED_REFUSES_CALL:
                 # An identity reason: no agent was named, so no operator
@@ -1190,6 +1202,7 @@ def _run_stdio_dispatch_loop(
         if fabric is not None:
             fabric.service_deferred(
                 deferred=_deferred,
+                pending=_pending_calls,
                 cancelled_ids=_cancelled_ids,
                 harvest=_harvest_step,
                 run_step=_run_step,
@@ -1485,6 +1498,8 @@ def _run_stdio_dispatch_loop(
                     # Deliver a finished result before reading on: an EOF
                     # read next would end the loop with it unsent.
                     req = NO_FRAME
+                elif fabric is not None and _pending_calls and not worker_busy:
+                    req = NO_FRAME  # its rules were just read: before its session's next call
                 else:
                     if _deferred and _wake.read_fd is not None:
                         timeout = _parked_wait_secs()
@@ -1537,6 +1552,8 @@ def _run_stdio_dispatch_loop(
             if envelope is None:
                 continue
             method, req_id, params = envelope
+            if fabric is not None and fabric.session_ended(method, req_id, params):
+                continue
             if worker_busy:
                 # Process only cancel notifications while tool is running
                 try:

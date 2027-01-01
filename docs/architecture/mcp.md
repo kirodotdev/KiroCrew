@@ -4559,6 +4559,21 @@ gateway answered 404 for) and answers only for that identity, so a `tools/call` 
 resolves a real key mid-window is asked for, not told `no_session_key` — a reason
 `tools/call` does not refuse on.
 
+**With the Runtime Fabric on, a shared server keeps a session's rules by the session.**
+One process of each Crew server then serves every chat, and a chat that switches agents
+keeps its name while it opens a new session, whose rules are another agent's. So what a
+read answered is kept under the number of the session's gateway connection
+(`CallerContext.tenant_nonce`, `mcp_shared_policy_fabric`), which the daemon mints, never
+uses twice and never takes from a client; a connection that a claim gives to another chat
+reads again. An entry goes when its session ends: the daemon says so
+(`mcp_caller.SESSION_ENDED_NOTIFICATION`), and `SESSION_RULES_MAX` (4096, a whole fleet)
+bounds what no notice reached. A read that got no answer is kept the same way, so it
+refuses that session's calls and no other's until it may be tried again. A server that
+offloads its calls reads off its read loop while the session's calls wait in the order they
+came, so a chat the gateway is slow to answer holds no other chat's call
+(`LoopFabric.call_policy`). A caller without a number is served from main's maps, as every
+caller is with the switch off.
+
 `managedToolPolicy` and `includeMcpJson` are in
 `bridges._FRAMEWORK_OWNED_AGENT_KEYS`, so they are refreshed from the template on
 every boot rather than preserved as user preferences. Preserving them is wrong in
@@ -4676,7 +4691,8 @@ never reaches a failure path again, and for one that has not, the refusal ends a
 `_NEGATIVE_CACHE_PROBE_INTERVAL` (10s) after the gateway answers again. Past that
 interval one call dials as a half-open probe, and any answered read, a `200` or any
 `4xx`, clears the window for every session in the process. A probe that fails, a `5xx`
-included, re-arms the window and refuses as the cache would have. The
+included, re-arms the window and refuses as the cache would have. On a server the Runtime
+Fabric shares, the window is one session's: its next call past the interval dials. The
 `tool_policy.resolution_failed` audit row names the port it dialled and the
 resolution step that chose it (`port=`, `port_source=`) beside `error_class=`.
 
@@ -4712,7 +4728,8 @@ A missing session key is not cached as a policy (a startup race must be
 retryable, and it clears in milliseconds); a resolved key whose policy call fails
 gets a 60s negative cache so a persistently unreachable gateway does not add a 5s
 timeout to every tool call. Inside that window the half-open probe dials at most once
-per 10s per process. That negative cache reports the reason of the clock it
+per 10s per process (per session on a server the Runtime Fabric shares). That negative
+cache reports the reason of the clock it
 hit -- the short window an identity race, the long window `resolution_failed` -- so
 a cached read lands in the same class its live form would. Serving one shared reason
 would repeat the conflation the resolver exists to undo, one level down. The gateway
@@ -6794,12 +6811,14 @@ goes to the owner of its responsibility:
 | `mcp_shared_dispatch_wake` | how the loop waits and wakes: `_WakePipe` and the wait tunables `_WORKER_WAIT_SECS`, `_POLL_SECS`, `_EOF_JOIN_SECS` |
 | `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker |
 
-Three siblings are the runtime fabric's and are not owners: the loop reaches them only with
+Four siblings are the runtime fabric's and are not owners: the family reaches them only with
 the switch on. `mcp_shared_calls_fabric` holds `OnStepPool`, `RankedStepPool` (main's pool
 with a ranked queue) and the fabric's bounds; `mcp_shared_dispatch_fabric` holds
-`LoopFabric` (the offload, the list pool and `LIST_STEP_WORKERS`, the ask watch, the
-per-session order), `step_rank` and `_orders`; `mcp_shared_dispatch_queue` holds
-`_take_next_call` and `_answer_waited_too_long`.
+`LoopFabric` (the offload, the list pool and `LIST_STEP_WORKERS`, the calls that wait there
+for their session's rules, the ask watch, the per-session order), `step_rank` and `_orders`;
+`mcp_shared_dispatch_queue` holds `_take_next_call` and `_answer_waited_too_long`;
+`mcp_shared_policy_fabric` holds whose rules a shared server remembers and for how long
+(`session_rules`, `session_ended`, `SESSION_RULES_MAX`).
 
 Two modules outside the family carry a server's first two answers from its gateway
 (below, "The gateway builds, the server relays"): `mcp_listing_relay`, the server's one
@@ -9982,10 +10001,10 @@ server also answers `tools/list` off its read loop (with the switch on only), on
 pool: a person's list first. At most `LIST_PENDING_MAX` lists wait or run there; one past
 it is answered busy (`-32000`, `retry`). Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
-another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
-per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
-`_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
-the gateway again; a read that failed or was refused is never cached. In either switch position only
+another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. A call
+whose session's tool rules are not read yet waits for that one read on the same pool, and a
+session that read them once does not ask the gateway again ("a shared server keeps a
+session's rules by the session", above). In either switch position only
 `kirocrew-core` reports its calls in flight, as on main: offloading does not opt a server in (the in-flight report, below). `kirocrew-work`'s reads wait main's
 30 s, on and off; on, a write ends inside `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, under
 `DEFERRED_STEP_STUCK_SECS`).

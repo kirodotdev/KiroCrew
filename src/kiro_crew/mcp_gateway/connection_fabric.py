@@ -1,7 +1,8 @@
 """The runtime fabric's half of the daemon's connection owner (``daemon/connection.py``).
 
 An HTTP MCP session's connection (``http_front``): its placement, its connection
-record and the sender of each request a per-chat copy carries. Loaded only with
+record and the sender of each request a per-chat copy carries; and the notice a shared
+server gets when any connection ends. Loaded only with
 the runtime fabric on; ``connection`` reads the switch and keeps main's lines when
 it is off. Outside the daemon package: only ``gatewayd`` imports a daemon owner,
 so the caller hands in the daemon's running facade.
@@ -9,12 +10,18 @@ so the caller hands in the daemon's running facade.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from typing import Any
 
-from kiro_crew.mcp_caller import new_tenant_nonce
+from kiro_crew.mcp_caller import (
+    SESSION_ENDED_NOTIFICATION,
+    build_tenant_meta,
+    new_tenant_nonce,
+)
 from kiro_crew.mcp_gateway import hazards
+from kiro_crew.mcp_gateway.backend_wire import _write_json_line
 from kiro_crew.mcp_gateway.pool import PoolKey
 
 
@@ -175,3 +182,21 @@ def sender_of(conn: Any, msg: dict[str, Any]) -> Any:
     if conn.request_callers and "method" in msg and isinstance(msg.get("id"), str):
         return conn.request_callers.get(msg["id"])
     return None
+
+
+async def tell_session_ended(backend: Any, nonce: str) -> None:
+    """Tell a shared server that the session whose connection was *nonce* has ended.
+
+    It keeps the session's tool rules under that number (``mcp_shared_policy_fabric``) and
+    drops them on this. A private server ends with its session, and one that was never
+    given the number keeps nothing. Fully suppressed: it ends a connection's teardown, which
+    runs in a ``finally``, and an unheard notice leaves one entry in a bounded table.
+    """
+    with contextlib.suppress(Exception):
+        if not nonce or backend.exclusive_token:
+            return
+        if not backend.supports_caller_identity or not backend.is_alive:
+            return
+        params = {"_meta": build_tenant_meta(nonce)}
+        notice = {"jsonrpc": "2.0", "method": SESSION_ENDED_NOTIFICATION, "params": params}
+        await _write_json_line(backend.stdin, notice)

@@ -58,9 +58,6 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 # that times out on a busy gateway refuses every tool, so the entry dropped is the
 # least recently USED one, never a session that is still calling tools.
 _EXCLUDED_TOOLS_CACHE_MAX = 256
-# The bound with the runtime fabric on (``_resolve_tool_policy``): sized past a whole
-# fleet, which one ``kirocrew-core`` serves; an entry is a few tool names.
-_FABRIC_EXCLUDED_TOOLS_CACHE_MAX = 4096
 
 # Guards the cache maps: a shared backend lists on several threads. Never held across
 # the gateway read.
@@ -632,7 +629,15 @@ def _resolve_tool_policy(
         session_key: str | None = caller_session
     else:
         session_key = _policy_session_key()
-    if session_key:
+    kept_by_session = False
+    if caller_session and ignore_negative_cache:
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # ``mcp_shared_policy_fabric`` keeps this read's outcome for the one session that
+        # asked: neither the maps here, keyed by the chat's name, nor the failure clock,
+        # the whole process's, answers the read or remembers it.
+        kept_by_session = runtime_fabric_on()
+    if session_key and not kept_by_session:
         with _policy_cache_lock:
             _cached = _excluded_tools_by_session.get(session_key)
             if _cached is not None:
@@ -1070,19 +1075,23 @@ def _resolve_tool_policy(
                 "the policy the gateway answered has an include that is not a map of "
                 "server names to lists of tool names",
             )
-        # LRU bound: drop the least recently used session's entry when full (pooled
-        # backends serve churning sessions).
-        from kiro_crew.edition_locks import runtime_fabric_on
-
-        cache_max = (
-            _FABRIC_EXCLUDED_TOOLS_CACHE_MAX if runtime_fabric_on() else _EXCLUDED_TOOLS_CACHE_MAX
-        )
         # Read before the hold, so a session's result tool is cached in the same hold
         # as its exclusions: a list on another thread never sees one without the other.
         result_tool = parse_result_tool(policy.get("result_tool"))
         desktop_tools = policy.get("desktop_tools") is True
+        if kept_by_session:
+            _last_failure_time = _last_probe_time = 0.0  # it answered: as below
+            return ToolPolicy(
+                frozenset(resolved),
+                "",
+                included=types.MappingProxyType(include),
+                result_tool=result_tool,
+                desktop_tools=desktop_tools,
+            )
+        # LRU bound: drop the least recently used session's entry when full (pooled
+        # backends serve churning sessions).
         with _policy_cache_lock:
-            while len(_excluded_tools_by_session) >= cache_max:
+            while len(_excluded_tools_by_session) >= _EXCLUDED_TOOLS_CACHE_MAX:
                 _evicted = min(
                     _excluded_tools_by_session, key=lambda k: _policy_last_used.get(k, 0)
                 )
@@ -1145,7 +1154,8 @@ def _resolve_tool_policy(
         # cache is process-global, which is sound HERE and nowhere else: a gateway
         # this process cannot reach is unreachable for every session in it, so
         # there is no sibling the window wrongly affects.
-        _last_failure_time = time.monotonic()
+        if not kept_by_session:
+            _last_failure_time = time.monotonic()
         _failure_count += 1
         _last_failure_class = exc.__class__.__name__
         # Suppress repeated warnings — once we've logged twice the operator
@@ -1177,6 +1187,8 @@ def _resolve_tool_policy(
             ),
             error=_failure_cause(exc),
         )
+        if kept_by_session:
+            return ToolPolicy(frozenset(), "resolution_failed", exc.__class__.__name__)
         _retired = _retired_policy(session_key)
         if _retired is not None:
             return _retired
