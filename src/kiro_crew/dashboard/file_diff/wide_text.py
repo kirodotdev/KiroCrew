@@ -173,7 +173,7 @@ def left_by_a_control_reader(text: str) -> bool:
     return any(run.search(reader.sub("", text)) for reader in _CONTROL_READERS)
 
 
-def _alignments(window: bytes) -> Iterator[tuple[str, int, int]]:
+def alignments(window: bytes) -> Iterator[tuple[str, int, int]]:
     """Each ``(codec, width, start)`` *window* is to be read at, *start* inside one code unit.
 
     An alignment is read when a run starts at it, or when a control code starts
@@ -203,11 +203,11 @@ def _alignments(window: bytes) -> Iterator[tuple[str, int, int]]:
 def readings(window: bytes) -> Iterator[str]:
     """*window* as the text of each wide encoding it may hold a credential in.
 
-    One reading per codec and per alignment (:func:`_alignments`), read whole, so
+    One reading per codec and per alignment (:func:`alignments`), read whole, so
     what sits between two runs (an invisible character inside a key's name) is
     read with them.
     """
-    for codec, _width, start in _alignments(window):
+    for codec, _width, start in alignments(window):
         yield window[start:].decode(codec, errors="replace")
 
 
