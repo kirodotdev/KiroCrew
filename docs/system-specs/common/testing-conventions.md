@@ -5199,10 +5199,11 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
 - **A wait that spans a real chat turn is a wait on the disk.** A turn fsyncs several
   times before its prompt reaches the provider (transcript saves, event log appends),
   each off the loop, so `async_wait_until` polls normally while nothing is hung.
-  `test_a_message_waits_while_its_connection_cannot_be_read[roster]` paid 7 fsyncs
-  between releasing one turn and the next queued prompt, and timed out at 60 s on a
-  Linux runner whose log showed one save holding the transcript lock for 27 s. Pricing
-  each fsync at 10 s after the release reproduces it. A shared fixture that drives real
+  `test_a_message_waits_while_its_connection_cannot_be_read[roster]` waits on 3 fsyncs
+  in a row between releasing one turn and the next queued prompt, and timed out at 60 s
+  on a Linux runner whose log showed one save holding the transcript lock for 27 s.
+  Pricing each fsync at 22 s after the release reproduces it, with the default wait
+  kept at 60 s and `--timeout` raised. A shared fixture that drives real
   turns and is not about durability stubs the sync
   (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
   `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
