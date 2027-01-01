@@ -1733,7 +1733,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.move-long-commands-to-the-background-automatically",
     "label": "Move long commands to the background automatically",
     "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
-    "description": "Each job that ends starts a turn, which uses credits.",
+    "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
