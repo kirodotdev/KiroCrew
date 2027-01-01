@@ -13,7 +13,14 @@ whether a result ends its call.
 A native KAS child's finished call (``acp.kas_child_finished``) is not an
 ``EVENT_TOOL_RESULT``, so it sends nothing. A call still open when the run ends, however
 it ends, gets the same row from :func:`close_open_calls`, with status
-:data:`TOOL_STATUS_UNKNOWN` and the time it ran until then.
+:data:`TOOL_STATUS_UNKNOWN` and the time it ran until then. A new prompt marks the calls
+the last one left unfinished stale (:meth:`CardCalls.new_prompt`): a stale call's own late
+result still finishes its row, the first ``tool_call`` or request of the run's own naming
+its id starts a call afresh, and the ending closes no stale call. A native child's request
+on its own session (``sub_session_id``) lends nothing to the run's rows; one on the run's
+own session (``native_child_call``) refines the live record its id names and its approval
+restarts that clock, as the run's own request does, and makes no record when the card holds
+none (a KAS child's call, which ends by an activity event).
 
 The input is the call's latest non-empty one: claude sends ``rawInput: {}`` on the call
 and the real input in a ``tool_call_update``. The duration runs from when the call
@@ -101,6 +108,10 @@ def _cut(text: str, cap: int) -> str:
 @dataclass
 class _Call:
     started: float
+    #: Whether an earlier prompt left the call open. Its own late result still finishes
+    #: its row; the ending closes no such call, and the next ``tool_call`` or request of the
+    #: run's own naming its id starts a call afresh.
+    stale: bool = False
     title: str = ""
     kind: str = ""
     input: str = ""
@@ -122,6 +133,11 @@ class CardCalls:
             return
         self._titles.note_call(event)
         self._results.note_call(event)
+
+    def new_prompt(self) -> None:
+        """A new prompt starts with no call in flight: the last prompt's unfinished calls
+        wait for their own late result only."""
+        self._results.new_prompt()
 
     async def refine(self, manager: Any, info: Any, event: Any) -> None:
         """An ``EVENT_TOOL_CALL_UPDATE``: the title that renames the row, and its input."""
@@ -172,8 +188,8 @@ class CardToolResults:
     def note_call(self, event: Any) -> None:
         """Remember a call a ``tool_call`` or permission request names, its clock started."""
         call_id = event.tool_call_id or ""
-        # A native child's request lends nothing to the run's own rows, also under the
-        # id of a call of the run's own (``output_of``).
+        # A native child on its own session lends nothing to the run's own rows, also
+        # under the id of a call of the run's own.
         if (
             not call_id
             or len(call_id) > MAX_CALL_ID_CHARS
@@ -181,14 +197,29 @@ class CardToolResults:
         ):
             return
         call = self._calls.get(call_id)
-        # A ``tool_call`` frame starts its call afresh: the id of a call an earlier prompt
-        # left open comes round again with nothing of that call's, and a call a harness
-        # announces twice runs from its second announcement.
-        if call is None or event.kind == EVENT_TOOL_CALL:
+        held = call is not None and not call.stale
+        # A child on the run's own session (``native_child_call``) asks under the id of a
+        # call the card holds (claude announces the child's call first) and is that call's
+        # request, or under one no ``tool_call`` named here (KAS), which ends by no
+        # ``EVENT_TOOL_RESULT``: that one gets no record.
+        if not held and getattr(event, "native_child_call", False):
+            return
+        # A ``tool_call`` frame starts its call afresh, and so does the first frame for an
+        # id an earlier prompt left open: the id comes round again with nothing of that
+        # call's, and a call a harness announces twice runs from its second announcement.
+        if call is None or call.stale or event.kind == EVENT_TOOL_CALL:
             call = self._calls[call_id] = _Call(started=time.monotonic())
             if len(self._calls) > MAX_LISTED_CALLS:
                 del self._calls[next(iter(self._calls))]
         self._take(call, event, title=True)
+
+    def new_prompt(self) -> None:
+        """Mark the calls the last prompt left unfinished: a reused id starts with nothing
+        of theirs, whichever of the run's frames names it first (``note_call``), while a
+        result that comes late for one (a stalled call a nudge followed, a KAS job's card
+        closing) still finishes its row. The ending closes none of them (``close_open``)."""
+        for call in self._calls.values():
+            call.stale = True
 
     def note_update(self, event: Any) -> None:
         """Take the input a ``tool_call_update`` carries, and its title where the card does."""
@@ -199,7 +230,13 @@ class CardToolResults:
     def settled(self, event: Any, approved: bool) -> None:
         """Restart a gated call's clock at its approval: it runs from there."""
         call = self._calls.get(event.tool_call_id or "")
-        if approved and call is not None and not getattr(event, "sub_session_id", ""):
+        if (
+            approved
+            and call is not None
+            # A same-session child's request left an earlier prompt's call as it was.
+            and not call.stale
+            and not bool(getattr(event, "sub_session_id", ""))
+        ):
             call.started = time.monotonic()
 
     async def finish(self, manager: Any, info: Any, event: Any, terminal: bool) -> None:
@@ -223,8 +260,8 @@ class CardToolResults:
     async def close_open(self, manager: Any, info: Any) -> None:
         """Emit each call the run still tracks as in flight, as :data:`TOOL_STATUS_UNKNOWN`.
 
-        Both records decide: this one also holds calls an earlier prompt left open and
-        native children's, and the run's holds calls the card never noted. Never raises:
+        Both records decide: this one also holds calls an earlier prompt left open, and the
+        run's holds calls the card never noted (a native child's). Never raises:
         a cancel or failure during one row costs neither the next row nor the run's report.
         A cancel of the run is requested again after the rows' write, for the rest of its ending.
         The rows share one write, after the last is sent, behind the run's earlier writes
@@ -240,7 +277,7 @@ class CardToolResults:
         rows: list[dict[str, Any]] = []
         for call_id in list(info._active_tool_calls):
             call = self._calls.pop(call_id, None)
-            if call is None:
+            if call is None or call.stale:
                 continue
             try:
                 await self._emit(manager, info, call_id, call, TOOL_STATUS_UNKNOWN, rows)

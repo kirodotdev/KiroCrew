@@ -320,9 +320,14 @@ def _clear_tool_dispatch(info: SubagentInfo) -> None:
     """Drop every in-flight tool snapshot and retire the oracle with them.
 
     Called at the start of each prompt, so a call the previous turn never
-    closed cannot be handed the slot when a later call returns.
+    closed cannot be handed the slot when a later call returns. The card
+    marks its records of those calls stale (``CardCalls.new_prompt``): a
+    reused id starts afresh, a late result still finishes its row, and the
+    ending closes none of them.
     """
     info._tool_tracker.clear()
+    if info._card_calls is not None:
+        info._card_calls.new_prompt()
     SubagentManager._retire_subagent_oracle(info)
 
 

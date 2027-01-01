@@ -369,6 +369,258 @@ async def test_a_native_childs_request_under_an_open_calls_id_changes_nothing_of
 
 
 @pytest.mark.asyncio
+async def test_a_same_session_childs_request_refines_the_call_the_card_holds_and_restarts_its_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-child-same", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    # claude announces a child's call on the run's session, then asks for it under its id.
+    announced = _call("tc-1", title="Bash")
+    SubagentManager._note_tool_dispatch(info, announced)
+    card.note_call(announced)
+    clock.advance(3.0)
+    asked = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        tool_call_id="tc-1",
+        title="Bash: echo hi",
+        tool_input='{"command": "echo hi"}',
+        native_child_call=True,
+    )
+    SubagentManager._note_tool_dispatch(info, asked)
+    card.note_call(asked)
+    clock.advance(5.0)
+    card.settled(asked, approved=True)
+    clock.advance(2.0)
+
+    await card.finish(manager, info, _result("tc-1", tool_output="hi", tool_final=True))
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["input"], row["duration_ms"]) == (
+        "Bash: echo hi",
+        '{"command": "echo hi"}',
+        2000,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_same_session_childs_request_for_a_call_the_card_never_listed_makes_no_row() -> (
+    None
+):
+    # KAS names a child's call by its request only and ends it by no tool result.
+    info = SubagentInfo(id="oc-child-unlisted", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    asked = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        tool_call_id="child-tc",
+        title="echo outside",
+        tool_input="echo outside",
+        native_child_call=True,
+    )
+    SubagentManager._note_tool_dispatch(info, asked)
+    card.note_call(asked)
+    card.settled(asked, approved=True)
+    assert "child-tc" in info._active_tool_calls
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    assert info.tool_calls == []
+    manager._fire_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_same_session_childs_request_leaves_an_earlier_prompts_open_call_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-child-stale", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    first = _call("tc-1", title="agent", tool_input="look into the failing build")
+    SubagentManager._note_tool_dispatch(info, first)
+    card.note_call(first)
+    clock.advance(5.0)
+    SubagentManager._clear_tool_dispatch(info)  # the next prompt starts with nothing in flight
+    child = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        tool_call_id="tc-1",
+        title="Write",
+        tool_input="echo secret > out.txt",
+        native_child_call=True,
+    )
+    SubagentManager._note_tool_dispatch(info, child)
+    card.note_call(child)
+    card.settled(child, approved=True)
+    clock.advance(7.0)
+
+    # The earlier call's own result still finishes its row, with nothing of the child's.
+    await card.finish(manager, info, _result("tc-1", tool_final=True))
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["input"], row["duration_ms"]) == (
+        "agent",
+        "look into the failing build",
+        12000,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_same_session_childs_request_under_an_earlier_prompts_open_id_gets_no_closing_row() -> (
+    None
+):
+    info = SubagentInfo(id="oc-child-stale-end", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    first = _call("tc-1", title="agent")
+    SubagentManager._note_tool_dispatch(info, first)
+    card.note_call(first)
+    SubagentManager._clear_tool_dispatch(info)  # the next prompt starts with nothing in flight
+    # The run tracks the child's call under the id; the card's record of it is the old prompt's.
+    child = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST, tool_call_id="tc-1", title="Write", native_child_call=True
+    )
+    SubagentManager._note_tool_dispatch(info, child)
+    card.note_call(child)
+    assert "tc-1" in info._active_tool_calls
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    assert info.tool_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_result_that_comes_under_the_next_prompt_still_finishes_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-late-result", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    first = _call("tc-1", title="Run", tool_input="make test")
+    SubagentManager._note_tool_dispatch(info, first)
+    card.note_call(first)
+    clock.advance(5.0)
+    SubagentManager._clear_tool_dispatch(info)  # the next prompt starts with nothing in flight
+    clock.advance(7.0)
+
+    await card.finish(manager, info, _result("tc-1", tool_output="all passed", tool_final=True))
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["output"], row["status"], row["duration_ms"]) == (
+        "Run",
+        "all passed",
+        "completed",
+        12000,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reused_id_asked_first_in_the_next_prompt_keeps_no_earlier_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-reused-request", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    SubagentManager._clear_tool_dispatch(info)
+    first = _call("tc-1", title="Run", tool_input="first prompt")
+    SubagentManager._note_tool_dispatch(info, first)
+    card.note_call(first)
+    await card.finish(manager, info, _result("tc-1", tool_output="progress of the first prompt"))
+    clock.advance(5.0)
+    SubagentManager._clear_tool_dispatch(info)  # the next prompt starts with nothing in flight
+    # The next prompt's first frame for the id is a permission request, not a ``tool_call``.
+    asked = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST, tool_call_id="tc-1", title="Search", tool_input="second"
+    )
+    SubagentManager._note_tool_dispatch(info, asked)
+    card.note_call(asked)
+    card.settled(asked, approved=True)
+    clock.advance(1.0)
+
+    await card.finish(manager, info, _result("tc-1", tool_final=True))
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["input"], row["status"], row["duration_ms"]) == (
+        "Search",
+        "second",
+        "completed",
+        1000,
+    )
+    assert "output" not in row
+
+
+@pytest.mark.asyncio
+async def test_a_gated_dispatch_only_its_request_named_keeps_its_closing_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # KAS turns a native dispatch's ``tool_call`` frame into a roster event, so the run's
+    # loop hears of a gated one by its request alone: that is the call, and it is open.
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-request-only", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    asked = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        tool_call_id="invoke_subagent_1",
+        title="Sub-agent: semantic_reviewer",
+    )
+    SubagentManager._note_tool_dispatch(info, asked)
+    card.note_call(asked)
+    clock.advance(5.0)
+    card.settled(asked, approved=True)
+    clock.advance(2.0)
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["status"], row["duration_ms"]) == (
+        "Sub-agent: semantic_reviewer",
+        TOOL_STATUS_UNKNOWN,
+        2000,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_approval_was_pending_at_the_ending_gets_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Announced, then asked, never answered: the row counts from the announcement.
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-pending", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    announced = _call("tc-1", title="Run", tool_input="rm -r build")
+    SubagentManager._note_tool_dispatch(info, announced)
+    card.note_call(announced)
+    clock.advance(2.0)
+    asked = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST, tool_call_id="tc-1", title="Run", tool_input="rm -r build"
+    )
+    SubagentManager._note_tool_dispatch(info, asked)
+    card.note_call(asked)
+    clock.advance(3.0)
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["input"], row["status"], row["duration_ms"]) == (
+        "Run",
+        "rm -r build",
+        TOOL_STATUS_UNKNOWN,
+        5000,
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_call_id_the_next_prompt_reuses_starts_its_call_afresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
