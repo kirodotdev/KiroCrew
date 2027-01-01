@@ -211,7 +211,7 @@ class _Handle:
     def _kas_compact_request(self, message: str) -> bool:
         return False
 
-    def _run_turn(self, build, timeout, *, sign_in_ask="", prompt_gate=None):
+    def _run_turn(self, build, timeout, *, sign_in_ask="", prompt_gate=None, own_words=""):
         handle = self
 
         async def turn():

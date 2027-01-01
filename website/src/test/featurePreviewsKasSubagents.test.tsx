@@ -16,9 +16,8 @@ import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection
 import { PREVIEW_KAS_SUBAGENTS, previewFlagConfigPath } from '../utils/previewFlags'
 import { applyLockedControls, LOCKED_FEATURE_PREVIEWS } from '../utils/editionLocks'
 
-// One sentence: the info tip beside it carries what each part means.
-/** The row's one visible line: the permission change a click makes. The rest is in its tip. */
-const LINE = "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved."
+/** The row's one line: the permission change a click makes. */
+const LINE = 'Subagents run without approval only what the chat may.'
 
 function WithSync() {
   usePreviewFlagServerSync()

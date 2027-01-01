@@ -777,6 +777,12 @@ class ScheduleBridge:
                         self._discarding.discard(made)
                 logger.info("AutoNudge: loop %s changed while carried; it moves later", loop.id)
                 continue
+            # The row's stop shares the job's id: the job's frame comes last, so an open
+            # dashboard shows the loop running, as ``route`` orders its frames. A job that
+            # ended or went meanwhile told its own change: no running frame for it.
+            view = self.by_id(loop.id)
+            if view is not None and view.active:
+                svc._emit("updated", view)
             carried += 1
         if carried:
             logger.info("AutoNudge: %d loop(s) now run on the quiet-time schedule", carried)

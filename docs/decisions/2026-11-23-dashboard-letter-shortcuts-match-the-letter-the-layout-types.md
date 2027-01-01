@@ -1,5 +1,6 @@
 # Dashboard letter shortcuts match the letter the keyboard layout types
 
+Summary: A dashboard letter shortcut matches the Latin letter the keyboard layout types, and the physical key only when that key types no Latin letter; punctuation, digits and arrows match by position except where that position types a letter.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

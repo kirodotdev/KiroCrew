@@ -347,6 +347,7 @@ def _interactive_approval(
             **({"person_only": True} if _person_term and not _mode_answers else {}),
             **person_ask.aws_card_mark(_person_term),
             **await person_ask.soft_card_mark(_person_term, event, _allowed),
+            **person_ask.flagged_mark(event),
         }
         # Under the chat's Trust a yes to a held limit or a dangerous cloud command
         # covers its kind for the chat's session, as on the chat's own card.

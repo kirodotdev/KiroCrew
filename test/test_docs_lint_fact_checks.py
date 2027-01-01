@@ -528,6 +528,15 @@ class TestDeadIdentifier:
         assert rel not in {f.path for f in gate.run(tree).advisories}
         assert "src/kiro_crew/ghost.py" in _tokens(tree, gate.CHECK_PATH_EXISTS)
 
+    def test_only_a_decision_entry_needs_no_index_link(self, tree: Path) -> None:
+        _write(tree, "docs/decisions/README.md", "# Decisions\n")
+        entry = "docs/decisions/2027-01-01-a-pill-is-round.md"
+        _write(tree, entry, "# A pill is round\nLast Updated: today\n")
+        _write(tree, "docs/decisions/notes.md", "# Notes\n")
+        findings = gate.run(tree)
+        assert findings.unreachable == ["docs/decisions/notes.md"]
+        assert findings.changelog_preamble == [f"{entry}:2  Last Updated: today"]
+
     def test_a_doc_beside_a_history_record_is_still_checked(self, tree: Path) -> None:
         _write(tree, "src/kiro_crew/real.py", "a = 1\n")
         _write(tree, "docs/decisions-guide.md", "# Guide\n\nUses `vanished_handler`.\n")

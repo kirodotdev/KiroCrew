@@ -33,7 +33,7 @@ from aiohttp.web_urldispatcher import UrlMappingMatchInfo
 from kiro_crew.computer_use.desktop_agent.hold import REASON_VOICE, RUN_PAUSED, RUN_STOPPED
 from kiro_crew.dashboard import crew_api_chat_send, crew_api_idempotency
 from kiro_crew.dashboard import desktop_agent_sessions as sessions
-from kiro_crew.dashboard import desktop_run
+from kiro_crew.dashboard import desktop_run, live_voice_cards
 from kiro_crew.dashboard.chat_delivery import find_written_steer_row
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
 from kiro_crew.dashboard.crew_api_question_index import _approves_a_step
@@ -54,6 +54,7 @@ from kiro_crew.dashboard.steer_retract import (
     pending_steer_row,
 )
 from kiro_crew.dashboard.stop_retry import ONCE_KEY
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces_conversation import ConversationTool
 from kiro_crew.session_lifecycle import compaction_in_flight
@@ -67,10 +68,27 @@ OVER: Final = "not at work, and it left no reply"
 FINISHED: Final = "finished"
 FAILED: Final = "failed"
 CLOSED: Final = "closed"
+#: The same for the model, which said of a bare "closed" that the task is finished.
+_CLOSED_UNDONE: Final = "closed, and nothing shows that it was finished"
+#: ...and when it had finished before a newer message: told as above, the model said of that work
+#: too that it is not done. "Stopped", since it said of a bare "closed" here that it still runs.
+_CLOSED_PARTLY: Final = (
+    "The earlier work on it was finished. The request after that is stopped, as its chat was "
+    "closed, and nothing shows that it was finished"
+)
+#: ...and when that request was seen to end otherwise before the chat was closed.
+_CLOSED_AFTER: Final = (
+    "The earlier work on it was finished. The request after that ended before its chat was closed: "
+)
 JOB: Final = "replied, and a job it started still runs"
-PERMISSION: Final = "waits for a permission that the person has to click in the app"
+#: With the name of the button, for which the model took the title of the card.
+PERMISSION: Final = "waits for a permission: the person has to click Allow on its card in the app"
+#: ...and one that the person may also answer by voice, for the model that is asked about it.
+OPEN_CARD: Final = "waits for the person to allow or decline a step"
 QUESTION: Final = "asks the person something"
 
+#: The states as the page names them. The ones above are words for the model.
+_SHOWN: Final = {OVER: "stopped", JOB: "job", PERMISSION: "permission", QUESTION: "question"}
 _AT_WORK: Final = (RUNNING, PERMISSION, JOB)
 _WAITS: Final = (PERMISSION, QUESTION)
 _ENDED: Final = (FINISHED, FAILED, STOPPED, CLOSED, OVER)
@@ -173,7 +191,9 @@ TOOLS: Final = (
         _schema(),
     ),
 )
-_NAMES: Final = frozenset({"stop_word", "say", *(tool.name for tool in TOOLS)})
+_NAMES: Final = frozenset(
+    {"stop_word", "say", "card_yes", "card_no", *(tool.name for tool in TOOLS)}
+)
 #: The tools that start, change or stop work: only the person's own words may lead to one.
 ACTS: Final = frozenset({"create_task", "send_message", "cancel_task", "pause_task", "resume_task"})
 
@@ -208,6 +228,8 @@ class Task:
     #: Its newest end that was seen, and the panel's run that is its own; ``None`` while the one
     #: that its last words start is still to come.
     last: "tuple[str, str] | None" = None
+    #: The work before the requests that are still open was finished.
+    part_done: bool = False
     run: "int | None" = None
     #: ``paused`` or ``stopped`` by a tool or a stop word, until it works again.
     halted: str = ""
@@ -222,6 +244,8 @@ class Task:
     told: str = ""
     #: Its last news was not spoken of yet.
     owed: bool = False
+    #: The card that only a click can answer by now, though a spoken yes could: by its row.
+    by_click: str = ""
     #: Its transcript on the disk is private now, which another gateway can have written.
     private: bool = False
 
@@ -283,6 +307,8 @@ class News:
     told: str
     #: How often the model was given it.
     tries: int = 0
+    #: The card it tells of, when a spoken yes may answer that.
+    card: "live_voice_cards.Card | None" = None
 
 
 class Refused(Exception):
@@ -421,7 +447,7 @@ class Desk:
                 return answer
             unread = await self._halt(task, STOPPED if name == "cancel_task" else PAUSED)
             task.go_on = False  # by its name: "go on" for all leaves it
-            answer = {"task_id": task.id, "state": self._state_of(task)[0]}
+            answer = {"task_id": task.id, "state": self._how(task, self._seen(task)[0])}
             if task.halted == PAUSED and self._works_on(task):
                 answer["note"] = "a part of it still works, which only the app can stop: say so"
             return {**answer, "maybe_not_read": unread} if unread else answer
@@ -458,9 +484,19 @@ class Desk:
     def states(self) -> "list[dict[str, str]]":
         """Each task with its state of now, for the model's own notes."""
         return [
-            {"id": task.id, _name_key(task): task.name, "state": self._state_of(task)[0]}
+            {"id": task.id, _name_key(task): task.name, "state": self._word_of(task)}
             for task in self._book.tasks.values()
         ]
+
+    def shown(self) -> "list[dict[str, str]]":
+        """Each task for the page, with the chat it is in and which conversation that shows."""
+        rows = []
+        for task in self._book.tasks.values():
+            state = self._state_of(task)[0]
+            word = _SHOWN.get(state, state)
+            row = {"id": task.id, "slot": task.slot, "identity": task.identity}
+            rows.append({**row, "name": task.name, "state": word})
+        return rows
 
     async def _named(self, task_id: str, *, adopt: bool = True) -> Task:
         """The task *task_id* means. A listed session becomes one when it is acted on."""
@@ -486,7 +522,7 @@ class Desk:
             return Task(words, slot.key, sessions.slot_identity(slot), name, listed=True)
         with self._room():
             task = self._book.add(slot, name, in_apps=False, listed=True)
-        task.told = self._told_of(*self._state_of(task))
+        self._note_told(task)
         return task
 
     # ── starting and steering ──
@@ -510,6 +546,7 @@ class Desk:
         slot = self._slot_of(task)
         state = self._state_of(task)[0]
         waits = state == PERMISSION
+        part_done = state == FINISHED or (task.part_done and state not in _ENDED)
         asks = [] if waits else self._open_questions(slot)
         queued = False
         if task.in_apps and not slot.running and not waits:
@@ -517,16 +554,19 @@ class Desk:
             task.run = None
         else:
             # While a card is open the message waits in the chat: read by the turn that waits,
-            # it would decline the card, and only the person's own click may answer one.
+            # it would decline the card, and only the person themselves may answer one.
             queued = await self._send(slot, text, steer=slot.running and not waits)
             # The turn waits for the card, not for a message: let go of it, as the composer does.
             for ask_id in asks:
                 body = {"dismissed": True, "reason": "queued" if queued else "composer"}
                 await self._quietly(self._route("POST", _ANSWER, body, ask_id=ask_id))
-        task.halted, task.told = "", RUNNING
+        task.halted, task.last = "", None  # it is at work again, however it ended before
+        task.part_done = part_done
         self._book.use(task)
         if waits:
-            task.told = self._told_of(*self._state_of(task))
+            self._note_told(task)
+        else:
+            task.told = RUNNING
         if waits and queued:  # a chat that only its crew's card keeps waiting reads it at once
             return {"task_id": task.id, "state": "passed on; read once the permission is answered"}
         if set(asks) & set(self._open_questions(slot)):
@@ -575,7 +615,8 @@ class Desk:
             now = Task("", shown.key, sessions.slot_identity(shown), "")
             await self._look_at_files(now)
             shared = await asyncio.to_thread(sessions.shared_stores)
-            ours = [t for t in self._book.tasks.values() if t.slot == shown.key and not t.ended]
+            here = [t for t in self._book.tasks.values() if t.slot == shown.key and not t.ended]
+            ours = [task for task in here if self._known(task)]  # an earlier chat's stays closed
             ends = [self._state_of(task) for task in ours]
             # Neither it nor a worker of it is at work, else that would pass for the new task's.
             busy = shown.running or shown._queue or shown._desktop_ask
@@ -959,7 +1000,7 @@ class Desk:
             task.run = None
         else:
             waits = await self._send(slot, GO_ON, steer=False)
-        task.halted, task.told = "", RUNNING
+        task.halted, task.told, task.last = "", RUNNING, None
         return {"task_id": task.id, "state": "waits for its turn to go on" if waits else RUNNING}
 
     async def _panel_verb(self, verb: str, run_id: int) -> None:
@@ -981,7 +1022,8 @@ class Desk:
         """The oldest task that is over now and whose end the person heard of."""
         for task in self._book.tasks.values():
             state, detail = self._state_of(task)
-            if state in _ENDED and not task.owed and task.told == self._told_of(state, detail):
+            told = self._told_of(state, detail, task)
+            if state in _ENDED and not task.owed and task.told == told:
                 return task
         return None
 
@@ -1030,17 +1072,29 @@ class Desk:
         """The tasks whose state the person was not told yet, marked as told."""
         await self._look_at_files()
         news = []
-        for task in self._book.tasks.values():
-            state, detail = self._state_of(task)
-            task.last = (state, detail) if state in _ENDED else None
-            told = self._told_of(state, detail)
+        for task in tuple(self._book.tasks.values()):
+            state, detail = self._seen(task)
+            told = self._told_of(state, detail, task)
             if told == task.told:
                 continue
+            card = self._card_of(task) if state == PERMISSION else None
+            if card is not None:
+                plain = await self._is_as_read(card)
+                if self._card_of(task) != card:
+                    continue  # answered meanwhile: the next look tells of the one that waits now
+                if not plain:
+                    task.by_click = card.request_mid
+                    card, told = None, self._told_of(state, detail, task)
             task.told, task.owed = told, state in _TELL
             if state in _TELL:
-                text = self._event(task, state, detail)
-                news.append(News(task.id, text, state in _WAITS, told))
+                text = self._event(task, self._how(task, state), detail)
+                news.append(News(task.id, text, state in _WAITS, told, card=card))
         return news
+
+    def only_click(self, news: News) -> None:
+        """A spoken yes answers the card of *news* no more. The next look tells it for a click."""
+        if (task := self._book.tasks.get(news.task)) is not None and news.card is not None:
+            task.by_click = news.card.request_mid
 
     def settled(self, news: News) -> None:
         """*news* was spoken of, or given up."""
@@ -1051,12 +1105,76 @@ class Desk:
         """Whether *news* is still so: a card can be answered before there was a pause."""
         task = self._book.tasks.get(news.task)
         return not news.task or (
-            task is not None and self._told_of(*self._state_of(task)) == news.told
+            task is not None and self._told_of(*self._state_of(task), task) == news.told
         )
 
-    @staticmethod
-    def _told_of(state: str, detail: str) -> str:
-        return f"{state}\n{detail}" if detail else state
+    def _told_of(self, state: str, detail: str, task: Task) -> str:
+        # The next card of a chat can ask for the same tool: it is another one.
+        card = self._card_of(task) if state == PERMISSION else None
+        return "\n".join(filter(None, (state, detail, card.request_mid if card else "")))
+
+    def _note_told(self, task: Task) -> None:
+        """The state of *task* is known to who acts on it. But for a card that nobody read out
+        yet: that one is still asked."""
+        told = self._told_of(*self._state_of(task), task)
+        if told == task.told or self._card_of(task) is None:
+            task.told = told
+
+    def _card_of(self, task: Task) -> "live_voice_cards.Card | None":
+        """The card of *task*'s own chat that a spoken yes may answer now."""
+        slot = None if task.private or task.ended else self._known(task)
+        card = live_voice_cards.open_card(slot) if slot is not None else None
+        return None if card is None or card.request_mid == task.by_click else card
+
+    def still_asks(self, news: News) -> bool:
+        """Whether the card of *news* is the one that waits."""
+        task = self._book.tasks.get(news.task)
+        return task is not None and news.card is not None and self._card_of(task) == news.card
+
+    async def _is_as_read(self, card: "live_voice_cards.Card") -> bool:
+        named = await self._state.read_folders(
+            lambda folders: [folder.get("steering_dirs") for folder in folders]
+        )
+        steering = [str(path) for paths in named if isinstance(paths, list) for path in paths]
+        agent = getattr(self._state.get_slot(card.slot), "agent", None)
+        return await asyncio.to_thread(live_voice_cards.is_as_read, card, steering, agent)
+
+    async def answer_card(self, news: News, yes: bool) -> bool:
+        """The person said yes or no to the card of *news*. False when that is not open any more,
+        or is not what was read to them."""
+        return "error" not in await _to_its_end(self._answer_card(news, yes))
+
+    async def _answer_card(self, news: News, yes: bool) -> dict[str, Any]:
+        outcome = "denied"
+        try:
+            async with self._book.turn:
+                task, card = self._book.tasks.get(news.task), news.card
+                await self._look_at_files()
+                # A link or a pipe can stand there since. After this look the path is held no more
+                # than after a click, or for a standing grant. A no asks for nothing.
+                if yes and card is not None:
+                    if not await self._is_as_read(card):
+                        raise Refused("it is not what was read now")
+                # Last, and with no wait after it but the route's own.
+                if not await self.admitted():
+                    raise Refused("not allowed any more")
+                if task is None or card is None or not self.still_asks(news):
+                    raise Refused("another card, or none")
+                body = {
+                    "action": "approved" if yes else "rejected_once",
+                    "origin": "native",
+                    "request_id": card.request_id,
+                    "request_mid": card.request_mid,
+                }
+                chat = self._slot_of(task)
+                await self._route("POST", f"{_SLOT}/approve", body, chat=chat, slot=card.slot)
+                task.told, task.owed = RUNNING, False
+            outcome = "ok"
+            return {}
+        except Refused as refused:
+            return {"error": str(refused.args[0])}
+        finally:
+            self.audit("card_yes" if yes else "card_no", outcome)
 
     @staticmethod
     def _event(task: Task, state: str, detail: str) -> str:
@@ -1065,9 +1183,33 @@ class Desk:
             said["outside_text"] = detail
         return json.dumps(said, ensure_ascii=False)
 
-    def _as_told(self, task: Task) -> dict[str, str]:
+    def _seen(self, task: Task) -> "tuple[str, str]":
+        """:meth:`_state_of`, for who tells it: its newest end is kept, for when its chat is gone."""
         state, detail = self._state_of(task)
-        answer = {"task_id": task.id, _name_key(task): task.name, "state": state}
+        if state != CLOSED:  # that says nothing of how it ended
+            task.last = (state, detail) if state in _ENDED else None
+        return state, detail
+
+    @staticmethod
+    def _how(task: Task, state: str) -> str:
+        """*state* for the model: a closed task is done only when it was seen to finish."""
+        end = (task.ended or task.last or ("",))[0]
+        if state != CLOSED or end == FINISHED:
+            return state
+        if not task.part_done:
+            return _CLOSED_UNDONE
+        return _CLOSED_AFTER + end if end else _CLOSED_PARTLY
+
+    def _word_of(self, task: Task) -> str:
+        """The state of *task* for the model. Only a card of its own tasks is ever read out."""
+        state, own = self._seen(task)[0], task.id in self._book.tasks
+        if own and state == PERMISSION and self._card_of(task):
+            return OPEN_CARD
+        return self._how(task, state)
+
+    def _as_told(self, task: Task) -> dict[str, str]:
+        detail = self._state_of(task)[1]
+        answer = {"task_id": task.id, _name_key(task): task.name, "state": self._word_of(task)}
         return {**answer, "outside_text": detail} if detail else answer
 
     def _state_of(self, task: Task) -> "tuple[str, str]":
@@ -1220,6 +1362,7 @@ class Desk:
             ("POST", f"{_SLOT}/steers/{{mid}}/retract"): chat_handlers.api_chat_slot_steer_retract,
             ("POST", "/api/chat?ws"): chat_handlers.api_chat,
             ("POST", "/api/spawn/stop-all"): api_spawn_stop_all,
+            ("POST", f"{_SLOT}/approve"): chat_handlers.api_chat_slot_approve,
             ("POST", _ANSWER): api_ask_question_answer,
             ("POST", f"{panel.PATH}/ask"): panel.api_desktop_agent_ask,
             ("POST", f"{panel.PATH}/stop"): panel.api_desktop_agent_stop,
@@ -1294,12 +1437,14 @@ def _asking_row(slot: Any) -> "Mapping[str, Any]":
 
 
 def _last_words(slot: Any) -> "tuple[str, str]":
-    """Who wrote the newest row that says how the chat's work went, and its text."""
+    """Who wrote the newest row that says how the chat's work went, and its text without the note
+    an agent writes on a message sent into its turn, as the ones of the voice are."""
     for row in reversed(slot.sidebar_messages()):  # also of a chat not opened since a restart
         if row.get("role") in ("assistant", "error"):
             # A request of the panel that did not get done says so beside its words.
             undone = (row.get("meta") or {}).get("ending") in ("not-done", "needs-you")
-            return "error" if undone else str(row["role"]), str(row.get("content") or "")
+            text = strip_steering_acks(str(row.get("content") or ""))
+            return "error" if undone else str(row["role"]), text
         if row.get("role") == "user":
             break
     return "", ""

@@ -45,6 +45,7 @@ from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_mode
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
@@ -1179,6 +1180,16 @@ async def load_session(
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 
+    if kas_workflow_start is not None and kas_workflow_start.on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        # The chat's "Use workflows" pick may be newer than the value the load restored.
+        try:
+            await launch_setting.apply_pick(handle, session_key, restored=True)
+        except BaseException:  # a cancel: the session is freed as above
+            await asyncio.shield(self.evict_session(resume_sid))
+            raise
+
     # The MCP start summary a new session writes, timed from the restore request.
     _log_mcp_settle_times(self, resume_sid, rpc_t0)
     logger.info("Resumed session %s on runtime PID %d", resume_sid, self._pid or 0)
@@ -1232,6 +1243,7 @@ async def _park_in_start_agent(
             # The engine's own answer: it did not load the session.
             held = False
             raise
+        session_answered(self)
         ids, current, _adv = parse_session_modes(resp)
         parked = current == START_AGENT_ID
         # Only a session stored in its own agent, the batch's first entry, is

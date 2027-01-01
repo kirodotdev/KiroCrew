@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { computerToolNamed, desktopAgentFeed, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { isToolErrorOutput } from '../../utils/computerCallFailed'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
@@ -146,6 +147,12 @@ describe('desktopAgentFeed', () => {
     expect(desktopAgentFeed([user('hi'), assistant('Done. Next? [OPTION: Save | Discard]')]).reply).toBe('Done. Next?')
     // While it streams, a marker still being written shows no part of itself.
     expect(desktopAgentFeed([user('hi'), assistant('Pick one\n[OPTIONS: Ye', 'streaming')]).reply).toBe('Pick one')
+    for (const note of ['[ST', '[STEERING steer-398b', '[STEERING steer-398b: I did not repeat'])
+      expect(desktopAgentFeed([user('hi'), assistant(`Not added yet.\n\n${note}`, 'streaming')]).reply).toBe('Not added yet.')
+  })
+
+  it('a reply covers a credential that a steering note stood inside', () => {
+    expect(desktopAgentFeed([user('hi'), assistant('Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.')]).reply).toBe('Use [REDACTED].')
   })
 
   it('a reply that is only a marker offering choices has no words to show', () => {

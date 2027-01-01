@@ -1,5 +1,6 @@
 # KAS background jobs reach worker and conductor chats
 
+Summary: With the `kas_background_jobs` preview on, dispatched worker and conductor chats get KAS background jobs like a plain chat; Bot and channel sessions stay off. Replaces decision 16 of `rfc-crew-background-jobs.md`.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 

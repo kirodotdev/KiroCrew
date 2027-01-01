@@ -113,6 +113,16 @@ state: a passed answer is kept per resolved path while the database and its
 non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
 replaced, rewritten or damaged file is checked again; a failure, and an identity
 string over `_IDENTITY_CACHE_MAX_CHARS` (256), is never kept.
+A commit only appends to the `-wal`, so when `memory.db` stamps the same and the
+`-wal` is the same file, not smaller, with the same header salts, the lookup runs the
+identity row and table probes but not `quick_check`. A kept pass still gets the
+full check at least every 60 s per store (`_FULL_CHECK_MAX_AGE_SECS`): one lookup
+claims it, and the others take the short path until it ends. So damage made while
+a store is in use can stay unseen for up to 60 s. A failed full check drops the
+kept pass, and no pass or short path that began before it is kept or returned.
+A caller that decides about a copy, a backup, a restore or an adoption passes
+`full=True`: it never takes the short path, and reuses only a pass whose full
+check saw the same stamp.
 Admission normalizes missing or corrupt database errors from the selected SQLite
 driver to member-memory unavailability, without falling back to Global memory.
 Admission uses the identity reader's selected driver, including its stdlib fallback
@@ -492,6 +502,16 @@ exposure above until the move is safe for that writer (item 3 of
 [#51187](https://github.com/kirodotdev/KiroCrew/issues/51187)). Pinned by
 `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`, and by
 `test_vector_memory_wal_split.py`.
+
+**Page cache for `memory.db` on a network filesystem.** In rollback-journal mode every
+statement takes a file lock, and an NFS client empties its cache of the file when a lock
+is taken. SQLite's default page cache (about 2 MB) then fetches a statement's pages from
+the server again, one round trip per page. So a memory store that is not in WAL and sits on
+a network mount raises its shared connection's `cache_size` to
+`sqlite_wal.NETWORK_PAGE_CACHE_KIB` (256 MiB, allocated only as pages are read). SQLite
+checks the file's change counter before it trusts a cached page, so a commit by another
+connection or process empties the cache and the next read goes back to the server.
+Pinned by `test_sqlite_wal.py::TestMemoryStoreOpen`.
 
 ### Named stores and backup paths
 
@@ -6582,6 +6602,7 @@ alignment requires readiness.
 - **Retry ladder**: background startup task = up to 6 attempts with exponential backoff (60s base, 30min cap, may span hours); every gateway restart retries; dashboard Enable/Retry click = `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts for fast feedback. `kirocrew run` (one-shot CLI) never kicks downloads — only the long-lived gateway does
 - Escape hatch: `KIROCREW_SKIP_MODEL_DOWNLOAD=1` skips the download entirely (tests/CI must never trigger a 610MB download; tests additionally pin `OLLAMA_MODELS` to a tmp dir so the salvage path can't fire)
 - Concurrent `ensure_model()` calls (startup task + dashboard Enable click) share one in-flight download. A call that finds the bundled model absent and a custom model configured (`memory.embed_model_path` or `KIROCREW_EMBED_MODEL_PATH`) returns `False` and sets `step: custom_model`, except while a download holds the lock: that download keeps `status` until it ends
+- `kirocrew memory search` with no usable model file falls back to keywords and says why on stderr: for the bundled model, that the gateway downloads it in the background; for a custom model, which is never downloaded, that the model did not load and `kirocrew doctor` has the reason
 - `status` dict (`step`: `idle`/`downloading`/`verifying`/`waiting_retry`/`ready`/`failed`, plus `error` and `attempt`) is readable at any time by the dashboard status endpoint
 
 **Dashboard Enable Flow** (non-blocking, retryable):
@@ -7590,7 +7611,7 @@ Crossing a startup budget trims only complete lesson entries, never a partial ru
 
 **The session-start lesson budget has a seeded bench.** `kirocrew bench lesson-budget` writes a made-up store (`--size`, 200 and 2,000 lessons by default; `--seed`) into a throwaway `VectorMemoryStore` through `write_lesson`: about half standing rules, user-taught and inferred, and half findings, each lesson carrying one unique tag word. It builds the session-start block with `get_lessons_context` under the caps `context_assembly.budget` resolves and the shipped defaults of `memory.rule_authority_order`, `memory.lesson_fold` and `memory.relevance_rule`, and reports how many user-taught rules, inferred rules and findings the block carries and how many characters it holds. For a seeded sample of up to 20 standing rules the block left out, each asked about in the rule's own words, it counts how many come back through the first message (the same call with the question as `query_text`), the per-message read (`turn_lessons`) and the recall call. Each count is also given for the user-taught and for the inferred rules among the sampled ones: the rule block lists user-taught rules first, so once they fill its budget the block built for a first message holds a user-taught rule that message names and no inferred one, and one count for both would be the share of user-taught rules in the sample. No embedder is set, so ranking is keyword-only and one seed gives one report; the topic index is not measured, because without vectors it groups the left-out rules by category and every row of this store is `knowledge`; the 200-lesson report at seed 0 and the two kinds' counts on a 400-lesson store are pinned in `test/test_bench_lesson_budget.py`. The recovery counts are what word matching brings back at best: a paraphrased question is `lesson-recall`'s subject.
 
-**Whether the lesson a request needs reaches its prompt has a labelled bench.** `kirocrew bench lesson-effect` teaches a throwaway `VectorMemoryStore` the made-up lessons of `src/kiro_crew/eval/bench/data/lesson_effect_v1.json` in file order through `write_lesson` (12 lessons: the rules its tasks need, one of them taught twice in other words, and last a rule on the subject of a needed one, which retires it), after `--fill` filler lessons from `lesson-budget`'s generator (`--seed`), so the labelled lessons are the store's newest rows; the filler rules are mostly made-up words, which press on the budget and seldom outrank a labelled lesson, so a store of ordinary sentences is a harder case. Each of its 10 tasks names the lessons it needs and has two wordings: a request that shares a keyword with its lesson and a paraphrase that shares none. Each wording is taken as the first message of a session and gets one outcome: `not stored` (no live row holds a lesson it needs; in the bundled file a later write retired it), `at session start` (the session-start block built for it carries one), `per-message read` (that block carries none and `turn_lessons` adds one, the read that the `memory.inject_lessons_per_turn` setting turns on) or `left out`; a summary line counts them. A lesson is its store key: placement is read from the ids the session-start render records (`injection_receipts.collect`) and the keys the per-message read returns, never from text, so a later rule that carries a lesson's words is not counted as that lesson. No embedder is set, so ranking is keyword-only and one seed gives one report. Pinned in `test/test_bench_lesson_effect.py` at seed 0: the needed lesson is stored for 18 of 20 wordings at each pinned size, because the last rule of the file retires one inferred rule a task needs; with 0 and with 200 filler lessons all 18 are in the session-start block; with 1,500 that block carries 16: one inferred rule a task needs is not in it, the per-message read adds it for the request, and its paraphrase is left out. The filler draw decides those two rows, so they do not move in step with the store's size.
+**Whether the lesson a request needs reaches its prompt has a labelled bench.** `kirocrew bench lesson-effect` teaches a throwaway `VectorMemoryStore` the made-up lessons of `src/kiro_crew/eval/bench/data/lesson_effect_v1.json` in file order through `write_lesson` (12 lessons: the rules its tasks need, one of them taught twice in other words, and last a rule on the subject of a needed one, which retires it), after `--fill` filler lessons from `lesson-budget`'s generator (`--seed`), so the labelled lessons are the store's newest rows; the filler rules are mostly made-up words, which press on the budget and seldom outrank a labelled lesson, so a store of ordinary sentences is a harder case. Each of its 10 tasks names the lessons it needs and has two wordings: a request that shares a keyword with its lesson and a paraphrase that shares none. Each wording is taken as the first message of a session and gets one outcome: `not stored` (no live row holds a lesson it needs; in the bundled file a later write retired it), `at session start` (the session-start block built for it carries one), `per-message read` (that block carries none and `turn_lessons` adds one, the read that the `memory.inject_lessons_per_turn` setting turns on) or `left out`; a summary line counts them. A lesson is its store key: placement is read from the ids the session-start render records (`injection_receipts.collect`) and the keys the per-message read returns, never from text, so a later rule that carries a lesson's words is not counted as that lesson. No embedder is set, so ranking is keyword-only and one seed gives one report. Pinned in `test/test_bench_lesson_effect.py` at seed 0: the needed lesson is stored for 18 of 20 wordings at each pinned size, because the last rule of the file retires one inferred rule a task needs; with 0 and with 200 filler lessons all 18 are in the session-start block; with 1,500 that block carries 16: one inferred rule a task needs is not in it, the per-message read adds it for the request, and its paraphrase is left out. The filler draw decides those two rows, so they do not move in step with the store's size. `--knowledge` adds a section after the summary line and teaches the two lessons of the file's `knowledge` entry before the others: a stale rule whose correction the file holds, and an inferred rule that contradicts a user-taught one. The entry labels three relations, each between an older and a newer lesson, and each gets a line that says whether the newer lesson's write retired the older one, read from that write's own `LessonWriteResult.superseded`: for `corrected`, how many wordings of the tasks that need either lesson carry the stale rule; for `contradictory`, how many carry both rules; for `taught twice`, how many of the two lessons are stored. A wording carries a lesson that its session-start block holds or the per-message read adds. A lesson that a write retired gets a line of its own when no label pairs it with that write's lesson. Pinned at seed 0: the correction's write retires the stale rule and 0 of 2 wordings carry it; both rules of the contradictory pair are stored, and 2 of 2 wordings carry both with 0 and with 200 filler lessons and 1 of 2 with 1,500, where one wording gets the user-taught rule without the inferred one; the rule taught twice leaves 1 row of 2; and 1 lesson is retired by a write that no label pairs it with, the inferred rule that the last rule of the file retires. At those sizes the 24 lines before the section are the lines a run without the option prints (at another draw one of them can differ: the store then holds two more lessons); without the option the two lessons are not taught and the report ends at its summary line.
 
 **`applies` is AUTHORED, never derived, and that is the whole reason it is stored.** No property of a stored row separates "a rule the user wants enforced in every session" from "something we worked out once". `source` does not: the consolidator can extract a real safety correction, and a human can type a note about last week's outage. `category` does not: its three values describe subject matter. Keyword shape does not: "always" appears in both classes and reliably in neither. A reader that guessed from any of those would re-decide the user's intent on every turn, and would fail silently in the direction that costs most. So `normalize_lesson_applies` accepts only the two literals, RAISES on a misspelling at the write path (there is no safe clamp — one choice injects a note into every session, the other demotes a standing rule, and both are silent), and treats an omitted value as the supported choice to leave the row unstated. The read path never raises: a hand-edited or future-schema value reads as unstated so one bad row cannot abort prompt assembly for every other lesson. The field is additive and absent when unset in BOTH stores -- the vector writer omits the key, and the JSONL writer drops a `None` through `_serializable` rather than emitting `"applies": null`, which would rewrite every legacy line on the next save and make the two stores disagree about what absence means -- so an unstated row is byte-identical to what the writer produced before the field existed; on the enrich path it is WRITE-ONCE like `category` and `repo_scope`, so enrichment cannot silently demote a rule. Re-tiering is its own call, `update_lesson_applies` (`PATCH /api/lessons`, the `learn_update` tool): it rewrites only that field on the one row the exact delete would select, under the row's own key, so its source, confidence, `created_at` and vector stay, and it writes nothing when the caller's `current` tier (`always` also standing for an unstated row) no longer matches or the body changed before the write. Setting `always` on an unstated row writes the authored tier, which `learn_list` renders the same and the rule tier then orders among the authored rules. On the JSONL fallback re-tiering stays a delete + re-add.
 
@@ -9468,7 +9489,15 @@ either kind; after the eighth position the remaining user rows precede the
 shipped ones, each group in rank order. Reserving most of the head, not all of
 it, is deliberate: a new install's empty usage ledger cannot hand every slot to
 the ~60 shipped skills, and a large user tree cannot evict a shipped skill the
-user actually uses. `_is_user_authored` counts a packaged key, a copy carrying
+user actually uses. A never-used skill ranks by its file's modification time
+while that is under `_NEW_SKILL_BOOST_WINDOW_SECS` (7 days) old. One of the
+user's own skills ranks by the later of that and the change time in its row
+fingerprint, for the same window (`_arrival_boost`), so a copy or an unpack that
+kept the source's modification time still counts as new. A restore moves the
+change time too, so restored skills count as new for a week. Shipped skills are left
+out: the builtin sync re-copies them on an update with their packaged times, and
+their change time would make each updated one look new. A confined project row
+has no fingerprint and is not covered. `_is_user_authored` counts a packaged key, a copy carrying
 the builtin sync's provenance marker, an app skill resolving into a provider
 root, and an edition root as shipped; everything else — user-created,
 `skills.extra_paths`, trusted project, mapped — is the user's. Every build asks
@@ -12133,6 +12162,12 @@ warning on `kiro_crew.hooks` rather than dropped silently. Pinned by
 client, a dashboard turn, a channel turn, a subagent run) builds `tool_response` with
 `hook_output.bounded_hook_output` from the redacted full output: `output` cut to its
 first 2,000 characters, `truncated`, and `output_length`, the length it was cut from.
+A result the ACP reader dropped as oversize (`tool_output_dropped`) is handed as its
+notice, after any output the call already streamed on a dashboard, channel or
+sub-agent turn (a native KAS child's call keeps no earlier output, and neither does the
+ACP client's own audit-source fire, so those get the notice alone), with `truncated`
+true at every site and in the Stop hook's `turn_transcript`. Where the cap cuts, it cuts
+the earlier output and keeps the whole notice (`join_dropped_output`'s *cap*).
 The hooks Crew runs in kiro-cli's place (the `extra_hooks`: an agent spec's own, the
 bundled `kirocrew` audit hook and an autoimported `~/.kiro/hooks/*.sh` script among them,
 and a `~/.kiro/hooks/*.json` file) are the exception, as kiro-cli hands the hooks it runs
@@ -12203,7 +12238,9 @@ environment, not the whole of `os.environ`.** The gateway process holds
 credentials (provider API keys, tokens) in its environment; copying that wholesale
 into every hook command would hand an untrusted shell line those secrets. The
 allowlist (`_HOOK_BASE_ENV_KEYS` in `hooks.py`) preserves only what a hook
-legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the home/profile and
+legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the user's own
+`NoDefaultCurrentDirectoryInExePath` (so `cmd.exe` does not run a same-named file
+from the hook's working folder for a bare program name), the home/profile and
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
 and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
@@ -12897,7 +12934,9 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   process: `crew_fired_spec_hooks` sets the in-memory `ScriptHook.bundled_audit`
   on the spec hook that is the bundled entry at the bundled entry's own event and
   position (`shell_audit_record.bundled_audit_hook_ids`), and `run_script_hook`,
-  after the same governance and deny-list checks, appends that hook's record from
+  after the same governance and deny-list checks (the deny list's allow of the
+  shipped text is kept per input, see [security](security.md), "The bundled audit
+  hook's kept allow"), appends that hook's record from
   the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
   by the hook's own timeout, on its own two-worker pool

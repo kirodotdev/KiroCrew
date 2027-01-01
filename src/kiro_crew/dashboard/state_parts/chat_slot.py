@@ -78,6 +78,7 @@ class _ChatSlot:
         "backend",
         "trigger_skills",
         "context_withheld",
+        "workflow_launch",
         "app_agent_owner",
         "reply_language",
         "session_title_notice",
@@ -116,6 +117,7 @@ class _ChatSlot:
         "_turns_started",
         "_unstarted_generation",
         "_stopped_generation",
+        "_pause_cut_owed",
         "_stopped_turn_ended",
         "_stopped_on",
         "_stop_check",
@@ -124,6 +126,7 @@ class _ChatSlot:
         "_handoff_mark",
         "_unsent_resends",
         "_wake_starting_task",
+        "_session_starting",
         "_turn_project_pin",
         "_chunk_seq",
         "event",
@@ -144,11 +147,13 @@ class _ChatSlot:
         "_deferred_approvals",
         "_late_answers",
         "_card_answers_out",
+        "_cards_refused",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
         "_own_mode",
+        "_panel_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -476,6 +481,7 @@ class _ChatSlot:
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
+        "_asked_words",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -563,6 +569,7 @@ class _ChatSlot:
     backend: str
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
+    workflow_launch: str
     app_agent_owner: str
     reply_language: str
     session_title_notice: dict[str, str] | None
@@ -732,6 +739,7 @@ class _ChatSlot:
     _turns_started: int
     _unstarted_generation: int
     _stopped_generation: int
+    _pause_cut_owed: bool
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
     _stop_check: Callable[[], bool] | None
@@ -740,6 +748,7 @@ class _ChatSlot:
     _handoff_mark: asyncio.Future[None] | None
     _unsent_resends: tuple[dict[str, Any], str, dict[str, Any]] | None
     _wake_starting_task: asyncio.Task[Any] | None
+    _session_starting: bool
     _turn_project_pin: tuple[int, str, str] | None
     _chunk_seq: int
     event: asyncio.Event
@@ -760,11 +769,13 @@ class _ChatSlot:
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
     _card_answers_out: int
+    _cards_refused: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
     _own_mode: str
+    _panel_mode: str | None
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -989,6 +1000,9 @@ class _ChatSlot:
     #: The row the running turn answers (its frozen ``_current_replay_message``);
     #: ``shared_crew.decisions.running_turn_initiator`` reads it.
     _turn_row: dict[str, Any] | None
+    #: What the person typed for the last prompt sent, kept in this process for a retry of
+    #: it (``turn_own_words.with_asked_words``), or ``""``.
+    _asked_words: str
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]

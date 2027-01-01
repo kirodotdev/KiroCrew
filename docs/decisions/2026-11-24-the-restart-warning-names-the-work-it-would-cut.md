@@ -1,5 +1,6 @@
 # The restart warning names the work a restart would cut
 
+Summary: A dashboard restart that would cut running work names it in its "Work is still running" dialog (from the `holders` of `POST /api/restart`'s `409 work_in_flight`); the progress step, the refusal sentence and the logs stay counts-only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

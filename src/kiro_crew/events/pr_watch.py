@@ -80,6 +80,9 @@ class Step:
     decision: MonitorDecision | None = None
     #: Lines for the chat's transcript, written once the step is stored.
     notices: list[str] = field(default_factory=list)
+    #: The loop's tick outcomes this step decided (``metrics.monitor_loops``), counted
+    #: once the step is stored.
+    ticks: list[str] = field(default_factory=list)
 
 
 def new_state(monitor: MonitorState) -> dict[str, Any]:

@@ -510,6 +510,10 @@ def overlay_entry(*key_path: str) -> tuple[bool, object]:
         )
     except (OSError, ValueError, RecursionError):
         return False, None
+    if isinstance(node, dict):
+        from kiro_crew.config.resolution import _overlay_under_current_names
+
+        node = _overlay_under_current_names(node)
     for key in key_path[:-1]:
         if not isinstance(node, dict):
             return False, None

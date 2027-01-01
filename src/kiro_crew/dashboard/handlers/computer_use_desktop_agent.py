@@ -10,7 +10,8 @@ permission guide reads one more:
   during the read. The panel posts an ask only once its newest summon answered. It also
   starts the session of the chat a follow-up would use (:func:`_start_ahead`), so that
   start overlaps with the person's words; ``{"new": true}`` says that New is chosen, and
-  then nothing is started. With the app comes what "this" can mean there
+  then, as with no chat yet, the next chat is made and started
+  (:mod:`kiro_crew.dashboard.desktop_next_chat`). With the app comes what "this" can mean there
   (:class:`FrontContext`), which the panel names to the person; ``{"forget": read}`` drops
   that and reads nothing;
 * ``POST .../ask`` (``desktop_agent.ask``): ensure the desktop chat (a slot of origin
@@ -304,6 +305,8 @@ class Facts:
     preview: bool = False
     #: The duplex voice provider the owner picked, by name, while this edition registers it.
     duplex_voice: str = ""
+    #: The owner lets that provider's model talk by itself.
+    voice_converses: bool = False
     #: Transcription is not switched off, and who may listen could be read.
     voice_input: bool = False
 
@@ -339,6 +342,15 @@ def duplex_voice_picked() -> Any:
     return speech_providers.duplex_provider(voice_choice.read().name)
 
 
+def voice_converses(provider: Any) -> bool:
+    """BLOCKING. Whether the owner lets the picked *provider*'s model talk by itself. Raises
+    ``OSError`` when the choice can not be read."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.converses(provider) and voice_choice.read().converse
+
+
 def voice_input(cfg: Any) -> bool:
     """Whether *cfg* says that voice input is on. What could not be read may hold the owner's
     off, so it is a no."""
@@ -366,8 +378,10 @@ def read_facts() -> Facts:
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
     heard = voice_input(_live_config())
+    converses = False
     try:
-        duplex = getattr(duplex_voice_picked(), "name", "")
+        picked = duplex_voice_picked()
+        duplex, converses = getattr(picked, "name", ""), voice_converses(picked)
     except OSError:  # nobody knows who may listen, so nobody does
         logger.debug("duplex voice choice read failed", exc_info=True)
         duplex, heard = "", False
@@ -377,6 +391,7 @@ def read_facts() -> Facts:
         speak_replies=_speak_replies(),
         preview=preview_on(),
         duplex_voice=duplex,
+        voice_converses=converses,
         voice_input=heard,
     )
 
@@ -422,11 +437,24 @@ class DesktopAgent:
         #: When what goes on was first asked for, by this computer's clock: its run starts later,
         #: and an ask that joins a run is no other.
         self.asked_at = -math.inf
+        #: How many asks were taken, those that wait and those that join a run included.
+        self.asks = 0
         self._pushes: set[asyncio.Task[Any]] = set()
-        #: Presses of the duplex voice choice so far: one that waited for its provider's
-        #: status writes nothing once a later one came. One writes and ends sessions at a time.
-        self.voice_presses = 0
+        #: Presses of the duplex voice choice so far: one that waited, for its provider's status
+        #: here or for AWS in the page, writes nothing once a later one came. One writes and ends
+        #: sessions at a time. It starts at the clock: a page never takes it for an earlier run's.
+        self.voice_presses = time.time_ns() // 1_000_000
         self.voice_commit = asyncio.Lock()
+        #: Another number each time what was said to the voice that talks by itself is forgotten.
+        #: It starts at the clock: a gateway that starts anew knows nothing of it either.
+        self.voice_forgotten = time.time_ns() // 1_000_000
+        #: Another number each time the AWS confirmation of core's own voice changes. A start
+        #: carries the one seen at the press. At the clock too: never one of an earlier run.
+        self.voice_consent = self.voice_forgotten
+        #: The chat made and started ahead for the next new one (``desktop_next_chat``). One is
+        #: made or closed at a time.
+        self.next_chat: Any = None
+        self.next_chat_lock = asyncio.Lock()
 
     @functools.cached_property
     def line(self) -> Any:
@@ -444,12 +472,17 @@ class DesktopAgent:
     # ── the current chat ──
 
     def current_slot(self) -> Any:
-        """The current desktop chat: the one the last ask used, else the newest one."""
+        """The current desktop chat: the one the last ask used, else the newest one. Not the
+        one kept for the next new chat."""
+        from kiro_crew.dashboard.ready_worker import unlisted
+
         slots = getattr(self.state, "_slots", None) or {}
         named = slots.get(self.slot_name) if self.slot_name else None
         if named is not None and _is_desktop_slot(named):
             return named
-        return max(self.desktop_slots(), key=_created_at, default=None)
+        kept = unlisted(self.state)
+        listed = [slot for slot in self.desktop_slots() if slot.key not in kept]
+        return max(listed, key=_created_at, default=None)
 
     def desktop_slots(self) -> list[Any]:
         """The open desktop chats, oldest first as the directory keeps them."""
@@ -476,6 +509,7 @@ class DesktopAgent:
 
     def payload_from(self, facts: Facts) -> dict[str, Any]:
         """The ``State`` for *facts*. Never raises."""
+        from kiro_crew import speech_providers
         from kiro_crew.dashboard.desktop_routine import due_soon  # not at each start
 
         available, reason = True, ""
@@ -491,6 +525,12 @@ class DesktopAgent:
             "speak_replies": facts.speak_replies,
             "preview": facts.preview,
             "duplex_voice": facts.duplex_voice,
+            "voice_converses": facts.voice_converses,
+            "voice_forgotten": self.voice_forgotten,
+            # No voice but core's own runs on that confirmation, and dictation does not either.
+            "voice_consent": (
+                self.voice_consent if facts.duplex_voice == speech_providers.DUPLEX_BUILTIN else 0
+            ),
             "voice_input": facts.voice_input,
             "routine_due": available
             and facts.preview
@@ -871,10 +911,16 @@ async def _gate(
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
     """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
-    asks whether that ``open_in_app`` may show now (``open``)."""
+    asks whether that ``open_in_app`` may show now (``open``). With ``?presses=1`` the panel
+    asks only how often anything was pressed until now (``presses``, null when unknown): a
+    click waits for that answer, so no ``State`` is read for it."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
+    if "presses" in request.query:
+        from kiro_crew.computer_use.desktop_agent.hold import presses_so_far
+
+        return web.json_response({"presses": await asyncio.to_thread(presses_so_far)})
     payload = await agent.payload()
     if open_id := request.query.get("open", ""):
         from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open
@@ -906,7 +952,11 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     mine = agent.summons
     agent.front = None
     agent.warm_decisions()
-    if not fresh:
+    if fresh or agent.current_slot() is None:
+        from kiro_crew.dashboard import desktop_next_chat
+
+        agent.in_background(desktop_next_chat.prepare(agent, request, mine))
+    else:
         agent.in_background(_start_ahead(agent, request, mine))
     front = await _read_front_app()
     if not await _preview_admits():
@@ -945,7 +995,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
         return _error("invalid_new", 400)
     if not isinstance(body.get("waits", False), bool):
         return _error("invalid_waits", 400)
-    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_next_chat, desktop_run
     from kiro_crew.dashboard.chat_delivery import normalize_send_id
 
     send_id = normalize_send_id(body.get("send_id")) or ""
@@ -957,6 +1007,12 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
     if fresh or agent.current_slot() is None:
+        if desktop_next_chat.usable(agent):  # it has its defaults: nothing to read or save
+            answer = await _take_ask(
+                request, agent, body, send_id, before, made, named, facts, ahead=True
+            )
+            if answer is not None:
+                return answer
         for _ in range(2):  # once more when what the chat rests on changed meanwhile
             async with desktop_chat_defaults.opening(agent.state, request) as start:
                 facts = await asyncio.to_thread(agent.read_facts)
@@ -982,11 +1038,13 @@ async def _take_ask(
     named: PromptFront,
     facts: Facts,
     start: Any = None,
+    ahead: bool = False,
 ) -> web.Response | None:
     """:func:`api_desktop_agent_ask` once all it reads is there. *start* is what a new chat
-    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. ``None``, with
-    nothing made, when what *start* rests on has changed."""
-    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. The chat made
+    ahead for it goes first, and is the only one with *ahead*. ``None``, with nothing made, when
+    what *start* rests on has changed, or with *ahead* that chat is gone."""
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_next_chat, desktop_run
 
     fresh = body.get("new", False)
     older = not send_id.startswith(desktop_run.REQUEST_ID_PREFIX)
@@ -1034,12 +1092,14 @@ async def _take_ask(
     slot = current
     created = False
     if slot is None or fresh:
-        if start is not None and not desktop_chat_defaults.still_holds(start):
-            return None
-        try:
-            slot = _new_desktop_slot(request, start)
-        except ValueError:
-            return _error(ERR_BUSY, 409)
+        slot = desktop_next_chat.take(agent)
+        if slot is None:
+            if ahead or (start is not None and not desktop_chat_defaults.still_holds(start)):
+                return None
+            try:
+                slot = _new_desktop_slot(request, start)
+            except ValueError:
+                return _error(ERR_BUSY, 409)
         created = True
     # A request that waits leaves the panel with the run that goes on.
     agent.go_to(current if waits and current is not None else slot, current)
@@ -1048,6 +1108,7 @@ async def _take_ask(
     front = _shown_front(agent.front, body.get("context"))
     if agent.front is not None:  # its context is this ask's alone
         agent.front = replace(agent.front, context=None)
+    agent.asks += 1
     agent.line.asked_anew()
     if not waits:
         slot._desktop_ask = None
@@ -1241,6 +1302,7 @@ def _new_desktop_slot(request: web.Request, start: Any = None) -> Any:
             reasoning_effort=start.effort,
             origin=SlotOrigin.DESKTOP_AGENT,
         )
+        slot._panel_mode = ""  # the panel's own chat (``chat_trust_restart``)
         if start.mode:
             seed_panel_chat(state, request, slot, start.mode, order=start.order)
         try:

@@ -1,5 +1,6 @@
 # The owner may start every new dashboard chat in Trust, and that Trust counts as owner-set
 
+Summary: Approval Mode for New Chats (`dashboard.default_approval_mode`) offers Trust beside Normal and Reads, still defaults to Normal, reaches only the owner's own plain dashboard chat, and that Trust counts as owner-set (`_trust_owner_set`); other creation paths keep how they start and the policy can still hold Normal.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-12
 

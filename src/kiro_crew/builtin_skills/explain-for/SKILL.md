@@ -151,7 +151,7 @@ What is available, in ascending cost:
 |---|---|---|
 | ` ```mermaid ` fence | a sequence, flow, state machine, hierarchy or ER | cheapest by far; renders inline, click to enlarge |
 | ` ```excalidraw ` fence | the drawing should look hand-made rather than official | informal register, full colour control from the scene |
-| `<mcwidget>` | quantities, a colour-coded comparison, a real chart, a before/after panel, a small interactive probe | sandboxed iframe with **Tailwind preloaded**, the dashboard theme palette as CSS variables, and Chart.js / D3 from the allowed CDNs |
+| `<mcwidget>` | quantities, a colour-coded comparison, a real chart, a before/after panel, a small interactive probe | sandboxed iframe with the **widget kit** (styled parts, Observable Plot charts, steppers, Lucide icons), Tailwind, and the dashboard theme palette as CSS variables |
 | an image file via `image-authoring` | the result must outlive the chat or be pasted elsewhere | a real file you can attach or save as an artifact |
 
 Two rules that matter more than the picture:
@@ -205,10 +205,11 @@ machinery.
 `<mcwidget>` is not only the interaction escape hatch, and it is under-used for
 explanations. It is the right call whenever the honest answer is a **chart, a
 colour-coded table, or two states side by side** — things markdown cannot
-express. Inside one you get Tailwind with no setup, Chart.js or D3 from the
-allowed CDNs, and the dashboard's own palette as CSS variables (`var(--accent)`,
-`var(--ok)`, `var(--warn)`, `var(--danger)`, `var(--card)`, plus the `-subtle`
-tints).
+express. Inside one you get the widget kit (styled cards, stats, lists, a
+stepper for a walk-through, Observable Plot charts and Lucide icons, all from
+the host, no CDN), Tailwind, and the dashboard's own palette as CSS variables
+(`var(--accent)`, `var(--ok)`, `var(--warn)`, `var(--danger)`, `var(--card)`,
+plus the `-subtle` tints).
 
 Use those variables instead of hardcoded colours so the widget matches whatever
 theme the reader is on — that is why they are injected. Load the `widgets` skill

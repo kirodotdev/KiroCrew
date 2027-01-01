@@ -1,7 +1,8 @@
 /**
- * Settings ▸ Slack ▸ Share Slack access: the warning is always on the page,
- * turning the switch on goes through a confirm, and the list shows each person's
- * name and refuses what Slack did not confirm.
+ * Settings ▸ Slack ▸ Share Slack access: the warning is always on the page (short while
+ * sharing is off, whole while it is on), turning the switch on goes through a confirm
+ * that shows all of it, and the list shows each person's name and refuses what Slack did
+ * not confirm.
  *
  * Seams: the four shared-access calls are spied on the real `api` object.
  */
@@ -27,24 +28,78 @@ function toggle() {
   return screen.getByRole('switch', { name: 'Share Slack access' })
 }
 
+/** The whole note while sharing is off: its title, then one line. */
+const SHORT_WARNING = 'Everyone you add acts as you'
+  + 'They can use your files, Git and cloud credentials, connected tools, other conversations, saved memory and what this Crew remembers.'
+
+/** Every line of the whole warning, in order, while Slack checks each ID. */
+const WARNING_LINES = [
+  'They can drive work on this Crew as you, with your files, your Git and cloud credentials, and your connected tools.',
+  'They can see and act in any Slack thread they are part of.',
+  "They can also read your other conversations and this Crew's saved memory, and change what this Crew remembers.",
+  "They can't start runs or schedules by typing a command. But while the agent works on their messages, it can still create schedules and start tasks as you, and a schedule it creates keeps running as you after you remove that person. To stop one, open Schedule and delete it.",
+  'Only add people you trust.',
+]
+
+/** The line that joins them, before the last, while Slack does not check the IDs. */
+const NOT_CHECKED_LINE = 'Slack does not check the IDs you add. A bot, a deactivated account or someone from another Slack workspace on this list can act as you too. To have Slack check each ID, set slack.shared_access.verify_with_slack to true in config.json; it needs the users:read scope.'
+
 describe('Share Slack access', () => {
-  it('shows the warning while off, before anything can be turned on', async () => {
-    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data())
+  it.each([true, false])('names while off, in one line, all that a listed person gets to use (Slack checks IDs: %s)', async verify => {
+    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ verify_with_slack: verify }))
     renderWithProviders(<SlackSharedAccess />)
-    const note = await screen.findByRole('note')
-    expect(note).toHaveTextContent('Everyone you add acts as you')
-    expect(note).toHaveTextContent('your files, your Git and cloud credentials, and your connected tools')
-    expect(note).toHaveTextContent('any Slack thread they are part of')
-    expect(note).toHaveTextContent("read your other conversations and this Crew's saved memory, and change what this Crew remembers")
-    expect(note).toHaveTextContent("They can't start runs or schedules by typing a command.")
-    expect(note).toHaveTextContent('it can still create schedules and start tasks as you, and a schedule it creates keeps running as you after you remove that person')
-    // The fix sits next to the risk: the schedules page, by its own nav label.
-    expect(note).toHaveTextContent('To stop one, open Schedule and delete it.')
-    // Named, never linked: a navigation from here would drop the unsaved Slack form.
-    expect(within(note).getByText('Schedule', { selector: 'strong' })).toBeInTheDocument()
-    expect(within(note).queryByRole('link')).toBeNull()
-    expect(note).toHaveTextContent('Only add people you trust.')
+    // The whole note: the details wait for the confirm.
+    expect((await screen.findByRole('note')).textContent).toBe(SHORT_WARNING)
     expect(toggle()).toHaveAttribute('aria-checked', 'false')
+    expect(toggle()).toHaveAccessibleDescription(expect.stringContaining('They can use your files'))
+  })
+
+  it.each([
+    { verify: true, lines: WARNING_LINES },
+    { verify: false, lines: [...WARNING_LINES.slice(0, -1), NOT_CHECKED_LINE, ...WARNING_LINES.slice(-1)] },
+  ])('shows every line in the confirm and then on the page, and the short form again once off (Slack checks IDs: $verify)', async ({ verify, lines }) => {
+    let enabled = false
+    vi.spyOn(api, 'getSlackSharedAccess').mockImplementation(async () => data({
+      enabled,
+      verify_with_slack: verify,
+      users: [{ user_id: 'U0FRIEND01', name: 'Ada', confirmed: true, reason: verify ? 'ok' : 'listed' }],
+    }))
+    vi.spyOn(api, 'setSlackSharedAccess').mockImplementation(async next => {
+      enabled = next
+      return { ok: true, enabled }
+    })
+    const shown = (note: HTMLElement) => within(note).getAllByRole('listitem').map(li => li.textContent)
+    renderWithProviders(<SlackSharedAccess />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('switch', { name: 'Share Slack access' }))
+    const dialog = await screen.findByRole('dialog')
+    const asked = within(dialog).getByRole('note')
+    expect(asked).toHaveTextContent('Everyone you add acts as you')
+    expect(shown(asked)).toEqual(lines)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Let 1 person act as you' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'true'))
+    const onPage = screen.getByRole('note')
+    expect(onPage).toHaveTextContent('Everyone you add acts as you')
+    expect(shown(onPage)).toEqual(lines)
+    // Named, never linked: a navigation from here would drop the unsaved Slack form.
+    expect(within(onPage).getByText('Schedule', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(onPage).queryByRole('link')).toBeNull()
+
+    await user.click(toggle())
+    await waitFor(() => expect(screen.getByRole('note').textContent).toBe(SHORT_WARNING))
+  })
+
+  it('adds the not-checked line on the next read when the check is turned off while sharing is on', async () => {
+    let verify = true
+    vi.spyOn(api, 'getSlackSharedAccess').mockImplementation(async () => data({ enabled: true, verify_with_slack: verify }))
+    onTestFinished(() => { focusManager.setFocused(undefined) })
+    renderWithProviders(<SlackSharedAccess />)
+    expect(await screen.findByRole('note')).not.toHaveTextContent(NOT_CHECKED_LINE)
+    verify = false
+    act(() => { focusManager.setFocused(false); focusManager.setFocused(true) })
+    await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent(NOT_CHECKED_LINE))
   })
 
   it('says Slack does not check listed IDs when verify_with_slack is off', async () => {
@@ -65,13 +120,6 @@ describe('Share Slack access', () => {
     vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled: true, verify_with_slack: true }))
     renderWithProviders(<SlackSharedAccess />)
     expect(await screen.findByRole('note')).not.toHaveTextContent('Slack does not check the IDs you add.')
-  })
-
-  it('keeps the warning on the page while on', async () => {
-    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled: true }))
-    renderWithProviders(<SlackSharedAccess />)
-    expect(await screen.findByRole('note')).toHaveTextContent('Only add people you trust.')
-    expect(toggle()).toHaveAttribute('aria-checked', 'true')
   })
 
   it('turns on only after a confirm that names who gets access, and a cancel changes nothing', async () => {
@@ -578,10 +626,19 @@ describe('Share Slack access', () => {
     const { unmount } = renderWithProviders(<SlackSharedAccess />)
     expect(await screen.findByText("Only you can change this list or switch, turn on YOLO or change the approval mode. Each person can answer only the tool prompts their own messages asked for, “Trust session” included; you can answer any. In Slack Code, each person works only in the code channels they open, and only you can change a code channel's settings.")).toBeInTheDocument()
     unmount()
-    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled: true, read_only: true }))
-    renderWithProviders(<SlackSharedAccess />)
-    await screen.findByText(/^To change this, open Settings/)
-    expect(screen.queryByText(/^Only you can change this list/)).toBeNull()
+    // Off, one short line says who may change what; the rest waits until people have access.
+    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled: false }))
+    const off = renderWithProviders(<SlackSharedAccess />)
+    expect(await screen.findByText('Only you can change this list or switch, turn on YOLO or change the approval mode.')).toBeInTheDocument()
+    expect(screen.queryByText(/Each person can answer only the tool prompts/)).toBeNull()
+    off.unmount()
+    for (const enabled of [true, false]) {
+      vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled, read_only: true }))
+      const remote = renderWithProviders(<SlackSharedAccess />)
+      await screen.findByText(/^To change this, open Settings/)
+      expect(screen.queryByText(/^Only you can change this/)).toBeNull()
+      remote.unmount()
+    }
   })
 
   it('tells a remote viewer nothing about removing someone it cannot remove', async () => {

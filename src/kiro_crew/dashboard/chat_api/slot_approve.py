@@ -237,6 +237,8 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     ``shared_crew.teammate_access``), or an app with the session approval grant.
     """
     state: DashboardState = request.app["state"]
+    # Before any wait: a card's YOLO pressed before an off-switch never outlives it.
+    off_fence = safety_override().off_epoch
     denied = await deny_session_approval_caller(request, "chat_slot_approve")
     if denied is not None:
         return denied
@@ -728,8 +730,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                 mode="yolo",
                 resource=str(request_id or ""),
             )
-        result = await asyncio.to_thread(safety_override().activate, "dashboard")
-        if not result.active:
+        result = await asyncio.to_thread(
+            safety_override().activate, "dashboard", off_fence=off_fence
+        )
+        # An off-switch that ran after the arm went in refuses it too: no session
+        # gets the inherited approval of a grant already ended.
+        if not result.active or safety_override().off_epoch != off_fence:
             # Same two-reason split as ``api_chat_mode``: an ``approval_modes``
             # deny of ``yolo`` is a permanent policy answer the client can render
             # (403 + the code the picker already understands), while anything else
@@ -740,6 +746,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                     operation="tool_approval:yolo",
                     mode="yolo",
                     resource=request_id,
+                )
+            if safety_override().off_epoch != off_fence:
+                return await mode_scope.refuse_yolo_off(
+                    audit_caller(), "tool_approval:yolo", str(request_id or "")
                 )
             return web.json_response(
                 {"ok": False, "error": "safety override activation refused"},

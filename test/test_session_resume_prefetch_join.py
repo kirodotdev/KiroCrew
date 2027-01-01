@@ -126,6 +126,41 @@ async def test_a_foreground_send_joins_a_background_resume_prefetch(cfg, tmp_pat
     await mgr.close_all()
 
 
+@pytest.mark.asyncio
+async def test_a_send_counts_the_engine_of_a_prefetch_that_restored_nothing(
+    cfg, tmp_path, monkeypatch
+):
+    """It waited for that engine and starts another, which is off its three."""
+    from kiro_crew.agent_sdk.start_tries import one_try
+
+    sid, key = "prior-sid-join-refused", "dashboard:join-refused-prefetch"
+    gate, entered, spent = asyncio.Event(), [], []
+    saved = _saved_session_factory(tmp_path, monkeypatch, sid, gate, [], entered)
+
+    def factory(*args, **kwargs):
+        m = saved(*args, **kwargs)
+        m.client.set_resume_session_id = lambda _sid: None  # the load restores nothing
+        return m
+
+    mgr = SessionManager(cfg, provider_factory=factory)
+    mgr._session_map.set(key, sid)
+    ahead = {"speculative": True, "speculative_resume": True}
+    prefetch = asyncio.create_task(
+        mgr.get_or_create(key, start_priority=StartPriority.BACKGROUND, **ahead)
+    )
+    await async_wait_until(lambda: len(entered) == 1, describe=lambda: len(entered))
+    with one_try(False, spent=spent.append):
+        send = asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND))
+    await async_wait_until(lambda: _parked_on_the_prefetch(mgr, key), describe=lambda: spent)
+    gate.set()
+    with pytest.raises(SpeculativeResumeRefused):
+        await await_until(prefetch, what="the prefetch that restored nothing")
+    provider, _is_new, _resumed = await await_until(send, what="the send")
+    assert spent == [1] and entered[1:] == [provider]
+    mgr.release(key)
+    await mgr.close_all()
+
+
 async def _supersede_a_queued_prefetch(
     mgr: SessionManager, key: str, entered: list, **claim
 ) -> tuple:
@@ -581,6 +616,8 @@ async def test_a_foreground_send_does_not_wait_forever_on_a_wedged_resume_prefet
 
 class _EndsAsTheBoundExpires(asyncio.Event):
     """A start event that is set at the moment the claim's bounded wait times out."""
+
+    claims_waiting = engines_spent = 0
 
     async def wait(self) -> bool:
         self.set()

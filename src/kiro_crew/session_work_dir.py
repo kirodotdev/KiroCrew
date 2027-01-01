@@ -50,7 +50,10 @@ remedy, the same way it treats the alias backlog.
 Two callers. The session's own provider reclaims its directory at shutdown,
 once its client has confirmed the process tree dead; its provenance is the
 factory flag, so an absent marker is allowed, and a present marker must name
-this data home AND this process exactly. The gateway sweeps the workspace root
+this data home AND this process exactly. A kill that left a descendant running
+cannot confirm that, so the provider hands its directory to
+:func:`defer_reclaim` and the gateway's hourly wake finishes the same reclaim,
+under the same rule, once those processes are gone. The gateway sweeps the workspace root
 for what a predecessor of its OWN data home left -- at boot, right after the
 pid ledger was reaped, and on the hourly maintenance wake -- taking only MARKED
 directories of this home whose gateway is another pid with no entry left in the
@@ -63,14 +66,16 @@ that is not ours is a predecessor's.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
 import re
 import secrets
 import stat
+import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -471,8 +476,10 @@ def mark_run_dir(work_dir: Path) -> bool:
     replaces one this home's predecessor wrote; never touches another home's
     or an unreadable one, and returns ``False`` for those. The shutdown path
     keys on the factory flag, so a refused marker never fails session start --
-    the directory simply continues unmarked and unsweepable.
+    the directory simply continues unmarked and unsweepable. A session starting
+    here takes back a deferred reclaim of it first (:func:`take_back_deferred_reclaim`).
     """
+    take_back_deferred_reclaim(work_dir)
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -981,6 +988,96 @@ def _reclaim_by_name(
     except (OSError, RecursionError, UnicodeError, ValueError):
         return False
     return True
+
+
+#: The deferring provider's retry: ``True`` once it removed the directory.
+DeferredRetry = Callable[[], Awaitable[bool]]
+#: Run directories whose provider's shutdown could not reclaim them yet because
+#: its kill left a process running (``acp_lifecycle._reclaim_work_dir``). Keyed on
+#: the resolved path; the value is the retry, which holds only the directory, the
+#: registry claim and the PIDs the kill left. The hourly wake awaits each retry
+#: (:func:`retry_deferred_reclaims`) until it removes the directory. A session
+#: that starts in it through :func:`mark_run_dir` or the runtime's cwd check
+#: (``runtime_session_setup._ensure_unbound_session_workspace``) takes it back
+#: first, and the lock orders that against a retry's removal
+#: (:func:`reclaim_deferred`); a registered session that names the directory
+#: refuses the retry's claim.
+_DEFERRED_RECLAIMS: dict[str, DeferredRetry] = {}
+_DEFERRED_LOCK = threading.Lock()
+#: Entries kept at once; past it the oldest is given up, with a warning.
+DEFERRED_RECLAIM_MAX_ENTRIES = 256
+
+
+def _deferred_key(work_dir: str | Path) -> str:
+    return os.path.normcase(os.path.realpath(work_dir))
+
+
+def defer_reclaim(work_dir: Path, retry: DeferredRetry) -> None:
+    """Hand *work_dir* to the hourly wake, which awaits *retry* until it removes it.
+
+    Called by the provider whose shutdown found its process tree not confirmed
+    dead. An entry given up past :data:`DEFERRED_RECLAIM_MAX_ENTRIES` leaves the
+    directory as it was, for the next boot's sweep, as before.
+    """
+    key = _deferred_key(work_dir)
+    with _DEFERRED_LOCK:
+        _DEFERRED_RECLAIMS.pop(key, None)
+        _DEFERRED_RECLAIMS[key] = retry
+        while len(_DEFERRED_RECLAIMS) > DEFERRED_RECLAIM_MAX_ENTRIES:
+            oldest = next(iter(_DEFERRED_RECLAIMS))
+            del _DEFERRED_RECLAIMS[oldest]
+            logger.warning(
+                "session work dirs: gave up the deferred reclaim of %s (more than %d "
+                "waiting); it stays until the next gateway start",
+                oldest,
+                DEFERRED_RECLAIM_MAX_ENTRIES,
+            )
+
+
+def take_back_deferred_reclaim(work_dir: str | Path) -> None:
+    """Drop a deferred reclaim of *work_dir*: a session is starting in it again."""
+    key = _deferred_key(work_dir)
+    with _DEFERRED_LOCK:
+        _DEFERRED_RECLAIMS.pop(key, None)
+
+
+def deferred_reclaims() -> list[tuple[Path, DeferredRetry]]:
+    """Each deferred directory and its retry."""
+    with _DEFERRED_LOCK:
+        return [(Path(key), retry) for key, retry in _DEFERRED_RECLAIMS.items()]
+
+
+def reclaim_deferred(work_dir: Path, retry: DeferredRetry) -> bool:
+    """Run the shutdown reclaim of *work_dir* if *retry* still holds its deferral.
+
+    The reclaim is :func:`reclaim_session_work_dir` with the shutdown's own rule,
+    run under the lock a starting session takes, so a start cannot slip in
+    between the check and the removal. The entry ends once the directory is gone
+    or holds something besides residue.
+    """
+    key = _deferred_key(work_dir)
+    with _DEFERRED_LOCK:
+        if _DEFERRED_RECLAIMS.get(key) is not retry:
+            return False
+        removed = reclaim_session_work_dir(work_dir)
+        # A refusal on a tree that still holds only residue (a busy file, a
+        # transient error) is tried again next wake; a gone or kept one is done.
+        if removed or not _run_dir_holds_only_residue(work_dir):
+            del _DEFERRED_RECLAIMS[key]
+        return removed
+
+
+async def retry_deferred_reclaims() -> int:
+    """Await every deferred directory's retry, for the hourly wake; the count removed."""
+    removed = 0
+    for work_dir, retry in await asyncio.to_thread(deferred_reclaims):
+        try:
+            removed += bool(await retry())
+        except Exception:
+            logger.debug("deferred work dir reclaim failed for %s", work_dir, exc_info=True)
+    if removed:
+        logger.info("session work dirs: reclaimed %d deferred run director(ies)", removed)
+    return removed
 
 
 def sweep_predecessor_work_dirs(

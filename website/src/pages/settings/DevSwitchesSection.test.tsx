@@ -1,5 +1,5 @@
 /**
- * Settings > Developer > Feature Previews > Chats that act on their own: five config
+ * Settings > Developer > Feature Previews > Chats that act on their own: six config
  * switches on their own keys, one restart note for the group, a restart badge
  * against the gateway's start values, and the waiting-updates row locked while
  * the switch above it is off.
@@ -31,11 +31,16 @@ const RESOURCES = { name: /Tell a chat when a file or page it follows changes/ }
 const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
 const LOOPS = { name: /Keep a chat's Loop check-ins running through a restart/ }
+const CLAIM = { name: /Recheck scheduled messages that wait/ }
 const NEEDS_PARENT = 'Needs the switch above: it works only while that switch is on.'
 const NEEDS_PARENT_SAVED_ON = 'Off for now: saved on, but it works only while the switch above is on.'
 const NEEDS_SETUP = 'Setup needed: it cannot work until a one-time setup is done.'
 const SETUP_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#chat-inbox-for-events'
-const EFFECT = /^On, /
+/** Any row's own line on what it does, whichever row it is. */
+const EFFECT = /^(The chat then acts|Off, a restart loses|Turning it off changes|One that is no longer)/
+const UNATTENDED = 'The chat then acts on it with no one watching.'
+const DURABLE_OFF = 'Off, a restart loses those waiting updates.'
+const INBOX_OFF = 'Off, a restart loses those waiting messages.'
 const RESTART_NOTE = /A tag on a switch says how it changes at the next restart\./
 
 // What `/api/status` reports: only the switch that waits for a restart. The three
@@ -43,6 +48,7 @@ const RESTART_NOTE = /A tag on a switch says how it changes at the next restart\
 const ALL_OFF = {
   'channel_servers.webhook_inbox': false,
   'channel_servers.loops_on_schedule': false,
+  'channel_servers.wake_policy_at_claim': false,
 }
 
 let qc: QueryClient
@@ -86,6 +92,7 @@ describe('DevSwitchesSection', () => {
       [DURABLE, 'mcp_gateway.resource_subscriptions.event_service'],
       [INBOX, 'channel_servers.webhook_inbox'],
       [LOOPS, 'channel_servers.loops_on_schedule'],
+      [CLAIM, 'channel_servers.wake_policy_at_claim'],
     ]
     for (const [name, key] of pairs) {
       const toggle = await screen.findByRole('switch', name)
@@ -103,7 +110,7 @@ describe('DevSwitchesSection', () => {
     await waitFor(() => expect(within(areaOf(inbox)).getByTestId('restart-required-badge')).toBeInTheDocument())
     expect(within(areaOf(screen.getByRole('switch', EVENTS))).queryByTestId('restart-required-badge')).toBeNull()
     // The badge is the one restart signal; the event row says what it does when on.
-    expect(within(areaOf(screen.getByRole('switch', EVENTS))).getByText(/finds out as soon as a tool reports back, without you checking\. It then acts on it with no one watching\./)).toBeInTheDocument()
+    expect(within(areaOf(screen.getByRole('switch', EVENTS))).getByText(UNATTENDED)).toBeInTheDocument()
     expect(screen.queryByText(/Restart .* to apply/)).toBeNull()
   })
 
@@ -137,8 +144,7 @@ describe('DevSwitchesSection', () => {
     wrap(<DevSwitchesSection />)
     const loops = await screen.findByRole('switch', LOOPS)
     expect(loops).toHaveAttribute('aria-checked', 'false')
-    // The visible line says what a loop is, without the tip.
-    expect(within(areaOf(loops)).getByText("On, Loop check-ins (the chat waking itself when quiet) survive restarts. Off changes new ones; moved ones keep running.")).toBeInTheDocument()
+    expect(within(areaOf(loops)).getByText('Turning it off changes new ones only.')).toBeInTheDocument()
     expect(within(areaOf(loops)).queryByTestId('restart-required-badge')).toBeNull()
     cleanup()
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { loops_on_schedule: true } })
@@ -226,21 +232,16 @@ describe('DevSwitchesSection', () => {
     expect(screen.getByRole('switch', RESOURCES)).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('shows an "On, ..." line on every row, gain first, then the unattended part, and none on a row the switch above holds', async () => {
+  it('says in one line on every row that a chat acts unattended, or what off loses', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ mcp_gateway: { resource_subscriptions: { enabled: true } } })
     wrap(<DevSwitchesSection />)
     await screen.findByRole('switch', INBOX)
-    for (const name of [EVENTS, RESOURCES, DURABLE, INBOX]) {
-      const line = within(areaOf(screen.getByRole('switch', name))).getByText(EFFECT)
-      // Gain first, then the unattended part, then what stops when off, last.
-      const text = line.textContent ?? ''
-      expect(text).toMatch(/^On, /)
-      expect(text.indexOf('acts on it with no one watching.')).toBeGreaterThan(0)
-      expect(text.indexOf(' Off, ')).toBeGreaterThan(text.indexOf('acts on it with no one watching.'))
+    for (const [name, line] of [[EVENTS, UNATTENDED], [RESOURCES, UNATTENDED], [DURABLE, DURABLE_OFF], [INBOX, INBOX_OFF]] as const) {
+      expect(within(areaOf(screen.getByRole('switch', name))).getByText(line)).toBeInTheDocument()
     }
   })
 
-  it('shows no "On, ..." line on the waiting-updates row while the switch above holds it', async () => {
+  it('shows only the dependency line on the waiting-updates row while the switch above holds it', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({})
     wrap(<DevSwitchesSection />)
     const durable = await screen.findByRole('switch', DURABLE)
@@ -262,7 +263,7 @@ describe('DevSwitchesSection', () => {
       expect(sw).toHaveAttribute('aria-disabled', 'true')
       const row = within(areaOf(sw))
       expect(row.getByText('Not in this edition: this edition does not run it. It is still saved on; Turn off clears that saved value.')).toBeInTheDocument()
-      // No "On, ..." line beside it: that would say what this edition does not do.
+      // No line on what it does beside it: this edition does not do it.
       expect(row.queryByText(EFFECT)).toBeNull()
       expect(row.queryByTestId('restart-required-badge')).toBeNull()
       // Under the faded row, so it does not fade with it.
@@ -311,7 +312,43 @@ describe('DevSwitchesSection', () => {
     wrap(<DevSwitchesSection />)
     const loops = await screen.findByRole('switch', LOOPS)
     await waitFor(() => expect(loops.closest('fieldset')).toBeDisabled())
-    expect(screen.getByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
+    expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
+  })
+
+  it('draws the wake check row off by default, says what changes, and tags a change for the restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const claim = await screen.findByRole('switch', CLAIM)
+    expect(claim).toHaveAttribute('aria-checked', 'false')
+    expect(within(areaOf(claim)).getByText('On, one that is no longer allowed never runs.')).toBeInTheDocument()
+    expect(within(areaOf(claim)).queryByTestId('restart-required-badge')).toBeNull()
+    cleanup()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { wake_policy_at_claim: true } })
+    wrap(<DevSwitchesSection />)
+    const saved = await screen.findByRole('switch', CLAIM)
+    await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
+  })
+
+  it('on an LTS build takes no "on" on the wake check row saved off', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const claim = await screen.findByRole('switch', CLAIM)
+    expect(claim).toHaveAttribute('aria-disabled', 'true')
+    expect(within(areaOf(claim)).getByText('Not in this edition: this edition does not run it.')).toBeInTheDocument()
+    fireEvent.click(claim)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it("keeps the wake check row the owner's: a teammate reads it held, the other rows stay theirs", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const claim = await screen.findByRole('switch', CLAIM)
+    await waitFor(() => expect(claim.closest('fieldset')).toBeDisabled())
+    expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
   })
 
@@ -348,7 +385,7 @@ describe('DevSwitchesSection', () => {
     expect(within(areaOf(inbox)).queryByTestId('restart-required-badge')).toBeNull()
   })
 
-  it('without a chat wake inbox locks the event and waiting-updates rows on, links the setup and drops their "On, ..." line', async () => {
+  it('without a chat wake inbox locks the event and waiting-updates rows on, links the setup and drops their own line', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ mcp_gateway: { resource_subscriptions: { enabled: true } } })
     vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: false })
     wrap(<DevSwitchesSection />)

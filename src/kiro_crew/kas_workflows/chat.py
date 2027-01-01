@@ -496,6 +496,24 @@ def workflow_settings(enabled: bool) -> dict[str, Any]:
     return {"workflows": {"enabled": enabled}}
 
 
+async def start_setting(
+    runtime: Any, session_key: str, agents: list[dict[str, Any]] | None, active_agent: str
+) -> tuple[WorkflowStart, list[dict[str, Any]] | None, dict[str, Any] | None]:
+    """What *runtime*'s ``session/new`` for *session_key* sends: ``(start, agents, setting)``.
+
+    *start* is :func:`workflow_start`'s. The agent's allowlist filters KAS's native tools
+    too, so *agents* names the workflow tools for *active_agent* whenever the switch could
+    turn them on (:func:`with_workflow_tools`). A dashboard chat's start states the
+    setting, on or off: KAS saves it on the session record and keeps it on any later load
+    that states none. Any other session states nothing (``None``).
+    """
+    start = await workflow_start(runtime, session_key, agents, active_agent)
+    if start.names:
+        agents = with_workflow_tools(agents, active_agent)
+    setting = workflow_settings(start.on) if is_chat_session_key(session_key) else None
+    return start, agents, setting
+
+
 # ── Editing an earlier message while a run is live (gap 3) ──
 #
 # A rewind (``dashboard/chat_rewind.py``) discards the chat's provider
@@ -586,6 +604,14 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
     return live, ended
 
 
+def has_unsettled_launch(slot_key: str) -> bool:
+    """Whether a launch from *slot_key* may have left a run that :func:`runs_since` cannot name."""
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    return router is not None and router.has_unsettled_launch(_chat_id(slot_key))
+
+
 def rewind_refusal(slot_key: str, message_ts: Any) -> dict[str, Any] | None:
     """The 409 body refusing a history rewind from *message_ts*, or None to allow it.
 
@@ -632,6 +658,7 @@ __all__ = [
     "dashboard_wired",
     "forget_workflow_chat",
     "has_kas_workflows",
+    "has_unsettled_launch",
     "note_dashboard_wiring",
     "note_switchable_chat",
     "note_unsettled_switch",

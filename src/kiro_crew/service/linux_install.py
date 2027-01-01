@@ -469,6 +469,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     # proven policy denial and fails open on every indeterminate answer, so a
     # host without SELinux, or in permissive mode, is unaffected.
     blocked, selinux_reason = selinux.blocks_system_unit(bin_path)
+    if not blocked and program != bin_path:  # the launcher the stable link leads to now
+        blocked, selinux_reason = selinux.blocks_system_unit(program)
     if blocked:
         raise ServiceInstallError(selinux_refusal(selinux_reason, headless=headless))
 

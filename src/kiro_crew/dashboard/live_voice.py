@@ -25,11 +25,13 @@ import json
 import logging
 from collections import deque
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Any, Awaitable, Callable, Final, Mapping
 
 from aiohttp import WSMsgType, web
 
 from kiro_crew.dashboard import duplex_voice as duplex
+from kiro_crew.dashboard import live_voice_cards as cards
 from kiro_crew.dashboard import live_voice_tasks as work
 from kiro_crew.dashboard import live_voice_words as words
 from kiro_crew.platform.context import redact_via_context
@@ -43,6 +45,7 @@ from kiro_crew.platform.interfaces_conversation import (
     ToolCall,
 )
 from kiro_crew.provider_checks import bounded
+from kiro_crew.voice_reply import strip_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +83,38 @@ MAX_TELLS = 2
 NO_WORDS_SECS = 3.0
 #: How long after the end of the sound the last words of a sentence can come.
 LAST_WORDS_SECS = 0.3
-#: About how long a text with no sound takes to be read, a character.
-READING_SECS = 0.2
+#: How long the person may be silent after a yes before it counts: "yes" can go on with "but". It
+#: starts when the end of speech is told, 0.6 s late or more, and a new start is told 0.5 s late at
+#: most. So a pause of a second in the sentence is still a pause.
+YES_SECS = 0.8
+#: How long the page may take to say that it played the card's sentence to its end.
+HEARD_SECS = 25.0
+#: No word this long after the question: the person is told once how to answer.
+HINT_SECS = 5.0
+#: How long after the question, or the hint, a yes still means it. Later it can mean anything. 15 s,
+#: and 1 s for the service to tell that the person began.
+ANSWER_SECS = 16.0
+#: How much louder a yes has to be than all that the microphone took while the question was read.
+#: Else it can have begun over the question: the start of speech is told late, nobody knows by how
+#: much. Of 142 short answers of people 139 were so much louder than their own room, and none
+#: that began 0.2 s or more before the question's end was.
+LOUDER = 5
+#: ...and than what was there as the question ended, in its last pieces: that can be a soft start of
+#: the answer. Not when it was no louder than twice the usual moment of the question's time, or than
+#: :data:`HUSH`. It asks 12 to 16 of 568 tries with those 142 again, and 11 are without it.
+LOUDER_THAN_END, END_PIECES, HUSH = 20, 2, 30.0
+#: How long nothing else is told after a card was read, so that a yes can mean only that.
+CARD_SECS = 8.0
+#: About how long a text with no sound takes to be read, a character: Chinese, and any other.
+READING_SECS, READING_LETTER_SECS = 0.2, 0.07
+
+#: With no sound from the page this long, quiet goes to the model in its place. It takes a gap for
+#: the middle of a sentence and answers only once it hears that the sentence is over.
+SOUND_GAP_SECS = 0.5
+_QUIET = bytes(int(TICK_SECS * _BYTES_A_SEC))
+
+#: How long a page that says it plays is believed. It says so again with each sentence.
+PAGE_PLAYS_SECS = 60.0
 
 #: The calls of one turn. Past it the model goes round in circles.
 MAX_CALLS = 10
@@ -104,6 +137,9 @@ _SAID_MORE: Final = (
 )
 _HEARD_AGAIN: Final = {"error": "the sentence is played to another session, which does it"}
 _ONLY_QUIET: Final = {"error": "the person only asked you to be quiet. The work goes on"}
+_FOR_A_CARD: Final = {
+    "error": "these words answered the permission that was read to them. Do nothing more"
+}
 _LEFT: Final = "The stop did not reach all: {} still works, or a part of it only the app can stop."
 _WHICH: Final = {"error": "one task was cancelled by these words already. Do nothing more"}
 
@@ -185,6 +221,12 @@ class _Asked:
     heard: str
 
 
+def _loudness(pcm: bytes) -> float:
+    """How far *pcm* is from silence, on the average."""
+    samples = memoryview(pcm).cast("h")
+    return sum(map(abs, samples)) / len(samples)
+
+
 class _Microphone:
     """The sound of the sentence under way, and a little before it."""
 
@@ -251,6 +293,8 @@ class Conversation:
         self._renewing: "asyncio.Task[None] | None" = None
         self._relay: "asyncio.Task[None] | None" = None
         self._mic = _Microphone()
+        #: When the page's last sound came.
+        self._sound_at = 0.0
         #: One writer of sound at a time, so a replay never mixes with the live sound.
         self._mic_turn = asyncio.Lock()
         self._calls: "asyncio.Queue[_Asked]"
@@ -270,6 +314,8 @@ class Conversation:
         self._kept = True
         #: Of that, what was said before they last began to speak, and since.
         self._before, self._utterance = "", ""
+        #: What the page shows of the turn before the sentence under way, once it shows words of that.
+        self._shown_after: "str | None" = None
         self._sentences_begun = 0
         #: The turn of a call that comes after they began to speak and before a word of it.
         self._wordless: "_Turn | None" = None
@@ -289,10 +335,29 @@ class Conversation:
         # ── its voice ──
         self._sentence = 0
         self._plays = False
-        #: About when all that was sent has been heard, and when told news should have begun.
+        #: The card that was read out last, while a yes can still only mean that one.
+        self._card: "work.News | None" = None
+        self._card_until = 0.0
+        #: Its sentence, by id, until the page says that all of it was played, and when that was.
+        self._unplayed, self._played_at = "", 0.0
+        #: How many sentences they had begun by then. A yes counts only when they began to speak
+        #: once since: the words of a part can be lost.
+        self._begun_before = 0
+        #: How loud each piece of the microphone's sound was up to then, and the loudest since.
+        self._loud_before: "list[float]" = []
+        self._loud_since = 0.0
+        #: The next piece was taken while the question was read, or as it ended.
+        self._over_question = False
+        #: All they said since, in however many turns, until they were silent for a moment.
+        self._to_card = ""
+        #: The card that they were told how to answer: once.
+        self._hinted: "cards.Card | None" = None
+        #: When all that was sent has been heard: a guess until the page tells, which alone knows
+        #: how long a reading takes. And when told news should have begun.
         self._voice_until = self._begins_by = 0.0
-        #: The states the model was told last.
+        #: The states the model was told last, and the tasks the page was.
         self._noted = ""
+        self._shown: "list[dict[str, str]]" = []
 
     # ── start and end ──
 
@@ -300,6 +365,11 @@ class Conversation:
         """BLOCKING. As the last session's own, where it has one."""
         asks = getattr(self._admitted_with, "still_confirmed", None)
         return asks() if callable(asks) else True
+
+    @property
+    def resumes(self) -> bool:
+        """Whether it goes on from what was said over a socket before."""
+        return bool(self._memory.said)
 
     async def start(self) -> "str | None":
         """``None``, or why the first session did not start."""
@@ -311,12 +381,11 @@ class Conversation:
 
     async def run(self, ws: web.WebSocketResponse) -> str:
         """Over the prepared *ws*, after :meth:`start`: the code it ended with, or ``""``."""
-        self._send = ws.send_json
+        self._send, self._sound_at = ws.send_json, self._now()
         assert self._session is not None
         self._listen(self._session)
-        tasks: "list[asyncio.Task[Any]]" = [
-            asyncio.ensure_future(step) for step in (self._read(ws), self._work(), self._clock())
-        ]
+        steps = (self._read(ws), self._work(), self._clock(), self._fill_gaps())
+        tasks: "list[asyncio.Task[Any]]" = [asyncio.ensure_future(step) for step in steps]
         try:
             waiting: "set[asyncio.Future[Any]]" = {*tasks, self.over}
             done, _ = await asyncio.wait(
@@ -339,6 +408,7 @@ class Conversation:
 
     async def aclose(self) -> None:
         """End the sessions. The tasks go on. Safe to call twice."""
+        self._card_again()  # nobody answered it: the next socket asks
         self._keep_turn()
         mine = [t for t in (self._relay, self._renewing) if t is not None]
         self._relay = self._renewing = None
@@ -373,6 +443,8 @@ class Conversation:
                 if len(msg.data) % 2:
                     return
                 if msg.data:
+                    self._sound_at = self._now()
+                    self._weigh(msg.data)
                     await self.hear(msg.data)
                 continue
             if msg.type != WSMsgType.TEXT or len(msg.data) > duplex.MAX_TEXT_FRAME_BYTES:
@@ -381,10 +453,39 @@ class Conversation:
                 frame = json.loads(msg.data)
             except ValueError:
                 return
-            if not isinstance(frame, dict) or frame.get("type") != "interrupt":
+            kind = frame.get("type") if isinstance(frame, dict) else None
+            if kind == "playing" and isinstance(frame.get("on"), bool):
+                self._voice_until = self._now() + (PAGE_PLAYS_SECS if frame["on"] else 0.0)
+                continue
+            if kind == "heard":
+                self._was_heard(frame.get("id"))
+                continue
+            if kind != "interrupt":
                 return
-            await self._cut()
+            self._card_unheard()
+            # Always answered: until then the page plays nothing that was on its way to it.
+            await self._cut(asked=True)
             self._now_in.mute = True
+
+    def _weigh(self, pcm: bytes) -> None:
+        """How loud it was while the question was read, and since. The page's own sound alone, in the
+        order it was taken: on the same line the page says that the question was heard."""
+        if self._card is None:
+            return
+        loud = _loudness(pcm)
+        if self._over_question:
+            self._loud_before.append(loud)
+            self._over_question = bool(self._unplayed)
+        # Up to the end of their answer: a knock after it says nothing about it.
+        elif self._speaking or self._sentences_begun == self._begun_before:
+            self._loud_since = max(self._loud_since, loud)
+
+    def _began_after(self) -> bool:
+        """Their answer has its start after the question's end, as far as its sound can tell."""
+        before = self._loud_before or [0.0]
+        end = max(before[-END_PIECES:])
+        soft = end > max(HUSH, 2 * median(before)) and self._loud_since <= LOUDER_THAN_END * end
+        return self._loud_since > LOUDER * max(before) and not soft
 
     async def hear(self, pcm: bytes) -> None:
         """A piece of the microphone's sound."""
@@ -437,6 +538,7 @@ class Conversation:
         if session is not self._session:
             return
         self._session = None
+        self._card_again()  # some of their answer may be lost with it
         self._lost = 1 + (self._lost if self._now() - self._opened_at < STEADY_SECS else 0)
         # Nobody listens now, so all sound is kept: what there is can be the start of a sentence
         # that was not told yet.
@@ -458,6 +560,8 @@ class Conversation:
         acts by it. The news waits for the next pause."""
         self._now_in.mute, self._due_at = True, None
         self._before, self._kept = "", False  # all of the turn is in the sound
+        if self._shown_after is not None:
+            self._shown_after = ""
         self._split_turn()
         self._session, self._cut_off = None, True
         self._replayed, self._heir = self._sentences_begun, None
@@ -493,6 +597,7 @@ class Conversation:
             or self._open_calls
             or now < max(self._voice_until, self._begins_by) + SETTLE_SECS
             or now < max(self._words_at, self._stopped_at) + AFTER_WORDS_SECS
+            or (self._card is not None and now < self._card_until)
         )
 
     async def _replace(self) -> None:
@@ -531,9 +636,10 @@ class Conversation:
                 if self._session is not None and self._now() < hard:
                     await asyncio.sleep(RENEW_NOW_SECS / 3)
                     continue  # the old one still listens
-                if problem == duplex.DUPLEX_NO_ANSWER and tries <= MAX_LOST:
+                waits = (duplex.DUPLEX_NO_ANSWER, duplex.DUPLEX_TOO_MANY)
+                if problem in waits and tries <= MAX_LOST:
                     await asyncio.sleep(tries)
-                    continue  # the network may come back
+                    continue  # the network may come back, or another session end
                 self._end(problem if problem in duplex.START_CODES else duplex.CODE_FAILED)
                 return
         except asyncio.CancelledError:
@@ -567,8 +673,9 @@ class Conversation:
             if again:
                 if self._mic.cut:
                     self._before = "" if self._kept else self._now_in.heard
-                else:
-                    await self._send({"type": "again"})
+                elif self._shown_after is not None:
+                    await self._send({"type": "again", "keep": self._shown_after})
+                    self._shown_after = None
                 self._split_turn()
                 self._stopped_at = now
             # The words of a sentence played again are still to come.
@@ -608,10 +715,21 @@ class Conversation:
         elif isinstance(event, (OwnSpeech, OwnSpeechEnd)):
             if isinstance(event, OwnSpeech) and event.tool:
                 self._desk.audit(event.tool, "ok")
-            if self._held or (not self._heeded and words.stop_level(self._utterance)):
+            if self._held or self._undecided():
                 self._held.append(event)  # what it says to a stop waits until that is done
             else:
                 await self._on_its_voice(event)
+
+    def _undecided(self) -> bool:
+        """What they said may be a stop, or the answer to a card, and was not acted on yet."""
+        if not self._heeded and words.stop_level(self._utterance):
+            return True
+        return self._answers_card()
+
+    def _answers_card(self) -> bool:
+        """What they said since the card was played is an answer to it, as far as it goes."""
+        said = self._to_card
+        return self._card is not None and bool(cards.verdict(said) or cards.is_unclear(said))
 
     async def _on_its_voice(self, event: "OwnSpeech | OwnSpeechEnd") -> None:
         if isinstance(event, OwnSpeech):
@@ -624,6 +742,7 @@ class Conversation:
                 await self._said(duplex.SAID_DONE)
 
     async def _on_speaking(self, on: bool) -> None:
+        self._end_card()  # before this can hold it open
         self._speaking = on
         if not on:
             # Kept until its words came: they can come before this or after.
@@ -631,7 +750,8 @@ class Conversation:
             self._sound_is_done()
             return
         self._held.clear()  # they speak on before it was heard
-        over_voice = self._now() < self._voice_until
+        over_voice = self._is_heard()
+        self._card_unheard()
         await self._cut()
         if self._utterance:
             await self._heed()  # the sentence before this one is whole, and may be a stop
@@ -641,7 +761,7 @@ class Conversation:
             self._keep_turn()
         # A pause inside a sentence: the turn goes on until the model answers.
         self._before = "" if self._kept else self._now_in.heard
-        self._utterance, self._heeded = "", False
+        self._utterance, self._heeded, self._shown_after = "", False, None
         self._sentences_begun += 1
         await self._note()
 
@@ -652,8 +772,9 @@ class Conversation:
             self._sound_is_done()
             return
         self._utterance, self._wordless = f"{self._utterance} {text}".strip(), None
-        shown = self._now_in.heard
-        if self._kept:
+        self._shown_after = self._before
+        shown, begins = self._now_in.heard, self._kept
+        if begins:
             shown = ""
             beside, turn = self._news_beside(), _Turn(persons=True)
             if beside is not None:
@@ -661,12 +782,15 @@ class Conversation:
             self._now_in, self._kept = turn, False
         redacted = redact_via_context(f"{shown} {text}").strip()
         self._now_in.heard = redacted
+        asked = self._card is not None and not self._unplayed
+        if asked and self._sentences_begun > self._begun_before:
+            self._to_card = f"{self._to_card} {text}".strip()
         self._due_at = self._words_at = self._now()
         self._sound_is_done()
         if redacted != f"{shown} {text}".strip():  # a secret in two parts: shown as a whole
-            await self._send({"type": "again"})
+            await self._send({"type": "again", "keep": ""})
             text = redacted
-        await self._send({"type": "final", "text": text})
+        await self._send({"type": "final", "text": text, "begins": begins})
         if words.stop_level(self._utterance):  # the voice at once: it can be the start of more
             await self._cut()
 
@@ -736,6 +860,7 @@ class Conversation:
         if turn.mute:
             return
         text = redact_via_context(piece.text)
+        self._card_again()  # from here on a yes could mean this
         if self._memory.said and self._memory.said[-1][0] == "assistant":
             both = f"{self._memory.said[-1][1]} {text}"
             if (redacted := redact_via_context(both)) != both:
@@ -746,14 +871,165 @@ class Conversation:
         # Sound can not be redacted, so words that were are shown and not played.
         self._plays = text == piece.text and piece.sample_rate > 0
         self._memory.keep("assistant", text)
-        if not self._plays:
-            now = self._now()
-            # The page can read it aloud, so "stop" over it means the voice too.
-            self._voice_until = max(now, self._voice_until) + READING_SECS * len(text)
-        frame = {"type": "reply", "id": self._id(), "text": text, "sound": self._plays}
-        await self._send(frame)
+        # What the page has read when there is no sound, or none that it can play. One that was
+        # redacted is only shown.
+        whole = text == piece.text
+        spoken = redact_via_context(strip_markdown(text)).strip() if whole else ""
+        if spoken and not piece.sample_rate:
+            # The page reads it aloud, so "stop" over it means the voice too.
+            self._voice_until = max(self._now(), self._voice_until) + _reading(text)
+        await self._send(
+            {
+                "type": "reply",
+                "id": self._id(),
+                "text": text,
+                "sound": self._plays,
+                "spoken": spoken,
+            }
+        )
         if turn.news is not None and not (turn.persons and turn.news.waits):
             self._told(turn.news)  # one that waits for them is told by itself, not beside a reply
+
+    async def _read_card(self, news: work.News, card: cards.Card) -> None:
+        """Ask the person for the yes in the gateway's own sentence. It has no sound of the model,
+        so the page's reader speaks it: they hear exactly what they answer."""
+        question = card.text(news.task, self._in_chinese())
+        # A plain sentence loses nothing on its way to the reader but the lines in its names.
+        if duplex.as_read(question) != question.replace("_", " "):
+            self._desk.only_click(news)  # its reader would leave words out
+            return
+        await self._ask_for(news, question)
+        self._told(news)
+        await self._tell(
+            f"[note] The system just asked the person for a permission of {news.task}. A plain yes or "
+            "no goes to the system and not to you. With a wish beside it, as in 'yes, but not that "
+            f"part', it is for you and allows nothing: call send_message to {news.task} with the wish."
+        )
+
+    async def _ask_for(self, news: work.News, text: str) -> None:
+        """Have *text* read out. An answer to the card of *news* counts from its end on."""
+        await self._say(text, confirm=True)
+        self._card, self._unplayed, self._to_card = news, self._id(), ""
+        self._card_until = self._voice_until = self._now() + HEARD_SECS
+        self._loud_before, self._loud_since, self._over_question = [], 0.0, True
+
+    def _in_chinese(self) -> bool:
+        last = next((text for who, text in reversed(self._memory.said) if who == "user"), "")
+        return words.is_chinese(last)
+
+    async def _say(self, text: str, *, confirm: bool = False) -> None:
+        """A sentence of the gateway itself, for the page's reader. The model says nothing beside
+        it, until the person speaks or there is other news. *confirm*: the page tells when all of
+        it was heard."""
+        self._keep_turn()
+        self._now_in, self._due_at = _Turn(founded=True, answered=True, mute=True), None
+        self._sentence += 1
+        self._memory.keep("assistant", text)
+        self._voice_until = max(self._now(), self._voice_until) + _reading(text)
+        # ``spoken``: the page's reader speaks it, in whatever language.
+        frame = {
+            "type": "reply",
+            "id": self._id(),
+            "text": text,
+            "sound": False,
+            "spoken": duplex.as_read(text).strip(),
+        }
+        await self._send({**frame, "confirm": True} if confirm else frame)
+
+    def _was_heard(self, sentence: object) -> None:
+        """The page played a sentence of the gateway's own to its end. Only then can a yes mean
+        the card: how long its reader takes is nothing to guess at."""
+        if self._unplayed and sentence == self._unplayed and self._now() <= self._card_until:
+            self._unplayed, self._voice_until, self._played_at = "", self._now(), self._now()
+            self._card_until = self._now() + CARD_SECS
+            self._begun_before = self._sentences_begun
+
+    def _card_unheard(self) -> None:
+        if self._unplayed:
+            self._card_again()  # they did not hear all of it
+
+    def _card_again(self) -> None:
+        """The card was not heard whole, or something else was said since: it is read again in
+        the next pause, and after :data:`MAX_TELLS` times it waits for a click."""
+        news, self._card, self._unplayed = self._card, None, ""
+        self._to_card = ""
+        if news is not None and news.tries >= MAX_TELLS:
+            self._desk.only_click(news)
+        elif news is not None:
+            self._memory.news.setdefault(news.task, news)
+
+    def _end_card(self) -> None:
+        """No reader, or no answer that began in time: the card waits for a click."""
+        until = self._card_until if self._unplayed else self._played_at + ANSWER_SECS
+        answers = self._to_card or self._unheard()
+        if self._card is not None and self._now() > until and not answers:
+            self._card.tries = MAX_TELLS
+            self._card_again()
+
+    async def _answer_card(self) -> None:
+        """A plain yes or no, whole and with nothing beside it, answers the card read last. Any
+        other words are the model's, also a yes with a condition, and the card is read again
+        before a yes counts: "under no circumstances", a pause, "approve it" is one sentence."""
+        turn, news, heard = self._now_in, self._card, self._to_card
+        if news is None or self._unplayed or not self._is_over(YES_SECS):
+            return
+        if not heard:  # nothing came: the service often misses one short word
+            if self._now() > self._played_at + HINT_SECS:
+                await self._hint(news)
+            return
+        answers, said, self._to_card = self._answers_card(), cards.verdict(heard), ""
+        parts = self._sentences_begun - self._begun_before
+        if not answers:
+            self._card_again()
+            return
+        turn.mute, turn.refuses, self._heeded = True, _FOR_A_CARD, True
+        self._due_at = None
+        self._keep_turn()
+        # Not every part of what they say is written down, and one can be a "not".
+        if cards.is_unclear(heard) or (said == cards.YES and parts > 1):
+            if self._hinted == news.card:
+                self._card_again()  # else the rest of this, after a pause, would be an answer
+            else:
+                await self._hint(news)
+            return
+        if said == cards.YES and not self._began_after():
+            self._card_again()  # it can have begun before they had heard what it allows
+            return
+        number, chinese = news.task.rpartition(" ")[2], self._in_chinese()
+        self._card = None
+        done = await self._desk.answer_card(news, said == cards.YES)
+        if not done:
+            text = self._not_taken(news, chinese)
+        elif said == cards.YES:
+            text = f"好，任务{number}继续。" if chinese else f"Okay, task {number} goes on."
+        else:
+            text = (
+                f"好，没有允许任务{number}。" if chinese else f"Okay, task {number} may not do it."
+            )
+        await self._receipt(turn, text)
+
+    async def _hint(self, news: work.News) -> None:
+        """Say once how to answer. The card stays open, and no yes counts before this was heard."""
+        if self._hinted == news.card:
+            return
+        self._hinted = news.card
+        if not self._desk.still_asks(news):
+            self._card = None  # answered in the app meanwhile
+            return
+        await self._ask_for(news, cards.hint(self._in_chinese()))
+
+    async def _receipt(self, turn: _Turn, text: str) -> None:
+        """What became of their answer, unless they went on to something else meanwhile."""
+        if turn is self._now_in and not self._unheard():
+            await self._say(text)
+
+    def _not_taken(self, news: work.News, chinese: bool) -> str:
+        if self._desk.still_asks(news):
+            self._desk.only_click(news)  # it would be refused again
+            return (
+                "这个要你在应用里点一下。" if chinese else "That one needs your click in the app."
+            )
+        return "这个许可已经不在了。" if chinese else "That permission is not open any more."
 
     def _knows_a_finish(self) -> bool:
         """This turn, or the states the model was given, tell of something that is over."""
@@ -764,15 +1040,20 @@ class Conversation:
     def _id(self) -> str:
         return str(self._sentence)
 
-    async def _said(self, reason: str) -> None:
-        await self._send({"type": "said", "id": self._id(), "reason": reason})
+    async def _said(self, reason: str, **more: bool) -> None:
+        await self._send({"type": "said", "id": self._id(), "reason": reason, **more})
 
-    async def _cut(self) -> None:
-        """Stop the voice now. The page drops what it has not played."""
-        if self._now() < self._voice_until or self._plays:
+    def _is_heard(self) -> bool:
+        """Some of the voice is still to be heard."""
+        return self._now() < self._voice_until
+
+    async def _cut(self, *, asked: bool = False) -> None:
+        """Stop the voice now. The page drops what it has not played. When it *asked*, it is told
+        that this is the answer, also with nothing left."""
+        if asked or self._is_heard() or self._plays:
             self._voice_until = self._now()
             self._plays = False
-            await self._said(duplex.SAID_INTERRUPTED)
+            await self._said(duplex.SAID_INTERRUPTED, **({"asked": True} if asked else {}))
 
     # ── the words that stop ──
 
@@ -780,6 +1061,11 @@ class Conversation:
         """Act on the stop word that the whole of the sentence is, once, without the model. Who
         comes meanwhile waits until that is done."""
         async with self._heeding:
+            news = self._card
+            if news is not None and self._answers_card():
+                if self._desk.still_asks(news) or not words.stop_level(self._utterance):
+                    return  # "do not do it" declines the card, and pauses no task
+                self._card = None  # answered in the app meanwhile: they mean the work
             if not self._heeded and self._utterance:  # its words can be very late
                 level = words.stop_level(self._utterance)
                 self._heeded = bool(level)  # else more words can still make it one
@@ -837,11 +1123,11 @@ class Conversation:
         if text:
             self._memory.news[""] = work.News("", text.strip(), True, "")
 
-    def _is_over(self) -> bool:
+    def _is_over(self, secs: float = LAST_WORDS_SECS) -> bool:
         """The person's sentence is whole. The last words can come a little after the service
         told the end of the sound."""
         quiet = self._now() - max(self._stopped_at, self._words_at)
-        return not self._unheard() and quiet >= LAST_WORDS_SECS
+        return not self._unheard() and quiet >= secs
 
     async def _whole_words(self, turn: _Turn) -> str:
         """Wait for the last words of the *turn* a call came in, also when they begin to speak
@@ -887,7 +1173,7 @@ class Conversation:
                 else:
                     ahead = following
             self._open_calls = self._calls.qsize() + (ahead is not None)
-            if turn is self._now_in and not self._speaking:
+            if turn is self._now_in and not (self._speaking or self._answers_card()):
                 self._keep_turn()
             # It can say "it has started" beside the call: then only what it asked for is owed.
             waits = turn is self._now_in and not turn.mute
@@ -926,6 +1212,8 @@ class Conversation:
         if call.name in work.ACTS and may:
             since = await self._whole_words(turn)
         refusal = turn.refuses if turn.persons else _NOT_ASKED
+        if turn is self._now_in and self._answers_card():
+            refusal = _FOR_A_CARD
         # The model hears the words that stopped the work too, and may ask for the same.
         same = turn.halt is not None and asks.sentence == self._sentence_of_stop
         stops = call.name in ("cancel_task", "pause_task")
@@ -972,6 +1260,14 @@ class Conversation:
 
     # ── time ──
 
+    async def _fill_gaps(self) -> None:
+        """Quiet in place of the page's sound when none came for :data:`SOUND_GAP_SECS`. Not in
+        :meth:`_clock`: a session that is slow to take it holds no stop back."""
+        while True:
+            await asyncio.sleep(TICK_SECS)
+            if self._now() - self._sound_at > SOUND_GAP_SECS:
+                await self.hear(_QUIET)
+
     async def _clock(self) -> None:
         """What nobody's event brings: news, an answer that does not come, a session's age."""
         look_at = 0.0
@@ -984,11 +1280,14 @@ class Conversation:
                     self._memory.news[news.task] = news
                 fresh = {k: n for k, n in self._memory.news.items() if self._desk.stands(n)}
                 self._memory.news = fresh
+                if (tasks := self._desk.shown()) != self._shown:
+                    self._shown = tasks
+                    await self._send({"type": "tasks", "tasks": tasks})
                 kept = self._session is None or self._unheard() or now < self._replay_kept
                 self._mic.holds = self._mic.holds and (kept or self._met_news())
             if not self._heeded and self._is_over():
                 await self._heed()  # also when the session is lost: it needs no model
-            while self._held and (self._heeded or not words.stop_level(self._utterance)):
+            while self._held and not self._undecided():
                 event = self._held[0]
                 try:
                     await self._on_its_voice(event)
@@ -997,6 +1296,8 @@ class Conversation:
                         self._drop(self._session)
                 if self._held and self._held[0] is event:
                     del self._held[0]
+            self._end_card()  # first: a late hint would open it again
+            await self._answer_card()
             if self._session is None:
                 continue
             due = self._due_at
@@ -1043,8 +1344,15 @@ class Conversation:
         if not self._memory.news:
             return
         news = min(self._memory.news.values(), key=lambda one: not one.waits)
+        if not self._desk.stands(news):  # a card can be answered since the last look
+            del self._memory.news[news.task]
+            return
         self._keep_turn()
+        self._card_again()  # from here on a yes could mean this
         news.tries += 1
+        if news.card is not None and news.tries <= MAX_TELLS:
+            await self._read_card(news, news.card)
+            return
         self._due_at = self._now()
         self._now_in = _Turn(news=news, founded=True, owes=True)
         self._begins_by = self._due_at + BEGIN_SECS
@@ -1062,6 +1370,10 @@ def _added(given: "list[tuple[str, str]]", now: "list[tuple[str, str]]") -> Any:
     while same < min(len(given), len(now)) and given[same] == now[same]:
         same += 1
     return now[same:]
+
+
+def _reading(text: str) -> float:
+    return len(text) * (READING_SECS if words.is_chinese(text) else READING_LETTER_SECS)
 
 
 async def _hears(session: ConversationSession, pcm: bytes) -> bool:
@@ -1118,7 +1430,14 @@ async def run_conversation(
         else:
             await duplex._settle([gone])
             limit = int(MAX_CONVERSATION_SECS * 1000)
-            await ws.send_json({"type": "ready", "converses": True, "max_duration_ms": limit})
+            await ws.send_json(
+                {
+                    "type": "ready",
+                    "converses": True,
+                    "resumes": conversation.resumes,
+                    "max_duration_ms": limit,
+                }
+            )
             running = asyncio.ensure_future(conversation.run(ws))
             tasks.append(running)
             both: "list[asyncio.Future[Any]]" = [running, ended]

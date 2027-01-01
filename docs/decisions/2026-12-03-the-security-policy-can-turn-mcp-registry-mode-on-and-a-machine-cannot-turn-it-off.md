@@ -1,5 +1,6 @@
 # The security policy can turn MCP registry mode on, and a machine cannot turn it off
 
+Summary: A top-level `mcp_registry_mode: true` in the security policy puts every machine that reads it in MCP registry mode whatever its own `agent.mcp_registry_mode` says; `kirocrew config get` says the policy sets it, the machine's own value is kept, and a policy without the field changes nothing.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

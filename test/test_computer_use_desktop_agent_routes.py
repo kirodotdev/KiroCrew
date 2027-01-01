@@ -67,6 +67,9 @@ STATE_KEYS = {
     "speak_replies",
     "preview",
     "duplex_voice",
+    "voice_converses",
+    "voice_forgotten",
+    "voice_consent",
     "voice_input",
     "routine_due",
     "timed_stop",
@@ -874,6 +877,23 @@ async def test_a_read_answers_for_an_open_only_when_it_is_asked(panel: _Panel) -
     assert "open" not in body
     _status, body = await panel.call("GET", f"{BASE}?open=gone")
     assert body["open"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [4711, None])
+async def test_a_read_for_the_presses_answers_them_and_reads_nothing_else(
+    panel: _Panel, monkeypatch, count: "int | None"
+) -> None:
+    monkeypatch.setattr(hold_mod, "presses_so_far", lambda: count)
+    _status, body = await panel.call("GET", BASE)
+    assert "presses" not in body
+
+    def read_facts() -> None:
+        raise AssertionError("a click waits for this answer")
+
+    monkeypatch.setattr(panel.agent, "read_facts", read_facts)
+    status, body = await panel.call("GET", f"{BASE}?presses=1")
+    assert (status, body) == (200, {"presses": count})
 
 
 @pytest.mark.asyncio

@@ -20,14 +20,16 @@
  * failed, with no setup line. An LTS row is drawn locked like the dependent row, and
  * saved on, it says so and has its own Turn off button: a saved "on" still changes
  * what the gateway admits, so it must stay clearable. The rows stay drawn, because
- * Settings search and Advanced settings link to them. Only the webhook inbox and loops
- * keys are `restart=True`; the `mcp_gateway` keys apply on the running gateway, so they
- * never take a tag. The "Restart required" tag shows only while a row's saved value differs
+ * Settings search and Advanced settings link to them. Only the webhook inbox, loops and
+ * wake check keys are `restart=True`; the `mcp_gateway` keys apply on the running
+ * gateway, so they never take a tag. The "Restart required" tag shows only while a row's saved value differs
  * from what the gateway started with (`/api/status` `dev_switches_at_start`, which
  * reports only the switches that wait for a restart:
- * `dashboard/dev_switches_at_start.py`). The last row, Loop check-ins on the quiet-time
- * schedule (`channel_servers.loops_on_schedule`), is the owner's (`OwnerOnly`,
- * `config.security`), and an LTS build, which runs no schedule, holds it as rows 1, 3 and 4.
+ * `dashboard/dev_switches_at_start.py`). The last two rows, Loop check-ins on the
+ * quiet-time schedule (`channel_servers.loops_on_schedule`) and a scheduled message
+ * rechecked each time it reaches the chat (`channel_servers.wake_policy_at_claim`), are
+ * the owner's (`OwnerOnly`, `config.security`), and an LTS build, which runs no schedule,
+ * holds them as rows 1, 3 and 4.
  *
  * The event subscriptions row is the agent-facing `mcp_gateway` switch, not the
  * "MCP events" Feature Preview (`mcp_events`) above, which wakes Bots for channel
@@ -59,11 +61,13 @@ type DevSwitchKey =
   | 'mcp_gateway.resource_subscriptions.event_service'
   | 'channel_servers.webhook_inbox'
   | 'channel_servers.loops_on_schedule'
+  | 'channel_servers.wake_policy_at_claim'
 const eventSubscriptionsKey = ['mcp_gateway', 'event_subscriptions', 'enabled'].join('.') as DevSwitchKey
 const resourceSubscriptionsKey = ['mcp_gateway', 'resource_subscriptions', 'enabled'].join('.') as DevSwitchKey
 const eventServiceKey = ['mcp_gateway', 'resource_subscriptions', 'event_service'].join('.') as DevSwitchKey
 const webhookInboxKey = ['channel_servers', 'webhook_inbox'].join('.') as DevSwitchKey
 const loopsKey = ['channel_servers', 'loops_on_schedule'].join('.') as DevSwitchKey
+const claimPolicyKey = ['channel_servers', 'wake_policy_at_claim'].join('.') as DevSwitchKey
 /** The docs section that sets up a chat inbox, for rows that need one. */
 const CHAT_INBOX_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#chat-inbox-for-events'
 
@@ -72,7 +76,7 @@ type KirocrewConfigShape = {
     event_subscriptions?: { enabled?: boolean }
     resource_subscriptions?: { enabled?: boolean; event_service?: boolean }
   }
-  channel_servers?: { webhook_inbox?: boolean; loops_on_schedule?: boolean }
+  channel_servers?: { webhook_inbox?: boolean; loops_on_schedule?: boolean; wake_policy_at_claim?: boolean }
 }
 
 /** Each key's saved value; anything but `true` is off, as the loader reads it. */
@@ -83,6 +87,7 @@ function savedValues(cfg: KirocrewConfigShape): Record<DevSwitchKey, boolean> {
     [eventServiceKey, cfg.mcp_gateway?.resource_subscriptions?.event_service === true],
     [webhookInboxKey, cfg.channel_servers?.webhook_inbox === true],
     [loopsKey, cfg.channel_servers?.loops_on_schedule === true],
+    [claimPolicyKey, cfg.channel_servers?.wake_policy_at_claim === true],
   ]) as Record<DevSwitchKey, boolean>
 }
 
@@ -93,7 +98,8 @@ function switchLabel(key: DevSwitchKey): string {
     case resourceSubscriptionsKey: return i18nT('pages.settings.devSwitchesSection.resource_subscriptions')
     case eventServiceKey: return i18nT('pages.settings.devSwitchesSection.event_service')
     case webhookInboxKey: return i18nT('pages.settings.devSwitchesSection.webhook_inbox')
-    default: return i18nT('pages.settings.devSwitchesSection.loops_on_schedule')
+    case loopsKey: return i18nT('pages.settings.devSwitchesSection.loops_on_schedule')
+    default: return i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim')
   }
 }
 
@@ -259,6 +265,7 @@ export function DevSwitchesSection() {
     [eventServiceKey]: lts ? [ltsLine(eventServiceKey)] : [!resourceOn && needsParent, setupLine],
     [webhookInboxKey]: [lts && ltsLine(webhookInboxKey)],
     [loopsKey]: [lts && ltsLine(loopsKey)],
+    [claimPolicyKey]: [lts && ltsLine(claimPolicyKey)],
   } as Record<DevSwitchKey, Array<ReactNode | null | false>>
   const describedBy = (key: DevSwitchKey) => (rowReasons[key].some(Boolean) || ltsOff(key) ? reasonId(key) : undefined)
 
@@ -331,7 +338,6 @@ export function DevSwitchesSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.event_subscriptions')}
-              hint={i18nT('pages.settings.devSwitchesSection.event_subscriptions_hint')}
               description={!inboxMissing && !lts ? i18nT('pages.settings.devSwitchesSection.event_subscriptions_effect') : undefined}
               descriptionBadge={badge(eventSubscriptionsKey)}
               describedBy={describedBy(eventSubscriptionsKey)}
@@ -345,7 +351,6 @@ export function DevSwitchesSection() {
           </div>
           <SettingsToggle
             label={i18nT('pages.settings.devSwitchesSection.resource_subscriptions')}
-            hint={i18nT('pages.settings.devSwitchesSection.resource_subscriptions_hint')}
             description={i18nT('pages.settings.devSwitchesSection.resource_subscriptions_effect')}
             descriptionBadge={badge(resourceSubscriptionsKey)}
             checked={saved[resourceSubscriptionsKey]}
@@ -359,7 +364,6 @@ export function DevSwitchesSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.event_service')}
-              hint={i18nT('pages.settings.devSwitchesSection.event_service_hint')}
               description={!lts && resourceOn && !inboxMissing ? i18nT('pages.settings.devSwitchesSection.event_service_effect') : undefined}
               descriptionBadge={badge(eventServiceKey)}
               describedBy={describedBy(eventServiceKey)}
@@ -374,7 +378,6 @@ export function DevSwitchesSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.webhook_inbox')}
-              hint={i18nT('pages.settings.devSwitchesSection.webhook_inbox_hint')}
               description={!lts ? i18nT('pages.settings.devSwitchesSection.webhook_inbox_effect') : undefined}
               descriptionBadge={badge(webhookInboxKey)}
               describedBy={describedBy(webhookInboxKey)}
@@ -392,7 +395,6 @@ export function DevSwitchesSection() {
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.devSwitchesSection.loops_on_schedule')}
-                hint={i18nT('pages.settings.devSwitchesSection.loops_on_schedule_hint')}
                 description={!lts ? i18nT('pages.settings.devSwitchesSection.loops_on_schedule_effect') : undefined}
                 descriptionBadge={badge(loopsKey)}
                 describedBy={describedBy(loopsKey)}
@@ -403,6 +405,24 @@ export function DevSwitchesSection() {
                 configKey="channel_servers.loops_on_schedule"
               />
               {reasonsOf(loopsKey, rowReasons[loopsKey])}
+            </div>
+          </OwnerOnly>
+          {/* The owner's (`config.security`): it picks when a scheduled message is checked
+              against policy. An LTS build runs no schedule, so it is held as the inbox rows are. */}
+          <OwnerOnly action="config.security">
+            <div>
+              <SettingsToggle
+                label={i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim')}
+                description={!lts ? i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim_effect') : undefined}
+                descriptionBadge={badge(claimPolicyKey)}
+                describedBy={describedBy(claimPolicyKey)}
+                checked={saved[claimPolicyKey]}
+                disabled={lts || heldOn(claimPolicyKey)}
+                onChange={toggle(claimPolicyKey)}
+                busy={busy}
+                configKey="channel_servers.wake_policy_at_claim"
+              />
+              {reasonsOf(claimPolicyKey, rowReasons[claimPolicyKey])}
             </div>
           </OwnerOnly>
         </SettingsCard>
