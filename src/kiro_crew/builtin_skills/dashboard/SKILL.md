@@ -1,7 +1,7 @@
 ---
 name: dashboard
 description: "Use when you build or change a Bot's Dashboard tab, a page worth returning to with real work woven into its design: dashboard_save stores it, dashboard_apply puts it live, values via declared fields."
-triggers: dashboard, my dashboard, dashboard tab, change my dashboard, another dashboard, dashboard page, show me a different, go back to the old dashboard, build a dashboard, dashboard gallery, dashboard template
+triggers: my dashboard, dashboard tab, another dashboard, different dashboard, old dashboard, new dashboard, dashboard page, dashboard layouts, set up dashboard, create a dashboard, build a dashboard, make a dashboard, design a dashboard, dashboard gallery, dashboard template
 ---
 
 # The Dashboard Tab

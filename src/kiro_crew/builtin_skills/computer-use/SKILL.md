@@ -1,7 +1,7 @@
 ---
 name: computer-use
 description: Read and drive desktop apps through the accessibility layer. Snapshot a window as numbered elements, then click/type/scroll/drag by index or coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11, and a Wayland desktop by element only); off unless enabled in Settings.
-triggers: desktop, desktop app, native app, app window, on screen, click button, type into, accessibility, a11y, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
+triggers: desktop app, desktop window, my desktop, native app, app window, on my screen, on the screen, what on screen, visible on screen, click app button, click button screen, click button dialog, type into app, type into window, type into notepad, a11y tree, accessibility tree, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
 ---
 
 # Computer Use — driving native desktop apps

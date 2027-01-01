@@ -2,7 +2,7 @@
 name: kirocrew-commands
 description: Complete CLI reference for Kiro Crew commands. Use for help, commands, setup, how to, what can you do, getting started, onboarding.
 always: false
-triggers: help, commands, setup, gateway, how to, what can you do, getting started, onboard, browse, auth, doctor, cron, artifact, memory, snapshot, eval, security, kirocrew pod, pod up, pod down, pod ls, pod status, pod logs, pod provision, pod install, pod token
+triggers: kirocrew commands, kirocrew help, kirocrew setup, kirocrew gateway, kirocrew auth, kirocrew doctor, kirocrew cron, kirocrew artifact, kirocrew memory, kirocrew snapshot, kirocrew eval, kirocrew security, crew commands, crew help, crew setup, crew gateway, crew auth, crew doctor, crew cron, crew artifact, crew memory, crew snapshot, crew eval, crew security, how to crew, how to kirocrew, what can you do, getting started, onboard, kirocrew pod, pod up, pod down, pod ls, pod status, pod logs, pod provision, pod install, pod token
 inject_on_trigger: false
 ---
 # Kiro Crew CLI Reference
