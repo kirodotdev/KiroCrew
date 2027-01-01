@@ -5,7 +5,6 @@ src/kiro_crew/acp/child_env_defaults.py	L1
 src/kiro_crew/acp/child_spawn_record.py	L3
 src/kiro_crew/acp/client.py	L6b
 src/kiro_crew/acp/client_claude_session.py	L5b-1
-src/kiro_crew/acp/crew_servers_wait.py	L5b-1
 src/kiro_crew/acp/client_mcp_array.py	L5b-1
 src/kiro_crew/acp/client_permissions.py	L6b
 src/kiro_crew/acp/engine_native_leave.py	L5b-1

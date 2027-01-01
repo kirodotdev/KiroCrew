@@ -42,7 +42,6 @@ from kiro_crew.acp import (
     kas_env_launch,
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
-from kiro_crew.acp.crew_servers_wait import _declared_governed
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
@@ -97,6 +96,7 @@ from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_sessio
 from kiro_crew.acp.session_handle_mcp import (
     MOUNTED_MCP_WAIT_SECS,
     KasGovernanceOffError,
+    _declared_governed,
     wait_own_app_servers,
 )
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, host_refused

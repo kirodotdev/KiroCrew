@@ -825,6 +825,35 @@ def _record_drops(
             report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, name, reason, from_host=False)
 
 
+def _declared_governed() -> bool:
+    """Whether the operator or the security policy declared registry mode; an
+    unreadable answer is ``False``.
+
+    Deliberately NOT ``session_mcp._registry_mode``, which reads an unreadable
+    config as governed: that is the safe direction for WITHHOLDING spec servers,
+    but here governed LOOSENS readiness (the session starts without waiting for
+    Crew's servers), so the safe direction is the opposite one.
+    """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return True
+    try:
+        # Function-local: the loader closes an import cycle through the config plane.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        # A half-read config (an unreadable base or overlay) is not a declaration.
+        if cfg._base_unreadable or cfg._overlay_unreadable:
+            return False
+        return cfg.agent.mcp_registry_mode is True
+    except Exception:
+        logging.getLogger("kiro_crew.acp.runtime").debug(
+            "registry mode unreadable; keeping the readiness timeout", exc_info=True
+        )
+        return False
+
+
 def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
     """The start failure for servers the host's MCP registry dropped, undeclared.
 
