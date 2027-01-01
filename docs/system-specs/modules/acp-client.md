@@ -5751,6 +5751,21 @@ with background jobs on read such a turn. Design record:
   check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
   the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
+- **What the model is told of a memory guard stop.** The host memory guard
+  (`session_memory_guard`) ends a tool tree's processes itself, so KAS may end the job
+  they ran with the same `stopReason="user"`. After a guard pass on the loop stops a
+  tree and ends it, the session whose own runtime ran it gets the same kind of note, by
+  the same steer: the chat's notice, that no person asked for the stop, and to run it
+  again only with fewer jobs at once (`background_stop_notices.tell_model_guard_stop`,
+  through `SessionManager.memory_guard_tell_model`). On a runtime several chats share,
+  that session is the one sharer the tree's root names (`session_memory_guard.owners`),
+  the same one the notice goes to. A stop that failed, a host where the guard stops
+  nothing, a shared runtime whose tree names no single sharer, an engine only a
+  sub-agent holds, and a session reset during the pass (its engine no longer runs the
+  ACP session the pass read) send no note: in each the model that started the tree is
+  unknown or gone. A tree the loop watchdog's hold stops while the loop is silent is told
+  to the chat only (`watchdog_reasons.deliver`). The guard knows no job id, so the note
+  names the tree as the notice does. The word in KAS's end notice stays KAS's.
 - **What the model is told of a person's stop.** That end notice reads the same when a
   person stops the job, and the job rule tells the model not to name a person without proof,
   so it said that it did not know who stopped the job, and often started it again. So each

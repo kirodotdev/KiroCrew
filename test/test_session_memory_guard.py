@@ -873,6 +873,49 @@ class TestPass:
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
         assert stops == [] and manager.told == []
 
+    @staticmethod
+    def _model_notes(manager: FakeManager) -> list[tuple[str, str, str]]:
+        """Give each session an ACP id and keep every model note the pass asks for."""
+        for key, session in manager._sessions.items():
+            session.provider.client.session_id = f"acp-{key}"
+        notes: list[tuple[str, str, str]] = []
+        manager.memory_guard_tell_model = lambda *args: notes.append(args)  # type: ignore[attr-defined]
+        return notes
+
+    def test_a_stop_tells_the_model_of_the_session_that_ran_the_tree_only(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager, stops = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        notes = self._model_notes(manager)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [c.session_key for c in stops] == ["chat-a"]
+        # The chat's own notice, to chat-a's model alone: chat-b's model hears nothing.
+        assert notes == [("chat-a", "acp-chat-a", manager.told[0][1])]
+
+    @pytest.mark.parametrize(("can_stop", "ended"), [(True, 0), (False, 0)])
+    def test_a_tree_that_was_not_stopped_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch, can_stop: bool, ended: int
+    ) -> None:
+        manager, _ = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: can_stop)
+        monkeypatch.setattr(session_memory_guard, "stop", lambda c, p: (ended, "TERM"))
+        notes = self._model_notes(manager)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert len(manager.told) == 1 and "Crew stopped" not in manager.told[0][1]
+        assert notes == []
+
+    def test_a_shared_runtime_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Which chat's model started the tree is unknown, so none is told it did.
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        manager = FakeManager({"chat-a": 100, "chat-c": 100, "chat-b": 200})
+        notes = self._model_notes(manager)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert sorted(key for key, _, _ in manager.told) == ["chat-a", "chat-c"]
+        assert notes == []
+
     def test_a_failed_stop_is_told_once_and_a_later_success_still_reports(
         self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:

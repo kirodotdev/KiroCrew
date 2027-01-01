@@ -26,7 +26,9 @@ which:
   signalling it; elsewhere it stops nothing, because the pinned terminator signals
   nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
-  ledger summary to ``SessionManager.on_memory_guard_stop``.
+  ledger summary to ``SessionManager.on_memory_guard_stop``; after a stop of a tree
+  one session's own runtime ran, it has that session's model told that no person
+  stopped it (``SessionManager.memory_guard_tell_model``).
 
 The next pass runs on the next notifier sample and only while the trigger holds,
 so one tree is stopped per pass and memory is re-read in between.
@@ -1194,3 +1196,9 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     reported = stopped and chosen.runtime_pid not in inputs.unheld
     summary = ledger_summary(chosen, status, trigger, rate) if reported else None
     callback(sharers[0], notice, summary)
+    tell_model = getattr(manager, "memory_guard_tell_model", None)
+    acp_id = acp_ids.get(sharers[0])
+    # Not on an engine only a sub-agent holds: the chat told there is not the session
+    # whose model started the tree.
+    if reported and tell_model is not None and acp_id:
+        tell_model(sharers[0], acp_id, notice)
