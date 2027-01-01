@@ -990,6 +990,14 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.lesson_triggers_runtime", "configured_mode"),
         ("kiro_crew.messaging.renderer", "Renderer.dispatch"),
         ("kiro_crew.subagent_manager.card_tool_results", "CardToolResults.finish"),
+        ("kiro_crew.agent_parts.spec_lookup", "_spec_path_shape_refusal"),
+        ("kiro_crew.crew_log.store_paths", "_checked_crew_log_root"),
+        ("kiro_crew.crew_log.writer", "CrewLogWriter._run_job"),
+        ("kiro_crew.mcp_file_save", "read_settled"),
+        ("kiro_crew.resolved_pass", "resolved_pass"),
+        ("kiro_crew.session_ledger_layout", "resolved_within_once"),
+        ("kiro_crew.work_ledger_store", "binding_path"),
+        ("kiro_crew.work_ledger_store", "undelivered_path"),
     }
 )
 

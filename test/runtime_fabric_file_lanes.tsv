@@ -479,3 +479,8 @@ src/kiro_crew/hook_runtime/script_hooks.py	L5b-2
 src/kiro_crew/lesson_triggers_runtime.py	L8a
 src/kiro_crew/subagent_manager/card_tool_results.py	L4
 src/kiro_crew/messaging/renderer.py	L7a
+src/kiro_crew/resolved_pass_fabric.py	L3
+src/kiro_crew/resolved_pass.py	L3
+src/kiro_crew/session_ledger_layout.py	L6b
+src/kiro_crew/crew_log/store_paths.py	L7a
+src/kiro_crew/mcp_file_save.py	L8a
