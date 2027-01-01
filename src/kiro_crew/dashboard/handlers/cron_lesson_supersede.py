@@ -46,6 +46,8 @@ _CONTRADICTION_PROMPT = (
     "situation falls under both and doing what NEW says there means not doing what OLD "
     "says. Rules about different subjects or different situations do not contradict, even "
     "when they share words, and neither do rules that can both be followed.\n\n"
+    "Quote the complete instruction, including any negation or governing clause. "
+    "If the action boundaries are unclear, answer KEEP.\n\n"
     "OLD: {old_rule}\n\nNEW: {new_rule}\n\n"
     'If they contradict, answer with only this JSON object, with "situation" set to the one '
     'situation both rules cover, "old" set to a verbatim quote from OLD stating what it '
@@ -258,17 +260,17 @@ def _contradiction_verdict(text: str, old_rule: str, new_rule: str) -> str:
     situation_key = _situation_key(reply["situation"])
     old_action = _quote_in_rule(reply["old"], old_rule)
     new_action = _quote_in_rule(reply["new"], new_rule)
-    if (
-        situation_key
-        and situation_key not in _PLACEHOLDER_SITUATIONS
-        and old_action
-        and new_action
-        # The two rules saying the same thing (ignoring outer code ticks and terminal
-        # sentence punctuation) is no contradiction.
-        and old_action != new_action
-    ):
-        return "CONTRADICTORY"
-    return "KEEP"
+    if not situation_key or situation_key in _PLACEHOLDER_SITUATIONS:
+        return "KEEP"
+    if not old_action or not new_action or old_action == new_action:
+        return "KEEP"
+    # A bare glob or identifier can look like prose. If either interpretation
+    # agrees with the other quote, formatting is not evidence for deletion.
+    old_literal = _action_comparison_key(reply["old"], literal=True)
+    new_literal = _action_comparison_key(reply["new"], literal=True)
+    if old_literal in (new_literal, new_action) or new_literal == old_action:
+        return "KEEP"
+    return "CONTRADICTORY"
 
 
 _LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ x]\]\s+)?")
@@ -426,17 +428,18 @@ def _situation_key(value: str) -> str:
     return cur
 
 
-def _action_comparison_key(value: str) -> str:
+def _action_comparison_key(value: str, *, literal: bool = False) -> str:
     """Normalized displayed action for equality checking.
 
     Protects inline code-span contents from Markdown emphasis stripping while
     resolving list markers, outer paired prose delimiters, paired emphasis
     spanning across code spans, and terminal punctuation so formatting-only
-    differences never cause identical actions to look contradictory.
+    differences never cause identical actions to look contradictory. Literal
+    comparison removes only code delimiters after folding case and whitespace.
     """
     cur, spans = _extract_code_spans(_verdict_words(value))
     prev = None
-    while cur != prev:
+    while not literal and cur != prev:
         prev = cur
         cur = _LIST_MARKER_RE.sub("", cur).strip()
         for open_d, close_d in _PAIRED_DELIMITERS:
@@ -466,11 +469,6 @@ def _has_word_boundary(rule: str, start: int, end: int) -> bool:
         left, first = rule[start - 1], rule[start]
         if left.isspace() or left in _CJK_SEPARATOR_PUNCT:
             pass
-        elif rule.endswith("ให้", 0, start) and ("ก" <= first <= "ฮ" or "เ" <= first <= "ไ"):
-            # Thai instructions can attach the action to ให้ without a space.
-            # A negative instruction (e.g. ไม่ให้) is not an affirmative boundary.
-            if any(negation in rule[:start] for negation in ("ไม่", "ห้าม", "อย่า", "มิ")):
-                return False
         elif left in _OPEN_BOUNDARY_CHARS:
             if (
                 left in _APOSTROPHE_CHARS
@@ -526,7 +524,15 @@ def _quote_in_rule(quote: str, rule: str) -> str:
         if _has_word_boundary(rule_clean, idx, end):
             # The judge can omit the delimiters of inline code. Never parse a
             # literal identifier or pattern as prose just because it did so.
-            if any(left <= idx and end <= right for left, right in bounds):
+            span = next(((a, b) for a, b in bounds if a <= idx and end <= b), None)
+            if span is not None:
+                # In code, punctuation belongs to the argument (e.g. main..).
+                # Only whitespace or the edge of the span can delimit it.
+                left, right = span
+                if idx > left and not rule_clean[idx - 1].isspace():
+                    return ""
+                if end < right and not rule_clean[end].isspace():
+                    return ""
                 current = _verdict_words(quote_clean)
                 if not _strip_outer_punctuation(current):
                     return ""

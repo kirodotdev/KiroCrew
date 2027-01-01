@@ -673,9 +673,12 @@ characters and normalizing to NFC) on explicit clause/token boundaries in `old_r
 `new_rule` (`_contradiction_verdict`, `_verdict_words`, `_quote_in_rule`).
 An action quoted from inline code retains its underscores and terminal punctuation
 even if the judge omits the backticks. Ambiguous prose and code matches keep the lesson.
-Repeated sentence punctuation can end a quote, but a range such as `main..HEAD`
-cannot be split there. A Thai instruction can start an action immediately after
-`ให้` unless the preceding text contains a recognized negation.
+Keep the lesson if the quotes match when only code delimiters are removed, or
+if either literal matches the other normalized action. Repeated punctuation
+can end a prose sentence. Inside inline code only whitespace or the span edge
+delimits an argument, so `main..` cannot be shortened to `main`.
+The judge must include the governing clause and any negation. In unsegmented
+text, a connector such as Thai `ให้` alone does not establish an action boundary.
 Rules about different situations, or that can both be followed, do not contradict,
 and a bare verdict, the prompt's blank sample
 object or any other reply keeps the candidate.

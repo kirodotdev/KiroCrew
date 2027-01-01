@@ -444,7 +444,14 @@ def test_non_ascii_words_still_contradict():
         ),
         ("Use main..HEAD", "Use develop", "main", "develop", "KEEP"),
         ("Use report?.csv", "Use data", "report", "data", "KEEP"),
-        ("เมื่อทดสอบให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "CONTRADICTORY"),
+        ("เมื่อทดสอบให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
+        (
+            "เมื่อทดสอบให้เปิดแคช",
+            "เมื่อทดสอบให้ปิดแคช",
+            "เมื่อทดสอบให้เปิดแคช",
+            "เมื่อทดสอบให้ปิดแคช",
+            "CONTRADICTORY",
+        ),
         ("เมื่อทดสอบไม่ให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
         ("ไม่อนุญาตให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
         ("เมื่อทดสอบให้ไม่เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
@@ -460,3 +467,29 @@ def test_non_ascii_words_still_contradict():
 def test_grounded_action_boundaries(old_rule, new_rule, old, new, expected):
     reply = _reply(situation="during testing", old=old, new=new)
     assert _contradiction_verdict(reply, old_rule, new_rule) == expected
+
+
+@pytest.mark.parametrize(
+    ("old_rule", "new_rule", "old", "new"),
+    [
+        (
+            "Exclude dist? files from backups",
+            "Skip `dist?` files during backups.",
+            "dist?",
+            "`dist?`",
+        ),
+        ("Use `__init__`.", "Call __init__ instead.", "`__init__`", "__init__"),
+        ("Use dist?", "Use `dist?`.", "Use dist?", "Use `dist?`."),
+        (
+            "Run `git log main.. --oneline`",
+            "Run `git log main.. --oneline`",
+            "git log main",
+            "git log main..",
+        ),
+        ("Run `echo dist? now`", "Run `echo dist? now`", "echo dist", "echo dist?"),
+        ("หลีกเลี่ยงการตั้งค่าให้เปิดแคช", "ปิดแคช", "เปิดแคช", "ปิดแคช"),
+    ],
+    ids=["glob", "dunder", "inline-glob", "git-range", "code-glob", "thai-governing-clause"],
+)
+def test_compatible_actions_keep_lesson(old_rule, new_rule, old, new):
+    assert _contradiction_verdict(_reply(old=old, new=new), old_rule, new_rule) == "KEEP"
