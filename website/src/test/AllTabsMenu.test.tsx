@@ -511,6 +511,8 @@ describe('AllTabsMenu close control', () => {
     expect(closeBtn('a')).toBeNull()
     expect(closeBtn('b')?.getAttribute('aria-label')).toBe('Close tab')
     expect(closeBtn('c')).not.toBeNull()
+    expect(rowById('b').getAttribute('aria-keyshortcuts')).toBe('Delete')
+    expect(rowById('a').hasAttribute('aria-keyshortcuts')).toBe(false)
     unmount()
     renderMenu({ groups: CLOSABLE })
     openMenu()

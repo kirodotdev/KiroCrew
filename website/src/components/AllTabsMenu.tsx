@@ -235,6 +235,7 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, closeRow, clos
               else rowEls.delete(row.id)
             }}
             className={closable ? 'group' : undefined}
+            aria-keyshortcuts={closable ? 'Delete' : undefined}
             onKeyDown={closable ? (e) => { if (e.key === 'Delete') { e.preventDefault(); if (!e.repeat) closeRow?.(row.id) } } : undefined}
             onFocus={() => { focusedIdRef.current = row.id }}
             onBlur={(e) => {
