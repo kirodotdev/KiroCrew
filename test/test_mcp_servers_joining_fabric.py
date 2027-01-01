@@ -73,11 +73,11 @@ def _stub(name: str) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+def clock(_floor_monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """One clock for when a chat started and was granted its servers, and gatewayd was cut."""
     manual = ManualClock()
     for module in (http_session, http_listener, mcp_session_report):
-        manual.install(monkeypatch, module)
+        manual.install(_floor_monkeypatch, module)
     return manual
 
 
@@ -90,11 +90,11 @@ def gatewayd():
 
 
 @pytest.fixture(autouse=True)
-def one_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
+def one_nonce(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fence has the same nonce, so two texts are equal when their words are."""
     fixed = SimpleNamespace(token_hex=lambda _n: "0a1b2c3d")
-    monkeypatch.setattr(mcp_servers, "secrets", fixed)
-    monkeypatch.setattr(context_mcp_servers_fabric, "secrets", fixed)
+    _floor_monkeypatch.setattr(mcp_servers, "secrets", fixed)
+    _floor_monkeypatch.setattr(context_mcp_servers_fabric, "secrets", fixed)
 
 
 class Chat:
