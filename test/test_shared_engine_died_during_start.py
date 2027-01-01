@@ -7,13 +7,18 @@ it. Those chats sent nothing yet: ``chat_share_fabric`` marks the failure and
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kiro_crew import claims_fabric
+from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.providers import chat_share_fabric
+from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.start_priority import StartPriority
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -121,3 +126,26 @@ async def test_a_message_already_sent_is_never_sent_again_by_the_claim(
     with pytest.raises(RuntimeError):
         await opened[0].prompt("hello")
     assert sent == ["hello"]
+
+
+@pytest.mark.asyncio
+async def test_a_start_on_a_shared_engine_names_no_process_of_its_own(tmp_path: Path) -> None:
+    """A stop waits until the processes its start names have ended (``fenced_start``), and
+    the shared engine carries other chats."""
+    provider = AcpProvider(acp_backend=ACP_BACKEND_KAS)
+    provider._client._work_dir = str(tmp_path)
+    provider._client._agent = "kirocrew"
+    provider._client._resume_session_id = ""
+    engine = MagicMock(spawn=AsyncMock(side_effect=asyncio.CancelledError))
+    share = MagicMock(spec=chat_share_fabric.ChatSharePlacement)
+
+    async def place(found: Any, _scratch: Any) -> Any:
+        return await found()
+
+    share.place = AsyncMock(side_effect=place)
+    provider._prejoined_chat_share = share
+    with patch("kiro_crew.providers.acp.AcpRuntime", side_effect=[MagicMock(), engine]):
+        with pytest.raises(asyncio.CancelledError):
+            await provider._start_kiro_runtime_impl({}, {})
+    engine.spawn.assert_awaited_once()
+    assert provider._starting_runtimes == ()
