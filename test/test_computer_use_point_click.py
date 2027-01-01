@@ -47,6 +47,7 @@ from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import point_click, point_hit_macos, policy, served_call
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.backend import UnsupportedBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -1316,10 +1317,16 @@ def test_a_button_that_only_says_yes_goes_by_what_the_reading_tells(
 @pytest.mark.parametrize("budget", [{}, _THE_CUT], ids=["whole", "cut off"])
 @pytest.mark.parametrize("count", [1, 2])
 def test_no_click_that_asks_nobody_is_stopped_by_what_it_was_judged_on(
-    point_backend: _PointBackend, budget: "dict[str, int]", count: int
+    point_backend: _PointBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: "dict[str, int]",
+    count: int,
 ) -> None:
     """Else the agent would read the same again, and be stopped again."""
     point_backend.posts_points = True
+    # The staged window never changes after a press, so the wait for a change only walks
+    # the same tree again until its time is up, once for every click sent.
+    monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
     names = ("", "Next", "OK", "Preview", "Send", "Yes")
     readings = [(replace(_OPEN, title=one), _hit(_OPEN, title=one)) for one in names]
     readings += [(replace(_OPEN, title="", value=one), _hit(_ICON)) for one in names]

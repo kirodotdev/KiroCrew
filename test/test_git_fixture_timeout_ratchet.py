@@ -31,9 +31,11 @@ in the app's own repository first.
 from __future__ import annotations
 
 import ast
+import unicodedata
 from pathlib import Path
 
 import pytest
+from source_corpus import untraced
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -170,12 +172,19 @@ def _scanned_files(root: Path) -> list[Path]:
 
 def _offenders(root: Path) -> list[str]:
     offenders = []
-    for path in _scanned_files(root):
-        source = path.read_text(encoding="utf-8")
-        if "'git" not in source and '"git' not in source:
-            continue
-        rel = path.relative_to(root).as_posix()
-        offenders.extend(f"{rel}:{line}" for line in unbounded_git_sites(source))
+    with untraced():
+        for path in _scanned_files(root):
+            source = path.read_text(encoding="utf-8")
+            # A site needs a git literal and a spawn reached through an import of
+            # ``subprocess``, so only a file spelling both can hold one. Python
+            # NFKC-folds an identifier, not a string, so only the module name is
+            # looked for in the folded text.
+            if "'git" not in source and '"git' not in source:
+                continue
+            if "subprocess" not in unicodedata.normalize("NFKC", source):
+                continue
+            rel = path.relative_to(root).as_posix()
+            offenders.extend(f"{rel}:{line}" for line in unbounded_git_sites(source))
     return offenders
 
 
@@ -258,3 +267,11 @@ def test_a_planted_file_is_caught_then_cleared(tmp_path: Path, rel: str) -> None
     assert _offenders(tmp_path) == [f"{rel}:2"]
     planted.write_text(_BOUNDED["list_argv"], encoding="utf-8")
     assert _offenders(tmp_path) == []
+
+
+def test_a_module_name_python_folds_to_subprocess_is_caught(tmp_path: Path) -> None:
+    """U+017F is an ``s`` to the parser, so this file imports ``subprocess``."""
+    planted = tmp_path / "test" / "test_folded.py"
+    planted.parent.mkdir()
+    planted.write_text('from subproce\u017fs import run\nrun(["git", "init"])\n', encoding="utf-8")
+    assert _offenders(tmp_path) == ["test/test_folded.py:2"]
