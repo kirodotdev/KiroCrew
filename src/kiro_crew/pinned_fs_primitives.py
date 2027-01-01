@@ -244,14 +244,15 @@ def pin_parent(
     if not parts:  # pragma: no cover - a resolved path always has parts
         raise refusal(f"refusing to open the {what}: empty parent path")
 
+    path_only = getattr(os, "O_PATH", 0) if traverse_only else 0
     if os.path.isabs(resolved_parent):
-        dir_fd = os.open(parts[0], os.O_RDONLY | os.O_DIRECTORY)
+        dir_fd = os.open(parts[0], os.O_RDONLY | os.O_DIRECTORY | path_only)
         rest = parts[1:]
     else:  # pragma: no cover - realpath returns absolute paths
-        dir_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        dir_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | path_only)
         rest = parts
 
-    flags = dir_flags() | (getattr(os, "O_PATH", 0) if traverse_only else 0)
+    flags = dir_flags() | path_only
     try:
         for component in rest:
             try:
