@@ -116,6 +116,48 @@ describe('BotChannelsSection', () => {
     })
 
     it.each([
+      { state: { credentials_rejected: true }, type: 'secret', shown: true },
+      { state: { credentials_rejected: true }, type: 'bot_id', shown: true },
+      { state: { bot_id_changed: true }, type: 'bot_id', shown: true },
+      { state: { bot_id_changed: true }, type: 'secret', shown: false },
+      { state: { held: 'same_bot_twice' as const }, type: 'bot_id', shown: true },
+      { state: { held: 'builtin_same_bot' as const }, type: 'bot_id', shown: true },
+      { state: { held: 'preview_off' as const }, type: 'bot_id', shown: false },
+      { state: { denied: true }, type: 'bot_id', shown: false },
+    ])('judges the Trust hint by what the typed credentials fix: %o', async ({ state, type, shown }) => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, proves_live: true, channel_types: ['wecom'], connections: [{ ...WECOM, ...state }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      const hint = () => !!within(dialog).queryByText('On Trust, anyone you list here can run tools without asking you.')
+      expect(hint()).toBe(false)
+      fireEvent.change(within(dialog).getByTestId(`bot-channel-${type}`), { target: { value: 'new' } })
+      expect(hint()).toBe(shown)
+      fireEvent.change(within(dialog).getByTestId(`bot-channel-${type}`), { target: { value: ' ' } })
+      expect(hint()).toBe(false)
+    })
+
+    it.each([
+      { proves_live: true, state: {}, shown: true },
+      { proves_live: false, state: {}, shown: false },
+      { proves_live: true, state: { denied: true }, shown: false },
+    ])('says beside Add what a listed sender may do on Trust: %o', async ({ proves_live, state, shown }) => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, proves_live, channel_types: ['wecom'],
+        connections: [{ ...WECOM, ...state, refused_senders: [{ id: 'lisi', at: PINNED_NOW }, { id: 'wangwu', at: PINNED_NOW }] }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const add = await screen.findByTestId('bot-channel-wecom-add-lisi')
+      const hints = screen.queryAllByText('On Trust, anyone you list here can run tools without asking you.')
+      expect(hints).toHaveLength(shown ? 1 : 0)
+      expect(add.getAttribute('aria-describedby')).toBe(shown ? hints[0].id : null)
+    })
+
+    it.each([
       [{ held: 'builtin_same_bot' as const }, 'pages.membersPage.bot_channels_status_builtin_same_bot', false],
       [{ held: 'same_bot_twice' as const, held_by: 'Kiki' }, 'pages.membersPage.bot_channels_status_same_bot_twice', false],
       [{ taken_over: true }, 'pages.membersPage.bot_channels_status_taken_over', true],

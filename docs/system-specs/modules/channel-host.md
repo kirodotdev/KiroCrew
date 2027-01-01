@@ -2623,9 +2623,13 @@ or background job holds the chat, or at the next apply. The read's `live` says a
 host runs. Its `proves_live` comes from
 `proof_channel.proves_live()` (the same answer that gives a server its channel at each
 start: yes on Linux, macOS and Windows). The WeCom
-Trust notes in the dialog and Permissions page appear only when it is true and
-the connection is valid, not denied, held or refused, and has neither a changed
-Bot ID nor rejected credentials. A new connection still shows the dialog note;
+Trust notes in the dialog, beside **Add** and on the Permissions page appear only when
+it is true and the connection is valid, not denied, held or refused, and has neither a
+changed Bot ID nor rejected credentials. The dialog judges that as a save of what is typed
+would leave it: a typed Bot ID or Secret answers rejected credentials, a typed Bot ID
+also a changed or already used one. The Permissions page leaves out a connection whose
+row says `real: false` (no `CHANNEL_REAL=1`), since its messages always ask. A new
+connection still shows the dialog note;
 waiting for a restart does not hide either note. A missing `proves_live` hides
 both WeCom notes. Any Slack connection shows the Permissions page's Slack note. Each
 non-refused connection then has its own Restart button, `POST

@@ -328,7 +328,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
                   onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                   testId={`bot-channel-${c.channel_type}`}
                 />
-                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} previewOnNow={previewOn(c.channel_type)} />}
+                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} provesLive={read.data?.proves_live === true} previewOnNow={previewOn(c.channel_type)} />}
               </Fragment>
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
@@ -556,6 +556,18 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
 export const canStartTurns = (c: BotChannelConnection) =>
   c.valid && !c.denied && !c.held && !c.refused && !c.bot_id_changed && !c.credentials_rejected
 
+/** WeCom connection *c* as a save of the typed *tokens* leaves it: either one answers
+ *  rejected credentials, and a new Bot ID also a changed or already used one. */
+function withTyped(c: BotChannelConnection, tokens: Record<string, string>): BotChannelConnection {
+  const botId = !!tokens.bot_id?.trim()
+  return {
+    ...c,
+    credentials_rejected: c.credentials_rejected && !botId && !tokens.secret?.trim(),
+    bot_id_changed: c.bot_id_changed && !botId,
+    held: botId && c.held !== 'preview_off' ? '' : c.held,
+  }
+}
+
 function BotChannelDialog({ slug, member, name, live, provesLive, kind, connection, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
@@ -577,8 +589,8 @@ function BotChannelDialog({ slug, member, name, live, provesLive, kind, connecti
   const queryClient = useQueryClient()
   const form = CHANNEL_FORMS[kind]
   const creating = connection === null
-  const showTrustHint = kind !== 'wecom' || (provesLive && (creating || canStartTurns(connection)))
   const [tokens, setTokens] = useState<Record<string, string>>({})
+  const showTrustHint = kind !== 'wecom' || (provesLive && (creating || canStartTurns(withTyped(connection, tokens))))
   // Empty on a new connection: the saved owner id is the built-in Slack's, which may
   // not be this app's workspace.
   const [senders, setSenders] = useState((connection?.allow_senders ?? []).join(', '))

@@ -77,6 +77,8 @@ export interface BotChannelConnection {
   managed: boolean
   /** The channel host accepts the entry as written. */
   valid: boolean
+  /** The entry talks to the chat app itself; no message of one that does not is proven live. */
+  real?: boolean
   allow_senders: string[]
   /** The conversations the Bot listens in; empty is every conversation. */
   allow_conversations?: string[]

@@ -393,6 +393,8 @@ describe('CrewProfileSettings permission', () => {
     { proves_live: true, held: '', valid: false, shown: false },
     { proves_live: true, held: '', bot_id_changed: true, shown: false },
     { proves_live: true, held: '', credentials_rejected: true, shown: false },
+    { proves_live: true, held: '', real: false, shown: false },
+    { proves_live: true, held: '', real: true, shown: true },
     { proves_live: true, held: '', restart_needed: true, shown: true },
     { proves_live: true, held: '', taken_over: true, shown: true },
     { proves_live: true, held: '', unreachable: true, shown: true },
