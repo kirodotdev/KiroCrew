@@ -20,6 +20,9 @@ import type { ChatMessage } from '../types'
  */
 const msg = (role: string, content = 'x', meta?: Record<string, unknown>): ChatMessage =>
   ({ role, content, cls: '', ...(meta ? { meta } : {}) }) as ChatMessage
+/** A row carrying its own transcript ts — the identity the settle mark names. */
+const at = (role: string, content: string, ts: string, meta?: Record<string, unknown>): ChatMessage =>
+  ({ role, content, cls: '', ts, ...(meta ? { meta } : {}) }) as ChatMessage
 
 const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote'; has_conversation?: boolean }> = []) =>
   ({
@@ -217,6 +220,94 @@ describe('selectContinuable', () => {
       msg('tool', '🔧 gh pr view', { tool_call_id: 'c' }),
     ] })
     expect(selectTurnInterrupted(laterWork)).toBe(true)
+    // The same shape, but the turn settled: the clean settle path stamped
+    // `meta.quiet_end_settled` on the quiet-end row with the ts of this turn's
+    // newest tool row, so the turn is over.
+    const settled = state({ messages: [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', { ...quietMeta, quiet_end_settled: true, quiet_end_settled_ts: 't3' }),
+      at('tool', '🔧 gh pr view', 't3', { tool_call_id: 'c' }),
+    ] })
+    expect(selectTurnInterrupted(settled)).toBe(false)
+    // Turn N settled naming its newest tool row (ts t3); turn N+1 reuses the
+    // queued user row, runs its own tool and is cut off. Its tool row reuses
+    // the provider's call id "c" (DeepSeek numbers calls ``call_0`` again per
+    // turn), so only the row's own ts tells them apart: the newest tool row is
+    // t4, not t3, the mark cannot settle it, and Resume stays offered.
+    const settledThenLaterCutOff = state({ messages: [
+      msg('user', 'patrol'),
+      msg('user', 'queued'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', { ...quietMeta, quiet_end_settled: true, quiet_end_settled_ts: 't3' }),
+      at('tool', '🔧 gh pr view', 't3', { tool_call_id: 'c' }),
+      at('tool', '🔧 edit', 't4', { tool_call_id: 'c' }),
+    ] })
+    expect(selectTurnInterrupted(settledThenLaterCutOff)).toBe(true)
+    // A settled row whose named tool row was dropped by a lazy tail restore has
+    // no identity to compare: the mark stays inert and the turn reads as
+    // interrupted rather than a reused call id closing it.
+    const settledWithNoNamedRow = state({ messages: [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', { ...quietMeta, quiet_end_settled: true, quiet_end_settled_ts: 't9' }),
+      at('tool', '🔧 edit', 't4', { tool_call_id: 'c' }),
+    ] })
+    expect(selectTurnInterrupted(settledWithNoNamedRow)).toBe(true)
+    // Closing the chat during the later tool work stamps `meta.turn_end` on the
+    // newest row (`_mark_turn_end`), but never `quiet_end_settled`: the close
+    // cut the turn off, so Resume stays offered.
+    const cutOffByClose = state({ messages: [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', quietMeta),
+      msg('tool', '🔧 gh pr view', { tool_call_id: 'c', turn_end: true }),
+    ] })
+    expect(selectTurnInterrupted(cutOffByClose)).toBe(true)
+    // A failed turn carries the mark on its error row too; an error is not a
+    // settled end, so Resume stays offered.
+    const failed = state({ messages: [
+      msg('user', 'patrol'),
+      msg('assistant', 'starting…'),
+      msg('error', 'The model failed to generate a response', { turn_end: true }),
+    ] })
+    expect(selectTurnInterrupted(failed)).toBe(true)
+    // A failed turn with file changes: the flush appends a content-less
+    // assistant row after the error and `_mark_turn_end` stamps that newest
+    // row. The mark must not hide the error row below it.
+    const failedWithFileChangeRow = state({ messages: [
+      msg('user', 'edit the file'),
+      msg('assistant', 'starting…'),
+      msg('error', 'The model failed to generate a response'),
+      msg('assistant', '', { turn_end: true, file_changes: [] }),
+    ] })
+    expect(selectTurnInterrupted(failedWithFileChangeRow)).toBe(true)
+    // Quiet end, later tool work, then the turn fails before any reply text:
+    // the flush appends a content-less assistant row after the error and the
+    // runner stamps it. The error must still decide the turn.
+    const failedAfterQuietEndWork = state({ messages: [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', { ...quietMeta, quiet_end_settled: true, quiet_end_settled_ts: 't3' }),
+      at('tool', '🔧 edit', 't3', { tool_call_id: 'c' }),
+      msg('error', 'The model failed to generate a response'),
+      msg('assistant', '', { turn_end: true, file_changes: [] }),
+    ] })
+    expect(selectTurnInterrupted(failedAfterQuietEndWork)).toBe(true)
+    // A settled heartbeat's mark on its quiet-end row is behind a tool row, so
+    // it cannot settle the next heartbeat that ran a tool and failed.
+    const failedAfterSettledHeartbeat = state({ messages: [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', { ...quietMeta, quiet_end_settled: true, quiet_end_settled_ts: 't3' }),
+      at('tool', '🔧 edit', 't3', { tool_call_id: 'c' }),
+      msg('error', 'The model failed to generate a response', { turn_end: true }),
+    ] })
+    expect(selectTurnInterrupted(failedAfterSettledHeartbeat)).toBe(true)
+    // A settled previous turn, then a sub-agent completion opens the next turn
+    // and that turn fails: the older quiet-end mark must not settle it.
+    const failedAfterSubagent = state({ messages: [
+      msg('user', 'first'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', { ...quietMeta, quiet_end_settled: true, quiet_end_settled_ts: 't3' }),
+      at('tool', '🔧 gh pr view', 't3', { tool_call_id: 'c' }),
+      msg('subagent', 'sub-agent finished'),
+      msg('error', 'The model failed to generate a response', { turn_end: true }),
+    ] })
+    expect(selectTurnInterrupted(failedAfterSubagent)).toBe(true)
     const titleOnly = state({ messages: [
       msg('user', 'patrol'),
       msg('tool', '🔧 echo nothing_to_do', { tool_call_id: 'a' }),
