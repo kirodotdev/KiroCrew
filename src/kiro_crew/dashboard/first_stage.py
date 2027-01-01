@@ -365,8 +365,9 @@ class FirstStage:
         # Below the listener guards, which hand on to it what is not theirs.
         crash_guard.install_loop_handler(loop)
         configure_default_executor()
-        if runtime_fabric_on():  # on this thread: the work below asks for both off the loop
+        if runtime_fabric_on():  # on this thread: the work below asks for them off the loop
             from kiro_crew import execution_context_fabric  # noqa: F401, PLC0415
+            from kiro_crew import resolved_pass_fabric  # noqa: F401, PLC0415
             from kiro_crew.dashboard import listen_backlog  # noqa: F401, PLC0415
         # Nobody waits for the list yet, and the page asks for it before anything else.
         self._list = self._keep(self._read_list(), "first-stage-list")
