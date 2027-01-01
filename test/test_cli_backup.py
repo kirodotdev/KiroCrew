@@ -1,7 +1,7 @@
 """Tests for kirocrew backup CLI commands.
 
-These tests are the first callers of the backup infrastructure from PR #63428,
-addressing the First Principles Review requirement for production callers.
+These tests exercise the backup infrastructure: BackupTarget protocol,
+identity hash functions, RestoreJournal, and the preflight/apply_file flow.
 
 Red-when mutation for each test is documented in the test docstring.
 """
@@ -9,6 +9,7 @@ Red-when mutation for each test is documented in the test docstring.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import pytest
@@ -55,10 +56,10 @@ class TestBackupRun:
         rc = backup_main(args)
         assert rc == 0
 
-    def test_backup_with_fake_target_calls_identity(self, tmp_path: Path) -> None:
-        """backup run --fake calls identity functions and writes manifest.
+    def test_backup_copies_real_files(self, tmp_path: Path) -> None:
+        """backup run --fake copies actual component files to storage.
 
-        Red-when mutation: remove memory_identity or tree_identity calls.
+        Red-when mutation: remove the shutil.copy2 or file writing logic.
         """
         from kiro_crew.cli_backup import backup_main
 
@@ -66,7 +67,10 @@ class TestBackupRun:
         home.mkdir()
         storage = tmp_path / "storage"
 
+        # Create real component data
         (home / "config.json").write_text('{"version": 1}')
+        (home / "sessions").mkdir()
+        (home / "sessions" / "test.jsonl").write_text('{"msg":"hello"}\n')
 
         args = argparse.Namespace(
             home=str(home),
@@ -75,15 +79,19 @@ class TestBackupRun:
         )
         rc = backup_main(args)
         assert rc == 0
-        assert storage.is_dir()  # Target directory created
-        # Verify state file written with identity hashes
+        assert storage.is_dir()
+
+        # Verify state file
         state_file = storage / "backup-state.json"
         assert state_file.exists()
-        import json
-
         state = json.loads(state_file.read_text())
-        assert "manifestSha256" in state
         assert "runId" in state
+        run_id = state["runId"]
+
+        # Verify files were copied
+        run_dir = storage / run_id
+        assert (run_dir / "sessions" / "test.jsonl").exists()
+        assert (run_dir / "sessions" / "test.jsonl").read_text() == '{"msg":"hello"}\n'
 
     def test_backup_nonexistent_home_fails(self, tmp_path: Path) -> None:
         """backup run with nonexistent home errors.
@@ -119,19 +127,22 @@ class TestBackupRestore:
         assert rc == 1
 
     def test_restore_full_flow(self, tmp_path: Path) -> None:
-        """backup restore --fake runs preflight, journal.begin, and apply_file.
+        """backup restore --fake restores real files through the journal.
 
-        This exercises the full restore path through RestoreJournal and apply_file.
+        This exercises preflight_manifest, journal.begin, and apply_file.
         Red-when mutation: remove preflight_manifest, journal.begin, or apply_file calls.
         """
         from kiro_crew.cli_backup import backup_main, restore_main
 
-        # First create a backup
+        # Create a home with real data
         home = tmp_path / "home"
         home.mkdir()
         (home / "config.json").write_text('{"version": 1}')
+        (home / "sessions").mkdir()
+        (home / "sessions" / "test.jsonl").write_text('{"msg":"hello"}\n')
         storage = tmp_path / "storage"
 
+        # Run backup
         backup_args = argparse.Namespace(
             home=str(home),
             fake=str(storage),
@@ -139,7 +150,7 @@ class TestBackupRestore:
         )
         assert backup_main(backup_args) == 0
 
-        # Now restore to a new home
+        # Restore to a new home
         restore_home = tmp_path / "restore_home"
         restore_args = argparse.Namespace(
             home=str(restore_home),
@@ -148,10 +159,11 @@ class TestBackupRestore:
         rc = restore_main(restore_args)
         assert rc == 0
         assert restore_home.is_dir()
-        # Verify files were written through apply_file
-        marker = restore_home / "restored" / "marker.txt"
-        assert marker.exists()
-        assert "Restored from backup" in marker.read_text()
+
+        # Verify files were restored
+        restored_session = restore_home / "sessions" / "test.jsonl"
+        assert restored_session.exists()
+        assert restored_session.read_text() == '{"msg":"hello"}\n'
 
     def test_restore_nonexistent_storage_fails(self, tmp_path: Path) -> None:
         """backup restore with nonexistent fake storage errors.
