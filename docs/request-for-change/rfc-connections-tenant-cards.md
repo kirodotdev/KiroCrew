@@ -1,5 +1,6 @@
 ---
 title: Connections cards for vendors with a per-tenant MCP address
+summary: "Nothing on main: every Connections registry entry has one fixed `mcp_url` and `connections/registry.py` has no `{tenant}` template (verified at `f9ad8f5342`). Proposes Connections cards for vendors with a per-tenant MCP address, for [#55916](https://github.com/kirodotdev/KiroCrew/issues/55916); the implementation is proposed in [#55933](https://github.com/kirodotdev/KiroCrew/pull/55933)."
 status: draft
 author: SimonePomata, with kirocrew agent session
 created: 2026-12-22
