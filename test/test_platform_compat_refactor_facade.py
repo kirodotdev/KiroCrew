@@ -371,7 +371,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
         stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
         _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK
-        start_in_tree_job _close_tree_job _end_tree_job
+        start_in_tree_job _close_tree_job _end_tree_job end_tree_job
         """.split()),
     "kiro_crew.platform_compat_swap": tuple("""
         MACOS_SWAP_GROWTH_MARGIN_BYTES _SWAP_USAGE_SYSCTL _SWAPFILE_PREFIX_SYSCTL

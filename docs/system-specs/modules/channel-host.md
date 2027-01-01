@@ -2294,7 +2294,11 @@ and the turn go on.
   `channels` member; for Kiro bot messaging, only that the bot has a session). The calls for one bot are sent one at a time, so a removed bot's
   no is the last one sent: the removal waits for a yes in flight, at most `REVOKE_WAIT_SECS`
   (90 s) with its own call, and past that the restart alone takes the keys away. A yes
-  the host gave up on may still land after the no; the same restart ends it. The
+  the host gave up on may still land after the no; the same restart ends it. Until
+  either the no lands or that tree stop is confirmed, the removal stays pending
+  (`ServerProcess._pending_retirements`) and a later call retries it; if both are
+  unconfirmed, `remove_bot` raises to its caller instead of returning as though the
+  Bot's key had been retired. The
   server also passes every string argument through the same
   `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
   that scrub from the package it ships in, the Rust build asks it of its posture
@@ -2552,7 +2556,14 @@ key file. The policy's yes belongs to the spec it was asked for: a server replac
 while the policy was asked, or while a start read its settings, is asked again
 before anything is spawned, so a channel type the policy denies starts no child. A
 replaced server's child is stopped the bounded way (`_reap`: SIGTERM,
-`STOP_GRACE_SECS`, then SIGKILL), so one that will not stop cannot hold the restart. A denied server is not waited for. A restart keeps the order the host
+`STOP_GRACE_SECS`, then SIGKILL), so one that will not stop cannot hold the restart. On
+Windows the channel server starts suspended in a tree Job (the Job assignment and
+resume run on the subprocess executor, inside the start's reap guard), and a
+launcher that has exited is judged by ending that retained Job rather than by its
+exit code. Every restart path records the tree-stop task (`_restart_reap`) and
+`run` awaits it before spawning the replacement; an unconfirmed stop records
+`last_error` and waits one `RESPAWN_CAP_SECS` backoff before trying again, never
+keeping the channel down until the host restarts. A denied server is not waited for. A restart keeps the order the host
 runs its servers in, so a Bot's first grant of a kind keeps its tool alias. While
 Slack runs over the relay (`slack.transport: relay`) nothing is applied live and
 `live` is false: the relay reads its channel claims once, so a save waits for a

@@ -567,6 +567,17 @@ def _end_tree_job(pid: int, *, expected: tuple[int, int] | None = None) -> bool:
         return True
 
 
+def end_tree_job(pid: int) -> bool:
+    """End the tree Job :func:`start_in_tree_job` put *pid* in, if it still holds one.
+
+    A launcher may exit while the Job's descendants (a channel server and its
+    helpers) still run: this ends them through the retained Job handle only,
+    never by signalling a pid, so a recycled pid is never touched. A no-op
+    returning False when *pid* has no retained Job. Never raises.
+    """
+    return _end_tree_job(pid)
+
+
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:
     """Kill *pid* only while its verified identity is PINNED OPEN.
 
