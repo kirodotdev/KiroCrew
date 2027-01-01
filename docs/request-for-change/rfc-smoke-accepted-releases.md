@@ -1,5 +1,6 @@
 ---
 title: Smoke-accepted harness releases, a tested range that moves on weekly smoke evidence
+summary: "Nothing built; it changes no code. Proposes a committed file of exact harness releases that passed all six weekly smoke scenarios at latest, read only by the warning-only tested-range check and kept current by one weekly data-only PR, with a re-test leg that removes a release on red; answers [#61326](https://github.com/kirodotdev/KiroCrew/issues/61326). Verified at `4a6f4d0532`."
 status: draft
 author: kyleseaman, with Kiro Crew
 created: 2026-12-28
