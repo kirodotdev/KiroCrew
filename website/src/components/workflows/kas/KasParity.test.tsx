@@ -21,6 +21,7 @@ import {
   kasQuestion,
   kasRow,
   kasTranscript,
+  mapKasNodes,
 } from '../../../test/kasFixtures'
 import { KasApprovalCard, KasRunCard } from './KasRunView'
 import { KasRunDetail } from './KasRunDetail'
@@ -261,6 +262,19 @@ describe("a failed step's row", () => {
     const notice = within(cell).getByRole('status')
     expect(notice.className).toContain('[&>strong]:shrink-0')
     expect(within(notice).getByText('Tests still failing')).not.toHaveClass('truncate')
+  })
+
+  it("puts a retry wait's reason below its title, so a narrow card still shows it", () => {
+    const row = kasRow({
+      nodes: mapKasNodes(kasRow().nodes, n =>
+        n.id === 'review' ? { ...n, status: 'running', retryWait: { reason: 'Too many requests', since: 't' } } : n,
+      ),
+    })
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    const notice = within(screen.getByTestId('kas-step-retry-wait')).getByRole('status')
+    expect(notice).toHaveClass('flex-wrap')
+    expect(notice.className).not.toContain('[&>strong]:shrink-0')
+    expect(within(notice).getByText('Too many requests')).toHaveClass('basis-full')
   })
 })
 

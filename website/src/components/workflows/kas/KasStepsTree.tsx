@@ -403,6 +403,8 @@ function TreeNode({
                 ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
                 : null
   // A failure with Kiro Agent's reason takes a line of its own under the name.
+  // A retry wait's title is a sentence, so its reason goes below that: beside
+  // it, a narrow card has no room left for the reason.
   const reason = secondary?.failure && secondary.title ? secondary : null
   const line = (
     <>
@@ -437,7 +439,8 @@ function TreeNode({
           message={reason.text}
           variant="inline"
           impact="minor"
-          className="max-w-full [&>*]:self-start [&>strong]:shrink-0"
+          messagePlacement={shown.retryWait ? 'below' : 'beside'}
+          className={`max-w-full [&>*]:self-start ${shown.retryWait ? '' : '[&>strong]:shrink-0'}`}
           messageClassName="line-clamp-6"
           messageTooltip={reason.text}
         />
