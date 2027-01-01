@@ -1789,6 +1789,9 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
+        from kiro_crew.subagent_manager.turn_session import job_mode_starts, mark_jobs_own
+
+        mark_jobs_own(self._manager, info)
         info._approve_for_me, info._approve_for_me_askers = (
             self._manager._take_spawn_approve_for_me(agent_id, _from_queue, parent_session_key)
         )
@@ -1865,7 +1868,6 @@ class _GateMixin(ManagerComponent):
         # The ladder (``start_rungs``) is shared with a workflow the model starts.
         from kiro_crew.dashboard.answering_mode import run_follows
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
-        from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
         rung = (
             ""
@@ -1875,8 +1877,8 @@ class _GateMixin(ManagerComponent):
                 parent_session_key,
                 info.root_session_key,
                 approval_mode,
-                # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
                 owner_grants=not _owner_grants_withheld,
+                jobs_own=info._jobs_own,
                 follows=run_follows(info),
                 job_answers=lambda: job_mode_starts(self._manager, info),
                 run_key=info.conversation_key or f"subagent:{info.id}",

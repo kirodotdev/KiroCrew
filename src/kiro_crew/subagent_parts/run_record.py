@@ -884,6 +884,10 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # Whether a scheduled job's own work started this run (``turn_session.is_jobs_own``), read
+    # once when it is admitted and kept whoever steers it: an ``"auto"`` it holds is the job's
+    # Trust and ends with it. Never persisted either.
+    _jobs_own: bool = False
     # Whether it follows that chat's approve-for-me too (``approve_for_me._run_allows``):
     # the mode answered the turn, or the run, that asked for it. Read with the flag above,
     # ended by a steer from a turn the mode does not answer, and never persisted either.

@@ -202,6 +202,45 @@ def approval_policy_of(manager: Any, key: str) -> str:
     return "auto" if revoked is not None and not revoked() else ""
 
 
+def is_jobs_own(manager: Any, parent_key: str, root: str, follows: bool | None) -> bool:
+    """Whether what *parent_key* asks is the own work of the scheduled job behind the session
+    *root*: its turn asks (*follows*), or a run such a turn started, whoever steered it since."""
+    if not root.startswith("cron:"):
+        return False
+    run = _run_on(manager, parent_key) if parent_key.startswith("subagent:") else None
+    return follows is True or getattr(run, "_jobs_own", False) is True
+
+
+def mark_jobs_own(manager: Any, info: SubagentInfo) -> None:
+    """Note on the admitted run *info* whether it is a scheduled job's own work."""
+    parent = info.parent_session_key or ""
+    root = info.root_session_key or parent
+    info._jobs_own = is_jobs_own(manager, parent, root, info._deny_follows_chat_mode)
+
+
+async def holds_at_start(
+    manager: Any, parent: str, agent: str, params: dict[str, Any]
+) -> tuple[str, ...]:
+    """What holds the queued spawn *params* for a person as it starts
+    (``subagent_backend_guards.spawn_holds``), read off the loop. The scheduled job behind it
+    is read from the store too: it can have left Trust while the row waited."""
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.subagent_backend_guards import spawn_holds
+
+    root = str(params.get("_root_session_key") or "") or parent
+    await answering_mode.refresh_job(root, getattr(manager, "spawn_dashboard_state", None))
+    return await asyncio.to_thread(spawn_holds, manager, parent, agent, params)
+
+
+def job_withdrew(manager: Any, parent_key: str, root: str, follows: bool | None) -> bool:
+    """Whether the scheduled job behind *root* is off Trust now, for its own work
+    (:func:`is_jobs_own`): an ``"auto"`` stored or forwarded while it was on then counts no
+    more. The caller has read the job from the store (``answering_mode.refresh_job``)."""
+    from kiro_crew.cron_service import run_mode
+
+    return is_jobs_own(manager, parent_key, root, follows) and not run_mode.trusts(root)
+
+
 def parent_auto_starts_spawn(
     manager: Any, parent_key: str, root_key: str = "", follows: bool | None = False
 ) -> bool:

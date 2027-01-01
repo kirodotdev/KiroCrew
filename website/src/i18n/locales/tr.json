@@ -4778,6 +4778,8 @@
       "alert_after_failures_invalid": "Uyarı eşiği 1 ile 10000 arasında bir tam sayı olmalıdır.",
       "approval": "Onay",
       "approval_normal_desc": "Salt okunur komutlar kendiliğinden çalışır. Değişiklik yapan araçlar bir onay kartında onay ister. Profili Güven'deyken bir Bot'un oluşturduğu iş, o profil Güven'de kaldığı sürece sormadan çalışır.",
+      "approval_normal_asks_desc": "Salt okunur komutlar kendiliğinden çalışır. Değişiklik yapan araçlar bir onay kartında onay ister.",
+      "approval_normal_bot_trust_desc": "{{bot}} profili Güven'de olduğu sürece araçlar sormadan çalışır. Güvenlik kuralları geçerliliğini korur. Değişikliklerin onay istemesi için Okuma'yı seçin.",
       "approval_reads_desc": "Salt okunur komutları çalıştırır; belleği, geçmiş sohbetleri, becerileri ve bilgi kitaplığını sormadan arar. Değişiklikler onay ister.",
       "approval_trust_desc": "Tüm araçlar sormadan çalışır. Güvenlik kuralları geçerliliğini korur.",
       "approval_afm_unavailable": "Zamanlanmış çalıştırmalarda kullanılamaz",

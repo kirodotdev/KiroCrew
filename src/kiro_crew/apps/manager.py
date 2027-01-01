@@ -294,6 +294,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _owned_data_dir,
         _pin,
         _pinned_app_dir,
+        _put_back_data,
         _remove_any_shape,
         _remove_in,
         _remove_tree,
@@ -328,6 +329,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _trust_grant_local,
         _trust_grant_repository,
         _uninstall_labels,
+        kept_data_refusal,
         trust_grant_removal_blocked,
         uninstall_app,
     )

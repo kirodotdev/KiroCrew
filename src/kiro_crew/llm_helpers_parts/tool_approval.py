@@ -878,6 +878,7 @@ async def _resolve_permission(
     decides it is whether the rule survives without its pin.
     """
     # Never a sub-agent's call: the owner allowed the rule for the job's own agent.
+    from kiro_crew.dashboard import answering_mode
     from kiro_crew.dashboard.deny_override import (
         call_may_override,
         client_accepts_deny_waivers,
@@ -888,6 +889,14 @@ async def _resolve_permission(
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
     from kiro_crew.wrapper_chain import effective_agent
+
+    # Before anything reads the mode of the scheduled job behind the turn, or of the job
+    # that started the workflow run whose step this is.
+    _launch = current_launch()
+    if _launch is None:
+        await answering_mode.refresh_job(session_key)
+    else:
+        await answering_mode.refresh_job(_launch.lender or "", _launch.state)
 
     # Only with an approver: ``HOOK_BASED`` without one approves what the gate allows.
     if (
@@ -906,7 +915,7 @@ async def _resolve_permission(
     # A mode reaches a run nobody watches as it reaches a chat, a sub-agent's call
     # included: no deny rule it passes there refuses here, where no card could ask. A
     # workflow step under its chat's Trust also passes what the owner already allowed there.
-    _answer = _answer_for(policy, session_key, app or app_run[0], current_launch())
+    _answer = _answer_for(policy, session_key, app or app_run[0], _launch)
     if _answer.mode and call_may_override(event) and client_accepts_deny_waivers(provider):
         _waived |= await asyncio.to_thread(_answer.waivers)
     _waiver_kwargs: dict[str, Any] = {"deny_waivers": _waived} if _waived else {}

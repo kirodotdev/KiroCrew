@@ -3626,6 +3626,8 @@
       "member_pinned_hint": "已绑定到此成员。此定时任务以该成员身份运行。",
       "approval": "审批",
       "approval_normal_desc": "只读命令自动运行，会做更改的工具会在审批卡片上请你确认。Bot 在资料为“信任”时创建的任务，在该资料保持“信任”期间不经询问直接运行。",
+      "approval_normal_asks_desc": "只读命令自动运行，会做更改的工具会在审批卡片上请你确认。",
+      "approval_normal_bot_trust_desc": "只要 {{bot}} 的资料为“信任”，工具就会不经询问直接运行，安全规则仍然生效。想让更改先询问，请选“读取”。",
       "approval_reads_desc": "运行只读命令，并不经询问地搜索记忆、过往聊天、技能和知识库，更改会询问。",
       "approval_trust_desc": "所有工具无需询问即可运行，安全规则仍然生效。",
       "approval_afm_unavailable": "不适用于定时运行",

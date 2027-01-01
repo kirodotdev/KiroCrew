@@ -705,6 +705,7 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _no_unreadable_host_processes,
     _reset_kept_tree_warnings,
     _reset_stripped_quarantine_trees,
 )
