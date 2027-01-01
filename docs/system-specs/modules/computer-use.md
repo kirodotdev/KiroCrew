@@ -9143,6 +9143,11 @@ never the title) whose output starts with `Error:` and names
 `/settings/computer-use?setup=1`; the panel opens the dialog for that parameter
 once and drops it with a replace navigation. A backend refusal that setup can
 clear therefore has to name that page, as `REFUSAL_DISABLED` does.
+Every such row whose output starts with `Error:`, or whose call ended as failed
+(`meta.tool_failed`), has the amber mark of a call that was not carried out, never the green one
+(`utils/computerCallFailed.ts`), in the chat and in an embedded one, also when a person allowed the
+call and the window changed before it came. A server named on the row decides whose tool it is; the
+tool's name counts only without one.
 
 ### Permission probes are ADVISORY, never a gate
 
