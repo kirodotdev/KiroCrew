@@ -694,7 +694,10 @@ export function useAppShell() {
   const sessionsListOnScreen = useSessionsListOnScreen()
   // The sessions list beside a fold is sized from the rail width at once, so
   // the shell's rail track snaps here (App.tsx) rather than animating under it.
-  const foldBesideList = !isMobile && foldSegments !== null && sessionsListOnScreen
+  // Only while the local chat is what is on screen: a relay or remote pane
+  // covering it hides the list, so the rail is the person's again.
+  const localChatCovered = useAppSelector(localCovered)
+  const foldBesideList = !isMobile && foldSegments !== null && sessionsListOnScreen && !localChatCovered
   // Focus mode draws the rail as an overlay with a 0px track (App.tsx), so
   // widening it takes no room from the list: no hold, and its toggle is the
   // ordinary one (it never closes or unpins the list).
@@ -1186,12 +1189,9 @@ export function useAppShell() {
       return true
     }
     // Locked by the fold beside the open sessions list: close the list, which
-    // frees the rail, then expand it as a press on a free toggle would.
-    if (!requestSessionsListClose()) return false
-    navAutoCollapsed.current = null
-    setNavCollapsed(false)
-    safeSetItem('mc-nav', '0')
-    return true
+    // frees the rail. The desktop rail stays compact (rfc-dashboard-chrome-shell,
+    // decision 3): the collapse preference is left as it was.
+    return requestSessionsListClose()
   }
   // Close mobile nav on route change
   useEffect(() => { if (isMobile) closeMobileNavDrawer() }, [location.pathname]) // eslint-disable-line react-hooks/exhaustive-deps

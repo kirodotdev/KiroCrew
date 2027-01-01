@@ -216,5 +216,9 @@ export function useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange
     abandonDrag()
     setSidebarWidth(sidebarStoredAtStart.current)
   }, [foldLocked, abandonDrag])
-  return { paintedSidebarWidth, foldLocked, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth }
+  // Beside a right dock the fold list can be left narrower than it is usable.
+  // It stays open (its pin is kept and it returns when the dock leaves), but it
+  // is inert and hidden from assistive tech so its clipped controls take no focus.
+  const listSqueezed = foldLocked && terminalW > 0 && paintedSidebarWidth < SIDEBAR_MIN
+  return { paintedSidebarWidth, foldLocked, listSqueezed, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth }
 }

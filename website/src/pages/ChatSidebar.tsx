@@ -1,6 +1,11 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
 import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
+import { queryComposer } from './chat/composerFocus'
+
+// shortcut: React 18 drops a boolean `inert` prop, so it is set as the empty-string
+// attribute; switch to `inert` once the app is on React 19.
+const SQUEEZED_LIST_PROPS = { inert: '', 'aria-hidden': true } as unknown as Record<string, unknown>
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -562,7 +567,7 @@ function ChatSidebarBody({
   } = useBoardColumns()
   // After the columns: only board view may widen the sidebar past SIDEBAR_MAX.
   const {
-    paintedSidebarWidth, foldLocked, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth,
+    paintedSidebarWidth, foldLocked, listSqueezed, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth,
   } = useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange, fillsHost, embedded, boardActive: orderedColumns.length > 0 })
   const fullTitlesOnScroll = useFullTitlesOnScrollSetting()
   const needsMeHoverCard = useNeedsMeHoverCardSetting()
@@ -873,6 +878,16 @@ function ChatSidebarBody({
   } = useLaneCycle({ lineageAvailable, boardLaneActive, folders, lane, setLanePersisted })
 
   const sidebarRootRef = useRef<HTMLDivElement>(null)
+  // A list made inert while focus sat inside it would strand that focus on a
+  // hidden control: hand it to the chat composer, or release it to the page.
+  useEffect(() => {
+    if (!listSqueezed) return
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement) || !sidebarRootRef.current?.contains(active)) return
+    const composer = queryComposer()
+    if (composer) composer.focus()
+    else active.blur()
+  }, [listSqueezed])
   // Scroll peek (list lanes of a sidebar with a chat beside it); see
   // chat-sidebar/scrollPeek. Desktop-only by design (the
   // narrow-viewport-required exemption): the peek draws a clipped title in
@@ -1246,7 +1261,7 @@ function ChatSidebarBody({
     <>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="slot-rename-status">{renameAnnouncement}</span>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="folder-rename-status">{folderRenameAnnouncement}</span>
-      <div role="region" aria-label={i18nT('pages.chatSidebar.sessions')} {...uiLocation('sessions.list', sidebarRootRef)} data-row-anim={rowAnimSettled ? 'settled' : 'holding'} onPointerOver={onRootPointerOver} onPointerEnter={() => { pointerInListRef.current = true; if (holdUnreadOrder) setListHovered(true) }} onPointerLeave={e => { pointerInListRef.current = false; releaseHoverPin(); if (holdUnreadOrder || listHovered) setListHovered(false); if (listPressed && e.pointerType !== 'touch') setListPressed(false) }} onPointerDownCapture={e => { if (e.pointerType === 'touch') pressListInside(e) }} onKeyDownCapture={pressListInside} className={`${LIST_SHELL_CLS} flex flex-col shrink-0 relative h-full`} style={rootStyle}>
+      <div role="region" aria-label={i18nT('pages.chatSidebar.sessions')} {...uiLocation('sessions.list', sidebarRootRef)} data-row-anim={rowAnimSettled ? 'settled' : 'holding'} onPointerOver={onRootPointerOver} onPointerEnter={() => { pointerInListRef.current = true; if (holdUnreadOrder) setListHovered(true) }} onPointerLeave={e => { pointerInListRef.current = false; releaseHoverPin(); if (holdUnreadOrder || listHovered) setListHovered(false); if (listPressed && e.pointerType !== 'touch') setListPressed(false) }} onPointerDownCapture={e => { if (e.pointerType === 'touch') pressListInside(e) }} onKeyDownCapture={pressListInside} className={`${LIST_SHELL_CLS} flex flex-col shrink-0 relative h-full`} style={rootStyle} {...(listSqueezed ? SQUEEZED_LIST_PROPS : {})}>
       {/* Scroll peek: full titles in a floating, click-through layer. The
           card itself keeps `sidebarWidth`. */}
       <ScrollPeekLayer titles={peekTitles} />

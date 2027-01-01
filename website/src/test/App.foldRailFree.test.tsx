@@ -28,7 +28,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import dashboardReducer from '../store/dashboardSlice'
 import chatReducer from '../store/chatSlice'
 import notificationsReducer from '../store/notificationsSlice'
-import instancesReducer from '../store/instancesSlice'
+import instancesReducer, { setActiveId } from '../store/instancesSlice'
 import App from '../App'
 import { ThemeProvider } from '../hooks/useTheme'
 import { api } from '../api/client'
@@ -120,6 +120,7 @@ globalThis.ResizeObserver = class {
 } as unknown as typeof ResizeObserver
 
 /** Renders App at /chat (nav rail visible, no store page mounted). */
+let lastStore: ReturnType<typeof configureStore> | null = null
 function renderApp() {
   const store = configureStore({
     reducer: {
@@ -129,6 +130,7 @@ function renderApp() {
       instances: instancesReducer,
     },
   })
+  lastStore = store
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <Provider store={store}>
@@ -147,9 +149,9 @@ function renderApp() {
 afterEach(() => { segmentsMock.value = null; listMock.open = true; listMock.closable = true; cleanup(); __resetSessionsListOnScreen(); localStorage.clear() })
 
 /** Renders App and waits for its first reads and the nav rail to land. */
-async function renderSettled() {
+async function renderSettled(navPref: '0' | '1' = '0') {
   // The person's rail is expanded (`mc-nav` 0), so only the fold can take it compact.
-  localStorage.setItem('mc-nav', '0')
+  localStorage.setItem('mc-nav', navPref)
   const qc = renderApp()
   await waitFor(() => expect(vi.mocked(api.listApps)).toHaveBeenCalled())
   await waitFor(() => expect(screen.getByRole('button', { name: /sidebar|menu stays narrow|hide sessions list/i })).toBeInTheDocument())
@@ -176,6 +178,35 @@ describe('a press on the rail toggle the fold holds compact', () => {
     expect(localStorage.getItem('mc-nav')).toBe('0')
     // The rail is free, so no note explains a hold.
     expect(screen.queryByTestId('rail-lock-note')).toBeNull()
+  })
+
+  it('with the rail collapsed by choice, closing the list leaves the desktop rail compact', async () => {
+    segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
+    const grid = await renderSettled('1')
+    fireEvent.click(screen.getByRole('button', { name: /hide sessions list to widen menu/i }))
+    await waitFor(() => expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'false'))
+    expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
+    expect(localStorage.getItem('mc-nav')).toBe('1')
+  })
+
+  it('by keyboard, with the rail collapsed by choice, Enter closes the list and leaves the rail compact', async () => {
+    segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
+    const grid = await renderSettled('1')
+    const toggle = screen.getByRole('button', { name: /hide sessions list to widen menu/i })
+    toggle.focus()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'false'))
+    expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
+    expect(localStorage.getItem('mc-nav')).toBe('1')
+  })
+
+  it('a pane covering the local chat frees the rail the hidden list held', async () => {
+    segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
+    const grid = await renderSettled()
+    expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
+    act(() => { lastStore!.dispatch(setActiveId('remote-1')) })
+    await waitFor(() => expect(grid.style.gridTemplateColumns.startsWith('236px')).toBe(true))
+    expect(screen.queryByRole('button', { name: /hide sessions list to widen menu/i })).toBeNull()
   })
 
   it('keeps the rail and the saved preference when the page cannot close the list', async () => {
