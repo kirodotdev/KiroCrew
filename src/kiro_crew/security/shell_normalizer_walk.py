@@ -403,6 +403,10 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
             i = end
         else:
             i += 1
+    if not message_shaped:
+        from .shell_normalizer_backticks import _unescaped_backtick_bodies  # it imports this
+
+        bodies += _unescaped_backtick_bodies(text)
     return bodies
 
 
