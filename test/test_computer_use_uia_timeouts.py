@@ -10,10 +10,15 @@ The client, and the two ways a timeout is read:
 * **A read that times out** (resolving the window, a cache refresh, a live property, a
   pattern lookup, a pre-read, the enabled read and a scroll's position reads) comes
   before anything is sent, so it raises ``UiaTimedOut`` and the call is refused as not
-  responding. A scroll's position read after its last page is the one read that follows
-  an action, so the scroll reports that the app stopped answering instead.
+  responding. Three reads follow an action instead: whether a field that took the focus
+  masks its value, where the call is refused all the same, as no key was sent; a scroll's
+  position after a page, where the scroll reports that the app stopped answering; and what
+  a drop-down shows after a write, where nothing is said of it.
 * **An action that times out** (``Invoke``, ``SetValue``, ``Scroll``...) may have landed,
   so it ends the ladder with an ok result whose Effect carries the ``timed_out`` reason.
+
+A read can wait that long for the app, and a person can press Stop meanwhile, so each
+action asks for a Stop after the last read before it.
 
 Runs on every platform: ``ole32`` and every vtable call are fakes, so no COM object is
 ever dereferenced.
@@ -26,6 +31,7 @@ import logging
 import threading
 from contextlib import contextmanager, nullcontext
 from ctypes import wintypes
+from dataclasses import replace
 from typing import Any, Callable, Iterator
 
 import pytest
@@ -33,8 +39,10 @@ import pytest
 from kiro_crew.computer_use import (
     disabled_windows,
     effect,
+    served_call,
     snapshot_windows,
     stuck_windows,
+    windows_desktop,
     windows_ffi,
 )
 from kiro_crew.computer_use.types import (
@@ -47,6 +55,7 @@ from kiro_crew.computer_use.types import (
     ElementRec,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
+from kiro_crew.testing.clock import ManualClock
 
 _TIMEOUT = windows_ffi.UIA_E_TIMEOUT
 _E_FAIL = -2147467259
@@ -445,7 +454,8 @@ def window(monkeypatch) -> list[str]:
     """``addressed`` reduced to its responsiveness checks, yielding element ``"E"``.
 
     The lookup walk is pinned elsewhere; here the element is found, so what runs is
-    the verb's own reads and actions, inside the real ``_answering``.
+    the verb's own reads and actions, inside the real ``_answering``. The input desktop is
+    unread, as off Windows, so a Windows shard never reads its own session's lock state.
     """
     lookups: list[str] = []
 
@@ -463,6 +473,7 @@ def window(monkeypatch) -> list[str]:
 
     monkeypatch.setattr(windows_ffi, "window_is_live", lambda h: True)
     monkeypatch.setattr(windows_ffi, "window_responds", lambda h: True)
+    monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
     monkeypatch.setattr(snapshot_windows, "addressed", addressed)
     monkeypatch.setattr(snapshot_windows, "addressed_chain", addressed_chain)
     return lookups
@@ -544,6 +555,18 @@ class TestAnActionThatTimesOutMayHaveLanded:
         assert result.ok is False and result.text == _NOT_RESPONDING
         assert "SetValue" not in com.methods()
 
+    def test_a_set_value_whose_drop_down_does_not_say_what_it_shows_is_refused(
+        self, monkeypatch, window
+    ) -> None:
+        def read(element: Any, prop: int, ignore_default: bool, out: Any) -> int:
+            return _TIMEOUT if prop == windows_ffi.UIA_ValueValuePropertyId else _E_FAIL
+
+        com = _Com(monkeypatch, GetCurrentPattern=_out(0x6000), GetCurrentPropertyValueEx=read)
+        monkeypatch.setattr(windows_ffi, "_variant", _fake_variant)
+        result = WindowsBackend().set_value(_APP, replace(_REC, role="ComboBox"), "Rice")
+        assert result.ok is False and result.text == _NOT_RESPONDING
+        assert "SetValue" not in com.methods()
+
 
 class _Oleaut:
     @staticmethod
@@ -557,17 +580,23 @@ class _Oleaut:
 
 class TestAScrollThatStopsAnswering:
     """``scroll_windows`` reads the scroller's position once, then each page reads it again
-    inside ``scroll_element`` before its ``Scroll``."""
+    inside ``scroll_element`` before its ``Scroll``, and it is read once more after the page."""
 
     @staticmethod
     def _scroll(monkeypatch, reads: "list[int]", scrolls: "list[int]") -> tuple[_Com, Any]:
-        """Position reads answer *reads* in order (the first is the pick's), pages *scrolls*."""
-        read_answers = iter(reads)
+        """Position reads answer *reads* in order (the first is the pick's), each with another
+        position, and pages *scrolls*."""
+        read_answers = enumerate(reads)
         scroll_answers = iter(scrolls)
+
+        def percent(pat: Any, out: Any) -> int:
+            out._obj.value, hr = next(read_answers)
+            return hr
+
         com = _Com(
             monkeypatch,
             GetCurrentPattern=_out(0x6000),
-            get_CurrentVerticalScrollPercent=lambda pat, out: next(read_answers),
+            get_CurrentVerticalScrollPercent=percent,
             Scroll=lambda pat, h, v: next(scroll_answers),
         )
         monkeypatch.setattr(windows_ffi, "cached_prop", lambda element, prop: True)
@@ -578,7 +607,7 @@ class TestAScrollThatStopsAnswering:
         self, monkeypatch, window
     ) -> None:
         ok = windows_ffi.S_OK
-        com, result = self._scroll(monkeypatch, [ok, ok, ok], [ok, _TIMEOUT])
+        com, result = self._scroll(monkeypatch, [ok] * 4, [ok, _TIMEOUT])
         assert result.ok is True, result.text
         assert result.text == (
             "sent 2 of 3 page(s) down to element 3, then pad.exe stopped answering"
@@ -586,11 +615,12 @@ class TestAScrollThatStopsAnswering:
         assert result.effect == _TIMED_OUT_FACT
         assert com.methods().count("Scroll") == 2
 
+    @pytest.mark.parametrize("answered", [2, 3], ids=["after the page", "inside the next one"])
     def test_a_read_that_times_out_after_a_page_was_sent_is_not_a_refusal(
-        self, monkeypatch, window
+        self, monkeypatch, window, answered: int
     ) -> None:
         ok = windows_ffi.S_OK
-        com, result = self._scroll(monkeypatch, [ok, ok, _TIMEOUT], [ok])
+        com, result = self._scroll(monkeypatch, [ok] * answered + [_TIMEOUT], [ok])
         assert result.ok is True, result.text
         assert result.text.startswith("sent 1 of 3 page(s)")
         assert result.effect == _TIMED_OUT_FACT
@@ -609,7 +639,7 @@ class TestAScrollThatStopsAnswering:
     def test_the_reading_after_the_last_page_is_not_a_refusal(self, monkeypatch, window) -> None:
         """Every page went out, so "nothing was sent" would be false."""
         ok = windows_ffi.S_OK
-        com, result = self._scroll(monkeypatch, [ok, ok, ok, ok, _TIMEOUT], [ok, ok, ok])
+        com, result = self._scroll(monkeypatch, [ok] * 6 + [_TIMEOUT], [ok, ok, ok])
         assert result.ok is True, result.text
         assert result.text == "sent 3 page(s) down to element 3, then pad.exe stopped answering"
         assert result.effect == _TIMED_OUT_FACT
@@ -644,6 +674,49 @@ class TestAnEnabledReadThatTimesOut:
         assert result.ok is False and result.text == _NOT_RESPONDING
         assert "GetCurrentPropertyValueEx" in com.methods()
         assert action not in com.methods(), f"{action} was sent past a read that timed out"
+        assert _APP.window_id not in stuck_windows._held
+
+
+class TestAStopDuringTheLastReadBeforeAnAction:
+    @pytest.mark.parametrize(
+        ("action", "run"),
+        [
+            ("Invoke", _press),
+            ("Toggle", lambda: WindowsBackend().perform_action(_APP, _REC, "toggle")),
+            ("Select", lambda: WindowsBackend().perform_action(_APP, _REC, "select")),
+            ("Expand", lambda: WindowsBackend().perform_action(_APP, _REC, "expand")),
+            (
+                "SetValue",
+                lambda: WindowsBackend().set_value(_APP, replace(_REC, role="ComboBox"), "Rice"),
+            ),
+            ("Scroll", lambda: WindowsBackend().scroll(_APP, _REC, "down", 1)),
+            ("SetFocus", lambda: WindowsBackend().type_text(_APP, _REC, "hi")),
+        ],
+    )
+    def test_the_action_is_not_sent(self, monkeypatch, window, action: str, run) -> None:
+        """Run once to count the calls before the action, then stop during the last of them."""
+        answers = {
+            "GetCurrentPattern": _out(0x6000),
+            "get_CurrentIsReadOnly": _out(0),
+            "get_CurrentExpandCollapseState": _out(0),
+            "get_CurrentVerticalScrollPercent": _out(10.0),
+        }
+        ManualClock().install(monkeypatch, effect)
+        monkeypatch.setattr(windows_ffi, "_libraries", lambda: {"oleaut32": _Oleaut()})
+        monkeypatch.setattr(windows_ffi, "_variant", _fake_variant)
+        monkeypatch.setattr(windows_ffi, "cached_prop", lambda element, prop: True)
+        com = _Com(monkeypatch, **answers)
+        run()
+        before = com.methods().index(action)
+        com = _Com(monkeypatch, **answers)
+        stopped = served_call.ServedCall(
+            refusal=lambda: "stopped" if len(com.calls) >= before else None
+        )
+        with served_call.serving(stopped):
+            result = run()
+        assert (result.ok, result.text) == (False, "stopped")
+        assert len(com.calls) == before and action not in com.methods()
+        assert com.released.count(0x6000) == com.methods().count("GetCurrentPattern")
         assert _APP.window_id not in stuck_windows._held
 
 

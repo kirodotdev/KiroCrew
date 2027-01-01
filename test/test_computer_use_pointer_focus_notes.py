@@ -73,6 +73,7 @@ from kiro_crew.computer_use.types import (
     ElementRec,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.fake_computer_use import (
     FAKE_CREDENTIAL_FIXTURE,
     FAKE_DRAW_APP,
@@ -636,6 +637,7 @@ class TestWindows:
         monkeypatch.setattr(snapshot_windows, "addressed", _addressed)
         monkeypatch.setattr(windows_ffi, "set_element_focus", lambda e: windows_ffi.S_OK)
         monkeypatch.setattr(windows_ffi, "element_has_focus", lambda e: True)
+        monkeypatch.setattr(snapshot_windows, "_secure_for_role", lambda e, role: False)
         monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", _null_scope)
 
     @pytest.fixture
@@ -792,6 +794,7 @@ class TestWindows:
         A container hands it to a child and a dialog pulls it back, both inside the app,
         and Windows keyboard focus is the operator's. So the refusal says no keystrokes
         were sent and that the operator's focus may have moved."""
+        ManualClock().install(monkeypatch, effect)
         monkeypatch.setattr(windows_ffi, "element_has_focus", lambda e: False)
         rec = ElementRec(index=3, role="Pane")
         svc = _service(WindowsBackend())

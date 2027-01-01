@@ -471,11 +471,8 @@ class TestExpandedTrait:
         assert S.TRAIT_EXPANDED not in self._state(monkeypatch, value), why
 
     def test_a_provider_without_the_pattern_gets_no_trait(self, monkeypatch) -> None:
-        """The not-supported sentinel must not read as a state.
-
-        Measured on a real window: every non-expandable element — buttons, the title
-        bar, an Edit — answered ``VT_UNKNOWN`` for this property while two TreeView
-        nodes answered ``Collapsed`` and ``Expanded``.
+        """No answer is no state. Measured in a real window: for each element without the
+        pattern (buttons, the title bar, an Edit) the cache has the default, ``LeafNode``.
         """
         assert S.TRAIT_EXPANDED not in self._state(monkeypatch, None)
 
@@ -505,7 +502,7 @@ class TestToggleState:
     """
 
     _CT, _NAME, _VALUE = 30003, 30005, 30045
-    _STATE = 30086
+    _STATE, _OFFERS = 30086, 30041
     _APP = AppRef(name="app", pid=1, bundle_id="app.exe", window_id=0x77, window_title="T")
 
     def _snapshot(self, monkeypatch, props: dict, *, secure: "dict | None" = None):
@@ -513,7 +510,8 @@ class TestToggleState:
         return S.build_snapshot(self._APP, TestBuildSnapshot._req())
 
     def _box(self, name: str, state: object, value: str = "") -> dict:
-        return {self._CT: 50002, self._NAME: name, self._STATE: state, self._VALUE: value}
+        row = {self._CT: 50002, self._NAME: name, self._STATE: state, self._VALUE: value}
+        return {**row, self._OFFERS: True}
 
     def test_on_and_off_are_the_row_value(self, monkeypatch) -> None:
         snap = self._snapshot(
@@ -559,8 +557,18 @@ class TestToggleState:
         line = next(
             x for x in render.render_tree(snap, text_limit=80).splitlines() if "Volume" in x
         )
-        assert line.strip() == f'0 checkbox "Volume" = "{value}" {says}'.strip()
+        assert line.strip() == f'0 checkbox "Volume" = "{value}" [toggle] {says}'.strip()
         assert what_changed.state(snap.elements[0]) == (says.strip("()") or "on")
+
+    @pytest.mark.parametrize("offers", [False, None])
+    def test_a_row_without_the_pattern_is_not_mixed(self, monkeypatch, offers) -> None:
+        """For a button or a text the cache has the property's default, Indeterminate."""
+        row = {self._CT: 50000, self._NAME: "Save", self._STATE: 2, self._OFFERS: offers}
+        snap = self._snapshot(monkeypatch, {"save": row})
+        (rec,) = snap.elements
+        assert (rec.value, rec.on, rec.mixed) == ("", None, False)
+        lines = render.render_tree(snap, text_limit=80).splitlines()
+        assert [line.strip() for line in lines if "Save" in line] == ['0 button "Save"']
 
     def test_a_value_the_provider_gives_is_kept(self, monkeypatch) -> None:
         """The state fills an empty value only; a control's own value is what it shows."""

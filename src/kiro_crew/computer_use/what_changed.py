@@ -41,6 +41,7 @@ from kiro_crew.computer_use.types import (
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
+    WINDOWS_ACTION_SELECT,
     ElementRec,
     KeyParseError,
     Snapshot,
@@ -428,13 +429,15 @@ class Watch:
 def _elements(snap: Snapshot) -> "list[ElementRec]":
     """Every record of the walk, the ones the reply had no room for too, but no password field
     and nothing inside a field: a web page has what was typed there as a text of its own, also
-    in a password field that shows it for a moment. A check box in an editor stays, unnamed."""
+    in a password field that shows it for a moment. A check box in an editor stays, and on
+    Windows an entry in the open list of a combo box, both unnamed."""
     rows: list[ElementRec] = []
     inside, secret = -1, False
     for rec in _whole(snap):
         if 0 <= inside < rec.depth:
-            if state(rec) and not secret:
-                rows.append(replace(rec, title="", value="" if rec.on_state else rec.value))
+            if (state(rec) or _is_windows_entry(rec)) and not secret:
+                says = rec.value if state(rec) and not rec.on_state else ""
+                rows.append(replace(rec, title="", value=says))
             continue
         secret = rec.secure
         inside = rec.depth if rec.secure or _is_field(rec) else -1
@@ -703,6 +706,12 @@ def _is_field(rec: ElementRec) -> bool:
     if rec.short_role in _FIELDS:
         return True
     return TRAIT_EDITABLE in rec.traits and rec.short_role not in _NO_FIELDS | _MENU_ROLES
+
+
+def _is_windows_entry(rec: ElementRec) -> bool:
+    """Whether *rec* is an entry to pick from a list, on Windows: Linux has the role in small
+    letters. Windows has those of a combo box in the tree only while its list is open."""
+    return rec.role == "ListItem" and WINDOWS_ACTION_SELECT in rec.actions
 
 
 def _has_text(rec: ElementRec) -> bool:

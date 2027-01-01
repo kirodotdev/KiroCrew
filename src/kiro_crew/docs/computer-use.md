@@ -272,6 +272,9 @@ the layout, is refused and nothing is sent. Typed text is not affected.
 
 A single click on a row or cell of a list, such as a file in a Finder window,
 selects it, as your own click would, and does not open it; a double click opens it.
+On Windows a single click can open the row, as it does for a file in File Explorer, when
+the agent names the row by its number and not by a point. The agent is then told so, and
+which action selects a row without opening it.
 When the app does not take the selection, the row reports that it is disabled, or the
 agent cannot tell whether a click would select it, the click is refused and nothing
 is opened in its place. When other items stay selected with it, the result says so
@@ -1543,7 +1546,9 @@ with the reason, so the agent checks the window for the change instead of assumi
 it. Web content and document windows never confirm: a web page can show a value it
 did not take, and an app may not save an edit made this way. When a macOS value
 change provably did not apply, because the control still holds its old value, the
-action is refused and the agent is told to click the field and type instead.
+action is refused and the agent is told to click the field and type instead. On Windows
+so is a value for a drop-down list that keeps its choice, as one in a web page does: the
+agent is told to open the list and press the choice.
 
 Text the agent types goes in as characters. A line break in it is a newline
 character, and each app handles that its own way: one starts a new line, another
@@ -1567,7 +1572,7 @@ keep a place, though a group of controls after it may show only its first few.
 
 On Windows a check box or toggle switch shows whether it is on in the outline, as `1`
 or `0`, as it does on macOS, so the agent reads the state before it changes it. A
-check box that is neither on nor off shows nothing.
+check box that is neither on nor off shows `(mixed)`.
 
 On macOS a form field with no name of its own, such as a text field after a `Name:`
 label, shows that label's text as its name, so the agent can tell the fields of a form
