@@ -1190,14 +1190,21 @@ async def _run_turn(
             _tell_sign_in_started(_method, _params, _sign_in_started)
             # After the last change to the prompt: its final size decides.
             kas_approve_for_me.show_own_words(self, _params, own_words)
+            if observe_idle is None:
+                await request_limit_gate.before_send()
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:
                 _mark(self._session_id, True)
             if observe_idle is None:
                 # Its gate is asked under the write lock, right before the frame goes out.
                 start = PromptStart(self, prompt_gate)
+
+                def _before_write() -> None:
+                    start.under_lock()
+                    request_limit_gate.going_out()
+
                 req_id = await self._runtime.send_request(
-                    _method, _params, on_reserved=start.reserved, before_write=start.under_lock
+                    _method, _params, on_reserved=start.reserved, before_write=_before_write
                 )
                 self._prompt_written = True
                 self._first_event_due_since = platform_compat.awake_now()

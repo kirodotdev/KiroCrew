@@ -7008,7 +7008,13 @@ flight. The rules below apply while it is on.
   `PRIORITY_NORMAL`; a sub-agent run (`run_lifecycle._run_impl`) is
   `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
   waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
-  no waiter behind it. The chat runner's `request_limit_gate.bind` holds the priority,
+  no waiter behind it. Right before it writes a prompt, each
+  transport awaits the `before_send` the caller bound (`request_limit_gate.before_send`), on
+  every backend: a Bot's report turn takes its reports off the kept record there, and when
+  that raises nothing is sent. Under the write lock, as the frame goes out, it calls
+  `request_limit_gate.going_out`: a prompt stopped before that was not sent, and its reports
+  go back on the record. The chat runner's
+  `request_limit_gate.bind` holds the priority,
   the hold row, the wait watch and the wait expiry for the turn's own task only. A task
   that the turn starts, such as a tool-risk check, copies the turn's context but waits
   as it would with no binding, with no row and no expiry.

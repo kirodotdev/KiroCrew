@@ -431,6 +431,7 @@ from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
+    _save_local_turn_marker,
     register_turn_observer,
     unanswered_turn_opener,
 )

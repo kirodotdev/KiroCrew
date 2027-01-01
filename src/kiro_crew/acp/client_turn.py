@@ -53,6 +53,7 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    request_limit_gate,
     tool_output_facts,
     workflow_agent_calls,
     workflow_steer,
@@ -1836,12 +1837,14 @@ async def _send_prompt(
         "prompt": blocks,
     }
 
+    await request_limit_gate.before_send()
     # Its gate is asked under the write lock, right before the frame goes out. A refusal
     # sent nothing: it releases a caller waiting on this turn's end.
     start = PromptStart(self, prompt_gate, refused=self._turn_done.set)
 
     def before_write() -> None:
         start.under_lock()
+        request_limit_gate.going_out()
         self.prompt_unanswered = True
         self._owed_prompt = start._request_id
 

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mate_wake_helpers import wakes_reach_the_model
 from off_loop_helpers import off_loop
 
 from kiro_crew import crew_pause, mate_worker
@@ -56,6 +57,7 @@ class _State:
             executor="",
             running=running,
             _queue=[],
+            messages=[],
             task=None,
         )
         self._slots = {THREAD: self.thread} if present else {}
@@ -89,6 +91,7 @@ def woken(monkeypatch):
         turns.append((slot.key, prompt, off_loop(_kept)))
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", _dispatch)
+    wakes_reach_the_model(monkeypatch)
     monkeypatch.setattr(wakes, "page_line", lambda slug: "")
     monkeypatch.setattr(wakes, "board_line", lambda member, mounted=None: "")
     return turns
@@ -148,8 +151,10 @@ async def test_a_report_held_for_a_busy_bot_is_delivered_once_after_a_restart(wo
     assert key == THREAD and "PR #12 is green" in prompt
     # Recorded with no thread to name, as while a restart brings it back.
     assert "/members?member=alpha&session=chat-w1" in prompt
-    # The kept copy was gone before the wake started, so no restart repeats it.
-    assert kept_at_dispatch == {}
+    # The kept copy outlasts the start of the wake and is gone once its prompt goes out
+    # (test_worker_report_before_the_send), so no restart repeats it.
+    assert list(kept_at_dispatch[THREAD]) == ["chat-w1"]
+    assert _kept() == {}
 
     await _restart()
     assert len(woken) == 1
@@ -438,7 +443,8 @@ async def test_a_failed_removal_write_starts_no_wake_until_a_write_lands(woken, 
     await _settle()
     wakes.schedule_flush(state, THREAD)
     await _settle()
-    assert len(woken) == 1 and woken[0][2] == {}
+    assert len(woken) == 1
+    assert _kept() == {}
 
 
 @pytest.mark.asyncio
@@ -493,9 +499,9 @@ async def test_an_over_cap_removal_after_a_post_replace_failure_lands_before_its
     wakes.schedule_flush(state, THREAD)
     await _settle()
 
-    # The writer reads the file back after the failed sync, so the over-cap removal
-    # lands and the report is off disk when its wake starts.
-    assert [(key, THREAD in on_disk) for key, _, on_disk in woken] == [(THREAD, False)]
+    # A record at its cap still takes the write that starts a wake, and the one that
+    # removes its report.
+    assert [key for key, _, _ in woken] == [THREAD]
     assert THREAD not in wakes._pending(state)
     assert "member-beta" in wakes._pending(state)
     assert THREAD not in _kept()
@@ -992,8 +998,9 @@ async def test_two_threads_flushing_together_never_write_a_delivered_report_back
     await _settle()
 
     assert sorted(key for key, _, _ in woken) == [THREAD, other]
-    assert [kept_at_dispatch.get(key) for key, _, kept_at_dispatch in woken] == [None, None]
     assert _kept() == {}
+    await _restart()
+    assert len(woken) == 2
 
 
 @pytest.mark.asyncio
@@ -1330,7 +1337,7 @@ async def test_a_newer_same_worker_report_does_not_keep_the_delivered_reply_on_d
     await _settle()
 
     assert woken and "PR #12 is green" in woken[0][1]
-    assert THREAD not in woken[0][2]
+    assert THREAD not in _kept()
 
 
 @pytest.mark.asyncio
@@ -1365,7 +1372,7 @@ async def test_a_failed_write_cannot_acknowledge_an_unchanged_stale_read_back(wo
     await _settle()
 
     assert woken and "PR #12 is green" in woken[0][1]
-    assert THREAD not in woken[0][2]
+    assert THREAD not in _kept()
     if len(woken) == 1:
         assert wakes._pending(state)[THREAD]["chat-w1"]["reply"] == "x" * 3000
     else:

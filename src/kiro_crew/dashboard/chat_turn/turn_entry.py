@@ -241,6 +241,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Every new turn passes here, whichever way its words came in, and at any depth: a
         # monitor's wake starts at depth 1 with no other turn around it.
         run_mode.taken_over(slot.key)
+    from kiro_crew.dashboard import mate_limited_reports
+
+    mate_limited_reports.turn_opens(turn)
     if _prompt_depth == 0:
         responsive_chat.begin_turn(slot, protected=_responsive_protected)
         # Before this turn can be steered: a take-back still offered on a row now

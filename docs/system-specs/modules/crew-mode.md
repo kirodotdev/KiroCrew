@@ -7136,7 +7136,8 @@ The writer snapshots the durable-tagged entries in the pending map, strips the
 private tag and writes that snapshot off the event loop. The tag is decided when
 a report is recorded: the report is durable only when the durable pending
 entries, every durable batch currently in delivery and the new report fit
-together. A loaded entry is durable. A new report that does not fit stays in
+together. A batch whose turn is starting counts as one in delivery. A loaded entry is
+durable. A new report that does not fit stays in
 memory and logs one warning. A larger replacement that does not fit carries its
 last durable form as its disk representation; that form leaves the file only
 when the pending entry is popped for delivery or a later replacement fits.
@@ -7157,13 +7158,15 @@ of that process, while ordinary saves and the repair write for a declined batch
 remain available.
 
 Delivery asks the writer to move a thread's reports into the in-delivery view,
-bump the generation and wake the removal write, then waits for that removal to
-land before it dispatches. The move and the drain's close are synchronous on the
+bump the generation and wake the write, then waits for that write to
+land before it dispatches. The record then holds the batch under `waking`, apart from
+the waiting reports, and keeps it there while its turn is prepared
+(`mate_limited_reports.note_wake`, `unsent`). The move and the drain's close are synchronous on the
 event loop: whichever runs first is complete before the other observes state.
 A move after drain starts is refused without changing the pending map.
 Pending-report checks,
 slot rehydration, scheduling and the startup merge consult that view, so a report
-cannot disappear while its removal write runs, unless its Bot is deleted then (below). Startup does not remove a report
+cannot disappear while its delivery write runs, unless its Bot is deleted then (below). Startup does not remove a report
 until the saved record has merged; that merge schedules every key. Delivery then
 re-checks the thread, slot, holds, waiting card or notice and higher-priority
 turns. There is no await between those final checks and
@@ -7178,9 +7181,23 @@ when the newer one was never on disk) until the merged entry, with the added
 turns, passes the same fit check; that check runs for every merged entry. The
 batch's reserved room means an unchanged durable batch always fits when put
 back. The next ordinary thread event schedules another flush, and the first
-successful write after a failure schedules every pending thread. The durable
-removal is the boundary a restart keeps: between it and dispatch may lose that
-batch, but a restart can never give it twice. A wake a usage limit refused owes the
+successful write after a failure schedules every pending thread. The batch
+leaves the record in the turn itself, just before its prompt goes to the model: the
+transport awaits `mate_limited_reports.before_send` as its last wait before the write, after
+the session is ready, Kiro's request limit gate let the prompt go and the request is built
+(`request_limit_gate.before_send`). That write is the boundary a restart keeps. It is not made under the
+transport's write lock, which every chat on that engine shares. A gateway that dies before
+it still has the batch on disk: the next start reads it back and gives it. The turn is marked
+as in flight (`turn_marker`) in that same last wait, just before the batch leaves, so a start
+after such a death finds no cut turn that the batch would wait behind. One
+that dies after it can never give the batch twice; what it can lose is a batch whose
+prompt was about to go out. A batch that cannot leave the record is not sent, and the turn
+ends with an error. A wake turn that ends before its prompt went out, for any reason (a Stop,
+also one while the prompt waits for the write lock, a failed engine start, a refused gate, a
+turn that never got its background permit), leaves its batch owed as a refused wake does
+(below), but the wake of an app or the owner's program does not wait behind it; with a retry queued, that retry's end decides, and while the app stops the record
+keeps the batch as it is. A queued retry does not outlive the process, so it never repeats
+what the record gives. A wake a usage limit refused owes the
 batch again (below), so in the cases where the Bot had received it, it is given twice. A cron result schedules its flush
 before waiting for its own generation's write attempt and returns reported even
 when that attempt failed, leaving the report held for the writer retry.
@@ -7242,7 +7259,7 @@ the `worker report` rows of the delete's report), and a start drops the kept rep
 a thread whose slug no crew on disk derives (`mate_pending_writer._claimed_threads`, for
 a delete no gateway saw). Both keep every report while another live crew derives the
 slug or the roster cannot be read whole (`member_roster.roster_slugs`). A delete also
-drops a batch whose removal write runs, so it starts no wake, and what its threads' running report wakes carry and their marks
+drops a batch whose delivery write runs or whose turn is being prepared, so it starts no wake, and what its threads' running report wakes carry and their marks
 and asks (`mate_limited_reports.forget_bot`), so a limit that refuses such a wake owes
 nothing and wakes no chat. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
@@ -7293,12 +7310,12 @@ refusal writes its own limit row and rings the bell, as any turn the limit ends 
 (a person's message, the card's Resume) moves the chat past that row, the next ask delivers
 them, and any wake behind them goes in the turn after.
 Reports owed again go back into the kept record as new reports do
-(`mate_pending_writer.put_back`), so a restart keeps them; one that comes while their wake
-runs still loses them, as for every wake (the removal above). After a
+(`mate_pending_writer.put_back`), so a restart keeps them; one that comes after their wake's
+prompt went out still loses them, as for every wake (above). After a
 restart they wait as reports an earlier process held do, so while the chat ends on the
 refused turn's card its next turn end, or a new report, delivers them. A report counts as
 held by an earlier process only until this one gives it a turn, so the refused turn's own
-card never reads as a turn the stop cut. A limit that lands while the removal is written puts
+card never reads as a turn the stop cut. A limit that lands while the delivery is written puts
 the batch back, and a closed chat's late refusal in that moment joins the wake going out.
 A person's Stop holds the thread the same way: `POST /api/chat/slots/{slot}/stop`
 without an app token marks it (`hold_after_stop`, `_mate_stop_holds`, in memory),
@@ -9096,6 +9113,7 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_card_continuation.py` | A card's Apply, failed Apply and Undo start one gateway turn in the chat that asked once it is idle, with the results in its model message and no person's request; a Decline, a turn that heard the results first, a Stop after the outcome (the chat's or its linked thread's), a spent limit, a closed or replaced chat and a stopping gateway start none; cards answered together share one turn; a Bot's own thread keeps its note; a linked chat answers in its thread |
 | `test/test_terminal_run_wake.py` | On a real slot, an ended run starts one turn holding its output, as the gateway's own words; runs that end together or mid-turn share it; a message sent or queued first takes the output and no turn follows; an open approval is waited for; a Stop, a spent limit, a closed or replaced chat and a stopping gateway start none |
 | `test/test_mate_thread_wakes.py` | A worker's turn end wakes its Bot once; no wake for a session the Bot did not create or that this process did not witness; a busy thread gets one report (the latest, with the turn count) after its turn ends; a held report waits for the thread's next turn end; the excerpt's end marker cannot be forged; only the creator's send witnesses the link; a quiet worker end (`nothing_to_do`, no text) reports nothing and leaves a pending report as it was, while an empty reply without it or a reply with text still reports; every top-level turn end reaches the wake path with its quiet-end fact; after a person's dashboard Stop nothing held or newly arrived (a report, a user action, an app wake, a rebind or kept notice) starts a turn until the next turn that starts in the thread ends, an app token's Stop holds nothing, the turn that ends the hold delivers what was held at its end with no turn-end note of its own (a depth-1 turn's), and through real `_run_chat` turns (`turn_harness`) a synthetic recovery turn and a replay leave the hold while a person's message and a saved prompt's depth-1 turn (`/prompts get`) each end it |
+| `test/test_worker_report_before_the_send.py` | Through real `_run_chat` turns (`wake_scenario.py`), the kept record holds a wake's reports while its turn is prepared and is empty when the model gets the prompt, and a wake stopped before its send leaves them owed and gives them once; a record left by a gateway that died before the send is delivered once at the next start, past the cut turn its thread shows; a prompt whose reports cannot leave the record is not sent; a stopping gateway, a cancelled write, another turn that runs first and a deleted Bot |
 | `test/test_worker_report_usage_limit.py` | Through real `_run_chat` turns (`wake_scenario.py`), a report wake a spent usage limit refused leaves every report owed, repeats no wake at once, and delivers them all after the reset on a person's message or the card's Resume, while a clean, a server-error and a dead-process wake lose nothing; a report waits only while the limit row's reset is ahead, and for 20 minutes when the row names none or one already past; a wake refused with no reset ahead starts no turn by itself and sets no timer, also with an app's wake behind it, and the next report after those 20 minutes delivers it; a turn past the limit delivers at once, and a reset ahead starts no timer, also when a close is refused; the scenario refuses to run when a link in its folders leads out of them; a limit that lands while the flush reads the Dashboard line still holds the report; a limit hold the Bot's own chat does not show keeps no report; a newer report from the same worker is the one owed again, and an older one refused late never follows it; a queued message that meets the limit first keeps the report held; app refs behind a held report wait with it, through the reset and a flush nobody asked for, until the next ask after the hold, and none goes into the limit; a report sent again names the sign-in the refused wake was the first to name, and not one an earlier wake delivered; a wake that ends quietly after an older limit reset is not sent again, nor are reports the Bot began to answer before the limit, while a gateway notice, a workflow or sub-agent completion row or an empty reply is no answer; a refused wake is owed again when a full window drops its oldest row or the row it started after is gone; a message sent right after the limit row does not lose the reports, even when the row the wake started after is gone by then; a closed chat whose turn ends late leaves the reports of the chat opened again under its key alone, and a report a limit refused it reaches that chat; a turn that only ran a tool ends the hold; a chat opened again tells the Bot every turn end of a worker report it takes over; a completion row after the limit row neither hides it nor lets a wake start, while one a person pastes moves the chat on; reports stay owed when the retry of a wake that met a server error meets the limit, and are sent once when a retry gets through, when the process died, or when both happen; a thread with a new report reads nothing on the loop: its ask reads the tail the thread was rebuilt with, and its flush reads the rest off the loop before the limit check |
 | `test/test_worker_report_usage_limit_restart.py` | A report a usage limit refused is back in the kept record and reaches the Bot once after a restart, at the next turn end while the chat still ends on the refused turn's card; one an earlier process held goes out at the turn end after the hold, though the refused turn's card reads as a cut turn, and nothing sends it by itself; after the hold neither a record write that recovers nor a chat rebuilt after a close sends a refused batch by itself, also when a turn end or a report came during the hold, and the next turn end delivers it; neither does a report the limit held with no wake of its own refused, or one it declined while the removal was written; a report asked for during the hold sends nothing when its flush runs past the reset; a turn end a paused flush met still sends the refused batch at Resume; a closed chat's late turn end sends none of the chat opened again; a batch whose removal write fails at the turn end after the hold goes out once a write lands; a report that comes during the hold sends nothing when its own flush runs past the reset; an app's wake behind a refused batch lets no record write send it; the owner's program's recheck sends no refused batch again; a report asked for in the hold sends nothing once a session switch row lands, and a closed chat's turn end after the hold does not send the reopened chat's batch; the ask a turn end makes keeps no closed chat alive; a limit that lands while a removal is written holds the batch, and a closed chat's late refusal then joins the wake going out; a refused report the full record has no room for stays in memory and leaves the others saved; a Bot deleted while its report wake runs is owed nothing when the limit refuses that wake, kept or sent again, and one deleted while that batch's removal is written starts no wake |
 | `test/test_worker_report_usage_limit_wakes.py` | After a usage limit's reset, an app's wake request, the owner's program's wake and a person's Resume of the Bot each send the report batch the limit held, and the wakes go in the turn after it; so does a wake refused because refs held through the hold filled its caller's queue |

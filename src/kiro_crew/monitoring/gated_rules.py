@@ -32,7 +32,10 @@ LoopFields = Any
 #: ``first_seen_this_tick`` is the delta the core stamps for the judge. A digest
 #: carrying any of them would call every reading a change, and the comparison it
 #: exists for would never hold once.
-_PR_FACTS_TICK_KEYS = ("observed_at", "age_s", "first_seen_this_tick")
+#: ``failed_identities`` repeats ``checks.failed`` with what tells two same-named checks
+#: apart; a workflow GitHub could not name on one tick changes it with no check changing,
+#: and :func:`_newly_blocked` compares it on its own.
+_PR_FACTS_TICK_KEYS = ("observed_at", "age_s", "first_seen_this_tick", "failed_identities")
 
 
 #: Facts GitHub computes in the background, each with the value it reports until it has.
@@ -320,6 +323,40 @@ def _conflict_still_computing(facts: Any) -> bool:
     )
 
 
+#: ``probes.gh_pr._LANE_MARK``, spelled here so this module does not load the probe.
+_LANE_MARK = "|w"
+
+
+def _was_delivered(identity: str, seen: list[str]) -> bool:
+    """Whether *identity*, a failing check of this reading, is one of *seen*.
+
+    An Actions job is the same job when the digests of its name and its workflow are,
+    whatever its published name: that holds the workflow only while another run has the
+    job's name. When one side's workflow is unknown the job's name decides, so a lookup that
+    failed on one tick wakes nobody. A check delivered before jobs carried these digests
+    matches the name and the plain mark this job had then, which its identity still ends on.
+    """
+    if identity in seen:
+        return True
+    name, mark, digests = identity.partition(_LANE_MARK)
+    if not mark:
+        return False
+    digests, bar, plain_mark = digests.partition("|")
+    job, _, workflow = digests.partition("-")
+    before_digests = f"{name}{bar}{plain_mark}"
+    for delivered in seen:
+        _name, other_mark, other_digests = delivered.partition(_LANE_MARK)
+        if other_mark:
+            other_job, _, other_workflow = other_digests.partition("|")[0].partition("-")
+            if job == other_job and (
+                not workflow or not other_workflow or workflow == other_workflow
+            ):
+                return True
+        elif delivered == before_digests:
+            return True
+    return False
+
+
 def _newly_blocked(monitor: MonitorState) -> list[str]:
     """Blockers in the published reading that the last DELIVERED turn did not carry.
 
@@ -335,8 +372,8 @@ def _newly_blocked(monitor: MonitorState) -> list[str]:
     """
     facts = monitor.last_observation
     failed, conflicting = _reading_blockers(facts)
-    seen = set(monitor.delivered_failed_checks)
-    new = [identity for identity in failed if identity not in seen]
+    seen = monitor.delivered_failed_checks
+    new = [identity for identity in failed if not _was_delivered(identity, seen)]
     if isinstance(facts, Mapping) and facts.get("failed_identities"):
         new = [identity.partition("|")[0] for identity in new]
     labels = [f"check failed: {name}" for name in new]
@@ -447,6 +484,8 @@ def _holds_short_reading(
       and delivers at once;
     * the hold has not reached its ceiling, so the unread half still gets a turn at
       the same bound the quiet floor gives every loop;
+    * it shows no blocker the last delivered turn did not carry: two checks that publish one
+      name can trade places with every digested fact the same;
     * no turn is already owed -- a judge wake an earlier verdict decided is delivered,
       never folded into a hold;
     * every target the loop's judge would read IS the watched pull request
@@ -457,6 +496,8 @@ def _holds_short_reading(
     if monitor.short_reading_held + 1 >= _SHORT_READING_HOLD_CEILING:
         return False
     if loop.judge_wake_pending or monitor.terminal_pending:
+        return False
+    if _newly_blocked(monitor):
         return False
     return (reads_only or _judge_reads_only_the_watched_pr)(loop, monitor)
 
