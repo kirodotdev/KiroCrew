@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { AnimatePresence, motion, useReducedMotion, type MotionValue } from 'framer-motion'
 import { coversPaneProps } from '../hooks/paneVisibility'
 import { layoutMorphActive } from '../lib/layoutFormTransition'
@@ -75,12 +76,6 @@ interface Props {
 const EASE = [0.32, 0.72, 0, 1] as const
 const DUR = 0.24
 
-/** The desktop drawer's exit: its width collapse, or nothing at all when a
- *  form-switch view transition is moving it (`custom` is that flag). */
-const drawerExit = {
-  gone: (now: boolean) => (now ? { width: 0, transition: { duration: 0 } } : { width: 0 }),
-}
-
 export default function OverlayDrawer({ open, width, dragging, widthInstant, slideX, slideRef, slideStyle, coversPane = false, morph, morphTarget, expandFrom, contentH, className, children }: Props) {
   const reduce = useReducedMotion()
   // Gesture end settles from the live presentation value via a critically
@@ -94,6 +89,20 @@ export default function OverlayDrawer({ open, width, dragging, widthInstant, sli
   // button's rect, so collapsing looks like the panel's visibility converging
   // into the button and expanding like it pouring back out (iPadOS-style
   // masked container transform). Pure px strings so Framer can interpolate.
+  // The width the open drawer last settled on, or null while closed: a
+  // `widthInstant` snap is for a list that stays open and changes width, never
+  // for the mount's growth from 0 (the clip below still runs its tween then).
+  const openWidth = useRef<number | null>(null)
+  useEffect(() => { openWidth.current = open && !slideX ? width : null }, [open, width, slideX])
+  const resizingOpen = widthInstant && openWidth.current !== null && openWidth.current !== width
+  const widthMotion = morph && !reduce ? { width: { duration: DUR, ease: EASE } } : settle
+  // The desktop drawer's exit: its width collapse in step with the clip, or
+  // nothing at all when a form-switch view transition is moving it (`custom`
+  // is that flag). Its own transition, so a snap set for the open drawer
+  // (`dragging`, `widthInstant`) never reaches the close.
+  const drawerExit = {
+    gone: (now: boolean) => (now ? { width: 0, transition: { duration: 0 } } : { width: 0, transition: widthMotion }),
+  }
   const morphable = morph && !reduce && morphTarget && contentH && width > 0 && contentH > 0
   // Slide mode short-circuits every branch below. The offset is the ONLY
   // animated channel, and it is owned by `slideX` — so there is no `initial` /
@@ -169,11 +178,9 @@ export default function OverlayDrawer({ open, width, dragging, widthInstant, sli
           variants={drawerExit}
           exit="gone"
           transition={
-            dragging || widthInstant
+            dragging || resizingOpen
               ? { duration: 0 }
-              : morph && !reduce
-                ? { width: { duration: DUR, ease: EASE } }
-                : settle
+              : widthMotion
           }
           className={`shrink-0 pb-2 ${clips ? 'relative z-[60] overflow-visible' : 'overflow-hidden'} ${className || ''}`}
         >
