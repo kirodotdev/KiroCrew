@@ -105,8 +105,13 @@ class Task:
     start_sha: str = ""
     # The files at that point, uncommitted ones included (git_coord.snapshot). In memory only.
     start_tree: str = ""
+    # Set when the step's commit failed while the worktree held changes, and cleared by
+    # the run's next commit that succeeds or finds nothing to commit. Unlike
+    # ``uncommitted_work``, a nested repository the branch holds only as a pointer
+    # never sets it: that repository's files reach no commit of the run.
+    commit_failed: bool = False
     # That commit also took files of an earlier step that no commit had taken yet (a passed
-    # step's ``uncommitted_work``, or ``Project.keep_worktree``), so git_coord.revert_step
+    # step's ``commit_failed``, or ``Project.keep_worktree``), so git_coord.revert_step
     # leaves it. In memory only.
     commit_carries_passed_work: bool = False
 
@@ -197,6 +202,10 @@ class Project:
     commit_hashes: list[str] = field(default_factory=list)
     worktree_path: str = ""
     repo_root: str = ""  # original repo root (for worktree cleanup)
+    # The folder a run started in when ``git_coord.init_workspace`` moved it into a
+    # worktree (``work_dir`` then names the worktree), saved so a later start of its
+    # spec finds that folder again. "" otherwise, and on a run saved without it.
+    start_dir: str = ""
     # The worktree was found off the run's branch, or git could not tell, and the user was
     # told that the work is in it: git_coord.finalize keeps it. Cleared by the next commit
     # there (git_coord.commit_step) and by a new worktree. Persisted: a retry ends with
@@ -208,6 +217,9 @@ class Project:
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )
+    # True when the runner made ``work_dir`` itself (no workspace was set): a repository
+    # found there is one a step made, not the user's (``git_coord.init_workspace``).
+    owns_task_dir: bool = False
     lessons_learned: list[str] = field(default_factory=list)
     mode: str = "quick"  # "quick" (text only) | "spec" (has spec file/content)
     source_spec: str = ""  # original input text or spec content

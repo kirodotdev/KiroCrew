@@ -20,7 +20,7 @@ try:  # Windows-only module; absent on POSIX.
 except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
-from kiro_crew import git_coord_output, platform_compat
+from kiro_crew import git_coord_nested, git_coord_output, platform_compat
 from kiro_crew.git_worktree_scope import git_path_output
 from kiro_crew.sandbox import (
     create_subprocess_limited,
@@ -224,6 +224,12 @@ async def init_workspace(run: Project) -> None:
       isolation (per-step commit / revert / diff-review) is simply disabled for
       the run via ``git_enabled = False``.
     - **Windows repo at a long path**: :class:`WorkspacePathTooLong` (git cannot read it).
+    - **A repository in the runner's own folder** (``run.owns_task_dir``: no
+      workspace was set, so the runner made the folder): run in place, no git, as
+      for a non-git folder. Such a repository is one an earlier run's step made with
+      ``git init``, not the user's checkout, and a worktree of it would take the
+      run's files away with it at ``finalize``. A user's repository the folder sits
+      inside, or one the folder is a link or junction to, is still isolated as above.
     """
     orig_dir = run.work_dir
     branch = _branch_name(run.task_id)
@@ -238,11 +244,16 @@ async def init_workspace(run: Project) -> None:
         # General coding task on a non-git folder — run directly in it, no git.
         return
 
+    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
+    if run.owns_task_dir and await asyncio.to_thread(_runner_folder_is_top, repo_root, orig_dir):
+        logger.info(
+            "run %s: %s is a repository a run made; running in place", run.task_id, orig_dir
+        )
+        return
     base = (await _git(orig_dir, "rev-parse", "--abbrev-ref", "HEAD")).strip()
     if base == "HEAD":  # detached: the word "HEAD" would compare the worktree with itself
         base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
     run.base_branch = base
-    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
     wt_dir = _worktree_dir(repo_root, run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
@@ -263,9 +274,11 @@ async def init_workspace(run: Project) -> None:
                 run.repo_root = run.branch_name = run.worktree_path = ""
                 run.git_enabled = False
         if recovered:
+            run.start_dir = orig_dir
             return
         raise RuntimeError(f"could not recover this run's leftover worktree at {wt_dir}")
     await _git_effect(orig_dir, "worktree", "add", wt_dir, "-b", branch)
+    run.start_dir = orig_dir
     run.work_dir = wt_dir
     run.worktree_path = wt_dir
     run.repo_root = repo_root
@@ -482,11 +495,12 @@ async def commit_step(run: Project, step: Task) -> str:
 
     No-op (returns "") when the run has no git workspace, or when ``work_dir``
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
-    A commit that raises sets ``step.uncommitted_work`` while the worktree
-    holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark, the run's
-    ``keep_worktree`` too.
-    One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
+    A commit that raises sets ``step.uncommitted_work`` and ``step.commit_failed``
+    while the worktree holds changes. ``git add -A`` stages all that git does not ignore, so a
+    commit that succeeds, or finds nothing to commit, clears the run's
+    ``keep_worktree`` and every step's mark, unless the branch then holds a nested
+    repository only as a pointer (``git_coord_nested.holds_a_nested_repo_pointer``), which keeps
+    the step marks but clears every ``commit_failed``. One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
         return ""
@@ -499,7 +513,7 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
     step.commit_sha = ""
     # ``keep_worktree``: an error told the user that work no commit took is in this folder.
     step.commit_carries_passed_work = run.keep_worktree or any(
-        t.uncommitted_work and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
+        t.commit_failed and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
     )
     try:
         await _git_effect(run.work_dir, "add", "-A")
@@ -508,10 +522,17 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
         if head_tree != idx_tree:
             await _git_effect(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
     except Exception:
-        step.uncommitted_work = await _worktree_has_changes(run)
+        step.uncommitted_work = step.commit_failed = await _worktree_has_changes(run)
         raise
+    # The branch can hold a nested repository only as a pointer, so its files stay
+    # marked as this step's, every passed step's and any step's already marked (one
+    # still in review) while a commit holds one.
+    pointer_only = await git_coord_nested.holds_a_nested_repo_pointer(run.work_dir, _git)
     for task in run.tasks:
-        task.uncommitted_work = False
+        task.uncommitted_work = pointer_only and (
+            task is step or task.status is TaskStatus.PASSED or task.uncommitted_work
+        )
+        task.commit_failed = False
     run.keep_worktree = False
     if head_tree == idx_tree:
         return ""
@@ -850,7 +871,11 @@ async def _worktree_has_changes(run: Project) -> bool:
 
 
 def keeps_worktree(run: Project) -> bool:
-    """True when the run's worktree holds a passed step's work that no commit took.
+    """True when the run's worktree holds what no commit of the run took.
+
+    That is a passed step whose commit failed, or a nested repository the branch holds
+    only as a pointer or, in a folder the repository ignores, not at all
+    (``git_coord_nested.holds_a_nested_repo_pointer``).
 
     :func:`finalize` keeps such a worktree, and the completion notice
     (``task_reporter.format_completion_summary``) names it as the folder.
@@ -915,6 +940,11 @@ def _same_dir(a: str, b: str) -> bool:
     except OSError:
         return False
     return os.path.normcase(str(ra)) == os.path.normcase(str(rb))
+
+
+def _runner_folder_is_top(repo_root: str, folder: str) -> bool:
+    """True if *folder*, not a link or junction, is the top of the repository *repo_root*."""
+    return not platform_compat.is_link_or_junction(folder) and _same_dir(repo_root, folder)
 
 
 async def workspace_is_valid(run: Project) -> bool:

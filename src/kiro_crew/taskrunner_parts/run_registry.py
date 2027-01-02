@@ -350,6 +350,8 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "git_enabled": run.git_enabled,
                     **({"keep_worktree": True} if run.keep_worktree else {}),
                     **({"progress_kept": True} if run.progress_kept else {}),
+                    **({"owns_task_dir": True} if run.owns_task_dir else {}),
+                    **({"start_dir": run.start_dir} if run.start_dir else {}),
                     "commit_hashes": run.commit_hashes,
                     # Produced once by `_extract_lesson` during the run and
                     # NOT recomputable: the lesson text is separately
@@ -404,7 +406,14 @@ def _serialize_runs(self: TaskRunner) -> str:
                             "superseded": t.superseded,
                             # Written only when set: a passed step's work that no
                             # commit took keeps the worktree after a restart too.
-                            **({"uncommitted_work": True} if t.uncommitted_work else {}),
+                            # ``commit_failed`` rides with it, always written, so a
+                            # nested repository's mark is not read back as a failed
+                            # commit.
+                            **(
+                                {"uncommitted_work": True, "commit_failed": t.commit_failed}
+                                if t.uncommitted_work
+                                else {}
+                            ),
                             "verification": t.verification,
                         }
                         for t in run.tasks
@@ -524,6 +533,9 @@ def _run_from_row(item: dict) -> Project:
             resume_hint=t.get("resume_hint", ""),
             superseded=t.get("superseded", False) is True,
             uncommitted_work=t.get("uncommitted_work") is True,
+            # A row without the key was saved when only a failed commit
+            # set ``uncommitted_work``.
+            commit_failed=t.get("commit_failed", t.get("uncommitted_work")) is True,
             verification=str(t.get("verification", "")),
             attempts=t.get("attempts", 1),
             depends_on=t.get("depends_on", []),
@@ -567,6 +579,8 @@ def _run_from_row(item: dict) -> Project:
         git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
         keep_worktree=item.get("keep_worktree") is True,
         progress_kept=item.get("progress_kept") is True,
+        owns_task_dir=item.get("owns_task_dir") is True,
+        start_dir=str(item.get("start_dir") or ""),
         commit_hashes=list(item.get("commit_hashes", [])),
         lessons_learned=list(item.get("lessons_learned", [])),
         original_input=item.get("original_input", ""),

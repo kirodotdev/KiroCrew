@@ -324,11 +324,12 @@ async def _live_config_with_cap(self: TaskRunner) -> tuple[KiroCrewConfig, int] 
             return cfg, auto_cap
 
 
-async def _configured_work_dir(runner: TaskRunner, stem: str) -> str:
-    """The folder a run started now works in when its start picks none.
+async def _configured_work_dir(runner: TaskRunner) -> str:
+    """The workspace a run started now works in when its start picks none, or ``""``.
 
     The rule of ``_refresh_from_config`` for ``workspace_dir``, read without adopting it: a
-    moved setting is resolved on a worker thread, because it can name a slow mount.
+    moved setting is resolved on a worker thread, because it can name a slow mount. With no
+    workspace set the start finds the spec's own folder (``run_lifecycle._spec_work_dir_owned``).
     """
     chosen = runner._workspace_dir
     cfg = live.snapshot()
@@ -339,7 +340,7 @@ async def _configured_work_dir(runner: TaskRunner, stem: str) -> str:
         else:
             with contextlib.suppress(ValueError):  # refused: the current folder stands
                 chosen = await asyncio.to_thread(_resolve_workspace_dir, setting)
-    return chosen or str(runner._ctor_work_dir / stem)
+    return chosen
 
 
 def _refresh_from_config(
