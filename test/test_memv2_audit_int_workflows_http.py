@@ -29,7 +29,13 @@ _ENTRY_POINTS = [
 
 def _service():
     return SimpleNamespace(
-        **{name: AsyncMock(return_value={"run_id": "new-run"}) for *_, name in _ENTRY_POINTS}
+        get_definition=lambda _ref: {"source": "source"},
+        registry=SimpleNamespace(
+            get=lambda _id: SimpleNamespace(
+                source="source", execution_binding_version=0, to_store_json=lambda: {}
+            )
+        ),
+        **{name: AsyncMock(return_value={"run_id": "new-run"}) for *_, name in _ENTRY_POINTS},
     )
 
 
@@ -39,7 +45,10 @@ def _service():
 async def test_workflow_http_ordinary_auth_and_canonical_routing(
     env, monkeypatch, entry, path, body, method, session
 ):
+    from test_workflow_start_ask_routes import _manager
+
     service = _service()
+    env.state.subagents = _manager(answer=True)
     env.state.workflow_service = service
     app = web.Application(
         middlewares=[

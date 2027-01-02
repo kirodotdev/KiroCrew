@@ -2091,7 +2091,9 @@ caller class:
   authoring is a model turn whose prompt carries the owner's saved workflow sources.
 - **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
   routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
-  sub-agent spawn ladder while the gateway's approval mode
+  sub-agent spawn ladder when the session that asks for it asks before a command
+  (`workflow_start_ask._chat_asks`, read when the request arrives), and for every
+  session while the gateway's approval mode
   (`DashboardState.gateway_approval_mode` holds the `--approval` flag, which
   `service_boot` passes to `start_dashboard` and `start_api_server`; each sets it on
   its state as soon as it builds it, before its runner serves a request; with no flag
@@ -2099,7 +2101,16 @@ caller class:
   `approval_mode_live.configured_approval_mode`, keeping the boot copy
   `DashboardState.boot_config` while the `agent` section is degraded, as every
   reader of the mode does) is `interactive` or `reads`
-  (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
+  (`dashboard/handlers/workflow_start_ask.model_start_refusal`). A dashboard chat's
+  turn asks, and so does a tab's turn on a channel's or a job's session; its Trust and YOLO are the ladder's to answer.
+  A sub-agent whose root is a dashboard chat (a Task Runner result chat included) or a job's session asks when its own commands ask (`_sub_agent_asks`, which reads what
+  `turn_session.resolve_parent_policy` kept on its run), except one that admission marked as the scheduled job's own work (`_jobs_own`), or one under a workflow step whose launch follows the job. The job's session key alone does not exempt a person's turn in its tab or a queued child restored without that mark. A sub-agent of a messaging channel's conversation does not ask, one that a tab's turn on that conversation opened included, since nothing on its run tells the two apart. A chat
+  does not ask while Approve for me answers the asking turn
+  (`approve_for_me.reads_on`, which also checks engine support) or, for a sub-agent, while the mode is on in its chat and nothing keeps the sub-agent's own calls off it (`approve_for_me.reaches_start`), also when it came on later, nor where the operator's hooks
+  approve every call (`HookManager.approves_every_tool`). Under `auto` a workflow's step, a
+  scheduled job and a channel's own turn do not ask, nor does a channel's turn on a dashboard chat it
+  resumed (`link.channel_driver`). A background job's wake in a Bot's chat asks nobody (`background_tasks.running_asks_nobody`), so
+  under the default gateway mode, when no rung starts it, the operator's explicit `subagent` source grant can start it if no hold requires a person. Otherwise that start is refused without a card. A native Slack turn on a dashboard session uses its thread as the driver until the turn ends; a Slack reply that the dashboard's runner runs in a linked chat asks as that chat does. The check runs after the
   route's body, memory-scope and folder checks and before admission reserves
   capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
   the ones `spawn_impl` climbs, read on the caller's own `X-Session-Key` with the
@@ -2125,7 +2136,7 @@ caller class:
   body carries a non-empty `args` object, since the routes hand it to the run and a
   task plan with no `input` takes `args.input`; the suffix is inside the one
   `TASK_PREVIEW_CHARS` clip, so a long preview cuts it, and the dashboard card then opens the
-  whole text (`spawn_preview.openable_text`, at most `WHOLE_TEXT_CHARS`, which is all a parked start keeps of it). `model_start_refusal` reads each
+  whole text (`spawn_preview.openable_text`, at most `WHOLE_TEXT_CHARS`, which is all a parked start keeps of it), and a card in the owner's Slack DM shows it up to Slack's section limit. A start whose body only names its script (a saved workflow, a rerun with no edited source) goes on with the saved script after the preview (*saved_script*), and the parked start keeps its digest, compared once the prompt is answered and again against the definition `start_definition` actually passes to the Python or task-plan executor (`start_check`). It covers the id, revision, format and script text; a rerun is handed the shown text. With no script to show (no such saved workflow, or a run still being written) no card opens and the route answers 404 `workflow_start_no_script`. A yes to one that changed answers 403 `workflow_start_not_approved` and starts nothing. `model_start_refusal` reads each
   CRLF in that text as a line break before it calls the helper, and a lone carriage
   return still hides the text. A step session (`wf:`, `wf-pool:`,
   `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card
@@ -2158,8 +2169,9 @@ caller class:
   `workflow_start_unanswerable`. Neither reply names a setting; the operator log
   line does. An approved
   start is admitted and run like any other, and its steps keep their own approval
-  policy. Under `auto` and `yolo` a start without those two fields, and for every
-  dashboard-user and app caller any start, returns from the check at once. Pinned by `test/test_workflow_start_ask.py` and, through
+  policy. Under `auto` and `yolo`, where no chat asks, a start without those two fields, and for every
+  dashboard-user and app caller any start, returns from the check at once. Pinned by `test/test_workflow_start_ask.py`,
+  `test/test_trust_yolo_workflow_start.py` and, through
   the launch routes, `test/test_workflow_start_ask_routes.py`.
 - **App-owned callers** are refused on every workflow route that runs
   `_private_memory_refusal` (launch, author, list, detail, cancel, rerun) with 403
@@ -2636,7 +2648,7 @@ caller's session as identity, and `outcome` `auto_approved_workflow_start`
 (`metadata.reason` is the rung: `yolo`, `parent_trusted`, `tool_calls_gated`),
 `approved_workflow_start`, or `rejected_workflow_start` (`reason` `denied`,
 `withdrawn`, `approval_undeliverable`, `approval_failed`,
-`no_approval_mechanism`, `too_many_pending`). A decision the host made with nobody asked reads
+`no_approval_mechanism`, `too_many_pending`, `asks_nobody`). A decision the host made with nobody asked reads
 `host:<cause>` (`HostSpawnDecision.cause`) instead of `approved` or `denied`.
 
 The sink is injectable (`audit=`), and every sink is wrapped by

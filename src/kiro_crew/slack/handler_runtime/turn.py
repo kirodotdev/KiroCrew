@@ -708,8 +708,12 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         ):
             _session.prev_turn_cancelled = True
 
-    from kiro_crew import running_bot_turns
+    from contextlib import ExitStack
 
+    from kiro_crew import running_bot_turns
+    from kiro_crew.messaging.link import driving
+
+    driver = ExitStack()
     _delivery_pending = False
     try:
         task.start()
@@ -791,6 +795,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             session_key, channel_id=channel, start_priority=start_priority, **_alloc
         )
         _acquired = True
+        if session_key.startswith("dashboard:") and is_slack_born(canonical_key(reply_ts)):
+            driver.enter_context(driving(session_key, canonical_key(reply_ts)))
         if _compaction_replay is not None:
             # The gap the outer attempt opened stays open until this replay has
             # settled and released its permit (the outer's ``finally`` closes it):
@@ -1206,6 +1212,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                         session_key,
                     )
                 break
+        driver.close()  # a reset below may admit another turn before this one returns
         # The turn's text ends here, with or without a complete event.
         await answer.release_quoted_hold()
 
@@ -1363,6 +1370,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         _delivery_pending = True
 
     except AcpTimeoutError as e:
+        driver.close()
         _had_error = True
         # The per-process client raises at its prompt deadline and leaves its
         # process running, so this ending is handled like the stop-reason one:
@@ -1385,6 +1393,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 )
         _delivery_pending = True
     except AcpProcessDied:
+        driver.close()
         _had_error = True
         answer.accumulated = answer.accumulated or "💀 Agent process died. Please try again."
         task.fail("process_died")
@@ -1447,6 +1456,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         Stats().inc_message_failed()
         _delivery_pending = True
     except AcpPromptBusy as e:
+        driver.close()
         _had_error = True
         # Session is wedged mid-prompt — reset the provider so the next
         # message cold-starts cleanly instead of hitting the same wall.
@@ -1460,6 +1470,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         Stats().inc_message_failed()
         _delivery_pending = True
     except AcpError as e:
+        driver.close()
         _had_error = True
         # Only once this attempt holds a claim: the binding to reset is the one
         # it claimed, and the Stop count the replay checks was read with it.
@@ -1549,6 +1560,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         await turn.clear_working_indicators()
         return False
     except Exception as exc:
+        driver.close()
         # Circular import: dashboard boot imports the channel transports.
         from kiro_crew.dashboard.host_sandbox_refusal import channel_text
 
@@ -1563,6 +1575,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         _delivery_pending = True
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        driver.close()
         # A turn that consumed the post-compaction flag but never landed (an
         # error arm, a cancel) discarded the prompt carrying the re-injected
         # context, and a backend that compacted the session during the turn

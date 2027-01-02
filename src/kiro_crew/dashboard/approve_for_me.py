@@ -178,8 +178,24 @@ def _run_allows(state: DashboardState, run_key: str) -> bool:
     there. The turn that runs in the chat now says nothing of it.
     """
     info = live_run_on(state, run_key)
-    if getattr(info, "_approve_for_me", False) is not True:
+    return getattr(info, "_approve_for_me", False) is True and _reaches(state, run_key, info)
+
+
+def reaches_start(state: DashboardState, run_key: str) -> bool:
+    """Whether a workflow the sub-agent run live on *run_key* starts asks nobody, as one its
+    chat starts: the mode is on there now, also when it came on after the run was asked for,
+    and nothing that keeps the run's own calls off it applies."""
+    from kiro_crew.platform.governance_profiles import loaded_profile_pin, pinned_profile_snapshot
+
+    info = live_run_on(state, run_key)
+    if info is None or not kas_approve_for_me.engine_supported():
         return False
+    with pinned_profile_snapshot(loaded_profile_pin()):
+        return _reaches(state, run_key, info)
+
+
+def _reaches(state: DashboardState, run_key: str, info: Any) -> bool:
+    """Whether the approve-for-me on in the chat of run *info* may reach it."""
     root = info.root_session_key or info.parent_session_key
     if answering_mode.owners_chat(root, state)[1] is None:
         return False

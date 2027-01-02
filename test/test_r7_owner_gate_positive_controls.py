@@ -406,6 +406,8 @@ class _FakeWorkflowService:
 
 
 def _workflow_app() -> tuple[web.Application, _FakeWorkflowService]:
+    from test_workflow_start_ask_routes import _manager
+
     from kiro_crew.dashboard.handlers.workflows import (
         api_workflow_author,
         api_workflow_definition_remove,
@@ -423,7 +425,9 @@ def _workflow_app() -> tuple[web.Application, _FakeWorkflowService]:
 
     service = _FakeWorkflowService()
     app = web.Application()
-    app["state"] = SimpleNamespace(workflow_service=service, owner_id=OWNER)
+    app["state"] = SimpleNamespace(
+        workflow_service=service, owner_id=OWNER, subagents=_manager(answer=True)
+    )
     app.router.add_post("/api/workflows/run", api_workflow_run)
     app.router.add_post("/api/workflows/run_intent", api_workflow_run_intent)
     app.router.add_post("/api/workflows/author", api_workflow_author)

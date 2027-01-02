@@ -205,8 +205,11 @@ async def test_http_controls_keep_original_execution_under_ordinary_auth(world, 
 
     service = WorkflowService(sessions=world.sessions, context_builder=world.builder, persist=False)
     run = await finished(service, await service.start(SCRIPT, session_key="dashboard:alice"))
+    from test_workflow_start_ask_routes import _manager
+
     state = SimpleNamespace(
         workflow_service=service,
+        subagents=_manager(answer=True),
         context_builder=world.builder,
         conversation_log=world.log,
         owner_id="owner",

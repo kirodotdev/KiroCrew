@@ -640,6 +640,26 @@ async def test_no_attached_surface_refuses_at_the_first_collect(tmp_path):
     assert not _cards(state)
 
 
+@pytest.mark.asyncio
+async def test_with_nobody_connected_the_agent_is_told_what_a_person_can_do(tmp_path):
+    """A chat that asks first, in the default mode: an answer at once, and nothing waits."""
+    state = _make_state(tmp_path)
+    manager = _manager()
+    manager._on_spawn_approval = _real_callback(state, attached=False)
+    state.subagents = manager
+    state.gateway_approval_mode = "auto"
+    req = _Req(state)
+    arrival = ask_mod.read_arrival(req)
+    response = await model_start_refusal(req, SOURCE, BODY, arrival)
+    if response is not None and response.status == 202:
+        body = {**BODY, "approval": _pending_id(response)}
+        response = await model_start_refusal(req, SOURCE, body, arrival)
+    assert response is not None and response.status == 403
+    assert ask_mod._PARKED == {} and not _cards(state)
+    text, _post = _tool_call("workflow_run", {"source": SOURCE}, [json.loads(response.body)])
+    assert "was not started" in text and "open the dashboard and try again" in text
+
+
 # --- the tool's parked step -------------------------------------------------------
 
 
