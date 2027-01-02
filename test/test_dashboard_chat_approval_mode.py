@@ -616,7 +616,9 @@ class TestApproveYoloPropagation:
         # A verdict still resolving reads as Off too: no arm that could commit later.
         monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
         arms: list[str] = []
-        monkeypatch.setattr(SafetyOverride, "activate", lambda _self, src, *a: arms.append(src))
+        monkeypatch.setattr(
+            SafetyOverride, "activate", lambda _self, src, *a, **_kw: arms.append(src)
+        )
         state = _make_state(tmp_path)
         state.push_slots_update = MagicMock()
         s1 = state.get_or_create_slot("s1")

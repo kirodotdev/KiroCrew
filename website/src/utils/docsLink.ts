@@ -49,6 +49,12 @@ export const LINUX_SANDBOX_GUIDE_URL =
   'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
   '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
 
+/** The Docker guide's section on the AppArmor profile a container needs on a host
+ *  that restricts user namespaces. The steps to replace a running container follow it. */
+export const CONTAINER_HOST_PROFILE_GUIDE_URL =
+  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/docker.md' +
+  '#hosts-that-restrict-user-namespaces'
+
 /** The shipped security model's section on the OS sandbox: what a host without
  *  one does instead, on each platform. */
 export const OS_SANDBOX_DOC_URL = `${DOCS_BASE}/security-model.md#os-sandbox`

@@ -1,5 +1,6 @@
 ---
 title: Goal popover Pause/Play controls — a readable loop state, one press to resume, a spent bound resets only its own counter
+summary: "Shipped in [#16030](https://github.com/kirodotdev/KiroCrew/pull/16030) (`a503120793`), refined by [#16353](https://github.com/kirodotdev/KiroCrew/pull/16353) (`aa5b57e75f`, a resumed loop keeps its cycle count); verified at `ea7e91c8e6`. [learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md) owns the goal popover's controls"
 status: implemented
 author: pepmach
 created: 2026-10-01

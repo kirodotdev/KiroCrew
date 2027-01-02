@@ -28,6 +28,8 @@ from kiro_crew.acp.session_handle_runtime_contract import (
 )
 from kiro_crew.agent_sdk import kas_model_catalog
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
+from kiro_crew.dashboard.chat_utils import SESSION_START_FAILED_KIND
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.session import SessionManager
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -525,8 +527,14 @@ async def test_the_error_names_the_time_it_waited(last: bool, asked: bool, secon
     read._since -= _LAST_HUNG_AFTER_SECS
     with module.last_try(last):
         start = asyncio.ensure_future(module.unless_hung(engine, engine.create_session()))
-        with pytest.raises(module.KasStartHung, match=f"no answer in {seconds} s"):
+        with pytest.raises(module.KasStartHung, match=f"no answer in {seconds} s") as raised:
             await await_until(start)
+    # The card words it in the reader's language, and still counts as a start that failed.
+    assert _terminal_error_meta(raised.value) == {
+        "kind": SESSION_START_FAILED_KIND,
+        "notice": "kiro_no_answer",
+        "notice_args": {"seconds": seconds},
+    }
 
 
 @pytest.mark.asyncio
@@ -832,6 +840,8 @@ async def test_a_resume_loads_only_once_the_engine_given_up_is_gone(
             with pytest.raises(_hung_start().KasStartHung, match="has not ended yet") as raised:
                 await await_until(start)
             assert not raised.value.kiro_gave_no_answer  # counted, also while a claim waits
+            # Another text, which no card words for it.
+            assert _terminal_error_meta(raised.value) == {"kind": SESSION_START_FAILED_KIND}
     assert seen == ([True] if confirmed else [])
 
 

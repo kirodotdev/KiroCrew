@@ -40,8 +40,10 @@ def collect_intent(run: _Run, worktree: str, no_description: str) -> tuple[str, 
             payload = {}
         title = (payload.get("title") or "").strip()
         if title:
-            body = (payload.get("body") or "").strip() or no_description
-            return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
+            # As CI's capture keeps it: leading bytes count toward its cap.
+            body = payload.get("body") or no_description
+            text = "Title: {}\n\nDescription:\n{}".format(title, body)
+            return text.rstrip("\n"), "pull request"
     # Under log.showSignature a signed commit's verification lines print first.
     rc, out, _ = run(["git", "log", "-1", "--no-show-signature", "--pretty=%B"], cwd=worktree)
     message = out.strip()

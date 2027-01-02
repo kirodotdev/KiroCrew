@@ -37,6 +37,16 @@ from unittest import mock
 import facade_mirror_scan
 import pytest
 import source_corpus
+from facade_mirror_corpus import (
+    CorpusFile,
+    CorpusTables,
+    corpus_records,
+    file_events,
+    parsed_for_the_corpus,
+    read_later,
+    record_patched_names,
+    routed_patched_names,
+)
 from facade_mirror_helpers import Family, build_family, second_facade
 from facade_mirror_scan import (
     _DYNAMIC,
@@ -503,13 +513,14 @@ def test_the_spelling_prefilter_admits_every_reach_and_not_the_bare_word() -> No
         "importlib.import_module('.state', 'pkg.sub')\n",
         "mock.patch('pkg.sub.state.f')\n",
         "mock.patch('pkg.sub.state_extra.f')\n",
+        "ré = 'é→'\nfrom pkg.sub import (é, state)\n",
     )
     # A table of many leaves answers through the text's word index instead.
     fillers = [f"pkg.other.filler{n}" for n in range(facade_mirror_scan._WORD_INDEX_MIN_LEAVES)]
     for text in admitted:
         assert _mentions(text, [target]), text
         assert _mentions(text, [*fillers, target]), text
-    for text in ("the state of the slot\n", "from pkg.other import state\n"):
+    for text in ("the state of the slot\n", "from pkg.other import state\n", "éstate pkg.sub\n"):
         assert not _mentions(text, [target]), text
         assert not _mentions(text, [*fillers, target]), text
 
@@ -718,76 +729,15 @@ _OWNERS_FOUND = {
 }
 
 
-#: One spelling table for every corpus scan -- each facade's spellings and each owner's
-#: own name -- so each test file is parsed once for all of them.
-_SCAN_SPELLINGS = tuple(sorted({**_SPELLINGS_FOUND, **{o: o for o in _OWNERS_FOUND}}.items()))
-
-
-@dataclasses.dataclass(frozen=True)
-class _CorpusFile:
-    """What the three corpus scans below need from one test-tree file that spells a
-    mirrored facade or an owner. The file's text is not kept: about 6,000 of them hold
-    over 130 MiB of source, which an xdist worker would otherwise carry to its end."""
-
-    path: str
-    #: :func:`_admitted`: the create=True scan counts this file as measured.
-    admitted: bool
-    #: Admitted, and :func:`may_create` says it may pass ``create`` to a patch.
-    create_candidate: bool
-    #: :func:`parsed_for_the_corpus`: its events feed :func:`_corpus_events`.
-    routed: bool
-    #: :func:`patch_events` with :data:`_SCAN_SPELLINGS`; empty unless a scan reads them.
-    events: tuple[PatchSite, ...]
-    #: :func:`routed_patched_names` of this file alone.
-    patched: dict[str, frozenset[str]]
-
-
-def _read_corpus_file(path: str, text: str) -> _CorpusFile:
-    """One file's :class:`_CorpusFile`, parsing *text* at most once."""
-    parsed: list[tuple[PatchSite, ...]] = []
-
-    def events_of(_path: str = path, _text: str = text) -> tuple[PatchSite, ...]:
-        if not parsed:
-            try:
-                parsed.append(tuple(patch_events(text, dict(_SCAN_SPELLINGS))))
-            except SyntaxError:
-                parsed.append(())
-        return parsed[0]
-
-    admitted = _admitted(text, _SPELLINGS_FOUND)
-    create_candidate = admitted and may_create(text)
-    routed = parsed_for_the_corpus(text, _SPELLINGS_FOUND, _OWNERS_FOUND)
-    patched = routed_patched_names([(path, text)], _SPELLINGS_FOUND, events_of)
-    events = events_of() if create_candidate or routed else ()
-    return _CorpusFile(
-        path,
-        admitted,
-        create_candidate,
-        routed,
-        events,
-        {facade: frozenset(names) for facade, names in patched.items()},
-    )
-
-
-def _corpus_records(paths: Iterable[Path], root: Path) -> tuple[_CorpusFile, ...]:
-    """:func:`_read_corpus_file` of each of *paths* that spells a family member, one text
-    at a time: ``facade_mirror_scan``'s per-text caches are dropped after each file, so
-    no text outlives its own reading."""
-    names = [*_SPELLINGS_FOUND, *_OWNERS_FOUND]
-    found = []
-    for path in paths if names else ():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if _mentions(text, names):
-            found.append(_read_corpus_file(path.relative_to(root).as_posix(), text))
-        facade_mirror_scan.clear_text_caches()
-    return tuple(found)
+#: The tables the corpus pass (``facade_mirror_corpus``) reads the test trees with.
+_TABLES = CorpusTables(_SPELLINGS_FOUND, _OWNERS_FOUND)
 
 
 @functools.lru_cache(maxsize=1)
-def _corpus_files() -> tuple[_CorpusFile, ...]:
-    """:func:`_corpus_records` of the whole test tree, read once for the three scans."""
+def _corpus_files() -> tuple[CorpusFile, ...]:
+    """:func:`corpus_records` of the whole test tree, read once for the three scans."""
     with source_corpus.untraced():
-        return _corpus_records(_test_tree_files(), source_corpus.repo_root())
+        return corpus_records(_test_tree_files(), source_corpus.repo_root(), _TABLES)
 
 
 def install_census(root: Path) -> tuple[set[str], set[str]]:
@@ -904,6 +854,33 @@ def test_no_test_patches_a_mirrored_facade_name_with_create_true() -> None:
     )
     if _FACADES:
         assert scanned > 0, "no test file names a mirrored facade, so the scan measured nothing"
+
+
+#: The largest share of the test tree each corpus parse may read. The pass every corpus
+#: guard waits on parses the create=True census's candidates, about one file in 30, and
+#: the first namespace, owner or reach scan to run parses the other routed files, about two
+#: in seven. Each bound leaves that parse well inside its test's timeout on the slowest
+#: runner.
+_CREATE_CANDIDATE_SHARE = 1 / 8
+_LATER_PARSE_SHARE = 1 / 2
+
+
+def test_the_corpus_scans_parse_a_bounded_share_of_the_test_tree() -> None:
+    """A budget of its own, so the guards go red only on an offender."""
+    records = _corpus_files()
+    files = sum(1 for _path in _test_tree_files())
+    candidates = sum(record.create_candidate for record in records)
+    later = sum(record.routed and not record.create_candidate for record in records)
+    assert candidates <= files * _CREATE_CANDIDATE_SHARE, (
+        f"{candidates} of the {files} test-tree files may pass create to a patch, and the "
+        "pass every corpus guard waits on parses each of them; narrow may_create rather "
+        "than raise _CREATE_CANDIDATE_SHARE"
+    )
+    assert later <= files * _LATER_PARSE_SHARE, (
+        f"{later} of the {files} test-tree files are parsed by the first namespace, owner "
+        "or reach scan to run; narrow parsed_for_the_corpus rather than raise "
+        "_LATER_PARSE_SHARE"
+    )
 
 
 def test_the_create_candidate_check_answers_both_ways() -> None:
@@ -1039,56 +1016,30 @@ def test_a_patch_through_the_synthetic_facade_reaches_every_reader(family: Famil
     assert patch_reach_failures(family.facade, names) == []
 
 
-def parsed_for_the_corpus(text: str, spellings: Mapping[str, str], owners: Iterable[str]) -> bool:
-    """Whether a corpus file is read by :func:`patch_events` as well as by regular expressions.
-
-    When the regular expressions cannot fully read its patches of a facade
-    (:func:`needs_syntax_tree`), when it writes a namespace dict or names an owner (the two
-    scans that need each site's line), or when it may pass ``create`` to a patch. Every
-    other file is read by :func:`text_patched_names` alone, which is where the cost of
-    these guards goes when a facade is spelled in hundreds of test files.
-    """
-    return (
-        needs_syntax_tree(text, spellings)
-        or (("__dict__" in text or "vars(" in text) and _mentions(text, spellings))
-        or _mentions(text, owners)
-        or (_admitted(text, spellings) and may_create(text))
-    )
-
-
-def routed_patched_names(
-    texts: Iterable[tuple[str, str]],
-    spellings: Mapping[str, str],
-    events_of: Callable[[str, str], Iterable[PatchSite]],
-) -> dict[str, set[str]]:
-    """Facade -> every name *texts* patch through it: the regular expressions' reading of
-    every file, and the syntax tree's (*events_of*) of each file routed to it."""
-    found: dict[str, set[str]] = {}
-    targets = set(spellings.values())
-    for path, text in texts:
-        for facade, names in text_patched_names(text, spellings).items():
-            found.setdefault(facade, set()).update(names)
-        if needs_syntax_tree(text, spellings):
-            for facade, names in names_by_target(events_of(path, text), targets).items():
-                found.setdefault(facade, set()).update(names)
-    return found
+@functools.lru_cache(maxsize=1)
+def _later_events() -> dict[str, tuple[PatchSite, ...]]:
+    """:func:`read_later` of the whole test tree, read once for the scans that need it."""
+    with source_corpus.untraced():
+        return read_later(_corpus_files(), source_corpus.repo_root(), _TABLES)
 
 
 def _corpus_events() -> tuple[tuple[str, PatchSite], ...]:
     """``(path, event)`` for every patch a routed test-tree file makes on a family member."""
+    later = _later_events()
     return tuple(
         (record.path, event)
         for record in _corpus_files()
         if record.routed
-        for event in record.events
+        for event in file_events(record, later)
     )
 
 
 def _corpus_patched_names() -> dict[str, set[str]]:
     """Facade -> every name the test trees patch through it (:func:`routed_patched_names`)."""
+    later = _later_events()
     found: dict[str, set[str]] = {}
     for record in _corpus_files():
-        for facade, names in record.patched.items():
+        for facade, names in record_patched_names(record, later, _TABLES).items():
             found.setdefault(facade, set()).update(names)
     return found
 
@@ -1121,7 +1072,7 @@ def facade_patched_names(facade: str) -> set[str]:
     spellings = {
         spelling: target for spelling, target in _SPELLINGS_FOUND.items() if target == facade
     }
-    table = dict(_SCAN_SPELLINGS)
+    table = dict(_TABLES.scan)
     found: set[str] = set()
     for path in _test_tree_files():
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -1355,15 +1306,16 @@ def test_the_corpus_readers_read_each_text_once_for_a_large_table() -> None:
         for i in range(80)
     )
     calls: list[str] = []
-    real = facade_mirror_scan._mentions_plain
+    real = facade_mirror_scan._plain_mentions
     facade_mirror_scan.clear_text_caches()
 
-    def counted(*args: object, **kwargs: object) -> bool:
-        calls.append(str(args[1]))
-        return real(*args, **kwargs)  # type: ignore[arg-type]
+    def counted(text: str, leaf: str, names: Iterable[str], *rest: object) -> list[bool]:
+        names = tuple(names)
+        calls.extend(names)
+        return real(text, leaf, names, *rest)  # type: ignore[arg-type]
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(facade_mirror_scan, "_mentions_plain", counted)
+        mp.setattr(facade_mirror_scan, "_plain_mentions", counted)
         first = text_patched_names(text, table)
         asked = len(calls)
         needs_syntax_tree(text, table)
@@ -1388,7 +1340,7 @@ def test_the_corpus_pass_keeps_no_text_once_a_file_is_read(tmp_path: Path) -> No
         encoding="utf-8",
     )
     (tmp_path / "test_plain.py").write_text("x = 1\n", encoding="utf-8")
-    records = _corpus_records(sorted(tmp_path.glob("*.py")), tmp_path)
+    records = corpus_records(sorted(tmp_path.glob("*.py")), tmp_path, _TABLES)
     assert [record.path for record in records] == ["test_spelled.py"]
     record = records[0]
     assert record.admitted and record.create_candidate and record.events
@@ -1400,5 +1352,7 @@ def test_the_corpus_pass_keeps_no_text_once_a_file_is_read(tmp_path: Path) -> No
         facade_mirror_scan._dotted_parents,
         facade_mirror_scan._text_words,
         facade_mirror_scan._mentioned_in,
+        facade_mirror_scan._text_aliases,
+        facade_mirror_scan._needs_syntax_tree_in,
     ):
         assert cached.cache_info().currsize == 0, cached

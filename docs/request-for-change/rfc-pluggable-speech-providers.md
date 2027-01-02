@@ -1,5 +1,6 @@
 ---
 title: Pluggable speech providers
+summary: "All four phases in [#22997](https://github.com/kirodotdev/KiroCrew/pull/22997): the `speech` slot on `PlatformContext` (`DefaultSpeechProviderRegistry` registers nothing), the `stt.provider` / `voice_reply.provider` valid sets and absent-key defaults, STT and TTS dispatch, live dictation for a provider that declares `streaming`, the `providers` capability rows on `GET /api/config/stt` and `GET /api/voice/config`, and both Settings pickers rendering those rows with each provider's status. Boot refuses a name that shadows a built-in. `CONTRACT_VERSION` stayed at `1` (pinned before the first public release) instead of the bump the document planned. [platform-context](../system-specs/modules/platform-context.md) owns the slot, and [stt-streaming](../system-specs/modules/stt-streaming.md) and [voice-streaming](../system-specs/modules/voice-streaming.md) own each half's collision rule and default precedence. The four review follow-ups logged on the tracking issue are not done. Verified at `7ecc6c93b0`. Tracks [#22982](https://github.com/kirodotdev/KiroCrew/issues/22982)"
 status: implemented
 author: iamwhatever
 created: 2026-10-22

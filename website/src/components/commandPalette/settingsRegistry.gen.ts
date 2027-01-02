@@ -83,13 +83,13 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "session.pool_size",
     "settingId": "agent.kept-ready",
     "label": "Kept Ready",
-    "description": "How many agents to keep started and waiting. 0 turns this off."
+    "description": "0 turns this off."
   },
   {
     "id": "agent.kiro-memory",
     "label": "Kiro Memory",
     "labelKey": "pages.developer.agentBackendTab.orchestrator_memory_label",
-    "hint": "Personal chats can read memories saved by other Kiro clients, read-only. Off, Kiro Agent chats here read none of them, and Kiro Crew's own memory stays the same. Applies from the next new chat.",
+    "description": "New personal Kiro Agent chats can read memories from other Kiro clients, but not change them.",
     "tab": "agent",
     "type": "toggle",
     "occurrence": 1,
@@ -134,7 +134,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "session.pool_ttl_secs",
     "settingId": "agent.retire-after",
     "label": "Retire After",
-    "description": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it."
+    "description": "0 turns this off."
   },
   {
     "id": "agent.uses-bot",
@@ -144,8 +144,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "configKey": "session.pool_agent",
     "settingId": "agent.uses-bot",
-    "label": "Uses bot",
-    "description": "Which bot the waiting agents start as. Empty uses the default bot."
+    "label": "Uses bot"
   },
   {
     "id": "browser.browser-isolation",
@@ -440,8 +439,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "discord"
     },
-    "label": "Discord bot token",
-    "description": "From the Developer Portal's Bot page (Reset Token to view it once)."
+    "label": "Discord bot token"
   },
   {
     "id": "channels.enable-imessage-channel-imessage",
@@ -512,8 +510,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "feishu"
     },
-    "label": "Feishu app ID",
-    "description": "The App ID from your custom app’s Credentials page in the Feishu developer console."
+    "label": "Feishu app ID"
   },
   {
     "id": "channels.feishu-app-secret",
@@ -524,8 +521,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "feishu"
     },
-    "label": "Feishu app secret",
-    "description": "The App Secret shown next to the App ID on the same Credentials page."
+    "label": "Feishu app secret"
   },
   {
     "id": "channels.file-sessions-in-a-different-folder-slack",
@@ -1063,8 +1059,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "telegram"
     },
-    "label": "Telegram bot token",
-    "description": "From @BotFather after creating your bot (looks like 110201543:AAHdqT…)."
+    "label": "Telegram bot token"
   },
   {
     "id": "channels.tenant-id-teams",
@@ -1113,8 +1108,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "wecom"
     },
-    "label": "WeCom bot ID",
-    "description": "The Bot ID from your AI bot’s settings page in the WeCom admin console."
+    "label": "WeCom bot ID"
   },
   {
     "id": "channels.wecom-bot-secret",
@@ -1125,8 +1119,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "wecom"
     },
-    "label": "WeCom bot secret",
-    "description": "The Secret shown next to the Bot ID on the same settings page."
+    "label": "WeCom bot secret"
   },
   {
     "id": "channels.when-the-agent-may-speak-whatsapp",
@@ -1613,17 +1606,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "chat.history-expanded",
-    "label": "History Expanded",
-    "labelKey": "pages.settings.chatPanel.history_expanded",
-    "tab": "chat",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    }
-  },
-  {
     "id": "chat.idle-compaction-minimum-context",
     "label": "Idle Compaction Minimum Context (%)",
     "labelKey": "pages.settings.chatPanel.idle_compaction_min_context",
@@ -1751,7 +1733,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.move-long-commands-to-the-background-automatically",
     "label": "Move long commands to the background automatically",
     "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
-    "description": "Each job that ends starts a turn, which uses credits.",
+    "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -2686,7 +2668,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "connections.remember-mcp-sign-ins-across-sessions",
     "label": "Remember MCP sign-ins across sessions",
     "labelKey": "pages.settings.connectionsPanel.remember_sign_ins",
-    "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
+    "description": "New Kiro Agent chats reuse them, also chats of people you share Kiro Crew with.",
     "tab": "connections",
     "type": "toggle",
     "occurrence": 1,
@@ -2700,7 +2682,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.acp-runtime-sharing",
     "label": "ACP runtime sharing",
     "labelKey": "pages.developer.featurePreviewsTab.chat_runtime_sharing",
-    "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
+    "description": "If the shared program stops, it interrupts all its chats.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2712,7 +2694,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.agent-harness-for-worker-chats",
     "label": "Agent Harness for worker chats",
     "labelKey": "pages.developer.featurePreviewsTab.session_harness",
-    "hint": "A main chat can run each worker chat on a different Agent Harness, such as Claude or Codex.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2786,7 +2767,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.app-browser-access",
     "label": "App browser access",
     "labelKey": "pages.developer.featurePreviewsTab.app_browser_sdk",
-    "hint": "Approve each part on the app's page: showing, reading, or clicking and typing in its own chats' browser tabs. While this is off, no app gets browser access, even an app you approved.",
+    "description": "You approve each app on its own page.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2798,7 +2779,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.app-tools-in-bot-chats",
     "label": "App tools in bot chats",
     "labelKey": "pages.developer.featurePreviewsTab.bot_chat_app_tools",
-    "hint": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
+    "description": "You allow each app on its own page.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2811,7 +2792,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Artifact Deploy",
     "labelKey": "pages.developer.featurePreviewsTab.artifact_deploy",
     "description": "Each deploy costs money in your AWS account and is public.",
-    "hint": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2823,7 +2803,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.artifacts-via-crew-api",
     "label": "Artifacts via Crew API",
     "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
+    "description": "Turn this off if artifacts fail to load.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2835,7 +2815,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.ask-kiro-crew",
     "label": "Ask Kiro Crew",
     "labelKey": "desktopAgent.ask",
-    "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2861,7 +2840,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.automations-tab",
     "label": "Automations tab",
     "labelKey": "pages.developer.featurePreviewsTab.automations",
-    "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2873,7 +2851,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.bot-messaging",
     "label": "Bot messaging",
     "labelKey": "pages.developer.featurePreviewsTab.bot_messaging",
-    "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
+    "description": "Needs a restart.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2882,10 +2860,21 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.channels-tab-on-a-bot-s-card",
+    "label": "Channels tab on a Bot's card",
+    "labelKey": "pages.developer.featurePreviewsTab.bot_channels_tab",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "dashboard.feature_previews.bot_channels_tab"
+  },
+  {
     "id": "developer.chat-on-a-crew",
     "label": "Chat on a crew",
     "labelKey": "pages.developer.featurePreviewsTab.chat_on_a_crew",
-    "hint": "Adds “New chat on crew” to the create menu. It starts a chat on another machine you connected under Settings → Remote Crew. Each crew's sessions get their own group in the Sessions list.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2897,7 +2886,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.connected-computers",
     "label": "Connected computers",
     "labelKey": "connectedComputers.preview.label",
-    "hint": "Chats on this server can work in a folder you approve on your own computer. Turning this off stops sharing and never removes files.",
+    "description": "Chats can work in a folder you approve on your computer.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2909,7 +2898,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.decision-cards",
     "label": "Decision cards",
     "labelKey": "pages.developer.featurePreviewsTab.decision_cards",
-    "hint": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2921,7 +2909,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.decisions",
     "label": "Decisions",
     "labelKey": "pages.developer.featurePreviewsTab.decisions",
-    "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, and your reply is never held up.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2946,7 +2933,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.explore",
     "label": "Explore",
     "labelKey": "pages.developer.featurePreviewsTab.explore",
-    "hint": "Adds Explore to the top bar: features to try, your progress, and a Try today card on a new chat.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2958,7 +2944,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.file-and-page-updates-wait-safely-for-a-busy-chat",
     "label": "File and page updates wait safely for a busy chat",
     "labelKey": "pages.settings.devSwitchesSection.event_service",
-    "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2971,7 +2956,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.folder-conductor",
     "label": "Folder conductor",
     "labelKey": "pages.developer.featurePreviewsTab.folder_conductor",
-    "hint": "Moves the chat that started a folder's other chats to the top of that folder, with a conductor tag.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2983,7 +2967,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
     "label": "Give each bot its own Slack app and full Slack tools",
     "labelKey": "pages.developer.featurePreviewsTab.slack_v2",
-    "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2995,7 +2978,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
     "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
     "labelKey": "pages.developer.featurePreviewsTab.wecom_v2",
-    "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3017,10 +2999,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
-    "label": "Keep a chat's Loop check-ins running through a restart",
+    "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+    "label": "Keep a chat's loops running through a restart",
     "labelKey": "pages.settings.devSwitchesSection.loops_on_schedule",
-    "hint": "Running ones move at the next restart. Only plain check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3030,11 +3011,22 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "channel_servers.loops_on_schedule"
   },
   {
+    "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+    "label": "Keep waiting messages with the chat's scheduled wake-ups",
+    "labelKey": "pages.settings.devSwitchesSection.webhook_wake_inbox",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.webhook_wake_inbox"
+  },
+  {
     "id": "developer.kiro-agent-sub-agents",
     "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
-    "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-    "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+    "description": "Subagents run without approval only what the chat may.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3046,7 +3038,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.kiro-managed-environments",
     "label": "Kiro Managed Environments",
     "labelKey": "pages.developer.featurePreviewsTab.crew_client",
-    "hint": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
+    "description": "While you use their company sign-in, Kiro Agent can't chat on this computer.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3058,7 +3050,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-agents-control-your-other-sessions",
     "label": "Let agents control your other sessions",
     "labelKey": "pages.settings.sessionControlSection.session_control_tools",
-    "hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. A change applies at once, also to running sessions. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
+    "description": "They can read, message, stop and close them.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3071,8 +3063,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
     "label": "Let Dev Fleet test machines use this computer's sign-in",
     "labelKey": "pages.developer.featurePreviewsTab.pod_host_sign_in",
-    "description": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
-    "hint": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
+    "description": "Without a sign-in of their own, they use yours and your plan.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3084,7 +3075,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-installed-apps-chat-with-your-bots",
     "label": "Let installed Apps chat with your Bots",
     "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
-    "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
+    "description": "Only the Bots you tick on the App's page, and its own.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3096,7 +3087,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
     "label": "Let tools on this computer message a chat on their own",
     "labelKey": "pages.settings.devSwitchesSection.event_subscriptions",
-    "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3109,7 +3099,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.link-peeks",
     "label": "Link peeks",
     "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
-    "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3122,7 +3111,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.mcp-events",
     "label": "MCP events",
     "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
-    "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+    "description": "Each event can start a Bot turn, which uses credits.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3135,7 +3124,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.mcp-sign-in-by-kiro-crew",
     "label": "MCP sign-in by Kiro Crew",
     "labelKey": "pages.developer.featurePreviewsTab.crew_oauth",
-    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3147,7 +3135,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.messages-from-other-programs-wait-safely-for-a-busy-chat",
     "label": "Messages from other programs wait safely for a busy chat",
     "labelKey": "pages.settings.devSwitchesSection.webhook_inbox",
-    "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3160,7 +3147,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.model-for-the-small-model-judge",
     "label": "Model at your model provider",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_model",
-    "hint": "Only used when your model provider decides. Leave it on the default unless you want a cheaper one.",
+    "description": "Used only when your model provider decides.",
     "tab": "developer",
     "type": "select",
     "occurrence": 1,
@@ -3173,7 +3160,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.phone-widgets",
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
-    "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
+    "description": "The Kiro Mobile app can't show them yet.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3185,7 +3172,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.recheck-scheduled-messages-that-wait",
     "label": "Recheck scheduled messages that wait",
     "labelKey": "pages.settings.devSwitchesSection.wake_policy_at_claim",
-    "hint": "These are messages a chat scheduled for itself. Off, they are checked once, when sent at their set time.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3198,7 +3184,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.remote-dispatch",
     "label": "Remote dispatch",
     "labelKey": "pages.developer.featurePreviewsTab.remote_dispatch",
-    "hint": "Lets conductor mode chats run tasks on machines you've connected under Remote Crew.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3211,7 +3196,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.reply-threads-on-bot-chat-messages",
     "label": "Reply threads on bot chat messages",
     "labelKey": "pages.settings.crewmatesSection.reply_threads",
-    "hint": "Let any message in a bot's chat carry its own reply thread, opened in the side panel while the chat stays visible. Off, the Reply in thread control is not offered and existing threads are hidden, not deleted.",
+    "description": "Off hides existing threads. It deletes none.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3221,11 +3206,22 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.crewmate_threads"
   },
   {
+    "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+    "label": "Resend work reports cut off by a Kiro Crew restart",
+    "labelKey": "pages.settings.devSwitchesSection.patrol_wake_outbox",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.patrol_wake_outbox"
+  },
+  {
     "id": "developer.run-a-local-gateway",
     "label": "Run a local gateway",
     "labelKey": "pages.settings.developerPanel.run_a_local_gateway",
     "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
-    "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3234,10 +3230,22 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+    "label": "Send a recurring message missed while Kiro Crew was stopped",
+    "labelKey": "pages.settings.devSwitchesSection.missed_minute_at_start",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.missed_minute_at_start"
+  },
+  {
     "id": "developer.send-pending-approvals-to-chat-apps",
     "label": "Send pending approvals to chat apps",
     "labelKey": "pages.developer.featurePreviewsTab.bridge_approvals",
-    "hint": "Sends a note to your notification bridge's chat apps when a tool needs approval or an agent asks a question. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply approve, deny or the number of an answer. Answer anything else in the dashboard.",
+    "description": "The dashboard bell does not ring for them.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3249,7 +3257,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.session-environments",
     "label": "Session Environments",
     "labelKey": "sessionEnvironments.title",
-    "hint": "Shows the Session Environments settings. To run a chat remotely, pick a profile before its first message. Existing chats stay on this machine.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3261,7 +3268,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.shared-crew",
     "label": "Shared Crew",
     "labelKey": "sharedCrew.preview_title",
-    "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+    "description": "Needs a restart.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3273,8 +3280,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
     "label": "Tell a chat when a file or page it follows changes",
     "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
-    "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop.",
-    "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+    "description": "The chat then acts on it with no one watching.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3287,7 +3293,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.three-starter-cards-on-a-new-chat",
     "label": "Three starter cards on a new chat",
     "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
-    "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
+    "description": "A click on a card sends its text at once.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.use-kiro-workflows",
+    "label": "Use Kiro Workflows",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_workflows",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3299,7 +3316,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
-    "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+    "description": "Nothing is restyled yet.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3323,7 +3340,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.worker-status-under-the-reply",
     "label": "Worker status under the reply",
     "labelKey": "pages.developer.featurePreviewsTab.crew_reply_status",
-    "hint": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3825,15 +3841,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "instances.warm_set_cap"
   },
   {
-    "id": "instances.enable-remote-crew-management",
-    "labelKey": "pages.settings.instancesPanel.enable_remote_crew_management",
-    "tab": "instances",
-    "type": "toggle",
-    "occurrence": 1,
-    "configKey": "instances.enabled",
-    "label": "Enable remote crew management"
-  },
-  {
     "id": "instances.phone-access",
     "labelKey": "components.tailnetMobile.card_title",
     "tab": "instances",
@@ -3850,6 +3857,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "instances.remote-control",
     "label": "Remote Control"
+  },
+  {
+    "id": "instances.enable-remote-crew-management",
+    "label": "Use Remote Crew",
+    "labelKey": "pages.settings.remoteCrewPanel.use_remote_crew",
+    "hint": "Off hides your SSH and SSM crews; their sessions keep running, and open tunnels close after a gateway restart.",
+    "tab": "instances",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "instances.enabled"
   },
   {
     "id": "kiro-account.kiro-sign-in",
@@ -3993,10 +4010,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Interrupted dictation"
   },
   {
-    "id": "notifications.learn-when-to-ping-from-my-answers",
-    "label": "Learn when to ping from my answers",
+    "id": "notifications.let-me-choose-how-bots-notify-me",
+    "label": "Let me choose how bots notify me",
     "labelKey": "pages.settings.notificationsLearnedRules.toggle_label",
-    "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+    "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
     "tab": "notifications",
     "type": "toggle",
     "occurrence": 1,
@@ -4304,7 +4321,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     },
     "configKey": "browser.local_network_access",
     "label": "Let the agent’s browser reach your local network",
-    "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading."
+    "description": "Any page the agent opens can then reach your network. Turn it off for sites you don’t trust."
   },
   {
     "id": "security.live-security-posture",
@@ -4327,7 +4344,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "redaction"
     },
     "label": "Redact credentials",
-    "description": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs."
+    "description": "Hides keys, tokens and passwords in chats, file previews and logs."
   },
   {
     "id": "security.config-pending",
@@ -4365,7 +4382,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "apps"
     },
     "label": "Trust every third-party app",
-    "description": "Off by default. When on, every third-party app you install can run its own code straight away, without asking you first."
+    "description": "When on, every app you install runs its own code without asking."
   },
   {
     "id": "security.trust-this-machine-s-tailnet-name",
@@ -4388,7 +4405,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "rules"
     },
     "label": "Your custom denies",
-    "description": "Python-compatible regex patterns, enforced alongside the built-in rules before each tool runs."
+    "description": "Python-compatible regex patterns."
   },
   {
     "id": "session-environments.coder-url",

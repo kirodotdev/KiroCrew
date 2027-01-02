@@ -618,6 +618,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_parent": (lambda: macos_ffi.ax_parent(_d()), None),
     "ax_label_text": (lambda: macos_ffi.ax_label_text(_d(), "AXTitleUIElement"), ""),
     "same_element": (lambda: macos_ffi.same_element(_d(), _d()), False),
+    "element_number": (lambda: macos_ffi.element_number(_d()), None),
     "ax_frame": (lambda: macos_ffi.ax_frame(_d()), None),
     "ax_children": (lambda: macos_ffi.ax_children(_d()), []),
     "ax_retained_elements": (lambda: macos_ffi.ax_retained_elements(_d(), "AXWindows"), []),
@@ -647,6 +648,10 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_set_true": (lambda: macos_ffi.ax_set_true(_d(), "AXFocused"), _API_DISABLED),
     "ax_set_bool": (lambda: macos_ffi.ax_set_bool(_d(), "AXHidden", False), _API_DISABLED),
     "ax_window_id": (lambda: macos_ffi.ax_window_id(_d()), 0),
+    "ax_app_element_at": (
+        lambda: macos_ffi.ax_app_element_at(_d(), 10.0, 20.0, _APP.window_id),
+        None,
+    ),
     "ax_element_at": (lambda: macos_ffi.ax_element_at(_d(), 10.0, 20.0, _APP.pid), None),
 }
 

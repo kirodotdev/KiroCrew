@@ -1,5 +1,6 @@
 # A headless Windows desktop install updates overnight
 
+Summary: A Windows desktop install whose gateway runs without the desktop app updates overnight: the night arms the offered version and restarts once, the next start hands the signed installer to the silent helper, and the cut chats resume; not while the desktop app runs, under a policy provider, on an overridden update source, with unattended applies off, or when the install's own checks would refuse the install (supersedes, in part, the 2026-11-26 headless Windows entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 Supersedes: 2026-11-26-a-headless-windows-desktop-install-updates-from-its-gateway.md (in part)

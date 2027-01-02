@@ -1,5 +1,6 @@
 ---
 title: A chat's YOLO also reaches the chats it created
+summary: "A chat's own YOLO also reaches the chats it created"
 status: accepted
 author: buluoray
 created: 2026-12-28

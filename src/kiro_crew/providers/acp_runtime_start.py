@@ -424,6 +424,7 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     for claude, tagged ``backend=<host id>`` + ``phase=<...>`` (spawn+initialize,
     session/new, set_model). Best-effort: a telemetry failure never affects startup.
     """
+    self._starting_runtimes = ()
     t0 = time.monotonic()
     phases: dict[str, float] = {}
     # Capture the session key and backend BEFORE the impl runs: on success it
@@ -1241,6 +1242,7 @@ async def _start_kiro_runtime_impl(
             meta["chat_runtime_joined"] = share.joined
             meta["chat_runtime_leases"] = share.leases_on_runtime
         else:
+            self._starting_runtimes += (runtime,)
             await _spawn_checked(runtime)
     finally:
         # subprocess launch + ACP `initialize` handshake
@@ -1297,7 +1299,7 @@ async def _start_kiro_runtime_impl(
                 if getattr(self, "_kas_shutdown_unconfirmed", False):
                     raise KasStartHung(
                         "This chat could not start: the engine that was to load it got no answer "
-                        "from Kiro, and it has not ended yet. Send again in a moment."
+                        "from Kiro, and it has not ended yet. Try again in a moment."
                     )
                 # F2 load-recovery: retry past a stale "active in another
                 # process" lock (Phase 1); on persistent failure fall through
@@ -1410,6 +1412,7 @@ async def _start_kiro_runtime_impl(
                     remember_remote_workspace(
                         session_key, remote.profile_name, remote.workdir, owner=runtime
                     )
+                self._starting_runtimes += (runtime,)
                 try:
                     await runtime.spawn(
                         start_priority=start_priority,

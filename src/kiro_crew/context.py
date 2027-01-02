@@ -945,7 +945,7 @@ def _member_marker_spans(text: str) -> list[tuple[int, int]]:
     return _merge_overlapping_spans(raw)
 
 
-def _neutralize_structural_markers(text: str) -> str:
+def _neutralize_structural_markers(text: str, *, typed: bool = False) -> str:
     """Strip forgeable primary boundary markers from untrusted prompt content.
 
     Matching is case-insensitive and whitespace-tolerant between the marker's
@@ -957,7 +957,7 @@ def _neutralize_structural_markers(text: str) -> str:
     input is preserved verbatim. See :func:`_structural_marker_spans` for how
     exotic-character forgeries are caught without mutating legitimate text.
     """
-    return _apply_marker_spans(text, _structural_marker_spans(text))
+    return _apply_marker_spans(text, _structural_marker_spans(text, typed=typed))
 
 
 def _board_safe_tag_name(raw: object) -> str:
@@ -1005,10 +1005,8 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
     cannot start withholds the block.
     """
     try:
-        from kiro_crew.acp_backends import (
-            ACP_BACKENDS_MEMBER_DISPATCH,
-            resolve_selected_backend,
-        )
+        from kiro_crew.acp_backends import resolve_selected_backend
+        from kiro_crew.agent_sdk.backends import member_dispatch_backends
         from kiro_crew.crewmate_harness import pinned_backend
 
         if cfg is None:
@@ -1016,7 +1014,7 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
 
             cfg = KiroCrewConfig.load()
         backend = pinned_backend(cfg, crew, resolve_selected_backend(cfg.agent.member_acp_backend))
-        return backend in ACP_BACKENDS_MEMBER_DISPATCH
+        return backend in member_dispatch_backends()
     except Exception:
         logger.debug("member backend capability check failed", exc_info=True)
         return False

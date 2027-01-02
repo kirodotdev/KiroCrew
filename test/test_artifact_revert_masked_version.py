@@ -23,6 +23,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.library_reads import (
     api_artifact_version_detail,
 )
 from kiro_crew.mcp_core import _call_tool_inner
+from kiro_crew.mcp_shared import drive_deferred
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 _VERSION_PATH = re.compile(r"^/api/artifacts/([^/]+)/versions/(\d+)$")
@@ -62,7 +63,9 @@ def _seed(store, v2_text: str) -> None:
 def test_revert_to_a_masked_version_writes_nothing(isolated_store, patches) -> None:
     v2 = f"# Runbook v2\n\nBot token for the alerts bot: {SAMPLE_SLACK_BOT_TOKEN}\n"
     _seed(isolated_store, v2)
-    reply = _call_tool_inner("artifact_revert", {"slug": "runbook", "target_version": 2})
+    reply = drive_deferred(
+        _call_tool_inner("artifact_revert", {"slug": "runbook", "target_version": 2})
+    )
     written = [body.get("content", "") for _, body in patches]
     assert not written, (
         f"artifact_revert sent {len(written)} write(s) of v2's masked read "
@@ -75,7 +78,9 @@ def test_revert_to_a_masked_version_writes_nothing(isolated_store, patches) -> N
 
 def test_revert_to_an_unmasked_version_still_writes_it(isolated_store, patches) -> None:
     _seed(isolated_store, "# Runbook v2\n\nRestart the worker, then page on-call.\n")
-    reply = _call_tool_inner("artifact_revert", {"slug": "runbook", "target_version": 2})
+    reply = drive_deferred(
+        _call_tool_inner("artifact_revert", {"slug": "runbook", "target_version": 2})
+    )
     assert [b["content"] for _, b in patches] == [
         "# Runbook v2\n\nRestart the worker, then page on-call.\n"
     ]

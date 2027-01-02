@@ -268,7 +268,7 @@ class TestFolderCreate:
         # The schema is registered in validation's dashboard registry, so the
         # table refuses the call before the tool runs, as a clean "Error: ...".
         out, dash = _call("chat_folder_create", {"parent": "kirocrew"})
-        assert out == "Error: name: required"
+        assert out.startswith("Error: name: required by tool 'chat_folder_create'; "), out
         assert dash.requests == []
 
 
@@ -676,7 +676,7 @@ class TestFolderDelete:
 
     def test_folder_is_required(self) -> None:
         out, dash = _call("chat_folder_delete", {})
-        assert out == "Error: folder: required"
+        assert out.startswith("Error: folder: required by tool 'chat_folder_delete'; "), out
         assert dash.requests == []
 
 

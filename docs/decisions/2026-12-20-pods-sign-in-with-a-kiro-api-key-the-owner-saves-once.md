@@ -1,5 +1,6 @@
 # Pods sign in with a Kiro API key the owner saves once
 
+Summary: The machine owner saves one Kiro API key for pods and can choose `pods.sign_in` `api_key`, so every new pod signs in with it with no per-pod setup and no `kiro-cli` sign-in; `host` (the default) keeps what pods did before, only the owner's own dashboard request sets, replaces or removes the key, and an app or agent tool changes the mode only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

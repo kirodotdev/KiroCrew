@@ -10,7 +10,7 @@ and the handler wiring on project set.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
@@ -423,7 +423,7 @@ class TestEagerSpawn:
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await _eager_spawn(state, slot)
         state.sessions.reset.assert_awaited_once_with(
-            "dashboard:t1", skip_if_busy=True, forget_unused_start=True
+            "dashboard:t1", skip_if_busy=True, forget_unused_start=True, refuse_if=ANY
         )
         assert slot._pending_reset_history_key is None
         state.sessions.get_or_create.assert_awaited_once()
@@ -520,6 +520,26 @@ class TestEagerSpawn:
         key = state.sessions.get_or_create.await_args.args[0]
         state.sessions.remove.assert_awaited_once_with(key, forget_unused_start=True)
         # The permit is left to ``remove``, which releases it in the hold that pops it.
+        state.sessions.release.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_removes_a_session_whose_use_workflows_pick_changed_mid_handshake(self):
+        """The start reads the chat's pick once, so one made after that would be answered
+        as kept while the session ran the older value: the first message starts it anew."""
+        slot = _ChatSlot("t1")
+        slot.workflow_launch = "when-asked"
+        state = _mock_state(slot)
+        state.sessions.remove = AsyncMock()
+
+        async def _create_then_pick(*a, **kw):
+            slot.workflow_launch = "large-tasks"
+            return (MagicMock(), True, False)
+
+        state.sessions.get_or_create = AsyncMock(side_effect=_create_then_pick)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await _eager_spawn(state, slot)
+        key = state.sessions.get_or_create.await_args.args[0]
+        state.sessions.remove.assert_awaited_once_with(key, forget_unused_start=True)
         state.sessions.release.assert_not_called()
 
     @pytest.mark.asyncio

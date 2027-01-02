@@ -813,6 +813,35 @@ def test_the_terms_of_bots_manage_say_it_reads_any_bot() -> None:
     assert "bots:manage: read any Bot by name; make Bots, and change or delete only those" in terms
 
 
+def test_the_terms_of_bots_restart_say_all_that_a_restart_stops() -> None:
+    terms = " ".join(" ".join(cli_grants_held._remote_terms(NAME, 30, ["bots:restart"])).split())
+    assert (
+        "A restart stops the turn that runs there, also one that you started, rejects the "
+        "approvals it waits for, withdraws its questions, and stops the sub-agents and background "
+        "jobs of that chat. A command that the engine no longer controls and a workflow of the "
+        "engine can go on, and a file that was being written can be left half written"
+    ) in terms
+
+
+def test_a_scope_without_the_one_it_needs_is_refused_before_the_owner_is_asked(
+    gateway, person, audit, capsys
+) -> None:
+    for scope in sorted(cli_grants.REMOTE_NEEDS_MANAGE):
+        audit.log_api_access.reset_mock()
+        person["types"] = NAME
+        assert _run("create-remote", NAME, "--scope", "owner:read", "--scope", scope) == 1
+        said = capsys.readouterr()
+        assert f"{scope} can be given only together with bots:manage" in said.err
+        assert "--scope bots:manage" in said.err and "It may" not in said.out
+        assert person["asked"] == [] and gateway.sent == []
+        assert _denied(audit) == [("cli_grants.create-remote", f"name={NAME}", "needs-manage")]
+        assert _run("create-remote", NAME, "--scope", "bots:manage", "--scope", scope) == 0
+        assert gateway.made.pop()["scopes"] == ["bots:manage", scope]
+        person["asked"].clear()
+        gateway.sent.clear()
+        capsys.readouterr()
+
+
 def test_create_remote_shows_the_terms_asks_for_the_name_and_prints_the_secret_once(
     gateway, person, audit, capsys
 ) -> None:
@@ -1161,6 +1190,138 @@ def test_owner_read_names_what_the_info_route_answers() -> None:
 
 def test_every_scope_the_command_offers_is_explained_to_the_owner() -> None:
     assert set(cli_grants_held._REMOTE_MEANS) == set(cli_grants.REMOTE_SCOPES)
+
+
+# -- resume-bot -----------------------------------------------------------------------
+
+BOT_RESUME = "/api/chat/slots/member-ada/crew-workers/resume"
+
+
+@pytest.fixture
+def paused_bot(monkeypatch) -> dict[str, Any]:
+    """The Bot ``ada``, and what the gateway answers to its Resume."""
+    bot: dict[str, Any] = {"answer": {"ok": True, "paused": False, "failed": []}, "sent": []}
+
+    def _call_with(token: str, port: int, method: str, path: str, body: Any = None) -> Any:
+        assert (token, port) == (CREDENTIAL, PORT)
+        bot["sent"].append((method, path))
+        if isinstance(bot["answer"], BaseException):
+            raise bot["answer"]
+        return bot["answer"]
+
+    def _chat(name: str) -> str:
+        if name != "ada":
+            raise cli_grants._Refused("no Bot has that name", "unknown-bot")
+        return "member-ada"
+
+    monkeypatch.setattr(cli_grants, "_call_with", _call_with)
+    monkeypatch.setattr(cli_grants_held, "_bot_chat", _chat)
+    return bot
+
+
+@pytest.mark.parametrize("yes", [(), ("--yes",)])
+def test_resume_bot_asks_and_sends_the_resume_of_the_bots_profile(
+    gateway, paused_bot, person, audit, capsys, yes
+) -> None:
+    assert _run("resume-bot", "ada", *yes) == 0
+    assert paused_bot["sent"] == [("POST", BOT_RESUME)]
+    assert person["asked"] == ([] if yes else ["\nResume ada? [y/N] "])
+    assert capsys.readouterr().out.endswith("Resumed ada.\n")
+    assert audit.log_api_access.call_args_list == []
+
+
+def test_a_dashboard_route_gets_the_session_in_its_cookie(monkeypatch) -> None:
+    """``/api/*`` reads no ``Authorization`` header, so a bearer there is 403."""
+    sent: list[Any] = []
+    monkeypatch.setattr(cli_grants, "_send", lambda req, port: sent.append(req) or {})
+    cli_grants._call_with(CREDENTIAL, PORT, "POST", BOT_RESUME)
+    cli_grants._call_with(CREDENTIAL, PORT, "GET", "/v1/crew/owner/grants")
+    assert [(r.get_header("Cookie"), r.get_header("Authorization")) for r in sent] == [
+        (f"mc_token_{PORT}={CREDENTIAL}", None),
+        (None, f"Bearer {CREDENTIAL}"),
+    ]
+
+
+def test_resume_bot_says_when_a_part_of_the_work_could_not_go_on(
+    gateway, paused_bot, person, capsys
+) -> None:
+    paused_bot["answer"]["failed"] = ["w1"]
+    assert _run("resume-bot", "ada", "--yes") == 1
+    assert "could not go on yet; run this again" in capsys.readouterr().out
+
+
+def test_resume_bot_does_not_say_resumed_while_the_bot_is_still_held(
+    gateway, paused_bot, person, capsys
+) -> None:
+    paused_bot["answer"]["paused"] = True
+    assert _run("resume-bot", "ada", "--yes") == 1
+    out = capsys.readouterr().out
+    assert "ada is still paused" in out and "Resumed" not in out
+
+
+@pytest.mark.parametrize("identity", [OwnIdentity(session_key="chat-1"), OwnIdentity(failed=True)])
+def test_resume_bot_does_not_run_from_an_agent_session(
+    gateway, paused_bot, person, audit, monkeypatch, identity
+) -> None:
+    monkeypatch.setattr("kiro_crew.mcp_caller.resolve_own_identity", lambda: identity)
+    assert _run("resume-bot", "ada", "--yes") == 1
+    assert paused_bot["sent"] == [] and person["asked"] == []
+    assert _denied(audit) == [("cli_grants.resume-bot", "bot=ada", "agent-session")]
+
+
+def test_resume_bot_that_is_not_confirmed_sends_nothing(gateway, paused_bot, person, audit) -> None:
+    person["types"] = "n"
+    assert _run("resume-bot", "ada") == 1
+    assert paused_bot["sent"] == []
+    assert _denied(audit) == [("cli_grants.resume-bot", "bot=ada", "not-confirmed")]
+
+
+def test_resume_bot_of_no_bot_and_one_the_gateway_refuses_are_audited(
+    gateway, paused_bot, person, audit
+) -> None:
+    assert _run("resume-bot", "eve", "--yes") == 1
+    assert paused_bot["sent"] == []
+    paused_bot["answer"] = cli_grants._Refused("this crew is not paused", "gateway-refused")
+    assert _run("resume-bot", "ada", "--yes") == 1
+    assert _denied(audit) == [
+        ("cli_grants.resume-bot", "bot=eve", "unknown-bot"),
+        ("cli_grants.resume-bot", "bot=ada", "gateway-refused"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [
+        cli_grants._Refused("gateway did not answer in time"),
+        cli_grants._Refused("gateway refused (HTTP 502)", "gateway-error"),
+        KeyboardInterrupt(),
+    ],
+)
+def test_resume_bot_whose_answer_is_lost_says_the_outcome_is_unknown(
+    gateway, paused_bot, person, audit, capsys, lost
+) -> None:
+    """The gateway may have resumed the Bot: that is neither a refusal nor a Resume."""
+    paused_bot["answer"] = lost
+    if isinstance(lost, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            _run("resume-bot", "ada", "--yes")
+    else:
+        assert _run("resume-bot", "ada", "--yes") == 1
+    assert paused_bot["sent"] == [("POST", BOT_RESUME)]
+    said = capsys.readouterr()
+    assert "the resume was not confirmed, so ada may have been resumed" in said.err
+    assert "Resumed" not in said.out
+    assert audit.log_api_access.call_args_list == []
+
+
+def test_resume_bot_stopped_before_it_was_sent_is_audited(
+    gateway, paused_bot, person, audit, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli_grants, "_credential", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        _run("resume-bot", "ada", "--yes")
+    assert paused_bot["sent"] == []
+    assert _denied(audit) == [("cli_grants.resume-bot", "bot=ada", "interrupted")]
 
 
 # -- the parser -----------------------------------------------------------------------

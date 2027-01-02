@@ -13,11 +13,19 @@ A turn's end not yet stored on its row is also written to the file :data:`ENDS_F
 beside ``events.db``, so a restart before the row stores it replays it at the next
 :func:`bind`. A replayed end its row already stored changes nothing: the row's flight
 is gone, so the end is answered as no wake of that row's.
+
+A turn that landed (the branch of ``chat_turn.stop_recovery`` that calls the loop's
+``notify_cycle_landed``) leaves a mark for its conversation (:func:`landed`): every gated
+row that wakes it starts its failure streaks again. Each conversation keeps its turn ends
+and marks in one list, in the order they happened (:data:`_FACTS`), applied strictly in
+that order and only up to the first one that cannot be stored yet. The list is kept in
+the same file, in that order, so a restart replays it as it was.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 from collections.abc import Callable
@@ -25,7 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.events.mcp_source import ID_PREFIX
-from kiro_crew.events.mcp_watch_rows import SourceClosed
+from kiro_crew.events.mcp_watch_rows import SourceClosed, last_seq, next_seq
 
 if TYPE_CHECKING:
     from kiro_crew.events.mcp_source import McpSource
@@ -97,6 +105,21 @@ def approval_answered(slot_key: str) -> None:
     resumes."""
     _STALLED.discard(slot_key)
     _release_soon(slot_key)
+
+
+def released_by_hand(slot_key: str, *, complete: bool) -> None:
+    """A person's Run now released *slot_key*'s held watches itself (``EventBridge.fire_now``).
+    Once that release is stored in full, no hold is wanted there; until then it stays
+    wanted, and the release is tried again as a person's answer tries it. The chat's
+    waiting note goes once none is held."""
+    _STALLED.discard(slot_key)
+    if complete:
+        _WANTED.pop(slot_key, None)
+        _HELD.discard(slot_key)
+    else:
+        _WANTED[slot_key] = False
+        _hold_soon(slot_key, False)
+    _withdraw_soon(slot_key)
 
 
 def _release_soon(slot_key: str) -> None:
@@ -263,6 +286,12 @@ _ENDS_READ: set[str] = set()
 #: The file's writer: ``written`` (what it holds as last written), ``writing`` (a write
 #: runs) and ``dirty`` (what it should hold changed meanwhile).
 _ENDS_WRITER: dict[str, Any] = {}
+#: Each conversation inbox's turn ends (``{"end": turn}``, a :data:`_KEPT` record) and
+#: landed marks (``{"landed": number}``, ``next_seq``) not yet stored, in the order they
+#: happened. Applied in that order, up to the first that cannot be stored. Two marks with
+#: no end between them are one. A mark is kept only while MCP event subscriptions are on,
+#: and only for a conversation a live row may wake.
+_FACTS: dict[str, list[dict[str, Any]]] = {}
 
 
 def _wakes_of(delivered: tuple[str, ...]) -> list[tuple[str, str]]:
@@ -361,7 +390,9 @@ async def _settle(turn: dict[str, Any]) -> None:
         if turn["end"] is not None:
             for wake in list(turn["taken"]):
                 try:
-                    await source.watch_turn(wake[0], wake[1], chat, ended=turn["end"])
+                    await source.watch_turn(
+                        wake[0], wake[1], chat, ended=turn["end"], seq=turn.get("seq")
+                    )
                 except SourceClosed:
                     raise
                 except Exception as error:  # noqa: BLE001 - the other wakes still settle
@@ -384,11 +415,24 @@ async def flush(attempt: int = 0, *, wait: bool = False) -> None:
     for and then stored here."""
     failed = False
     await _save_ends()
-    for turn in [*_RUNNING.values(), *_KEPT]:
+    if _SOURCE:
+        # Known to the source before any end is stored: a refusal counted meanwhile under
+        # a row lock applies the newest first (``WatchRows._wake_refused``).
+        for chat, facts in _FACTS.items():
+            for fact in facts:
+                if "landed" in fact:
+                    _SOURCE[0].note_landed(chat, fact["landed"])
+    for turn in list(_RUNNING.values()):
         try:
             if wait and turn["busy"]:
                 await turn["idle"].wait()
             await _settle(turn)
+        except Exception:
+            failed = True
+            logger.warning("events: a watch's turn fact is not recorded yet", exc_info=True)
+    for chat in list(_FACTS):
+        try:
+            failed = not await _apply_in_order(chat, wait=wait) or failed
         except Exception:
             failed = True
             logger.warning("events: a watch's turn fact is not recorded yet", exc_info=True)
@@ -407,7 +451,12 @@ def _flush_soon(attempt: int = 0) -> None:
 
 async def admitted(slot: Any, row: "dict[str, Any] | None") -> None:
     """A turn starts: when it took a watch's wake, that watch is told, by its row. With
-    no source bound, the turn is kept and told to the next one."""
+    no source bound, the turn is kept and told to the next one.
+
+    The turn never waits for the kept-ends file: a turn that took no wake waits for
+    nothing here, and a wake turn waits only for its own start to be stored on its rows,
+    as before. Everything else (other kept facts, the file) is the background flush's,
+    which keeps their order."""
     key = str(getattr(slot, "key", ""))
     _STALLED.discard(key)
     slot._last_turn_cause = ""  # This turn tells its own cause, if any, as it ends.
@@ -422,8 +471,15 @@ async def admitted(slot: Any, row: "dict[str, Any] | None") -> None:
         billed: tuple["int | None", "int | None"] = (
             (0, 0) if getattr(slot, "_billed_usage", None) is None else _totals(slot)
         )
-        _RUNNING[(key, id(slot))] = _turn(wakes, chat, billed, slot)
-    await flush()
+        turn = _turn(wakes, chat, billed, slot)
+        _RUNNING[(key, id(slot))] = turn
+        try:
+            await _settle(turn)
+        except SourceClosed:
+            pass  # Kept: the next bind stores it.
+        except Exception:  # noqa: BLE001 - the background flush stores it again
+            logger.warning("events: a watch's turn start is not recorded yet", exc_info=True)
+    _flush_soon()
 
 
 def retired(slot: Any) -> None:
@@ -435,10 +491,6 @@ def retired(slot: Any) -> None:
     turn = _RUNNING.pop((key, id(slot)), None)
     stalled = key in _STALLED
     _STALLED.discard(key)
-    landed_in = _inbox_of(slot) if _landed(slot) and _SOURCE else ""
-    if landed_in and _SOURCE[0].streaked(landed_in):
-        # Any landed turn in the conversation, a person's too, clears a watch's streaks.
-        _chain(lambda: _SOURCE[0].clear_streaks(landed_in), "a watch's streaks stay", None, 0)
     if turn is None:
         return
     disposition = disposition_for_stop_reason(str(getattr(slot, "_last_stop_reason", "")))
@@ -446,18 +498,175 @@ def retired(slot: Any) -> None:
         # An approval of this turn went unanswered, as a monitor loop's hold reads it.
         disposition = MonitorActionDisposition.APPROVAL_STALL
     turn["end"] = (disposition, *_totals(slot), str(getattr(slot, "_last_turn_cause", "") or ""))
+    turn["seq"] = next_seq()
+    _ENDED[(key, id(slot))] = (turn["chat"], list(turn["wakes"]))
     _KEPT.append(turn)
+    _FACTS.setdefault(turn["chat"], []).append({"end": turn})
     _flush_soon()
 
 
-def _landed(slot: Any) -> bool:
-    """Whether the turn that just ended in *slot* landed, as the loop's
-    ``notify_cycle_landed`` counts one."""
-    from kiro_crew.monitoring.completion import disposition_for_stop_reason
-    from kiro_crew.monitoring.models import MonitorActionDisposition
+#: ``(slot key, slot object id)`` -> the chat and the wakes of the watch turn that just
+#: ended there, until its tail tells what the turn did (:func:`turn_facts`).
+_ENDED: dict[tuple[str, int], tuple[str, list[tuple[str, str]]]] = {}
 
-    stop = str(getattr(slot, "_last_stop_reason", ""))
-    return disposition_for_stop_reason(stop) is MonitorActionDisposition.SUCCESS
+
+def turn_facts(
+    slot: Any,
+    *,
+    landed: bool,
+    tool_calls: Optional[int] = None,
+    tool_identities: object = None,
+    reply_text: Optional[str] = None,
+    reply_flushed: bool = False,
+    nudge_turn: bool = False,
+) -> None:
+    """A turn's tail tells what it did, the facts the loop's judge label reads
+    (``timers.notify_turn_complete``): when the turn that just ended took a gated watch's
+    wake and landed, each such row labels its judge delivery, as the loop labels its own
+    landed cycle. Best effort, as the loop's detached label is: a label not stored is
+    missing, never put on another delivery. One turn's facts are the turn's, so a turn
+    that took two watches' wakes gives both the same reading. *nudge_turn* is the loop's
+    own and is not read."""
+    ended = _ENDED.pop((str(getattr(slot, "key", "")), id(slot)), None)
+    if ended is None or not landed or not _SOURCE:
+        return
+    from kiro_crew import autonudge_judge as judge
+
+    acted, calls, reply_chars, names_known = judge.owner_action_reading(
+        tool_calls, reply_text, reply_flushed=reply_flushed, tool_identities=tool_identities
+    )
+    chat, wakes = ended
+    for row_id, occurrence in wakes:
+        label = _SOURCE[0].watch_label(
+            row_id,
+            occurrence,
+            chat,
+            acted=acted,
+            tool_calls=calls,
+            reply_chars=reply_chars,
+            tool_names_known=names_known,
+        )
+        asyncio.ensure_future(label).add_done_callback(_logged)
+
+
+#: The longest a landed turn waits for its mark to be in :data:`ENDS_FILE`: past it the
+#: turn goes on, the mark is kept in memory and written by the next flush, and a kill
+#: before that write loses it (the watch may then stop one failure sooner).
+LANDED_WRITE_SECS = 2.0
+
+
+async def landed(slot: Any) -> None:
+    """A turn landed in *slot*: called from the branch of
+    ``chat_turn.stop_recovery._turn_persist_and_settle`` that tells the loop
+    (``notify_cycle_landed``), which a turn left for a retry or a recovery does not reach.
+    Any landed turn counts, a person's too. Its conversation's gated rows clear their
+    failure streaks before they count a later fact. Kept only while MCP event
+    subscriptions are on, and only for a conversation a live row may wake.
+
+    When a live row wakes the conversation, the turn waits for the mark to be in
+    :data:`ENDS_FILE`, at most :data:`LANDED_WRITE_SECS`; that write never waits for a row
+    lock or a row write, which the next flush makes. A failed or late write is logged and
+    never fails the turn."""
+    if not _events_on():
+        return
+    chat = _inbox_of(slot)
+    if not chat or (_SOURCE and _SOURCE[0].wakes(chat) is False):
+        return
+    seq = next_seq()
+    facts = _FACTS.setdefault(chat, [])
+    if facts and "landed" in facts[-1]:
+        # No end between the two: they are one. A new entry, not the old one changed, so
+        # a flush still applying the old one does not take this one away with it.
+        facts[-1] = {"landed": seq}
+    else:
+        facts.append({"landed": seq})
+    if _SOURCE:
+        _SOURCE[0].note_landed(chat, seq)
+    try:
+        _flush_soon()
+    except RuntimeError:
+        return  # No running loop: the next flush applies it.
+    if not (_SOURCE and _SOURCE[0].wakes(chat) and _ENDS):
+        return
+    try:
+        if not await asyncio.wait_for(_journal_holds(seq), LANDED_WRITE_SECS):
+            logger.warning("events: a landed turn's mark was not saved; the next flush saves it")
+    except asyncio.TimeoutError:
+        logger.warning(
+            "events: a landed turn's mark was not saved within %.0f s; the next flush saves it",
+            LANDED_WRITE_SECS,
+        )
+    except Exception:  # noqa: BLE001 - the mark is kept; only its write is late
+        logger.warning("events: a landed turn's mark was not saved", exc_info=True)
+
+
+async def _journal_holds(seq: int) -> bool:
+    """Wait until a write of :data:`ENDS_FILE` taken after fact *seq* was told has landed
+    (it holds the fact, or the fact was stored on its rows first). False when that write
+    failed. Cancelling this wait never cancels the write (:func:`_save_ends`)."""
+    if _ENDS_WRITER.get("through", 0) < seq:
+        await _save_ends()  # Runs the writer until nothing new is left, the fact included.
+    return bool(_ENDS_WRITER.get("through", 0) >= seq)
+
+
+#: The broker's own reading of the Developer switch, given at :func:`bind`
+#: (``mcp_subscription_switches.config_in_force``).
+_EVENTS_ON: "list[Callable[[], bool]]" = []
+
+
+def _events_on() -> bool:
+    """Whether MCP event subscriptions are on in the config the gateway runs with now, as
+    the broker reads it (given at :func:`bind`, with its fall back to the boot config).
+    Before the first bind, the in-memory snapshot (off when none is loaded)."""
+    if _EVENTS_ON:
+        try:
+            return bool(_EVENTS_ON[0]())
+        except Exception:  # noqa: BLE001 - unreadable: kept, as when on
+            logger.debug("events: the subscription switch was not read", exc_info=True)
+            return True
+    from kiro_crew.config import live
+
+    subscriptions = getattr(
+        getattr(live.snapshot(), "mcp_gateway", None), "event_subscriptions", None
+    )
+    return bool(getattr(subscriptions, "enabled", False))
+
+
+async def drain() -> set[str]:
+    """Store every kept turn fact in order through the bound source, now that it has read
+    its rows (``WatchRows.journal``): the conversations whose facts are not all stored
+    yet."""
+    await flush(wait=True)
+    return {chat for chat, facts in _FACTS.items() if facts}
+
+
+async def _apply_in_order(chat: str, *, wait: bool) -> bool:
+    """Store *chat*'s facts (:data:`_FACTS`) in order, each gone once stored, up to the
+    first that cannot be stored now: a turn end whose row did not take it yet, or a mark
+    the bound source cannot apply yet. False when one failed, so the flush retries; a
+    failed write raises."""
+    facts = _FACTS.get(chat, [])
+    source = _SOURCE[0] if _SOURCE else None
+    while facts:
+        fact = facts[0]
+        turn = fact.get("end")
+        if turn is not None:
+            if wait and turn["busy"]:
+                await turn["idle"].wait()
+            await _settle(turn)
+            if not turn["stored"]:
+                return source is None or turn["busy"]  # Unbound, or another caller stores it.
+        elif source is None:
+            return True  # The next bind applies it.
+        elif source.wakes(chat) is False:
+            source.forget_landed(chat)  # No live row wakes the conversation now.
+        elif not await source.clear_streaks(chat, fact["landed"]):
+            return False  # Its rows are not all read yet: applied again after.
+        if facts and facts[0] is fact:
+            facts.pop(0)  # Another flush walking the same list may have taken it already.
+    if _FACTS.get(chat) is facts and not facts:
+        del _FACTS[chat]
+    return True
 
 
 def holds(row_id: str, occurrence: str) -> bool:
@@ -472,22 +681,44 @@ async def bind(
     source: "McpSource",
     ends: Optional[Path] = None,
     held: "Optional[Callable[[str, Optional[dict[str, Any]], bool], None]]" = None,
+    events_on: "Optional[Callable[[], bool]]" = None,
 ) -> None:
     """Report watch turns to *source* from now on, and store through it what turns told
     while none was bound, the ends an earlier process kept in the file *ends* among them:
-    awaited before it starts, so its watches poll again (and judge a completion deadline)
-    only after that. *held* tells a held watch's owner (:func:`held_notice`)."""
+    awaited before it starts, and again once it has read its rows and before they poll or
+    send (``WatchRows.journal``). *held* tells a held watch's owner
+    (:func:`held_notice`); *events_on* reads the subscription switch as the broker does."""
     from kiro_crew.dashboard.chat_runner import register_turn_observer
 
     _SOURCE[:] = [source]
+    source.journal(drain)
+    # The auto-nudge service answers for this source's watch rows from now on: the
+    # popover and the monitor tools see and change them (``event_bridge``).
+    from kiro_crew.autonudge import get_instance
+    from kiro_crew.autonudge_service import event_bridge
+
+    await event_bridge.bind(get_instance(), source)
+    if events_on is not None:
+        _EVENTS_ON[:] = [events_on]
     if held is not None:
         _HELD_NOTICE[:] = [held]
     if ends is not None:
         _ENDS[:] = [ends]
         if str(ends) not in _ENDS_READ:
             _ENDS_READ.add(str(ends))
-            _KEPT.extend(await asyncio.to_thread(_read_ends, ends))
-            _ENDS_WRITER["written"] = _ends_now()
+            marks: list[tuple[str, int]] = []
+            turns = await asyncio.to_thread(_read_ends, ends, marks)
+            read = _ordered(turns, marks)
+            _KEPT.extend(turns)
+            for chat, facts in read.items():
+                # What an earlier process kept happened before anything of this one: put
+                # in front, in place, so a flush walking the list keeps walking it.
+                listed = _FACTS.setdefault(chat, [])
+                if facts and listed and "landed" in facts[-1] and "landed" in listed[0]:
+                    facts = facts[:-1]  # Two marks with no end between: the newer stays.
+                listed[:0] = facts
+            # What the file holds now, so a fact of this process not in it yet is written.
+            _ENDS_WRITER["written"] = _records(read)
     register_turn_observer(admitted, retired)
     await _read_held(source)
     for slot_key, hold in sorted(_WANTED.items()):
@@ -511,33 +742,73 @@ def _record(turn: dict[str, Any]) -> Optional[dict[str, Any]]:
     }
 
 
+def _ordered(turns: list[dict[str, Any]], marks: list[tuple[str, int]]) -> dict[str, list]:
+    """Read-back turns and marks as each conversation's facts, in the order of their
+    numbers."""
+    facts: dict[str, list[dict[str, Any]]] = {}
+    items: list[tuple[int, str, dict[str, Any]]] = [
+        (turn["seq"], turn["chat"], {"end": turn}) for turn in turns
+    ]
+    items += [(seq, chat, {"landed": seq}) for chat, seq in marks]
+    for _, chat, fact in sorted(items, key=lambda item: item[0]):
+        facts[chat] = _joined(facts.get(chat, []), [fact])
+    return facts
+
+
+def _joined(first: list[dict[str, Any]], then: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*first* then *then*; a mark that meets a mark with no end between is one."""
+    if first and then and "landed" in first[-1] and "landed" in then[0]:
+        return [*first[:-1], *then]
+    return [*first, *then]
+
+
+def _records(facts: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Every conversation's facts as the file holds them, in the order of their numbers,
+    so a restart reads them back in the order they happened."""
+    kept = []
+    for chat, listed in facts.items():
+        for fact in listed:
+            if "landed" in fact:
+                kept.append((fact["landed"], {"landed": chat}))
+            elif (record := _record(fact["end"])) is not None:
+                kept.append((fact["end"].get("seq", 0), record))
+    return [record for _, record in sorted(kept, key=lambda item: item[0])]
+
+
 def _ends_now() -> list[dict[str, Any]]:
-    return [record for turn in _KEPT if (record := _record(turn)) is not None]
+    return _records(_FACTS)
 
 
 async def _save_ends() -> None:
     """Write the kept ends to their file when they changed, off the event loop, one write
-    at a time; a change made while one runs is written by it next. A failed write is
-    logged: the ends are still kept here, and the next change writes again."""
+    at a time; a change made while one runs is written by it next. The writes run in a
+    task of their own, which the caller waits for shielded: a caller cancelled or timed
+    out (a landed turn's bounded wait) never cuts a write short, so no second write can
+    start beside one still running and land before it. A failed write is logged: the ends
+    are still kept here, and the next change writes again."""
     if not _ENDS:
         return
     _ENDS_WRITER["dirty"] = True
-    if _ENDS_WRITER.get("writing"):
-        return
-    _ENDS_WRITER["writing"] = True
-    try:
-        while _ENDS_WRITER.pop("dirty", False):
-            records = _ends_now()
-            if records == _ENDS_WRITER.get("written", []):
-                continue
+    task = _ENDS_WRITER.get("task")
+    if task is None or task.done():
+        task = _ENDS_WRITER["task"] = asyncio.ensure_future(_write_while_dirty())
+    await asyncio.shield(task)
+
+
+async def _write_while_dirty() -> None:
+    """The one writer of :data:`ENDS_FILE` (:func:`_save_ends`)."""
+    while _ENDS_WRITER.pop("dirty", False):
+        # Every fact told up to now is in what is taken here, or stored already.
+        taken, records = last_seq(), _ends_now()
+        if records != _ENDS_WRITER.get("written", []):
             try:
                 await asyncio.to_thread(_write_ends, _ENDS[0], records)
             except Exception:  # noqa: BLE001 - kept in memory; the next change writes again
                 logger.warning("events: a watch's kept turn end was not saved", exc_info=True)
                 continue
             _ENDS_WRITER["written"] = records
-    finally:
-        _ENDS_WRITER["writing"] = False
+        # The file holds every fact numbered up to *taken* (``landed`` waits on it).
+        _ENDS_WRITER["through"] = max(_ENDS_WRITER.get("through", 0), taken)
 
 
 def _write_ends(path: Path, records: list[dict[str, Any]]) -> None:
@@ -548,11 +819,14 @@ def _write_ends(path: Path, records: list[dict[str, Any]]) -> None:
     atomic_write(path, lines, restrict_to_owner=True)
 
 
-def _read_ends(path: Path) -> list[dict[str, Any]]:
-    """The turns of the ends kept in *path*, one per line. A missing or unreadable file
-    reads as nothing, and so does a line that is torn, longer than :data:`ENDS_LINE_MAX`
-    or not of the written shape: logged and passed over, each line on its own, and the
-    next write replaces the file."""
+def _read_ends(path: Path, landed: Optional[list[tuple[str, int]]] = None) -> list[dict[str, Any]]:
+    """The turns of the ends kept in *path*, one per line, each numbered in the file's
+    order below every number of this process (``next_seq`` starts at 1): what an earlier
+    process kept happened first. A landed mark's line goes to *landed* as
+    ``(conversation, number)``.
+    A missing or unreadable file reads as nothing, and so does a line that is torn,
+    longer than :data:`ENDS_LINE_MAX` or not of the written shape: logged and passed
+    over, each line on its own, and the next write replaces the file."""
     from kiro_crew.monitoring.models import MonitorActionDisposition
 
     found, skipped = [], 0
@@ -571,7 +845,13 @@ def _read_ends(path: Path) -> list[dict[str, Any]]:
         logger.warning("events: the kept watch turn ends in %s were not read: %s", path, error)
         return []
     turns = []
+    order = itertools.count(-len(found))
     for record in found:
+        seq = next(order)
+        if isinstance(record, dict) and isinstance(record.get("landed"), str):
+            if record["landed"] and landed is not None:
+                landed.append((record["landed"], seq))
+            continue
         try:
             chat = record["chat"]
             wakes = [(str(row), str(occurrence)) for row, occurrence in record["wakes"]]
@@ -596,6 +876,7 @@ def _read_ends(path: Path) -> list[dict[str, Any]]:
         turn = _turn(wakes, chat, billed)
         turn["taken"] = [wake for wake in taken if wake in wakes]
         turn["end"] = end
+        turn["seq"] = seq
         turns.append(turn)
     if skipped:
         logger.warning("events: %d kept watch turn end(s) in %s were not read", skipped, path)
@@ -611,16 +892,37 @@ def _count(value: Any) -> Optional[int]:
     return value
 
 
+async def service_started(svc: Any) -> None:
+    """The auto-nudge service *svc* started: it answers for the watch rows of a source
+    bound before it, as one that binds after it is joined by :func:`bind`. Nothing
+    orders the two at boot, so each side joins the other when it comes second."""
+    if _SOURCE:
+        from kiro_crew.autonudge_service import event_bridge
+
+        await event_bridge.bind(svc, _SOURCE[0])
+
+
 def unbind(source: "McpSource") -> None:
     """*source* closed or failed to start: its watch turns report nowhere until the next
     source is bound. The turns are kept: that source reads the same rows."""
     if _SOURCE and _SOURCE[0] is source:
         _SOURCE.clear()
+        from kiro_crew.autonudge import get_instance
+        from kiro_crew.autonudge_service import event_bridge
+
+        event_bridge.unbind(get_instance())
 
 
-def _logged(task: "asyncio.Future[None]") -> None:
+def _logged(task: "asyncio.Future[Any]") -> None:
     if not task.cancelled() and task.exception() is not None:
         logger.warning("events: a watch's turn fact was not recorded", exc_info=task.exception())
+
+
+def _gated_stop_reasons() -> frozenset[str]:
+    from kiro_crew.autonudge_service.model import STRUCTURAL_TERMINAL_REASON
+    from kiro_crew.events import pr_watch_gated
+
+    return pr_watch_gated.LOOP_STOP_REASONS | {STRUCTURAL_TERMINAL_REASON}
 
 
 def stop_notice(orch: Any) -> Any:
@@ -629,10 +931,15 @@ def stop_notice(orch: Any) -> Any:
 
     async def told(row: dict[str, Any], monitor: Any) -> None:
         from kiro_crew.events import pr_watch_gated
+        from kiro_crew.monitoring.models import MonitorOutcome
 
         notify = getattr(orch, "_notify_nudge_expired", None)
         slot_key = str((row.get("state") or {}).get("slot") or "")
         if notify is None or monitor is None or not slot_key:
+            return
+        if getattr(monitor, "outcome", None) is MonitorOutcome.USER_STOP:
+            # A person's or the agent's own stop (``event_bridge``): not an expiry, so it
+            # is not told as one, as a loop's stop is not.
             return
         loop = NudgeLoop(id=row["id"], slot_key=slot_key, message="", monitor=monitor)
         gated = (row.get("state") or {}).get("loop")
@@ -642,7 +949,7 @@ def stop_notice(orch: Any) -> Any:
         if (
             (row.get("state") or {}).get("policy") == "gated"
             and isinstance(gated, dict)
-            and str(monitor.stopped_reason or "") in pr_watch_gated.LOOP_STOP_REASONS
+            and str(monitor.stopped_reason or "") in _gated_stop_reasons()
         ):
             # A gated row is told as the gated loop it runs for: its own stop reason and
             # bounds, not a typed monitor's review-readiness words. A stop the provider

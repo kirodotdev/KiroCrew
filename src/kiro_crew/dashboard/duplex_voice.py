@@ -49,7 +49,8 @@ FIRST_AUDIO_SECS = 1.5
 #: Silence this long inside a sentence means the provider stopped working.
 STALL_SECS = 5.0
 CALL_SECS = 3.0
-START_SECS = 10.0
+#: A start can wait for the person to sign in. It ends before that with the page or a grant.
+START_SECS = 60.0
 MAX_SESSION_SECS = 300.0
 #: How long the last transcripts may take once the microphone ended. The slowest measured came
 #: after 2.2 s, and a provider listens on for a while after it.
@@ -94,6 +95,12 @@ class ProviderFailed(Exception):
 def longest_secs(text: str) -> float:
     """More time than reading *text* takes: past it, the provider says something else."""
     return 10.0 + 0.5 * len(text)
+
+
+def as_read(text: str) -> str:
+    """*text* as the read-only session speaks it: with no Markdown, and redacted before and after,
+    since a word can take its marked shape only once the Markdown is gone."""
+    return redact_via_context(strip_markdown(redact_via_context(text)))
 
 
 def _wav(pcm: bytes, rate: int) -> bytes:
@@ -418,7 +425,7 @@ async def _read_page(
                 return False
             if not isinstance(text, str) or not 0 < len(text) <= MAX_SAY_CHARS:
                 return False
-            await speaker.say(say_id, redact_via_context(strip_markdown(redact_via_context(text))))
+            await speaker.say(say_id, as_read(text))
         else:
             return kind == "stop"
     return False

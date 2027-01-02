@@ -740,7 +740,7 @@ def test_the_mechanics_the_browser_section_leaves_out_are_the_tools_own_text() -
         r"fill \{ref, text",
         r"wait_for_element \{selector",
         r"upload \{ref \| x,y, path, via\?\}",
-        r"at most 100 files and 25 MiB",
+        r"at most 100 files and 200 MiB",
         r"drop drops them on the ref, a drop zone",
         r"set_appearance \{scheme: light\|dark\|reset\}",
         r"resize \{width, height\} sets the current tab's viewport in CSS pixels",

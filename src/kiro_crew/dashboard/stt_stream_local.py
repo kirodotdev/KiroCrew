@@ -202,7 +202,9 @@ async def _run_local_session(
             if event.kind == stt.KIND_FINAL:
                 acknowledged_audio_end = max(acknowledged_audio_end, event.audio_end_sample)
                 if endpointer is not None:
-                    endpointer.note_audio_final(text, cut=event.cut)
+                    start = event.audio_start_sample
+                    began_at_ms = None if start is None else start * 1000 // STREAM_SAMPLE_RATE_HZ
+                    endpointer.note_audio_final(text, cut=event.cut, began_at_ms=began_at_ms)
             if not text:
                 # An empty final retracts the live hypothesis (for example after
                 # hallucination filtering). Silence here would leave that partial

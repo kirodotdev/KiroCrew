@@ -1,5 +1,6 @@
 ---
 title: KAS runs Kiro Crew's own engine when the kiro-cli relay cannot run
+summary: "The product owner's decision of 2026-10-30 (Zezhen); shipped in [#26393](https://github.com/kirodotdev/KiroCrew/pull/26393), verified at `1555bae5fa`. `acp/kas_route.py` picks the route per spawn, read by `acp/harness/kas.py` `resolve_spawn` and `agent_sdk/kas_bundle.py` `kas_bundle_route`; the bundle route installs a missing pinned engine (`acp/kas_engine_install.py`) instead of refusing. Spec owner: [acp-client.md](../system-specs/modules/acp-client.md), \"Choosing KAS takes Crew's own engine when kiro-cli cannot run\"."
 status: implemented
 author: zezhexu
 created: 2026-10-31

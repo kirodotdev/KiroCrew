@@ -663,9 +663,10 @@ class TestAnOversizedSharedProcessDrains:
         monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", lambda pid: None)
         monkeypatch.setattr(leftovers_mod, "end_mid_turn_enabled", lambda cfg: False)
         monkeypatch.setattr(leftovers_mod, "can_end_leftovers", lambda: False)
+        monkeypatch.setattr(leftovers_mod, "holds_own_runtime", lambda pid, session: True)
         looked_at: list[int] = []
 
-        async def snapshot(cleanup, pid, loop):
+        async def snapshot(cleanup, pid, session, loop):
             looked_at.append(pid)
 
         monkeypatch.setattr(leftovers_mod, "snapshot", snapshot)
@@ -1065,6 +1066,22 @@ class TestChatSharePlacement:
         assert placed is fresh
         assert stale.kills == ["chat runtime sharing: placement moved before confirm"]
         assert getattr(p.key, field) == expected
+
+    def test_a_process_holding_withdrawn_coder_variables_is_not_accepted(self, fresh_table):
+        # The owner allowed them while the process started and withdrew them before the
+        # confirmation, so both key reads say "withheld" while the process holds them.
+        stale, fresh = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
+        stale._child_env_names = frozenset({"CODER_AGENT_TOKEN"})
+        spawn = spawner(stale, fresh)
+        ok = confirming(("gen-1", "acct-A", "auto", False, True))
+
+        async def scenario():
+            p = make_placement()
+            p._read_confirmation = ok
+            return await p.place(spawn)
+
+        assert asyncio.run(scenario()) is fresh
+        assert stale.kills == ["chat runtime sharing: placement moved before confirm"]
 
     def test_an_input_still_moving_founds_an_unjoinable_process(self, fresh_table):
         runtimes = [_PlacedRuntime(pid=p) for p in range(1, 5)]

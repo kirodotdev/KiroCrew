@@ -226,6 +226,11 @@ async def shutdown(self: AcpProvider) -> None:
         required_harness.release_picks_held_by(self)
         try:
             _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
+            if not self._kas_shutdown_unconfirmed:
+                # No Computer Use call that was allowed to it can come any more.
+                from kiro_crew.computer_use import card_control
+
+                card_control.engine_gone(self)
         except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome
             logger.warning(
                 "AcpProvider.shutdown: recording the close verdict failed", exc_info=True

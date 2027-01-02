@@ -71,7 +71,7 @@
       "label": "Kept Ready",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Asession.pool_size",
-      "description": "How many agents to keep started and waiting. 0 turns this off.",
+      "description": "0 turns this off.",
       "configKey": "session.pool_size",
       "searchWords": "warm pool, pool size, pre-started sessions, prestarted sessions, keep agents ready, faster new chat",
       "guidable": true
@@ -81,7 +81,7 @@
       "label": "Kiro Memory",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Aagent.orchestrator_memory",
-      "hint": "Personal chats can read memories saved by other Kiro clients, read-only. Off, Kiro Agent chats here read none of them, and Kiro Crew's own memory stays the same. Applies from the next new chat.",
+      "description": "New personal Kiro Agent chats can read memories from other Kiro clients, but not change them.",
       "configKey": "agent.orchestrator_memory",
       "searchWords": "kiro memories, use my kiro memory, kiro cli memory, memories from kiro",
       "guidable": true
@@ -118,7 +118,7 @@
       "label": "Retire After",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Asession.pool_ttl_secs",
-      "description": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it.",
+      "description": "0 turns this off.",
       "configKey": "session.pool_ttl_secs",
       "searchWords": "warm pool ttl, pool ttl, pool expiry, restart waiting agent",
       "guidable": true
@@ -128,7 +128,6 @@
       "label": "Uses bot",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Asession.pool_agent",
-      "description": "Which bot the waiting agents start as. Empty uses the default bot.",
       "configKey": "session.pool_agent",
       "searchWords": "warm pool agent, pool agent, pre-started session bot, which bot the pool uses",
       "guidable": true
@@ -350,8 +349,7 @@
       "label": "Discord bot token",
       "tab": "channels",
       "route": "/settings/channels/discord?highlight=channels.discord-bot-token",
-      "description": "From the Developer Portal's Bot page (Reset Token to view it once).",
-      "searchWords": "discord token, discord bot, connect discord, set up discord",
+      "searchWords": "discord token, discord bot, connect discord, set up discord, discord developer portal",
       "guidable": false
     },
     {
@@ -399,8 +397,7 @@
       "label": "Feishu app ID",
       "tab": "channels",
       "route": "/settings/channels/feishu?highlight=channels.feishu-app-id",
-      "description": "The App ID from your custom app’s Credentials page in the Feishu developer console.",
-      "searchWords": "connect feishu, set up feishu, lark app id, feishu bot, connect lark",
+      "searchWords": "connect feishu, set up feishu, lark app id, feishu bot, connect lark, feishu developer console",
       "guidable": true
     },
     {
@@ -408,7 +405,6 @@
       "label": "Feishu app secret",
       "tab": "channels",
       "route": "/settings/channels/feishu?highlight=channels.feishu-app-secret",
-      "description": "The App Secret shown next to the App ID on the same Credentials page.",
       "searchWords": "feishu secret, lark app secret, feishu credentials",
       "guidable": false
     },
@@ -772,7 +768,6 @@
       "label": "Telegram bot token",
       "tab": "channels",
       "route": "/settings/channels/telegram?highlight=channels.telegram-bot-token",
-      "description": "From @BotFather after creating your bot (looks like 110201543:AAHdqT…).",
       "searchWords": "telegram token, botfather token, connect telegram, set up telegram",
       "guidable": false
     },
@@ -807,8 +802,7 @@
       "label": "WeCom bot ID",
       "tab": "channels",
       "route": "/settings/channels/wecom?highlight=channels.wecom-bot-id",
-      "description": "The Bot ID from your AI bot’s settings page in the WeCom admin console.",
-      "searchWords": "connect wecom, set up wecom, wecom ai bot, enterprise wechat bot",
+      "searchWords": "connect wecom, set up wecom, wecom ai bot, enterprise wechat bot, wecom admin console",
       "guidable": true
     },
     {
@@ -816,7 +810,6 @@
       "label": "WeCom bot secret",
       "tab": "channels",
       "route": "/settings/channels/wecom?highlight=channels.wecom-bot-secret",
-      "description": "The Secret shown next to the Bot ID on the same settings page.",
       "searchWords": "bot token, wecom secret, wecom bot token",
       "guidable": false
     },
@@ -1176,14 +1169,6 @@
       "guidable": true
     },
     {
-      "id": "chat.history-expanded",
-      "label": "History Expanded",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=chat.history-expanded",
-      "searchWords": "expand history, history section open, show history by default",
-      "guidable": true
-    },
-    {
       "id": "chat.idle-compaction-minimum-context",
       "label": "Idle Compaction Minimum Context (%)",
       "tab": "chat",
@@ -1279,7 +1264,7 @@
       "label": "Move long commands to the background automatically",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Aagent.kas_auto_background",
-      "description": "Each job that ends starts a turn, which uses credits.",
+      "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
       "configKey": "agent.kas_auto_background",
       "searchWords": "auto background, background long commands, keep commands in the turn, auto move to background, kas background jobs, background jobs",
       "guidable": true
@@ -1981,7 +1966,7 @@
       "label": "Remember MCP sign-ins across sessions",
       "tab": "connections",
       "route": "/settings/connections/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
-      "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
+      "description": "New Kiro Agent chats reuse them, also chats of people you share Kiro Crew with.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "searchWords": "stay signed in to mcp, mcp oauth tokens, mcp asks to sign in again, mcp login",
       "guidable": false
@@ -1991,7 +1976,7 @@
       "label": "ACP runtime sharing",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.acp-runtime-sharing",
-      "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
+      "description": "If the shared program stops, it interrupts all its chats.",
       "searchWords": "shared runtime, save memory, one process for many chats, acp pool",
       "guidable": true
     },
@@ -2000,7 +1985,6 @@
       "label": "Agent Harness for worker chats",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.agent-harness-for-worker-chats",
-      "hint": "A main chat can run each worker chat on a different Agent Harness, such as Claude or Codex.",
       "searchWords": "claude for workers, codex workers, worker harness, different engine for workers",
       "guidable": true
     },
@@ -2055,7 +2039,7 @@
       "label": "App browser access",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.app-browser-access",
-      "hint": "Approve each part on the app's page: showing, reading, or clicking and typing in its own chats' browser tabs. While this is off, no app gets browser access, even an app you approved.",
+      "description": "You approve each app on its own page.",
       "searchWords": "apps use the browser, app browser tabs, let apps read the browser",
       "guidable": true
     },
@@ -2064,7 +2048,7 @@
       "label": "App tools in bot chats",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.app-tools-in-bot-chats",
-      "hint": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
+      "description": "You allow each app on its own page.",
       "searchWords": "app tools for bots, apps in bot chats, bot app tools",
       "guidable": true
     },
@@ -2074,8 +2058,7 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifact-deploy",
       "description": "Each deploy costs money in your AWS account and is public.",
-      "hint": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
-      "searchWords": "deploy an artifact, publish artifact, host artifact on aws, share artifact publicly",
+      "searchWords": "deploy an artifact, publish artifact, host artifact on aws, share artifact publicly, public url for an artifact",
       "guidable": true
     },
     {
@@ -2083,7 +2066,7 @@
       "label": "Artifacts via Crew API",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
-      "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
+      "description": "Turn this off if artifacts fail to load.",
       "searchWords": "crew api data, read pages through the crew api, artifact versions via api, artifact comments via api, owner api reads",
       "guidable": true
     },
@@ -2092,7 +2075,6 @@
       "label": "Ask Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.ask-kiro-crew",
-      "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
       "searchWords": "desktop agent, ask app, panel over my apps, voice control my mac, menu bar ask",
       "guidable": true
     },
@@ -2111,8 +2093,7 @@
       "label": "Automations tab",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
-      "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
-      "searchWords": "all triggers, automations, what runs on its own, loops and monitors, heartbeat tasks, webhook callbacks",
+      "searchWords": "all triggers, automations, what runs on its own, loops and monitors, heartbeat tasks, webhook callbacks, automations in customize",
       "guidable": true
     },
     {
@@ -2120,8 +2101,17 @@
       "label": "Bot messaging",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.bot-messaging",
-      "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
-      "searchWords": "bot messaging, channels for bots, bot channels, group chat with bots, direct messages with bots",
+      "description": "Needs a restart.",
+      "searchWords": "bot messaging, channels for bots, bot channels, group chat with bots, direct messages with bots, bot dms",
+      "guidable": true
+    },
+    {
+      "id": "developer.channels-tab-on-a-bot-s-card",
+      "label": "Channels tab on a Bot's card",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.bot_channels_tab",
+      "configKey": "dashboard.feature_previews.bot_channels_tab",
+      "searchWords": "bot channels tab, bot connections, connect slack to a bot, bot wecom connection, channels tab",
       "guidable": true
     },
     {
@@ -2129,8 +2119,7 @@
       "label": "Chat on a crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.chat-on-a-crew",
-      "hint": "Adds “New chat on crew” to the create menu. It starts a chat on another machine you connected under Settings → Remote Crew. Each crew's sessions get their own group in the Sessions list.",
-      "searchWords": "remote crew chat, chat on another machine, connected crew",
+      "searchWords": "remote crew chat, chat on another machine, connected crew, new chat on crew",
       "guidable": false
     },
     {
@@ -2138,7 +2127,7 @@
       "label": "Connected computers",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.connected-computers",
-      "hint": "Chats on this server can work in a folder you approve on your own computer. Turning this off stops sharing and never removes files.",
+      "description": "Chats can work in a folder you approve on your computer.",
       "searchWords": "my laptop folder, work on my computer, local folder from server, remote computer",
       "guidable": true
     },
@@ -2147,7 +2136,6 @@
       "label": "Decision cards",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.decision-cards",
-      "hint": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer.",
       "searchWords": "decision cards, bot questions, cards at the bottom of the page, answer a bot",
       "guidable": true
     },
@@ -2156,8 +2144,7 @@
       "label": "Decisions",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.decisions",
-      "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, and your reply is never held up.",
-      "searchWords": "decision model, jev, auto decisions",
+      "searchWords": "decision model, jev, auto decisions, small fast model",
       "guidable": true
     },
     {
@@ -2175,8 +2162,7 @@
       "label": "Explore",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.explore",
-      "hint": "Adds Explore to the top bar: features to try, your progress, and a Try today card on a new chat.",
-      "searchWords": "explore menu, try features, experimental features, explore in top bar",
+      "searchWords": "explore menu, try features, experimental features, explore in top bar, try today card, my progress",
       "guidable": true
     },
     {
@@ -2184,7 +2170,6 @@
       "label": "File and page updates wait safely for a busy chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.resource_subscriptions.event_service",
-      "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
       "configKey": "mcp_gateway.resource_subscriptions.event_service",
       "searchWords": "durable resource wakes, event service inbox, keep updates after restart",
       "guidable": true
@@ -2194,7 +2179,6 @@
       "label": "Folder conductor",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.folder-conductor",
-      "hint": "Moves the chat that started a folder's other chats to the top of that folder, with a conductor tag.",
       "searchWords": "folder parent chat, conductor at top of folder, folder lead chat",
       "guidable": true
     },
@@ -2203,7 +2187,6 @@
       "label": "Give each bot its own Slack app and full Slack tools",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
-      "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
       "searchWords": "slack v2, channel servers, second slack connection, channel mcp server",
       "guidable": true
     },
@@ -2212,7 +2195,6 @@
       "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
-      "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
       "searchWords": "wecom v2, 企业微信, wecom ai bot, channel mcp server",
       "guidable": true
     },
@@ -2226,13 +2208,21 @@
       "guidable": false
     },
     {
-      "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
-      "label": "Keep a chat's Loop check-ins running through a restart",
+      "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+      "label": "Keep a chat's loops running through a restart",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
-      "hint": "Running ones move at the next restart. Only plain check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops.",
       "configKey": "channel_servers.loops_on_schedule",
       "searchWords": "loops on schedule, nudge loop survives restart, monitor loop quiet time, autonudge schedule",
+      "guidable": true
+    },
+    {
+      "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+      "label": "Keep waiting messages with the chat's scheduled wake-ups",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_wake_inbox",
+      "configKey": "channel_servers.webhook_wake_inbox",
+      "searchWords": "webhook wake inbox, webhook messages through the chat inbox, webhook messages with schedules",
       "guidable": true
     },
     {
@@ -2240,8 +2230,7 @@
       "label": "Kiro Agent sub-agents",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-sub-agents",
-      "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-      "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+      "description": "Subagents run without approval only what the chat may.",
       "searchWords": "kas sub-agents, kas subagents, engine sub-agents, in-engine subagents",
       "guidable": true
     },
@@ -2250,7 +2239,7 @@
       "label": "Kiro Managed Environments",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.kiro-managed-environments",
-      "hint": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
+      "description": "While you use their company sign-in, Kiro Agent can't chat on this computer.",
       "searchWords": "sso, company login, single sign-on, idc portal, remote machine, cloud machine",
       "guidable": true
     },
@@ -2259,9 +2248,9 @@
       "label": "Let agents control your other sessions",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Aagent.session_control",
-      "hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. A change applies at once, also to running sessions. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
+      "description": "They can read, message, stop and close them.",
       "configKey": "agent.session_control",
-      "searchWords": "agents message other sessions, cross session control, agents close my chats, session control tools",
+      "searchWords": "agents message other sessions, cross session control, agents close my chats, session control tools, drive other sessions",
       "guidable": true
     },
     {
@@ -2269,8 +2258,7 @@
       "label": "Let Dev Fleet test machines use this computer's sign-in",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
-      "description": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
-      "hint": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
+      "description": "Without a sign-in of their own, they use yours and your plan.",
       "searchWords": "dev fleet pod login, dev fleet sign in, pod kiro account, kiro account for pods, pod login, pod sign in, test pod sign in, pod uses host login, pod kas login, borrow my sign in",
       "guidable": true
     },
@@ -2279,7 +2267,7 @@
       "label": "Let installed Apps chat with your Bots",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
-      "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
+      "description": "Only the Bots you tick on the App's page, and its own.",
       "searchWords": "installed app crew api, apps call the crew api, app grant, app crew api token, apps use v1 api",
       "guidable": true
     },
@@ -2288,7 +2276,6 @@
       "label": "Let tools on this computer message a chat on their own",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.event_subscriptions.enabled",
-      "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
       "configKey": "mcp_gateway.event_subscriptions.enabled",
       "searchWords": "mcp event subscriptions, tool wakes a chat, subscribe to server events, chat reacts to events",
       "guidable": true
@@ -2298,7 +2285,6 @@
       "label": "Link peeks",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.link_peeks",
-      "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
       "configKey": "dashboard.feature_previews.link_peeks",
       "searchWords": "link peeks, file link hover, hover a file link, preview lines on hover, peek at a file",
       "guidable": true
@@ -2308,7 +2294,7 @@
       "label": "MCP events",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-events",
-      "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+      "description": "Each event can start a Bot turn, which uses credits.",
       "searchWords": "mcp events, events shim, wake bots, events poll",
       "guidable": true
     },
@@ -2317,8 +2303,7 @@
       "label": "MCP sign-in by Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-sign-in-by-kiro-crew",
-      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
-      "searchWords": "mcp oauth, connect github mcp, mcp server login, sign in to mcp servers",
+      "searchWords": "mcp oauth, connect github mcp, mcp server login, sign in to mcp servers, mcp login for claude and codex",
       "guidable": true
     },
     {
@@ -2326,7 +2311,6 @@
       "label": "Messages from other programs wait safely for a busy chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_inbox",
-      "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
       "configKey": "channel_servers.webhook_inbox",
       "searchWords": "webhook inbox, durable webhook messages, keep webhook messages after restart, queued webhook messages",
       "guidable": true
@@ -2336,7 +2320,7 @@
       "label": "Model at your model provider",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.llm_model",
-      "hint": "Only used when your model provider decides. Leave it on the default unless you want a cheaper one.",
+      "description": "Used only when your model provider decides.",
       "configKey": "decisions.nudge_wake.llm_model",
       "searchWords": "judge model, small judge model, cheap judge",
       "guidable": true
@@ -2346,7 +2330,7 @@
       "label": "Phone widgets",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.phone-widgets",
-      "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
+      "description": "The Kiro Mobile app can't show them yet.",
       "searchWords": "mobile widgets, home screen widgets, kiro mobile widgets, ios widgets",
       "guidable": true
     },
@@ -2355,7 +2339,6 @@
       "label": "Recheck scheduled messages that wait",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.wake_policy_at_claim",
-      "hint": "These are messages a chat scheduled for itself. Off, they are checked once, when sent at their set time.",
       "configKey": "channel_servers.wake_policy_at_claim",
       "searchWords": "wake-up permissions, scheduled message check, wake policy at claim, schedule policy check, governance check wake, cron capability at claim",
       "guidable": true
@@ -2365,7 +2348,6 @@
       "label": "Remote dispatch",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Awork_ledger.remote_dispatch",
-      "hint": "Lets conductor mode chats run tasks on machines you've connected under Remote Crew.",
       "configKey": "work_ledger.remote_dispatch",
       "searchWords": "run tasks on other machines, remote workers, dispatch to connected machines",
       "guidable": true
@@ -2375,9 +2357,18 @@
       "label": "Reply threads on bot chat messages",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.crewmate_threads",
-      "hint": "Let any message in a bot's chat carry its own reply thread, opened in the side panel while the chat stays visible. Off, the Reply in thread control is not offered and existing threads are hidden, not deleted.",
+      "description": "Off hides existing threads. It deletes none.",
       "configKey": "dashboard.crewmate_threads",
       "searchWords": "threads in bot chat, reply in a thread, bot message threads",
+      "guidable": true
+    },
+    {
+      "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+      "label": "Resend work reports cut off by a Kiro Crew restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.patrol_wake_outbox",
+      "configKey": "channel_servers.patrol_wake_outbox",
+      "searchWords": "patrol wake outbox, conductor patrol restart, work ledger wake on disk, patrol wake sent again, missed check-in",
       "guidable": true
     },
     {
@@ -2386,8 +2377,16 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.run-a-local-gateway",
       "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
-      "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
       "searchWords": "local gateway, start the gateway, gateway on this computer, app cannot connect",
+      "guidable": true
+    },
+    {
+      "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+      "label": "Send a recurring message missed while Kiro Crew was stopped",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.missed_minute_at_start",
+      "configKey": "channel_servers.missed_minute_at_start",
+      "searchWords": "missed minute at start, missed wake-up after restart, catch up missed schedule, late cron wake",
       "guidable": true
     },
     {
@@ -2395,8 +2394,8 @@
       "label": "Send pending approvals to chat apps",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.send-pending-approvals-to-chat-apps",
-      "hint": "Sends a note to your notification bridge's chat apps when a tool needs approval or an agent asks a question. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply approve, deny or the number of an answer. Answer anything else in the dashboard.",
-      "searchWords": "approvals in slack, approve from slack, approval notifications in chat apps",
+      "description": "The dashboard bell does not ring for them.",
+      "searchWords": "approvals in slack, approve from slack, approval notifications in chat apps, approvals over the notification bridge",
       "guidable": true
     },
     {
@@ -2404,7 +2403,6 @@
       "label": "Session Environments",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.session-environments",
-      "hint": "Shows the Session Environments settings. To run a chat remotely, pick a profile before its first message. Existing chats stay on this machine.",
       "searchWords": "remote workspace, cloud workspace, coder, sprites, run a chat in a container",
       "guidable": true
     },
@@ -2413,7 +2411,7 @@
       "label": "Shared Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
-      "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+      "description": "Needs a restart.",
       "searchWords": "share my crew, invite people, people tab, team crew, multi user",
       "guidable": true
     },
@@ -2422,8 +2420,7 @@
       "label": "Tell a chat when a file or page it follows changes",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.resource_subscriptions.enabled",
-      "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop.",
-      "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+      "description": "The chat then acts on it with no one watching.",
       "configKey": "mcp_gateway.resource_subscriptions.enabled",
       "searchWords": "mcp resource subscriptions, watch a file for changes, resource updates wake a chat, follow a page",
       "guidable": true
@@ -2433,8 +2430,16 @@
       "label": "Three starter cards on a new chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
-      "searchWords": "first run cards, start screen cards, new chat suggestions, show more ideas",
+      "description": "A click on a card sends its text at once.",
+      "searchWords": "first run cards, start screen cards, new chat suggestions, show more ideas, page guides",
+      "guidable": true
+    },
+    {
+      "id": "developer.use-kiro-workflows",
+      "label": "Use Kiro Workflows",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.use-kiro-workflows",
+      "searchWords": "workflow, workflows, kiro workflows, kiro agent, kas, runs, steps, pause, resume",
       "guidable": true
     },
     {
@@ -2442,7 +2447,7 @@
       "label": "Visual refresh",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
-      "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+      "description": "Nothing is restyled yet.",
       "searchWords": "new look, new design, redesign, new ui",
       "guidable": true
     },
@@ -2460,7 +2465,6 @@
       "label": "Worker status under the reply",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.worker-status-under-the-reply",
-      "hint": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
       "searchWords": "worker status in chat, workers under the reply, see what workers are doing, conductor worker count",
       "guidable": true
     },
@@ -2861,15 +2865,6 @@
       "guidable": true
     },
     {
-      "id": "instances.enable-remote-crew-management",
-      "label": "Enable remote crew management",
-      "tab": "instances",
-      "route": "/settings/instances?highlight=key%3Ainstances.enabled",
-      "configKey": "instances.enabled",
-      "searchWords": "remote crews, add a remote crew, cloud desktop crew, remote crew management is disabled",
-      "guidable": true
-    },
-    {
       "id": "instances.phone-access",
       "label": "Phone access",
       "tab": "instances",
@@ -2883,6 +2878,16 @@
       "tab": "instances",
       "route": "/settings/instances?highlight=instances.remote-control",
       "searchWords": "use from my phone, kiro mobile, reach crew from other devices, relay, turn off remote control",
+      "guidable": true
+    },
+    {
+      "id": "instances.enable-remote-crew-management",
+      "label": "Use Remote Crew",
+      "tab": "instances",
+      "route": "/settings/instances?highlight=key%3Ainstances.enabled",
+      "hint": "Off hides your SSH and SSM crews; their sessions keep running, and open tunnels close after a gateway restart.",
+      "configKey": "instances.enabled",
+      "searchWords": "remote crews, add a remote crew, cloud desktop crew, remote crew management is disabled, enable remote crew management, turn off remote crew, disable remote crew management, hide the crew switcher, remote crew off",
       "guidable": true
     },
     {
@@ -2993,13 +2998,13 @@
       "guidable": true
     },
     {
-      "id": "notifications.learn-when-to-ping-from-my-answers",
-      "label": "Learn when to ping from my answers",
+      "id": "notifications.let-me-choose-how-bots-notify-me",
+      "label": "Let me choose how bots notify me",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.note_feedback",
-      "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+      "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
       "configKey": "dashboard.note_feedback",
-      "searchWords": "notification feedback, sooner later not needed, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
+      "searchWords": "notification feedback, alert me show quietly hide, sooner later not needed, learn when to ping from my answers, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
       "guidable": true
     },
     {
@@ -3228,7 +3233,7 @@
       "label": "Let the agent’s browser reach your local network",
       "tab": "security",
       "route": "/settings/security/browser?highlight=key%3Abrowser.local_network_access",
-      "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+      "description": "Any page the agent opens can then reach your network. Turn it off for sites you don’t trust.",
       "configKey": "browser.local_network_access",
       "searchWords": "local network access, private network, private ip, intranet api, failed to fetch, local_network_access",
       "guidable": false
@@ -3246,7 +3251,7 @@
       "label": "Redact credentials",
       "tab": "security",
       "route": "/settings/security/redaction?highlight=security.redact-credentials",
-      "description": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs.",
+      "description": "Hides keys, tokens and passwords in chats, file previews and logs.",
       "searchWords": "redaction, hide secrets, mask tokens, redacted links, turn off redaction, censor passwords",
       "guidable": false
     },
@@ -3274,7 +3279,7 @@
       "label": "Trust every third-party app",
       "tab": "security",
       "route": "/settings/security/apps?highlight=security.trust-every-third-party-app",
-      "description": "Off by default. When on, every third-party app you install can run its own code straight away, without asking you first.",
+      "description": "When on, every app you install runs its own code without asking.",
       "searchWords": "apps, third party, auto approve apps, trust",
       "guidable": false
     },
@@ -3291,7 +3296,7 @@
       "label": "Your custom denies",
       "tab": "security",
       "route": "/settings/security/rules?highlight=security.your-custom-denies",
-      "description": "Python-compatible regex patterns, enforced alongside the built-in rules before each tool runs.",
+      "description": "Python-compatible regex patterns.",
       "searchWords": "my deny rules, custom deny regex, block a command, deny pattern",
       "guidable": false
     },
@@ -3745,6 +3750,7 @@
     "developer.github-sign-in-by-kiro-crew": "developer.mcp-sign-in-by-kiro-crew",
     "developer.kas-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.kas-sub-agents": "developer.kiro-agent-sub-agents",
+    "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart": "developer.keep-a-chat-s-loops-running-through-a-restart",
     "developer.kiro-agent-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.move-long-commands-to-the-background-automatically": "chat.move-long-commands-to-the-background-automatically",
     "developer.pages-read-through-the-crew-api": "developer.artifacts-via-crew-api",
@@ -3774,6 +3780,7 @@
     "display.show-unread-dot-on-session-cards": "chat.show-unread-dot-on-session-cards",
     "display.touch-screen-layout": "general.touch-screen-layout",
     "display.use-command-bar": "general.use-command-bar",
+    "notifications.learn-when-to-ping-from-my-answers": "notifications.let-me-choose-how-bots-notify-me",
     "notifications.show-a-banner-for-new-notifications": "notifications.show-a-banner-while-this-window-is-open",
     "slack.agent-sessions": "channels.agent-sessions-slack",
     "slack.allowed-enterprise-orgs": "channels.allowed-enterprise-orgs-slack",

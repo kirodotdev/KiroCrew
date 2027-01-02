@@ -939,6 +939,34 @@ def audited(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["auto", ""], ids=["trust", "switched-off"])
+async def test_a_routines_confirm_only_ask_reads_the_job_from_the_store(
+    tmp_path, monkeypatch, audited, stored
+):
+    """The CLI can end the routine's Trust between the call and the ask it makes."""
+    from test_browser_card_cron_trust import _Scheduler
+
+    from kiro_crew.cron_service import run_mode
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
+
+    state, _client = _make_state(tmp_path)
+    slot = _make_helper_slot()
+    slot._turn_user_sent = slot._turn_owner_sent = True
+    turn = _runner_turn(state, slot, AsyncMock())
+    turn.session_key = f"dashboard:{slot.key}"
+    card = AsyncMock()
+    monkeypatch.setattr(chat_runner, "_put_elicitation", card)
+    scheduler = _Scheduler()
+    mode = run_mode.JobMode(scheduler, scheduler.job, lambda of: getattr(of, "approval_mode", ""))
+    with run_mode.lent_to_chat(slot.key, scheduler.job.id, mode):
+        scheduler.stored = stored
+        await finished(_on_elicitation_request(turn, _ask([])), "the ask being answered")
+    accepted = turn.client.answer_elicitation.await_count
+    assert (accepted, card.await_count) == ((1, 0) if stored else (0, 1))
+
+
+@pytest.mark.asyncio
 async def test_yolo_accepts_a_confirm_only_ask_with_no_card(tmp_path, audited):
     from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
 

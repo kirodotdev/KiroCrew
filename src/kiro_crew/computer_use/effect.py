@@ -84,6 +84,9 @@ REASONS: tuple[str, ...] = (
 #: back, and the app may still have done it. One fact for every driver that times out.
 TIMED_OUT = EffectFact(readback=READBACK_TIMED_OUT, same_handle=False)
 
+#: The fact of a state that was written and reads back so through the same element.
+READ_BACK = EffectFact(readback=READBACK_MATCHED, same_handle=True)
+
 EFFECT_PREFIX = "Effect: "
 _LINE_CONFIRMED = EFFECT_PREFIX + CONFIRMED + " (read back from the element)."
 _LINE_NO_CHANGE_SEEN = EFFECT_PREFIX + NO_CHANGE_SEEN + " (the element reads back as before)."
@@ -222,6 +225,7 @@ __all__ = [
     "EFFECT_PREFIX",
     "ERR_WRITE_NOT_APPLIED",
     "NO_CHANGE_SEEN",
+    "READ_BACK",
     "REASONS",
     "REASON_DOCUMENT_EDIT",
     "REASON_NO_READBACK",

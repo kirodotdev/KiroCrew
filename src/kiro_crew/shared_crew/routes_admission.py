@@ -1,12 +1,14 @@
 """``/api/shared-crew/capacity``, ``/api/shared-crew/work`` and work cancellation.
 
 Read and write access follows the existing dashboard auth: these handlers run
-behind ``token_auth_middleware`` like every other ``/api`` route and add no
-authorization of their own, because every authorized collaborator has equal
-rights. The exceptions: cancelling a planned task or a schedule run keeps the
-owner gate its own cancel route has, an app token may neither cancel work nor
-list another session's work (403 ``app_token_not_allowed``), and Start now is the
-machine owner's alone, teammates included. Cancellation is compare-and-set on the record's ``revision``; a stale
+behind ``token_auth_middleware`` like every other ``/api`` route, and the owner
+and every admitted Shared Crew teammate have equal rights. These routes refuse:
+a dashboard session that is neither, on the work list and on work cancellation
+(403 ``owner_only``, as ``/api/chat/slots/{slot}/stop`` does; 401
+``stale_session_reauth`` for a bootstrap session from before an owner id was
+set); an app token that cancels work or lists another session's work (403
+``app_token_not_allowed``); Start now is the machine owner's alone, teammates
+included. Cancellation is compare-and-set on the record's ``revision``; a stale
 or illegal request answers 409 with the server's ``current`` record.
 
 Shapes:
@@ -20,10 +22,16 @@ Shapes:
     ``{"items": [AcceptedWork.to_public_dict(), ...]}`` for that session, or for
     the viewer's own work when ``session_key`` is absent. The key may be the
     session key or the dashboard tab's slot key (what the chat holds): a slot
-    key is read as the session its turns run on.
+    key is read as the session its turns run on. 403 ``owner_only`` for a
+    dashboard session that is neither the owner's nor a teammate's (401
+    ``stale_session_reauth`` for a bootstrap session from before an owner id was
+    set).
 ``POST /api/shared-crew/work/{work_id}/cancel`` ``{"expected_revision": int}``
     200 with the next public record; 404 ``not_found``; 409 ``stale_revision``
-    or ``invalid_transition`` with ``current``.
+    or ``invalid_transition`` with ``current``; 403 ``owner_only`` for a dashboard
+    session that is neither the owner's nor a teammate's (401
+    ``stale_session_reauth`` for a bootstrap session from before an owner id was
+    set), before the body or the work id is read.
 ``POST /api/chat/slots/{slot}/start-now`` ``{work_id}``
     The machine owner starts the tab's queued chat turn ahead of fair admission
     (``admission_start_now``). 200 ``{"started", "forced", "work", ...}``, also
@@ -46,7 +54,6 @@ from kiro_crew.config.sections_shared_crew import NO_CREW_LIMIT
 from kiro_crew.shared_crew import admission_gate, admission_start_now
 from kiro_crew.shared_crew.admission import (
     InvalidTransition,
-    OperationKind,
     ReasonCode,
     StaleRevision,
     error_body,
@@ -63,7 +70,6 @@ CAPACITY_PATH = "/api/shared-crew/capacity"
 WORK_PATH = "/api/shared-crew/work"
 CANCEL_PATH = "/api/shared-crew/work/{work_id}/cancel"
 START_NOW_PATH = "/api/chat/slots/{slot}/start-now"
-_OWNER_ONLY_CANCEL = frozenset({OperationKind.TASK, OperationKind.CRON})
 _START_NOW_ERRORS = admission_start_now.START_NOW_ERRORS
 
 FAIRNESS_DESCRIPTION: dict[str, Any] = {
@@ -117,8 +123,8 @@ def work_session_keys(state: Any, key: str) -> list[str]:
 def _app_refusal(request: web.Request) -> web.Response | None:
     """An app token may not read or cancel other sessions' work.
 
-    The ownership checks that guard ``/stop`` and ``/interrupt`` are not on these
-    routes, so an app caller gets only its own work list and no cancellation.
+    The app-ownership checks that guard ``/stop`` and ``/interrupt`` are not on
+    these routes, so an app caller gets only its own work list and no cancellation.
     """
     if not request.get("app"):
         return None
@@ -127,11 +133,27 @@ def _app_refusal(request: web.Request) -> web.Response | None:
     )
 
 
+async def _person_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """Refuse a dashboard session that is neither the owner's nor a teammate's.
+
+    A messaging allow-list link holds such a session.
+    ``/api/chat/slots/{slot}/stop`` refuses it (``slot_ownership``), so these
+    routes do too: the list names work ids and revisions, which is all a cancel
+    needs. App and internal callers pass untouched; :func:`_app_refusal` judges
+    the app.
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    return await require_owner_for_dashboard_caller(request, operation)
+
+
 async def api_work(request: web.Request) -> web.Response:
-    service = await admission_gate.current_service()
     session_key = request.query.get("session_key") or None
     if session_key is not None and (denied := _app_refusal(request)) is not None:
         return denied
+    if (denied := await _person_refusal(request, "shared_crew.work_list")) is not None:
+        return denied
+    service = await admission_gate.current_service()
     if session_key is not None and len(session_key) > 512:
         return web.json_response(
             {"error": "session_key too long", "code": "invalid_filter"}, status=400
@@ -150,6 +172,8 @@ async def api_work(request: web.Request) -> web.Response:
 async def api_work_cancel(request: web.Request) -> web.Response:
     if (denied := _app_refusal(request)) is not None:
         return denied
+    if (denied := await _person_refusal(request, "shared_crew.work_cancel")) is not None:
+        return denied
     service = await admission_gate.current_service()
     work_id = request.match_info.get("work_id", "")
     try:
@@ -162,16 +186,6 @@ async def api_work_cancel(request: web.Request) -> web.Response:
             {"error": "expected_revision must be an integer", "code": "invalid_request"},
             status=400,
         )
-    target = await service.current_work(work_id)
-    if target is not None and target.operation in _OWNER_ONLY_CANCEL:
-        from kiro_crew.dashboard.handlers._shared import (
-            require_owner_for_dashboard_caller,
-        )
-
-        # Planned tasks and schedules are the owner's: their own cancel routes refuse others.
-        denied = await require_owner_for_dashboard_caller(request, "shared_crew.work_cancel")
-        if denied is not None:
-            return denied
     try:
         work = await service.cancel(work_id, expected_revision=expected)
     except KeyError:

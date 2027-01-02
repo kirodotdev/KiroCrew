@@ -207,7 +207,9 @@ async def _identity(request: web.Request, handler):
     request["is_dashboard_user"] = True
     if request.headers.get("X-Test-Grant"):
         request["app"] = "local-grant:g1"
-        request[CREDENTIAL_KEY] = SimpleNamespace(grant_id="g1")
+        request[CREDENTIAL_KEY] = SimpleNamespace(
+            grant_id="g1", scopes=frozenset(), entitlements=frozenset()
+        )
     return await handler(request)
 
 
@@ -1603,7 +1605,8 @@ async def test_a_team_crews_caller_is_403_through_the_relay(crew, seen, user) ->
 
 def test_the_route_is_one_row_in_every_table() -> None:
     key = ("POST", MESSAGES_PATH)
-    assert key not in crew_api_auth.APP_SERVED_ROUTES
+    # Served to an app on its own chats only (``crew_api_app_chats``).
+    assert key in crew_api_auth.APP_SERVED_ROUTES
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[MESSAGES_PATH] == send.OPERATION
     assert route_access.ROUTES[key].action == send.OPERATION
     public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))

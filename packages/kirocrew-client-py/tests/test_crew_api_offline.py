@@ -616,6 +616,18 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
 
 
+def test_an_approval_of_a_gateway_from_before_marks_is_read() -> None:
+    """A client newer than its gateway lists the approvals and answers one."""
+    held = {"tool_call_id": None, "tool_call_id_truncated": None, "options": None, "options_truncated": None, "chat": None}
+    row = {"id": "apr_" + "0" * 32, "object": "approval", "namespace": "default", "conversation": None, "state": "pending", "created_at": 1, "crew": held}
+    page = {"object": "list", "data": [row], "first_id": row["id"], "last_id": row["id"], "has_more": False}
+    crew = _crew(lambda request: httpx.Response(200, json=page if request.method == "GET" else {**row, "state": "allowed"}))
+    (listed,) = api.list_owner_approvals(crew).data
+    assert listed.crew is not None and listed.crew.marks is None
+    decided = api.decide_owner_approval(crew, row["id"], {"decision": "allow"})
+    assert decided.state == "allowed"
+
+
 def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
     """No launch line, empty arguments, and a place or state a later server names."""
     row = {"object": "crew.bot_mcp_server", "revision": "r1", "status": {"state": "not_checked"}}
@@ -1194,6 +1206,32 @@ def test_an_owner_question_operation_sends_its_method_path_query_and_body(
     [request] = seen
     assert (request.method, request.url.raw_path.decode()) == (method, "/v1/crew/owner/questions" + target)
     assert (json.loads(request.content) if request.content else None) == sent
+
+
+@BOTH_CLIENTS
+def test_the_decision_card_operations_send_their_method_path_query_and_body(mode: str) -> None:
+    card_id, seen = "c" * 32, []
+    answered = {"object": "decision_card.answer", "card_id": card_id, "state": "answered", "already": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.raw_path.decode(), request.content))
+        empty = {"object": "list", "data": [], "first_id": None, "last_id": None, "has_more": False}
+        return httpx.Response(200, json=answered if request.method == "POST" else empty)
+
+    _call(mode, handler, "list_owner_decision_cards", after=card_id, limit=5)
+    opened = {"chat": "chat_1", "open_id": "open_1"}
+    bodies = [
+        {**opened, "action": "choose", "answer_id": "a", "confirm_final": True},
+        {**opened, "action": "reply", "text": "Wait a day.", "when_busy": "queue"},
+        {**opened, "action": "decline"},
+    ]
+    for body in bodies:
+        assert _call(mode, handler, "answer_owner_decision_card", card_id, body).already is False
+
+    root = "/v1/crew/owner/decision-cards"
+    assert seen[0][:2] == ("GET", f"{root}?after={card_id}&limit=5")
+    assert [s[:2] for s in seen[1:]] == [("POST", f"{root}/{card_id}/answer")] * 3
+    assert [json.loads(s[2]) for s in seen[1:]] == bodies
 
 
 def _waiting_questions(mode: str, handler: Any) -> list[models.OwnerQuestion]:

@@ -769,6 +769,9 @@ class ResourceStatus:
                 f"  Available memory: {self.available_gb:.1f} GB "
                 f"(tight \u2264 {self.pressure_gb:g} GB, critical \u2264 {self.critical_gb:g} GB)"
             )
+        wsl_note = wsl_memory_note()
+        if wsl_note:
+            lines.append(f"  {wsl_note}")
         ceiling = self.agent_ceiling
         if ceiling is not None:
             lines.append(
@@ -804,6 +807,24 @@ class ResourceStatus:
         if request_limit is not None:
             lines.extend(request_limit_summary_lines(request_limit.snapshot()))
         return lines
+
+
+def wsl_memory_note() -> str:
+    """The sentence saying whose memory the figures are on a WSL gateway, else ``""``.
+
+    Every reading here comes from the Linux side, so Windows can be short of memory while
+    they look ample. Nothing gates on this note. It is worded as a condition because
+    ``is_wsl`` is true on WSL 1 too, which has no virtual machine.
+    """
+    from kiro_crew.sandbox_probe import is_wsl
+
+    if not is_wsl():
+        return ""
+    return (
+        "On WSL 2, memory figures are read inside the Linux virtual machine and do not show "
+        "what Windows has free; in the Windows .wslconfig file, memory= caps that virtual "
+        "machine and autoMemoryReclaim=gradual returns its unused cache."
+    )
 
 
 # ── Temp-directory headroom ───────────────────────────────────────────────────

@@ -480,8 +480,9 @@ async def test_a_client_retry_after_a_refused_scope_obeys_hard_mode(
 
 
 @pytest.mark.asyncio
-async def test_a_second_refused_scope_names_the_linger_remedy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("word", ["stopping", "initializing", "starting"])
+async def test_a_second_refused_scope_names_what_the_manager_is_doing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
 ) -> None:
     from kiro_crew.acp import user_manager_exit
     from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
@@ -489,7 +490,7 @@ async def test_a_second_refused_scope_names_the_linger_remedy(
     client = AcpClient(work_dir=tmp_path)
     seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
     _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
-    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "stopping")
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: word)
     monkeypatch.setattr(
         user_manager_exit, "settle", AsyncMock(return_value=user_manager_exit.SETTLED)
     )
@@ -498,7 +499,9 @@ async def test_a_second_refused_scope_names_the_linger_remedy(
         await finished(client.ensure_ready(), "the start")
 
     assert seen["spawns"] == 2
-    assert _CGROUP_LINGER_REMEDY in str(raised.value)
+    gone = word == "stopping"
+    assert (_CGROUP_LINGER_REMEDY in str(raised.value)) is gone
+    assert ("user manager is still starting" in str(raised.value)) is not gone
 
 
 # The scope's name.

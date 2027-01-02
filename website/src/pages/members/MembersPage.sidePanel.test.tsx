@@ -47,6 +47,8 @@ beforeEach(() => {
   resetSidePanelCase()
   // A case may hold the channel read pending; every other case wants it answered.
   vi.mocked(api.channelTargets).mockImplementation(() => Promise.resolve([]))
+  // A case may refuse the thread open; `renderPage` sets each case's own answer.
+  vi.mocked(api.memberThread).mockReset()
 })
 
 // Real timers back after every case: the status-strip and bounded-create cases

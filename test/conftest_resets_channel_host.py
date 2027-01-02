@@ -34,6 +34,7 @@ def _forget_channel_host_start():
             boot.host_held_by = {}
             boot._apply = None
             boot._listens = None
+            boot._ui_call = None
         auto_boot = sys.modules.get("kiro_crew.channel_host.auto_boot")
         if auto_boot is not None:
             auto_boot.started_with_preview = False
@@ -50,6 +51,10 @@ def _forget_channel_host_start():
             # Keyed by the server entry alone: one test's injected client or clock
             # would otherwise answer another test's probe.
             auto_detect._CACHE.clear()
+        bot_id = sys.modules.get("kiro_crew.channel_host.bot_id")
+        if bot_id is not None:
+            # A fault one test logged must not keep another test's first one quiet.
+            bot_id._FAULTS.clear()
 
     clear()
     try:

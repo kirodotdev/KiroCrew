@@ -1,5 +1,6 @@
 ---
 title: Channel Plugin Architecture — shared runtime, channels as app extension points
+summary: "The shared turn pipeline and builtin `ChannelDescriptor` registry shipped; ten builtin transports are now registered, and the registry drives governance, boot and readiness. Manifest-loaded channel extensions and the frontend registry remain incomplete. Its §9 address rule is contested by [rfc-session-address-model.md](rfc-session-address-model.md), which proposes an attribute store where §9 chose a canonical grammar — audit the two rows together"
 status: partial
 author: zezhexu
 created: 2026-07-28

@@ -39,8 +39,11 @@ TOOL_DEFINITION: Final[dict[str, Any]] = {
         "LOOK at your Bot's own Dashboard page as the person sees it: the gateway draws "
         "the page in force once, over your real data, in the same offline browser run "
         "dashboard_save uses, and hands back a PNG FILE PATH. Open that file with your "
-        "file-read tool to see it, and judge both what it says and how it looks. The "
-        "picture is one 1280x800 view, the top of the page only, at most 2 MiB. The "
+        "file-read tool to see it, and judge both what it says and how it looks. By "
+        "default it is one 1280x800 view of the top of the page in the default light "
+        "look, at most 2 MiB. Options: scheme 'dark', width 320 to 1600 CSS pixels (320 "
+        "is a phone), full_page true for the whole height (cut at 8000; a large view "
+        "comes back smaller). The "
         "answer also carries the rendered TEXT of the whole page, below the first screen "
         "too, over the same real data, with the frame's own mark in brackets after a "
         "field that has one: '[not current]' when the read had no value for it, '[updated "
@@ -53,19 +56,37 @@ TOOL_DEFINITION: Final[dict[str, Any]] = {
         "check running, a machine short of memory, no browser, a template page) the "
         "answer is 'no image' with the reason and no file: an earlier picture is not this "
         "page as it is now. The file and the text hold your real values, so do not copy "
-        "them anywhere else. The verification verdict comes with it. Takes no arguments."
+        "them anywhere else. The verification verdict comes with it."
     ),
-    "inputSchema": {"type": "object", "properties": {}},
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "scheme": {
+                "type": "string",
+                "enum": ["light", "dark"],
+                "description": "The look to draw the page in. Default light.",
+            },
+            "width": {
+                "type": "integer",
+                "minimum": 320,
+                "maximum": 1600,
+                "description": "The view's width in CSS pixels; 320 is a phone. Default 1280.",
+            },
+            "full_page": {
+                "type": "boolean",
+                "description": "Draw the whole height, cut at 8000 pixels. Default false.",
+            },
+        },
+    },
 }
 
 #: Said for the picture, outside the redaction pass: it holds only the gateway's own spool
 #: path and numbers, which the pass could only damage.
 SHOT_NOTE: Final[str] = (
     "Snapshot of your page in force{version}: {path}\n"
-    "  ({width}x{height} png, {size}) -- drawn just now over your real data, in the "
-    "Dashboard's default light look: the person's own theme pack or dark mode can show "
-    "other colours. Open the file with your file-read tool to look at it. It holds your "
-    "Bot's real values: leave it where it is."
+    "  ({width}x{height} png, {size}) -- drawn just now over your real data, {framing}: "
+    "the person's own theme pack can show other colours. Open the file with your "
+    "file-read tool to look at it. It holds your Bot's real values: leave it where it is."
 )
 
 NO_IMAGE: Final[str] = (
@@ -101,6 +122,7 @@ def call_snapshot(
     sk: str,
     get: Callable[..., dict[str, Any]],
     render_verification: Callable[[Any], list[str]],
+    args: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """Run ``dashboard_snapshot`` for the strictly resolved session *sk*.
 
@@ -109,9 +131,12 @@ def call_snapshot(
     text). The caller sends ``gateway`` through its redaction pass and puts ``own`` in
     front of it unchanged, since the pass could only damage a path. *get* and
     *render_verification* are ``mcp_panel``'s own, so a test that patches them there
-    reaches this call too.
+    reaches this call too. *args* are the tool's validated arguments; only the framing
+    ones reach the route.
     """
-    d = get(ROUTE, session_key=sk, timeout=READ_TIMEOUT_SECS)
+    from kiro_crew import mcp_panel_snapshot_view as view
+
+    d = get(ROUTE + view.query(args), session_key=sk, timeout=READ_TIMEOUT_SECS)
     if d.get("error"):
         return "", f"Error: {d['error']}"
     raw = d.get("snapshot")
@@ -131,5 +156,6 @@ def call_snapshot(
         width=snapshot.get("width"),
         height=snapshot.get("height"),
         size=_human_size(size) if isinstance(size, int) else "size unknown",
+        framing=view.framing(snapshot.get("view"), snapshot.get("extent")),
     )
     return own, tail

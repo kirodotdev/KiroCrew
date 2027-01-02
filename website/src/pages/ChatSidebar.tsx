@@ -41,6 +41,7 @@ import { useIsTouchDevice } from '../hooks/useIsTouchDevice'
 import { useChatSetting } from '../hooks/useChatSetting'
 import ResizeHandle from '../components/ResizeHandle'
 import { ListDock } from '../components/ListDock'
+import { SidebarCapacityNotice } from './chat-sidebar/RowStartNow'
 import { LIST_SHELL_CLS } from '../components/listShell'
 import { SlotListLoadingLine } from './chat-sidebar/SlotListLoading'
 import MoveUndoBar from '../components/MoveUndoBar'
@@ -1344,6 +1345,7 @@ function ChatSidebarBody({
           every lane's scroller pads its top by the dock's live height. */}
       <ListDock {...searchDock} shelf={<>
         {searchDock.shelf}
+        <SidebarCapacityNotice listRef={sidebarRootRef} />
         <SearchScopeChip scope={searchScope} id={SIDEBAR_SEARCH_SCOPE_CHIP_ID} />
         {searchSent && !searchActive && <SearchPendingLine />}
         {searchSent && slotSearchFailed && <SearchFailedNotice />}

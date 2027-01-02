@@ -63,7 +63,14 @@ describe('desktop agent panel: its faces', () => {
     expect(document.documentElement.hasAttribute('data-desktop-agent-island')).toBe(true)
   })
 
-  it('listening, the ghost listens in its breathing ring beside Stop listening, the level bars and the switch to typing', async () => {
+  it('with nothing to say, the notices have no element in them, so they take no room under the row', async () => {
+    // `empty:hidden` drops their padding only while they are empty: one child, even a hidden one, keeps it.
+    mount(state('idle'))
+    await ready()
+    expect(screen.getByTestId('desktop-agent-notes')).toBeEmptyDOMElement()
+  })
+
+  it('listening, the ghost listens in its breathing ring beside Stop listening and the switch to typing, with no level bars beside the ring', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
@@ -71,33 +78,28 @@ describe('desktop agent panel: its faces', () => {
     expect(panel()).toHaveAttribute('data-view', 'pill')
     expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'listening')
     const row = screen.getByTestId('desktop-agent-voice-row')
-    // The words line is the field, sized to its words: the bars while it is empty.
+    // The words line is the field, sized to its words.
     expect(within(row).getByTestId('desktop-agent-field')).toHaveAttribute('placeholder', i18nT('desktopAgent.panel.status_listening'))
     expect(within(row).getByTestId('desktop-agent-mode')).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
     expect(within(row).getByTestId('desktop-agent-stop-listening')).toHaveAccessibleName(i18nT('desktopAgent.panel.stop_listening'))
-    expect(within(row).getByTestId('desktop-agent-bars')).toBeInTheDocument()
+    expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Listening')
   })
 
-  it('listening with no words yet, the level bars are the words line\'s width: the field lies over them and its unseen placeholder holds no room', async () => {
+  it('listening with no words yet, the field takes the room of its caret alone: its unseen placeholder holds none', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
     await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
-    const bars = within(screen.getByTestId('desktop-agent-voice-row')).getByTestId('desktop-agent-bars')
-    const line = bars.parentElement!
-    // The bars stand in the line's flow; the field, over them, takes the line's width.
-    expect(field().parentElement).toBe(line)
-    expect(field()).toHaveClass('absolute', 'inset-0', 'w-full')
+    expect(field()).toHaveClass('w-1')
     expect(field()).not.toHaveClass('field-sizing-content')
     expect(field().className).toContain('placeholder:text-transparent')
-    // Words take the bars' place, and the field is as wide as they are.
+    // With words the field is as wide as they are.
     const listening = field()
     type('open')
     expect(field()).toBe(listening)
-    expect(field()).not.toHaveClass('absolute')
+    expect(field()).not.toHaveClass('w-1')
     expect(field()).toHaveClass('field-sizing-content')
-    expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
   })
 
   it('a send turns the pill into the run: the ghost at work in its ring, and Stop', async () => {
@@ -318,8 +320,11 @@ describe('desktop agent panel: its faces', () => {
     await viewIs('pill')
     // New shows its word, not the icon alone.
     expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
-    fireEvent.click(screen.getByTestId('desktop-agent-new'))
     expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(false)
+    fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    // At the press, before a word: the gateway starts the next chat then.
+    expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true)
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
     act(() => shortcut())
     await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true))
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
@@ -335,7 +340,7 @@ describe('desktop agent panel: its faces', () => {
       return { width, height, x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect
     })
     mount(state('idle'))
-    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112 }))
+    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112, icon: 112 }))
   })
 
   it('shows nothing, and takes no press, until the shell took a size for this document', async () => {

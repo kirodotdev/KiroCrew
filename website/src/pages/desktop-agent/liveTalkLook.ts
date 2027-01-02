@@ -16,12 +16,16 @@ export interface TalkLook {
   status: string | null
 }
 
+/** The microphone is on already, and its mark with it: what is said now is answered later. */
+const CONNECTING: TalkLook = { ghost: 'listening', ring: 'working', status: 'pages.settings.instancesPanel.state_connecting' }
+
 export const waitsForOk = (task: LiveTask) => task.state === 'permission'
 
 /** The look of *talk*, or null for the panel's own: with nobody speaking and no task that waits or
- *  works. A voice, the person's or its own, goes before what goes on beside it. */
-export function talkLook(talk: LiveTalk | null, hearing: boolean, live: boolean): TalkLook | null {
-  const look = talk && lookOf(talk, hearing)
+ *  works. A voice, the person's or its own, goes before what goes on beside it. While it still
+ *  connects, which can take a sign-in, the ring is that of work. */
+export function talkLook(talk: LiveTalk | null, hearing: boolean, live: boolean, connecting = false): TalkLook | null {
+  const look = talk && (connecting ? CONNECTING : lookOf(talk, hearing))
   return look && live ? { ...look, status: null } : look
 }
 

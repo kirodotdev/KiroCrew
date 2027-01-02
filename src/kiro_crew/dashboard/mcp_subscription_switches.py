@@ -208,6 +208,12 @@ def start_resource_subscriptions(
             )
             # A window or limit set while the service started reaches every sink it built.
             retime_resource_wakes(orch, *orch._mcp_resource_wake_timing)
+            # The remote event holders read "on" through the running service: a switch
+            # that started it reached them before it ran, so they follow it now.
+            try:
+                await _follow_remote_events(orch)
+            except Exception:  # noqa: BLE001 - the service runs; the next switch retries
+                logger.warning("mcp-gateway: remote event holders did not follow the start")
             # Held until the broker, the switch or a broker's service stops this task.
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -271,7 +277,25 @@ async def stop_resource_subscriptions(orch: Any) -> None:
         logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
 
 
+async def _follow_remote_events(orch: Any) -> None:
+    """Have a running MCP source's remote event holders follow the resource switches
+    (``remote_enabled`` turned off stops their streams now). Nothing is imported for it:
+    with no source module loaded, no source runs."""
+    sink = sys.modules.get("kiro_crew.dashboard.mcp_event_sink")
+    if sink is not None:
+        await sink.refresh_remote_events(orch)
+
+
 async def restart_resource_subscriptions(orch: Any, cfg: "KiroCrewConfig") -> bool:
+    """The ``mcp_subscriptions`` part's restart (:func:`_restart_resource_subscriptions`),
+    then the remote event holders follow the switches it read."""
+    try:
+        return await _restart_resource_subscriptions(orch, cfg)
+    finally:
+        await _follow_remote_events(orch)
+
+
+async def _restart_resource_subscriptions(orch: Any, cfg: "KiroCrewConfig") -> bool:
     """Run the resource subscription service on the settings in force, stopping the one held first.
 
     Those are the watcher's when it has a snapshot, read again once the old service
@@ -382,6 +406,7 @@ async def apply_switches(orch: Any, change: "ConfigChange") -> None:
         logger.info("mcp-gateway: resource subscriptions turned off; service stopped")
     elif running and change.touched(WAKE_WINDOW, WAKES_PER_DAY):
         retime_resource_wakes(orch, *wake_timing(cfg))
+    await _follow_remote_events(orch)
     if manager is None or not change.touched(EVENTS_ENABLED):
         return
     events_on = getattr(cfg.mcp_gateway.event_subscriptions, "enabled", False) is True

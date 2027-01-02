@@ -387,6 +387,10 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # store-unreadable case: surface it rather than reporting a quiet
             # no-op after the disk refused the write.
             raise
+        if removed_one_shot:
+            from kiro_crew.cron_service import run_mode
+
+            run_mode.consumed(by_id[job.id])
         self._release_held_run_record(job)
     if removed_one_shot:
         # The delete_after_run consume is an automated removal with no

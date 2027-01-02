@@ -562,6 +562,17 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
+      # Starts the pinned Electron with the real main.js and checks where the
+      # profile's files land on disk. On the legs that are always a hosted VM:
+      # Chromium's own sandbox needs user namespaces, which a container lacks.
+      - name: Real Electron profile test
+        if: matrix.os != 'ubuntu-22.04'
+        working-directory: website/electron
+        run: |
+          start=""
+          if [ "$RUNNER_OS" = "Linux" ]; then start="xvfb-run -a"; fi
+          $start node --test test/real-electron/network-folder.test.js
+
       - name: Upload desktop artifact (macOS)
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

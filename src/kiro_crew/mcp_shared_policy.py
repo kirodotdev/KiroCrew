@@ -96,6 +96,11 @@ _result_tool_by_session: dict[str, Mapping[str, Any]] = {}
 _desktop_tools_sessions: set[str] = set()
 
 
+# The sessions whose call of ``command_picture`` needs no approval card, cached and evicted
+# with the two above (``ToolPolicy.command_picture``).
+_command_picture_sessions: set[str] = set()
+
+
 # Two separate negative caches with different TTLs because the two conditions get
 # OPPOSITE answers at ``tools/call``: the long HTTP-error window refuses, the short
 # startup-race window stays permissive, so a brief race must never be answered out
@@ -240,6 +245,9 @@ class ToolPolicy(NamedTuple):
     #: agent's (``mcp_tools.GIVEN_DOMAINS``: the sessions, and on a Mac the drawing): a
     #: desktop agent chat only, and only when the answer says exactly ``true``.
     desktop_tools: bool = False
+    #: Whether this session lists ``command_picture`` (``kiro_crew.command_picture_grant``):
+    #: only when the answer says exactly ``true``, so never for a policy that was not read.
+    command_picture: bool = False
 
     def gives_desktop_tool(self, server: str, tool: Any) -> bool:
         """Whether *tool* on *server* is one of the desktop agent's own tools and this
@@ -561,6 +569,7 @@ def _resolve_tool_policy(
     *,
     caller_token: str = "",
     ignore_negative_cache: bool = False,
+    ignore_cached: bool = False,
 ) -> ToolPolicy:
     """Query the gateway for the current session's managedToolPolicy.exclude.
 
@@ -604,6 +613,9 @@ def _resolve_tool_policy(
       withheld deny can actually be exercised, and refusing one call costs a
       retry rather than a session.
 
+    *ignore_cached* asks the gateway even for a session whose policy was read before. A
+    failed read then answers ``unresolved`` and leaves the cached policy in place.
+
     An empty exclusion set therefore never stands alone as a permission: the
     audit event that records the failure is also what makes the fail-closed
     choice available without guessing which tools the operator meant to deny.
@@ -618,13 +630,14 @@ def _resolve_tool_policy(
         session_key: str | None = caller_session
     else:
         session_key = _policy_session_key()
-    if session_key:
+    if session_key and not ignore_cached:
         _cached = _excluded_tools_by_session.get(session_key)
         if _cached is not None:
             _policy_last_used[session_key] = time.monotonic_ns()
             _cached_include = _included_tools_by_session.get(session_key)
             _cached_result = _result_tool_by_session.get(session_key)
             _cached_desktop = session_key in _desktop_tools_sessions
+            _cached_picture = session_key in _command_picture_sessions
             if _cached_include:
                 return ToolPolicy(
                     frozenset(_cached),
@@ -632,12 +645,14 @@ def _resolve_tool_policy(
                     included=types.MappingProxyType(_cached_include),
                     result_tool=_cached_result,
                     desktop_tools=_cached_desktop,
+                    command_picture=_cached_picture,
                 )
             return ToolPolicy(
                 frozenset(_cached),
                 "",
                 result_tool=_cached_result,
                 desktop_tools=_cached_desktop,
+                command_picture=_cached_picture,
             )
 
     now = time.monotonic()
@@ -1069,6 +1084,7 @@ def _resolve_tool_policy(
             # long before a pooled backend could evict it.
             _result_tool_by_session.pop(_evicted, None)
             _desktop_tools_sessions.discard(_evicted)
+            _command_picture_sessions.discard(_evicted)
             _policy_last_used.pop(_evicted, None)
         _excluded_tools_by_session[session_key] = resolved
         _retired_policy_by_session.pop(session_key, None)
@@ -1090,6 +1106,11 @@ def _resolve_tool_policy(
             _desktop_tools_sessions.add(session_key)
         else:
             _desktop_tools_sessions.discard(session_key)
+        command_picture = policy.get("command_picture") is True
+        if command_picture:
+            _command_picture_sessions.add(session_key)
+        else:
+            _command_picture_sessions.discard(session_key)
         if include:
             _included_tools_by_session[session_key] = include
             return ToolPolicy(
@@ -1098,10 +1119,15 @@ def _resolve_tool_policy(
                 included=types.MappingProxyType(dict(include)),
                 result_tool=result_tool,
                 desktop_tools=desktop_tools,
+                command_picture=command_picture,
             )
         _included_tools_by_session.pop(session_key, None)
         return ToolPolicy(
-            frozenset(resolved), "", result_tool=result_tool, desktop_tools=desktop_tools
+            frozenset(resolved),
+            "",
+            result_tool=result_tool,
+            desktop_tools=desktop_tools,
+            command_picture=command_picture,
         )
     except Exception as exc:
         # PATH 3/3. The gateway did not give a usable answer: no answer at all

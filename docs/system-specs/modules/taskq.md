@@ -1243,6 +1243,12 @@ mode into WAL, so it cannot flip the file under a gateway that holds it in DELET
 that booted with `delete`, or one on another OS that reads the volume as a network one).
 It can still fail to open a file a gateway holds in WAL when it detects a network
 volume or cannot tell, since leaving WAL is refused while another connection holds the file.
+No journal mode makes one `tasks.db` safe for a Windows and a WSL process at once:
+SQLite's locks do not cross between them, and both sides in `delete` lost rows and
+damaged indexes. The gateway lock keeps the second gateway out
+(`gateway_system_guard.py`, [cli](cli.md)). Doctor holds the same guard while it reads the
+store, and reports an issue instead of opening it when the other system has the home.
+
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).
@@ -1266,7 +1272,8 @@ exclusive lock, and a process that closed any descriptor of the file has lost it
 (`sqlite_wal.keep_wal_on_close`). Another opener's close can therefore delete both under
 the gateway, whose later commits then land in a file no new connection reads, and a crash
 loses them. `open` records the path SQLite opened and the device and inode of the `-wal`
-and `-shm` beside it (none in DELETE mode); `close` drops the record. Every reaper sweep
+and `-shm` beside it (none in DELETE mode); `close` drops the record and, in every process
+(`kirocrew doctor` included), leaves both files on disk. Every reaper sweep
 (60 s) runs `store_wal.reopen_where_wal_was_deleted` off the loop
 (`taskq_reopen_if_wal_deleted`, which logs a failed check and never raises). For a file whose
 `-wal` or `-shm` on disk is missing or another inode, it logs an ERROR, checkpoints

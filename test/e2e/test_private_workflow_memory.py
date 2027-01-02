@@ -19,10 +19,7 @@ import pytest
 from e2e.test_gateway_boot_matrix import _await_assistant_reply, _booted
 
 from kiro_crew.testing.wait import default_timeout, finished, wait_until
-from kiro_crew.testing.workflow_memory_scenario import (
-    progress_summary,
-    source,
-)
+from kiro_crew.testing.workflow_memory_scenario import one_step_source, progress_summary
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("KIROCREW_E2E"), reason="Set KIROCREW_E2E=1 for real private workflow E2E"
@@ -337,14 +334,16 @@ def test_private_workflows_execute_over_real_projected_mcp():
                 client, "/api/workflows/author", {"intent": "[[WF_E2E:AUTHOR:A]]"}, session
             )
             assert authored["ok"], authored
-            assert authored["source"] == source("A")
+            # The launch routes run the one-step canary: what they decide is where a
+            # run's steps land. The chat starts and the reruns run the full one.
+            assert authored["source"] == one_step_source("A")
             intent = _post_as(
                 client, "/api/workflows/run_intent", {"intent": "[[WF_E2E:AUTHOR:A]]"}, session
             )
             _assert_result(_finished(client, intent["run_id"]), "A")
-            definition = client.post("/api/workflows/definitions", {"source": source("A")})[
-                "definition"
-            ]
+            definition = client.post(
+                "/api/workflows/definitions", {"source": one_step_source("A")}
+            )["definition"]
             saved = _post_as(
                 client, f"/api/workflows/definitions/{definition['id']}/run", {}, session
             )

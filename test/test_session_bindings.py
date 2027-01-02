@@ -320,6 +320,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "pause_turn_admission_for_update": ("function", True, "a6632a57e602", "claims"),
     "peek_background_runtime": ("function", False, "4a493fe5dab9", "runtimes"),
     "pending_identity_sweep_fingerprint": ("property", False, "bb418bb7ece8", "state_views"),
+    "prestart_stamp": ("function", False, "7b9c134b0d91", "runtimes"),
     "project_aws_profile": ("function", False, "cb2074e9df23", "claims"),
     "provider_switch_replay_delivered": ("function", False, "721800ecea8c", "turn_context"),
     "provider_switch_replay_pending": ("function", False, "1eda252b53bd", "turn_context"),

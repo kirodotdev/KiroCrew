@@ -170,6 +170,7 @@ describe('ChatPage widget action pre-fill', { timeout: 15_000 }, () => {
     await waitFor(() => expect(api.sendChat).toHaveBeenCalled())
     const metaArg = vi.mocked(api.sendChat).mock.calls[0][4]
     expect(metaArg).toMatchObject({ origin: 'widget' })
+    expect(metaArg).not.toHaveProperty('typedOnly')
   })
 
   // `typed` (the last argument) lets the agent's browser open a local address in it.

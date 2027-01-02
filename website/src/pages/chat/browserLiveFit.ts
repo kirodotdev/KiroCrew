@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react'
 
 import type { FrameSize } from '../../hooks/useBrowserLive.input'
+import { coveredHeight, visibleHeight } from '../../utils/keyboardCover'
 import { overlayInset, overlayScope, topOverlays } from './browserLiveClearance'
 
 /**
@@ -131,11 +132,11 @@ export function fitFrame(r: FitReading): FrameFit {
 
 function readFit(scroller: HTMLElement, card: HTMLElement, box: HTMLElement, fitBelow: boolean): FitReading {
   return {
-    view: scroller.clientHeight,
+    view: visibleHeight(scroller),
     padding: Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0,
     overlay: overlayInset(scroller, 0),
     overlayClear: overlayInset(scroller),
-    below: fitBelow ? contentBelow(scroller, card) : 0,
+    below: fitBelow ? Math.max(0, contentBelow(scroller, card) - coveredHeight(scroller)) : 0,
     // Layout heights: a rect would hold the card's layout spring (see `contentBelow`).
     chrome: card.offsetHeight - box.offsetHeight,
   }

@@ -1,5 +1,6 @@
 ---
 title: Bot Dashboard pages bigger than one tool call, and a template field cap that keeps the card
+summary: "`dashboard_save` can read a Bot's Dashboard page from a file (`view_file`) in the chat's working directory or the session's scratch folder, never from the browser snapshot directory. On main since [#54927](https://github.com/kirodotdev/KiroCrew/pull/54927)."
 status: implemented
 author: buluoray (drafted with an agent session)
 created: 2026-12-09

@@ -299,6 +299,25 @@ class TestWhatIsNotKnownIsNotSaid:
         back = wc.Watch(after, field, waits=False)
         assert back.words(before) == (False, "") and back.unsure(before)
 
+    @pytest.mark.parametrize(
+        "now, said",
+        [((40, 0), "the caret moved"), ((40, 5), "the selection moved"), ((3, 0), ""), (None, "")],
+    )
+    def test_a_caret_at_another_place_is_a_change(self, wc, now, said):
+        """A click in a text changes nothing else in the tree."""
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        before, after = (replace(_snap(field), caret=at) for at in ((3, 0), now))
+        watch = wc.Watch(before, None, waits=True)
+        assert watch.settled(after, took=0.0) is bool(said)
+        assert watch.words(after) == (bool(said), said)
+
+    def test_a_caret_is_not_named_beside_what_moved_it(self, wc):
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        typed = replace(field, value="hello you")
+        before, after = replace(_snap(field), caret=(5, 0)), replace(_snap(typed), caret=(9, 0))
+        said = wc.Watch(before, field, waits=False).words(after)[1]
+        assert said and "caret" not in said
+
 
 class TestTheWordsAreRight:
     def test_a_text_of_the_page_can_not_end_its_quotes(self, page, monkeypatch):
@@ -989,6 +1008,9 @@ class TestABrowserWindow:
             kept = tuple(rec for rec in whole.elements if rec.index != left_out)
             cut = replace(whole, elements=kept, walked=whole.elements, narrowed=True)
             assert wc.drawn(whole.elements[9], cut).index == 13
+        # The same row, also when its two records differ in more than the name.
+        named = replace(whole.elements[9], described=True, traits=())
+        assert named != whole.elements[9] and wc.drawn(named, whole).index == 13
         # A state read since, with another item in that place, is not the one that was shown.
         moved = replace(whole.elements[9], value="Glass")
         assert wc.drawn(moved, whole) is moved

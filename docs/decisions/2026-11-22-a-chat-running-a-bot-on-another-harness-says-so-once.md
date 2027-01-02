@@ -1,5 +1,6 @@
 # A chat running a bot on another harness says so once
 
+Summary: A dashboard chat that runs a Bot outside its own chat keeps its own harness and, when that is not the harness the Bot's own chat runs on, says so once in the chat (again if either harness changes); nothing is refused and no harness or model selection changes.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

@@ -401,6 +401,29 @@ def test_a_new_unit_carries_its_slot_and_the_unit_it_replaced_is_closed_supersed
 
 
 @pytest.mark.usefixtures("carrying")
+def test_a_carry_keeps_the_keys_an_older_build_would_refuse_it_for_beside_the_state():
+    emit.on_session_opened("u1", agent="kirocrew", slot=SLOT)
+    by = {"slot": SLOT, "actor": "conductor", "by": SLOT}
+    assert emit.on_work_recorded(
+        "u1", {**by, "action": "create", "item_id": "it_1", "wake_ref": "a"}
+    )
+    emit.on_session_opened(
+        "u2", agent="kirocrew", slot=SLOT, previous_sid="u1", session_key=SLOT_SESSION_KEY
+    )
+    assert_drained()
+
+    carried = [e["data"] for e in _entries("u2") if e["type"] == "session/carried"]
+    data = next(data for data in carried if data["fold"] == "workstreams")
+    assert "wakes" not in json.loads(data["state"])
+    assert list(json.loads(data["state_added"])["wakes"]) == ["a"]
+    board = next(data for data in carried if data["fold"] == "work")
+    assert "wake_ref" not in board["state"]
+    assert json.loads(board["state_added"]) == {"wake_refs": {"it_1": "a"}}
+    alone = projection.fold_slot_checkpoint("workstreams", ("u2",), slot=SLOT)
+    assert list(alone.state["wakes"]) == ["a"]
+
+
+@pytest.mark.usefixtures("carrying")
 def test_retention_then_collects_the_replaced_unit_and_the_slot_keeps_its_state():
     """The user's scenario end to end: the folds read the same before and after."""
     before = _two_units_of_one_slot()

@@ -168,6 +168,21 @@ def test_the_conversations_need_their_own_entry(granted, rows, homes) -> None:
 # ── the snapshot ────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _snapshot_in_this_process(_floor_monkeypatch) -> None:
+    """The tests below patch the snapshot module, which a spawned child would not see.
+
+    The child itself runs in ``test_memory_db_descriptor_locks.py``.
+    """
+    from kiro_crew import snapshot
+
+    _floor_monkeypatch.setattr(
+        ex,
+        "_snapshot_apart",
+        lambda argv, scratch: snapshot.snapshot_main(argv, scratch_dir=scratch),
+    )
+
+
 @pytest.fixture()
 def bundle(monkeypatch) -> dict[str, Any]:
     """``snapshot_main`` writes an unredacted bundle; the redaction pass is recorded."""

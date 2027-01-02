@@ -124,6 +124,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_edits import logger  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import (  # noqa: F401
         READONLY_SKILL_KEY_PREFIXES,
+        _card_folder,
+        _delete_as_carded,
         _skill_folder_write_error,
         _under_skill_write_lock,
         api_skill_inject_on_trigger,

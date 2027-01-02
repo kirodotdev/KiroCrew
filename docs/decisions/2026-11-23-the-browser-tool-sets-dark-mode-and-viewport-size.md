@@ -1,5 +1,6 @@
 # The browser tool sets its tab's dark or light mode and its viewport size
 
+Summary: The `browser` tool's `set_appearance` (light, dark, reset) and `resize` (viewport width and height, or reset) ops change only a tab the agent opened and end when it closes; a site's read grant covers them.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

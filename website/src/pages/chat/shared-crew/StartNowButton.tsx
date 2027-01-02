@@ -62,18 +62,24 @@ export function StartNowButton({
   const buttonRef = useRef<HTMLButtonElement>(null)
   const costId = useId()
   const [busy, setBusy] = useState(false)
-  const [refusal, setRefusal] = useState<Refusal | null>(null)
+  const [refusal, setRefusalState] = useState<Refusal | null>(null)
+  const onLimitRefusedRef = useRef(onLimitRefused)
+  onLimitRefusedRef.current = onLimitRefused
+  // Told in the same update as the refusal, so the parent never paints the limit line beside it for a frame.
+  const setRefusal = (next: Refusal | null) => {
+    setRefusalState(next)
+    onLimitRefusedRef.current?.(next === 'start_now_limit')
+  }
   // Kept untranslated, so the line follows a language change while it is shown.
   const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
   const feedback = refusal ? i18nT(REFUSAL_LINE[refusal]) : failed ? i18nT('sharedCrew.start_now_failed') : ''
   const overlayOpen = feedbackOverlay && !!feedback
-  const limitRefused = refusal === 'start_now_limit'
-  useEffect(() => { onLimitRefused?.(limitRefused) }, [limitRefused, onLimitRefused])
   useEffect(() => {
     if (!overlayOpen) return
     // The popover follows the button, but once the list scrolls the row it names may be out of view.
     const close = () => {
-      setRefusal(null)
+      setRefusalState(null)
+      onLimitRefusedRef.current?.(false)
       setFailed(null)
     }
     window.addEventListener('scroll', close, { capture: true, passive: true })

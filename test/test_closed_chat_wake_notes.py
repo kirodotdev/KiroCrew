@@ -85,9 +85,9 @@ def bell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Bell:
 async def test_the_note_names_the_chat_the_reminder_and_the_local_time(bell: _Bell) -> None:
     await wake_receiver.WakeNotes().tell(bell, CHAT, "sch_a_1", due=DUE, said="Pay the\nrent")
     (note,) = bell.notes
-    assert note["title"] == "Wake-up waiting in “Rent”"
+    assert note["title"] == "Open “Rent” to continue"
     assert note["body"] == (
-        "“Pay the rent” was due 2026-12-28 12:00 PST. It comes when you open the chat."
+        "“Pay the rent” was due 2026-12-28 12:00 PST. The agent will start on it when you open the chat."
     )
     assert note["meta"] == {"slot": CHAT.tab, "history_key": "dashboard:tab-1"}
     params = {"due": DUE, "text": "Pay the rent", "chat": "Rent"}
@@ -99,8 +99,11 @@ async def test_a_chat_with_no_title_and_an_event_with_no_own_text(bell: _Bell) -
     bell.conversation_log.found[CHAT.history].pop("title")
     await wake_receiver.WakeNotes().tell(bell, CHAT, "evt_a_1", due=DUE, said="")
     (note,) = bell.notes
-    assert note["title"] == "Wake-up waiting in a closed chat"
-    assert note["body"] == "It was due 2026-12-28 12:00 PST. It comes when you open the chat."
+    assert note["title"] == "Open the chat to continue"
+    assert (
+        note["body"]
+        == "This chat was due to continue 2026-12-28 12:00 PST. The agent will start when you open it."
+    )
     assert note["i18n"] == {"id": "wake_waits_event", "params": {"due": DUE}}
 
 
@@ -213,9 +216,9 @@ async def test_a_deleted_chats_note_promises_nothing_and_opens_nothing(bell: _Be
     bell.conversation_log.found.clear()
     await wake_receiver.WakeNotes().tell(bell, CHAT, "sch_a_1", due=DUE, said="Pay the rent")
     (note,) = bell.notes
-    assert note["title"] == "Wake-up of a deleted chat"
+    assert note["title"] == "Canceled because its chat was deleted"
     assert note["body"] == (
-        "“Pay the rent” was due 2026-12-28 12:00 PST. Its chat is deleted, so it cannot come."
+        "“Pay the rent” was due 2026-12-28 12:00 PST. If you still need this, ask in another chat."
     )
     assert note["meta"] == {} and note["i18n"]["id"] == "wake_chat_deleted"
     # A subscribed event of such a chat is nobody's reminder.
@@ -284,9 +287,9 @@ async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
     bell.notes.clear()
     assert await wakes.reader._receive(chat, message, audited={}) is None
     (note,) = bell.notes
-    assert note["title"] == "Wake-up of a deleted Bot"
+    assert note["title"] == "Canceled because its bot was deleted"
     assert note["body"] == (
-        "“Pay” was due 2026-12-28 12:00 PST. Its Bot is deleted, so it cannot come."
+        "“Pay” was due 2026-12-28 12:00 PST. If you still need this, ask another bot."
     )
     assert note["meta"] == {} and note["i18n"]["id"] == "wake_bot_deleted"
     assert ended == ["sch_a_1"] and forgotten.await_count == 1

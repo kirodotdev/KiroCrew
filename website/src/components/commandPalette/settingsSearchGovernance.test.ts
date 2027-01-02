@@ -840,12 +840,12 @@ describe('the Instances rows follow whether remote crews are on', () => {
   const disabled = new ApiError(403, 'Instances feature is disabled',
     JSON.stringify({ error: 'Instances feature is disabled', code: 'instances_disabled' }))
 
-  it('offers only the auto-connect switch while remote crews are on', async () => {
+  it('offers the Use Remote Crew switch and the auto-connect switch while remote crews are on', async () => {
     const rows = await renderWithInstances(client => { client.setQueryData(['instances'], { instances: [], active: true }) })
-    expect(rows).toEqual({ enable: false, autoConnect: true })
+    expect(rows).toEqual({ enable: true, autoConnect: true })
   })
 
-  it('offers only the enable card while remote crews are off', async () => {
+  it('offers only the Use Remote Crew switch while remote crews are off', async () => {
     const rows = await renderWithInstances(client =>
       client.prefetchQuery({ queryKey: ['instances'], queryFn: () => Promise.reject(disabled) }))
     expect(rows).toEqual({ enable: true, autoConnect: false })

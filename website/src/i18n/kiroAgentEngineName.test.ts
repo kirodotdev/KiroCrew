@@ -15,7 +15,6 @@ const KEYS = [
   'components.kasEngineNotice.failed_title',
   'components.kiroPrerequisiteGate.other_agents_intro',
   'pages.developer.featurePreviewsTab.kas_subagents',
-  'pages.developer.featurePreviewsTab.kas_subagents_desc',
 ]
 
 function value(lang: string, key: string): unknown {

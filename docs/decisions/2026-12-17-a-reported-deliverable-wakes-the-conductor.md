@@ -1,5 +1,6 @@
 # A worker's report that names a deliverable wakes its conductor whatever its status
 
+Summary: A `work_report` may carry up to 10 `deliverables` (absolute paths or http(s) URLs); one that names any wakes the conductor whatever its status, back-to-back ones within the 10-second batch window fold into one wake, the worker is not interrupted, the rows stay on the item, and a plain `progress` report still wakes nobody.
 Decided by: Zezhen Xu (CrysisDeu), maintainer
 Date: 2026-12-17
 

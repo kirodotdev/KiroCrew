@@ -1,5 +1,6 @@
 ---
 title: Conductor patrol session -- a crewmate conductor's patrol wakes run in a small patrol session beside the DM, not in the person's DM
+summary: "Nothing built. Acceptance requested from the maintainer who owns the conductor patrol (iamwhatever), who chose this option and set its three conditions (section 2). Verified at `1270c45f4d`: `_fire` in `src/kiro_crew/slack/gateway_runtime/nudge_wiring.py` delivers a dashboard loop's wake into the slot its record is bound to, so a crewmate conductor's `work-ledger` wake runs as a turn in the person's DM, and `SessionCleanup._idle_exempt_keys` in `src/kiro_crew/session_cleanup.py` reads only `session.idle_exempt_keys`. Tracking issue [#23621](https://github.com/kirodotdev/KiroCrew/issues/23621)."
 status: draft
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-24

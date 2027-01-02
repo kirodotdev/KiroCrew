@@ -83,7 +83,9 @@
     else cutLeft -= size;
     return { cutHead: s.slice(0, n), cutAfter: after };
   }
-  var HOLDS_VALUE = "input,textarea,iframe,frame,object,embed";
+  // What can hold a secret the page shows: a native field, a box that is typed into (an
+  // editable region, an editable role, a design-mode document) and a document of its own.
+  var HOLDS_VALUE = "input,textarea,iframe,frame,object,embed,[contenteditable],[role*=\"box\" i],[role*=\"spinbutton\" i],html";
   // Whether *el* shows a document of its own inside a secret field: only this page can
   // tell what the frame is part of, so it counts as a filled secret field.
   function heldFrame(el) { return RC_EMB.test(el.tagName) && insideSecretEditable(el); }
@@ -128,6 +130,21 @@
       var v = Reflect.get(HTMLFormElement.prototype, key, form);
       return typeof v === "function" ? v.bind(form) : v;
     } });
+  }
+  // What stands in a slot of a closed shadow root, by node, with its slot: no script is told.
+  // The gateway asks the browser for those roots and leaves them in this world under a symbol
+  // (`closed_slots.py`), which no page element's name can shadow. Read anew for each api call.
+  var slotted = new Map();
+  function readSlotted() {
+    slotted = new Map();
+    var kept = window[Symbol.for("kc.closed")];
+    if (kept instanceof Set) kept.forEach(function (root) {
+      if (!root.isConnected || !root.ownerDocument.defaultView) return kept.delete(root);
+      root.querySelectorAll("slot").forEach(function (slot) {
+        // An SVG element can have that name too.
+        if (slot.assignedNodes) slot.assignedNodes().forEach(function (node) { slotted.set(node, slot); });
+      });
+    });
   }
   function rootOf(el) { return el.shadowRoot && el.shadowRoot.nodeType === 11 ? el.shadowRoot : null; }
   function tagOf(el) { return el ? (plain(el).tagName || "").toLowerCase() : ""; }
@@ -362,16 +379,82 @@
   }
   // Whether the text in *el* must never reach the model: a secret name on a field.
   function secretField(el) { return secretish(el) && (asked(el) || typedInto(el)); }
+  function isNative(el) { return ["input", "textarea", "select"].includes(tagOf(el)); }
+  // Whether a secret field is filled: *el* is a native field, a password or hidden one aside,
+  // with a value that is part of one, or *el* is a box that is typed into, with a text in it,
+  // that is one or a part of one (by its id, too).
+  // The copy keys, the screenshot guards and the replay mask all ask this. A list that is only
+  // chosen from is not typed into, and counts in none of them.
+  function filledSecret(el) {
+    if (!isNative(el)) return (secretField(el) || (typedInto(el) && insideSecretEditable(el))) && !offers(el) && boxTexts(el).length > 0;
+    var type = inputType(el);
+    return !/^(password|hidden)$/.test(type) && (asked(el) || (tagOf(el) !== "select" && !NO_VALUE_TYPES.includes(type))) && !!el.value && insideSecretEditable(el);
+  }
+  // What *el* names by *link*, by id or as an element a script gave.
+  var LINKS = [["activedescendant", "ActiveDescendantElement"], ["owns", "OwnsElements"], ["controls", "ControlsElements"]];
+  function linked(el, link) {
+    var n = plain(el), root = n.getRootNode();
+    return spaceWords(attrOf(el, "aria-" + link[0]) || "").map((id) => root.getElementById && root.getElementById(id))
+      .concat(n["aria" + link[1]]).filter(Boolean);
+  }
+  // The texts drawn in *el*, by the tree the browser draws: a host shows its root, and a slot
+  // what it is given. Not white space, nor the characters of no width that an editor keeps in
+  // an empty box, nor a text that is hidden. *how* a node is met: 0 in the box, 1 as a part the
+  // box names, 2 as one only offered, in a list there or by what the box controls. What is
+  // chosen or active is a part, but not in what a part only offered controls in turn.
+  // `dom_census._boxed_secrets` goes by the same rule.
+  function boxTexts(el) {
+    var texts = new Set(), seen = [new Set(), new Set(), new Set()];
+    function met(n, how) {
+      look(n, how && tagOf(n) ? chosen(n) ? 1 : /^(option|listbox)$/.test(explicitRole(n) || tagOf(n)) ? 2 : how : how);
+    }
+    function look(n, how) {
+      if (seen[how].has(n)) return;
+      seen[how].add(n);
+      if (n.nodeType === 3 && how < 2 && /[^\s\u200b-\u200d\u2060]/.test(n.nodeValue) && textNodeShown(n)) texts.add(n);
+      if (!tagOf(n)) return;
+      var given = tagOf(n) === "slot" && n.assignedNodes ? n.assignedNodes() : [];
+      if (n === el || how && tagOf(n) === "select" || !/^(script|style|te(mplate|xtarea)|select)$/.test(tagOf(n))) [...(given.length ? given : (rootOf(n) || plain(n)).childNodes)].forEach((to) => met(to, how));
+      LINKS.forEach((link, kind) => kind + how < 4 && linked(n, link).forEach((to) => kind ? met(to, kind > 1 ? 2 : how || 1) : look(to, 1)));
+    }
+    look(el, 0);
+    return [...texts];
+  }
+  // Whether *el* is a filled secret box, or stands in one.
+  function inFilledBox(el) {
+    for (; el; el = boxParent(el)) if (!isNative(el) && filledSecret(el)) return true;
+    return false;
+  }
+  // Whether the keys that select and copy would take the text of a filled secret box along
+  // from where *active* has focus in *doc*: a text field of its own keeps them to itself, an
+  // editor to all that is edited with it, whichever part of it has focus, and from anywhere
+  // else they take the whole page.
+  function copiesBox(active, doc) {
+    if (isNative(active) && /^(text(area)?|search|email|tel|url|password|number)$/.test(active.type)) return;
+    var top = doc, found, d = 0, at, edited = (n) => n && plain(n).isContentEditable;
+    for (at = edited(active) && active; at; at = boxParent(at)) if (edited(at)) top = at;
+    function within(n) { return n === top || (n ? within(boxParent(n)) : top === doc); }
+    countFields(HOLDS_VALUE, (el) => {
+      if (el.ownerDocument === doc && !isNative(el) && filledSecret(el) && [el, ...boxTexts(el)].some(within)) found = true;
+    });
+    // That count goes down from the top (`scanFrames`) and not past depth 8: whether what it
+    // left out is in *top*, or *top* in it.
+    for (at = doc; at !== document; at = plain(at.host || at.defaultView.frameElement).getRootNode()) d++;
+    function deep(root, d) {
+      return d > 8 && root === plain(top).getRootNode() || [...root.querySelectorAll("*")].some((n) => rootOf(n) && (d > 7 && within(n) || deep(n.shadowRoot, d + 1)));
+    }
+    return found || deep(doc, d) || undefined;
+  }
   function secretOwner(el) { return secretish(el) && (asked(el) || typedInto(el) || fieldRole(el)); }
   function hostsField(el) { return !!rootOf(el) && Array.from(el.shadowRoot.querySelectorAll("*")).some(function (n) { return typedInto(n) || RC_EMB.test(n.tagName) || hostsField(n); }); }
   function ownName(el) {
     return ["name", "id", "autocomplete"].some(function (key) {
-      return !(key === "autocomplete" ? ["", "on", "off"] : [""]).includes(aria(el, key).trim());
+      return !(key[4] ? /^(on|off|)$/ : /^(input|textarea)$/.test(tagOf(el)) ? /^(value|input|field|)$/ : /^$/).test(aria(el, key).trim());
     });
   }
-  // Whether a custom element around *el* gives it its secret name: what is typed into takes it
-  // where it has no name of its own (a label is none), and a one-letter box always. A list to
-  // choose from does not.
+  // Whether a custom element around *el* gives it its secret name: what is typed into takes it where
+  // it has no name of its own (a label is none, nor on an input or textarea is one of
+  // `dom_census.EMPTY_NAMES`), and a one-letter box always. A list to choose from does not.
   function inShell(el) {
     if (!typedInto(el) || tagOf(el) === "select" || explicitRole(el) === "listbox" || (el.maxLength !== 1 && ownName(el))) return false;
     for (var n = boxParent(el); n; n = boxParent(n)) if (tagOf(n).includes("-") && secretNamed(n)) return true;
@@ -587,107 +670,6 @@
     })();
     return tick;
   }
-  // Media endings, once per document, for `media` below. An element's `ended` is true only until
-  // the site acts on it: a player that takes its source away when the item ends (YouTube removes
-  // `src`) leaves it paused at 0 with no duration, and a poll can miss the moment between. So an
-  // ending is caught as it happens: the `ended` event, or the source going away (`emptied`) within
-  // END_NEAR_S of the end. Media events do not bubble; a capturing listener on the window still
-  // sees them, from this world too. Only the page's main element (the largest shown) is followed,
-  // so a small preview or a sound effect ending is no ending.
-  //
-  // An ending counts only once the tab has stayed off that item for END_GRACE_MS: the same page
-  // playing again before then is an advert handing over to the item itself (or the person replaying
-  // it) and drops the ending. Playing again at another address (the site moving on to its own next
-  // item) counts at once. shortcut: a player that swaps items without changing the address within
-  // the grace reads as an advert; tell them apart by duration if a real site does that.
-  var END_NEAR_S = 2;
-  var END_GRACE_MS = 3000;
-  function isMedia(el) {
-    return !!el && (el.tagName === "VIDEO" || el.tagName === "AUDIO");
-  }
-  // The element `media` acts on: the one playing, else the largest shown one. With
-  // `bySize`, the largest whether or not it plays: the main element for endings.
-  function mainMedia(bySize) {
-    var els = document.querySelectorAll("video,audio");
-    var pick = null;
-    var best = -1;
-    for (var i = 0; i < els.length; i++) {
-      var box = els[i].getBoundingClientRect();
-      var score = (bySize || els[i].paused ? 0 : 1e12) + box.width * box.height;
-      if (score > best) { best = score; pick = els[i]; }
-    }
-    return pick;
-  }
-  function place() {
-    return String(location.pathname) + String(location.search);
-  }
-  // *pick* is the element this read found: one already ended when the listeners go
-  // in is counted at once, so a first read and every later one name it alike.
-  function mediaEnds(pick) {
-    if (window.__kcMediaDoc === document && window.__kcMedia) return window.__kcMedia;
-    var w = {
-      // Names this document's endings apart from another document's (`endId`).
-      doc: Math.random().toString(36).slice(2, 10),
-      n: pick && pick.ended ? 1 : 0,
-      // An ending counted and nothing played since: `ended` reads true.
-      over: !!(pick && pick.ended),
-      pending: null,
-      times: new WeakMap(),
-      lastEl: null
-    };
-    window.__kcMedia = w;
-    window.__kcMediaDoc = document;
-    function begin() {
-      if (w.pending || w.over) return;
-      w.pending = { at: Date.now(), place: place() };
-    }
-    function near(t) {
-      return !!t && t.d > 0 && t.d - t.t <= END_NEAR_S;
-    }
-    function on(type, fn) {
-      try {
-        window.addEventListener(type, function (ev) {
-          if (isMedia(ev.target) && ev.target === mainMedia(true)) fn(ev.target);
-        }, true);
-      } catch (e) {}
-    }
-    on("timeupdate", function (el) {
-      if (isFinite(el.duration)) w.times.set(el, { t: el.currentTime, d: el.duration });
-    });
-    on("ended", begin);
-    on("emptied", function (el) {
-      if (near(w.times.get(el))) begin();
-      w.times.delete(el);
-    });
-    on("playing", function () {
-      // Past the grace with no read in between, or at another address: it counted.
-      if (w.pending && (w.pending.place !== place() || Date.now() - w.pending.at >= END_GRACE_MS)) w.n++;
-      w.pending = null;
-      w.over = false;
-      // What a read last saw near its end is over too: the read-time check below
-      // must not raise the ending again from it.
-      if (w.lastEl) w.times.delete(w.lastEl);
-    });
-    return w;
-  }
-  // Counts a pending ending the grace has passed. A read also notices the main
-  // element it last saw near its end disconnected or emptied, for missed events.
-  // A different selection alone is no ending: the tracked element must lose its source.
-  function settleEnds(w, pick) {
-    var seen = w.lastEl && w.times.get(w.lastEl);
-    if (seen && seen.d > 0 && seen.d - seen.t <= END_NEAR_S &&
-        (!w.lastEl.isConnected || !isFinite(w.lastEl.duration) || w.lastEl.readyState === 0)) {
-      if (!w.pending && !w.over) w.pending = { at: Date.now(), place: place() };
-      w.times.delete(w.lastEl);
-    }
-    if (w.pending && Date.now() - w.pending.at >= END_GRACE_MS) {
-      w.pending = null;
-      w.n++;
-      w.over = true;
-    }
-    w.lastEl = pick;
-    if (pick && isFinite(pick.duration)) w.times.set(pick, { t: pick.currentTime, d: pick.duration });
-  }
   function hash(text) {
     // FNV-1a, two seeds: a short fingerprint, never sent as page text.
     var a = 2166136261, b = 5381;
@@ -898,30 +880,26 @@
   function offers(field) { return ["combobox", "listbox"].includes(explicitRole(field)) && !plain(field).isContentEditable; }
   // What the walk up from *n* has met, after *how*: 0 no choice, 1 one offered, 2 one taken.
   function choice(n, how) { return chosen(n) ? 2 : how || +(explicitRole(n) === "option"); }
-  // What names an element, by id or as an element a script gave: read for its root and the
+  // What names an element (`linked`): read for its root and the
   // open roots in it, where alone that can stand, when first asked. New for each api call.
   var pointers;
   function readPointers(root) {
     if (pointers.has(root)) return;
     pointers.set(root, []);
-    [["activedescendant", "ActiveDescendantElement"], ["owns", "OwnsElements"], ["controls", "ControlsElements"]].forEach(function (name, kind) {
-      root.querySelectorAll("[aria-" + name[0] + "]").forEach(function (from) {
-        spaceWords(attrOf(from, "aria-" + name[0])).map(function (id) { return root.getElementById && root.getElementById(id); })
-          .concat(plain(from)["aria" + name[1]]).forEach(function (to) {
-            if (to) pointers.set(to, (pointers.get(to) || []).concat({ from: from, kind: kind }));
-          });
+    LINKS.forEach((link, kind) => {
+      root.querySelectorAll("[aria-" + link[0] + "]").forEach((from) => {
+        linked(from, link).forEach((to) => pointers.set(to, (pointers.get(to) || []).concat({ from, kind })));
       });
     });
-    root.querySelectorAll("*").forEach(function (el) { if (rootOf(el)) readPointers(el.shadowRoot); });
+    root.querySelectorAll("*").forEach((el) => { if (rootOf(el)) readPointers(el.shadowRoot); });
   }
   // Whether something that points at *el* (the element, never its `plain` form) is a secret
   // field or a part of one. What is only controlled counts where a choice is taken.
   function pointed(el, how, seen, taken) {
     readPointers(plain(el).getRootNode());
     // The active choice is taken; what is owned is as a child is.
-    return (pointers.get(el) || []).some(function (link) {
-      return link.kind < 2 ? holds(link.from, link.kind ? how : 2, seen) : (taken || how === 2) && holds(link.from, 0, seen);
-    });
+    return (pointers.get(el) || []).some(({ from, kind }) =>
+      kind < 2 ? holds(from, kind ? how : 2, seen) : (taken || how === 2) && holds(from, 0, seen));
   }
   // Whether *node* is, or sits in, what a secret field holds, but for a choice it only offers.
   function insideSecretEditable(node) { return holds(node, 0); }
@@ -941,7 +919,7 @@
       }
       // A frame in a field is part of its value whole, with what it offers.
       if (n.nodeType === 9 && how === 1) how = 0;
-      el = n.assignedSlot || n.parentNode || n.host || (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement);
+      el = n.assignedSlot || slotted.get(el) || n.parentNode || n.host || (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement);
     }
     return false;
   }
@@ -952,7 +930,7 @@
       var el = plain(raw);
       return el.nodeType === 1 && !(drawn && el.matches("textarea,input")) && ((secretField(el) && !inputType(el)) ||
         (chosen(el) ? insideSecretEditable(raw) : pointed(raw, choice(el, 0))) ||
-        (el.shadowRoot && Array.from(el.childNodes).some(insideSecretEditable)));
+        ((el.shadowRoot || slotted.size) && Array.from(el.childNodes).some(function (n) { return (el.shadowRoot || slotted.has(n)) && insideSecretEditable(n); })));
     });
   }
 
@@ -1008,8 +986,9 @@
 
   // The element *node*'s box is drawn in: across slots and shadow hosts.
   function boxParent(node) {
+    var slot = slotted.get(node);
     node = plain(node);
-    return node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host);
+    return node.assignedSlot || slot || node.parentElement || (node.parentNode && node.parentNode.host);
   }
   // Whether *el* starts a line. A flex or grid item does even if its own display is inline.
   function readBlock(el, display) {
@@ -1279,7 +1258,7 @@
         if (!root) return refuse("ref_stale");
       }
       if (format && !html) return refuse("html_absent");
-      var read = (html || readText)(root, insideSecretEditable), out = Object.assign({ ok: true, url: String(location.href), title: String(document.title) }, read);
+      var read = (html || readText)(root, insideSecretEditable, function (n) { return slotted.get(n); }), out = Object.assign({ ok: true, url: String(location.href), title: String(document.title) }, read);
       var capped = read.content.length > READ_PAGE_CAP ? read.content.slice(0, READ_PAGE_CAP) : read.content;
       capped = capJsonSize(capped, READ_JSON_BUDGET);
       out.content = capped;
@@ -1334,25 +1313,28 @@
     activeField: function () {
       var active = deepActive();
       var hasFocus = !!(document.hasFocus && document.hasFocus());
-      // Nothing focused, or focus went into a same-origin frame with nothing
-      // focused inside it.
-      if (!active || (active === document.body && !active.isContentEditable) || frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", ref: active && assignRef(active), hasFocus: hasFocus };
+      var inside = insideSecretEditable(active);
+      // Nothing focused, or focus went into a same-origin frame with nothing focused inside it.
+      if (!active || (active === document.body && !active.isContentEditable) || frameDoc(active)) return { focused: false, password: false, asked: false, secret: inside, boxed: copiesBox(null, active && frameDoc(active) || document), tag: "", ref: active && assignRef(active), hasFocus: hasFocus };
       // A cross-origin frame this page cannot see into (the gateway asks it).
-      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, secretish: insideSecretEditable(active), tag: "iframe", hasFocus: hasFocus };
+      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, secretish: inside, tag: "iframe", hasFocus: hasFocus };
       // A rich editor's own selection: `type` clears a non-empty one with a Delete
       // first, since some editors (Word on the web) keep only as many inserted
       // characters as the selection held. Text fields (input, textarea) replace
       // their selection on insert, so they never need it.
       var s = active.isContentEditable && plain(active).ownerDocument.getSelection();
-      var pw = inputType(active) === "password", sec = secretish(active) || insideSecretEditable(active);
+      var pw = inputType(active) === "password", sec = secretish(active) || inside;
       return {
         focused: true,
         password: pw,
         asked: asked(active),
         // A filled field `secretish` names (an OTP, a token) that is not a password
         // box: a select or copy chord there would carry its value somewhere the
-        // agent reads, as it would from an asked field.
-        secret: !pw && !!active.value && (NO_VALUE_TYPES.includes(inputType(active)) ? insideSecretEditable(active) : sec),
+        // agent reads, as it would from an asked field. So would any in a frame that a secret field holds.
+        // An editable box has no value: its text counts, and so does focus on a part of one.
+        secret: insideSecretEditable(active.ownerDocument) || !pw && !!active.value && (NO_VALUE_TYPES.includes(inputType(active)) ? inside : sec) ||
+          inFilledBox(active),
+        boxed: copiesBox(active, plain(active).ownerDocument),
         // The same rule, filled or not: the turn replay keeps only the length of
         // what the agent types there.
         secretish: sec,
@@ -1524,26 +1506,30 @@
     // the top document, open shadow roots included (an ask may bind a field in
     // one): the agent's `screenshot` is refused while this is not 0.
     askedValues: function () {
-      return countFields("[data-kc-asked]", function (el) { return !!el.value; });
+      return countFields("[data-kc-asked]", function (el) { return !!el.value || filledSecret(el); });
     },
 
-    // How many filled fields `secretish` names hold a value the pixels would show: an OTP, card
-    // code or token typed into a text field during a takeover, which carries no quick-ask marker. A
+    // How many filled secret fields (`filledSecret`) the pixels would show: an OTP, card code or
+    // token typed into a field or an editable box during a takeover, which carries no quick-ask marker. A
     // password input is left out (it renders as dots) and so is `type=hidden` (it never renders).
     // `countFields` walks the same roots as for `askedValues`. The agent's `screenshot` is refused
     // while this is not 0.
     secretValues: function () {
       return countFields(HOLDS_VALUE, function (el) {
-        var type = inputType(el);
-        return heldFrame(el) || type !== "password" && type !== "hidden" && secretField(el) && !!el.value;
+        return heldFrame(el) || filledSecret(el);
       });
     },
 
-    // One frame a secret field may hold (`frames.held`); all it does, and the inputs that have
-    // their name from the custom element around them, for the replay mask (`screencast.mask_rule`).
+    // One frame a secret field may hold (`frames.held`); all it does, and the filled secret
+    // fields, for the replay mask (`screencast.mask_rule`).
     holdsFrame: heldFrame, heldParts: function () {
       var held = [];
-      countFields("iframe,frame,input,textarea", function (el) { if (heldFrame(el) || inShell(el)) held.push(el); });
+      held.texts = new Map();
+      countFields(HOLDS_VALUE, function (el) {
+        if (!heldFrame(el) && !filledSecret(el)) return;
+        held.push(el);
+        if (!isNative(el) && !isFrame(el)) held.texts.set(el, boxTexts(el));
+      });
       return held;
     },
 
@@ -1566,13 +1552,15 @@
 
     // How many password inputs have a box on the page, by the live view's mask rule (screencast.py
     // `_MASK_JS`): any `input[type=password]` with a non-empty box, open shadow roots included to
-    // the same depth, plus the documents of same-origin frames -- and any filled field `secretish`
-    // names (an OTP, a card code, a token), whose value the outline also withholds. The decision
+    // the same depth, plus the documents of same-origin frames -- and any filled secret field
+    // (`filledSecret`), whose value the outline also withholds: an editable box counts by the text
+    // that is drawn of it, since the box itself can have no size. The decision
     // hooks send no screenshot while this is not 0.
     passwordBoxes: function () {
       return countFields(HOLDS_VALUE, function (el) {
-        var b = el.getBoundingClientRect();
-        return (heldFrame(el) || inputType(el) === "password" || (secretField(el) && !!el.value)) && b.width > 0 && b.height > 0;
+        var b = el.getBoundingClientRect(), sized = b.width > 0 && b.height > 0;
+        if (heldFrame(el) || inputType(el) === "password") return sized;
+        return filledSecret(el) && (sized || !isNative(el));
       });
     },
 
@@ -1944,57 +1932,16 @@
       return out;
     },
 
-    // The owner's media buttons on an app's page (`browser_harness/media.py`): play,
-    // pause, seek or set the volume of the tab's main <video>/<audio>, and report its
-    // state. Top document only. The element is the one playing, else the largest
-    // shown one. Runs in the isolated world, so a page script cannot swap the
-    // methods it calls. Reads no page text: only the element's own playback state
-    // (the page's address is compared in the page for `mediaEnds`, never returned).
+    // The owner's media buttons on an app's page: `snapshot_walker_media.js`, which
+    // `browser_harness/media.py` installs in this world once a document.
     media: function (action, value) {
-      var pick = mainMedia(false);
-      var ends = mediaEnds(pick);
-      if (!pick) return refuse("no_media");
-      var num = typeof value === "number" && isFinite(value) ? value : null;
-      if (action === "play") {
-        try {
-          var started = pick.play();
-          if (started && typeof started.catch === "function") started.catch(function () {});
-        } catch (e) { /* refused autoplay: the state below says paused */ }
-      } else if (action === "pause") {
-        pick.pause();
-      } else if (action === "seek") {
-        if (num === null || num < 0) return refuse("bad_value");
-        pick.currentTime = num;
-      } else if (action === "volume") {
-        if (num === null || num < 0 || num > 1) return refuse("bad_value");
-        pick.volume = num;
-        if (num > 0) pick.muted = false;
-      } else if (action !== "state") {
-        return refuse("bad_action");
-      }
-      settleEnds(ends, mainMedia(true));
-      var r = pick.getBoundingClientRect();
-      return {
-        ok: true,
-        kind: tagOf(pick),
-        paused: !!pick.paused,
-        // An ending the tab counted (`mediaEnds`) and nothing played since: also
-        // after the site took the source away, never for one still in its grace.
-        ended: ends.over,
-        // Changes once per counted ending (`mediaEnds`), null before the first one
-        // in this document: what a reader compares to call its ending once.
-        endId: ends.n ? ends.doc + ":" + ends.n : null,
-        currentTime: isFinite(pick.currentTime) ? pick.currentTime : 0,
-        duration: isFinite(pick.duration) ? pick.duration : null,
-        volume: pick.volume,
-        muted: !!pick.muted,
-        center: r.width > 0 && r.height > 0 ? inView(r.left + r.width / 2, r.top + r.height / 2) : null
-      };
+      var run = window[Symbol.for("kc.media")];
+      return run ? run(action, value, inView) : refuse("media_absent");
     }
   };
   Object.keys(api).forEach(function (name) {
     var run = api[name];
-    api[name] = function () { pointers = new Map(); return run.apply(api, arguments); };
+    api[name] = function () { pointers = new Map(); readSlotted(); return run.apply(api, arguments); };
   });
   return api;
 })()

@@ -87,6 +87,21 @@ describe('createTurnGrouper — structural sharing', () => {
     expect(r2.turns[5]).not.toBe(r1.turns[5])
   })
 
+  it('a steer patched to consumed rebuilds the turn below it, so the fold sees the new mark', () => {
+    const grouper = createTurnGrouper()
+    const steer = (steerState: string): ChatMessage => ({ ...msg('user', 'where was the edit button?', 4), meta: { steer: true, steerState } })
+    const messages1 = buildMessages()
+    messages1[4] = steer('written')
+    const r1 = grouper(messages1)
+    const messages2 = messages1.slice()
+    messages2[4] = steer('consumed')
+    const r2 = grouper(messages2)
+    expect(r1.turns[3]).toMatchObject({ kind: 'turn' })
+    expect(r1.turns[3]).not.toHaveProperty('sentMidTurn')
+    // The row above the steer is the agent's own text, so the steer cut a reply.
+    expect(r2.turns[3]).toMatchObject({ kind: 'turn', sentMidTurn: 'steerCutReply' })
+  })
+
   it('two groupers do not share cache state', () => {
     const a = createTurnGrouper()
     const b = createTurnGrouper()

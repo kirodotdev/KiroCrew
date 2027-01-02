@@ -29,7 +29,8 @@ import CrewDashboardTab from './CrewDashboardTab'
 import { useDashboardPanelLinkOpener } from './dashboardPanelLinks'
 import BotSessionsPanelTab from './BotSessionsPanelTab'
 import BotSessionListSwitches from './BotSessionListSwitches'
-import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
+import { useRunningBotTasks } from './BotTaskRows'
+import { memberCapabilitiesLink, type CapabilityFix } from '../chat/errorCardKinds'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
 import { sendCardReply } from './sendCardReply'
@@ -417,6 +418,9 @@ export function useMembersPageSidePanel({
     setActionError(message)
     if (!besideRef.current) setOverlayOpen(false)
   }, [setOverlayOpen])
+  const showStopFailed = useCallback((message: string, slot: string) => {
+    if (slot === activeSlotRef.current) showActionError(message)
+  }, [showActionError])
   // Every caller just opened a tab for the person to look at, so an open reply
   // thread, drawn opaque over the whole panel, steps aside for it.
   const revealPanelAfterOpen = useCallback(() => {
@@ -712,7 +716,7 @@ export function useMembersPageSidePanel({
     openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
-    sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
+    sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, showStopFailed, revealPanelAfterOpen, openArtifact,
     openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
     openSessionGuarded, closedSessionActions, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
     panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
@@ -758,7 +762,7 @@ export function MembersPageSidePanel({
   const {
     panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
-    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
+    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError, showStopFailed,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
@@ -852,6 +856,8 @@ export function MembersPageSidePanel({
   // approval or an open question), read from the open slots the page already
   // holds: a closed session waits on nobody, so no list read is needed.
   const needsYou = drivingSessions.filter((s) => s.pending_approval || s.needs_input).length
+  // With nobody waiting, the chip says how much runs: sessions and background tasks.
+  const runningNow = drivingSessions.filter((s) => s.running || s.subagents_running).length + useRunningBotTasks(confirmedSlot || '').length
   // The side panel's host tabs: the dynamic Dashboard, then the Bot's Sessions.
   // The Workspace file browser is the one chat view left unwithheld (see
   // MEMBERS_WITHHELD_VIEWS); together they are the whole strip.
@@ -867,11 +873,14 @@ export function MembersPageSidePanel({
       id: CREW_SESSIONS_TAB_ID,
       title: t('pages.membersPage.profile_sessions_tab'),
       icon: <Route className="lucide-inline" aria-hidden="true" />,
-      badge: needsYou > 0 ? needsYou : undefined,
+      badge: needsYou > 0 ? needsYou
+        : runningNow > 0 ? <span className="text-[12px] font-normal text-muted"><span aria-hidden="true">{runningNow}</span><span className="sr-only">{t('pages.chat.backgroundTasks.count_running', { count: runningNow })}</span></span> : undefined,
       render: () => (
         <BotSessionsPanelTab
           key={activeMemberKey}
           root={activeMemberKey}
+          taskSlot={confirmedSlot || ''}
+          onStopFailed={showStopFailed}
           mateName={crewDisplayName(activeView ?? active)}
           header={(activeView ?? active) && <BotSessionListSwitches member={(activeView ?? active)!} displayName={crewDisplayName(activeView ?? active)} />}
           liveSlots={drivingSessions}
@@ -921,6 +930,7 @@ export function MembersPageSidePanel({
   // `confirmedSlot` for the same reason. No bottom dock: this page has
   // no bottom grid row for it to move into.
   const panelProps = {
+    backgroundTasksBar: false,
     tabsCtl,
     slot: activeSlot,
     // The member is the chat's identity while its slot is still being

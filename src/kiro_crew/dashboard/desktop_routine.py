@@ -415,16 +415,17 @@ def _mode(state: Any, agent: Any, run: Any, job: Any) -> Callable[[], str]:
     Normal once the run is stopped or over, or the job is no routine any more."""
     from kiro_crew.computer_use.desktop_agent.hold import RUN_PAUSED, RUN_RUNNING
     from kiro_crew.cron_service.approval_modes import NORMAL
-    from kiro_crew.cron_service.fields import current_job, effective_job_approval_mode
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+    from kiro_crew.cron_service.run_mode import JobMode
 
-    def mode() -> str:
-        now, record = agent.hold.snapshot(), current_job(state.crons, job)
+    def mode(record: Any) -> str:
+        now = agent.hold.snapshot()
         ours = now.run_id == run.run_id and now.state in (RUN_RUNNING, RUN_PAUSED)
         if not ours or record is None or not record.works_in_apps:
             return NORMAL
         return effective_job_approval_mode(record.approval_mode)
 
-    return mode
+    return JobMode(state.crons, job, mode)
 
 
 async def _missing(agent: Any, facts: Any, its: Any) -> str:
@@ -608,7 +609,7 @@ def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | 
         return STOPPED, "Stopped: Computer Use was turned off" if off else _STOPPED
     if now.run_id != run.run_id and agent.stopped_run == run.run_id:
         return STOPPED, _STOPPED  # and the request that is going now came right after
-    if now.run_id == run.run_id and now.reason == hold_mod.REASON_UNREADABLE:
+    if agent.hold.was_lost(run.run_id):
         return FAILED, _LOST
     # The next request in this chat can have been answered already.
     last = agent.last_rows.get(run.run_id)
@@ -626,7 +627,9 @@ def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | 
             # of the row, and the chat keeps why, for the owner.
             said = str(host_refusal.for_non_owner(row).get("content") or "")
             said = said.removeprefix(f"{host_refusal.HOST_SANDBOX_UNAVAILABLE}: ")
-            return (DONE, said or "Done") if row["role"] == "assistant" else (FAILED, said)
+            # A line of Kiro Crew's own that says it is not done is an assistant's row, too.
+            done = row["role"] == "assistant" and not (row.get("meta") or {}).get("ending")
+            return (DONE, said or "Done") if done else (FAILED, said)
     return None
 
 
@@ -669,6 +672,8 @@ async def _goes_on_later(
     status = {DONE: "success", STOPPED: "stopped"}.get(how, "failure")
     ended_at = time.time()  # not when a full disk lets the line be written
     while not await state.crons.file_later_end(claim, _shown(said), ended_at, status):
+        await asyncio.sleep(_RETRY_SECS)
+    while how == DONE and not await state.crons.take_later_success(claim, _shown(said), ended_at):
         await asyncio.sleep(_RETRY_SECS)
 
 

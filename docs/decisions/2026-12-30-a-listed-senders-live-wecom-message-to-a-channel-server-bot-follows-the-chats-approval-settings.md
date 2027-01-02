@@ -1,5 +1,6 @@
 # On a Bot connected to WeCom through a channel server, a live message from a person whose id is written in `allow_senders` starts a turn that follows the chat's approval settings
 
+Summary: On a Bot connected to WeCom through a channel server, a one-to-one message its server received from WeCom in its current run, from a sender whose id is written in `allow_senders`, starts a turn that follows the chat's Trust, a live YOLO and the saved always-allow patterns, as a listed Slack sender's does, and so does a wake-up it sets; every other WeCom message stays untrusted, and groups are not covered.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-30
 

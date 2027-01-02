@@ -62,6 +62,12 @@ _OWNER_ONLY_READERS = {
     "dashboard/crew_api_responses.py",
     # A fast desktop run acts on the owner's own Mac, for the panel's own ask alone.
     "dashboard/desktop_run.py",
+    # A Bot's event subscriptions change only in the host owner's own turn (RFC
+    # bot-owned-mcp-subscriptions section 5.3): a teammate's turn is refused on purpose.
+    "dashboard/owner_turn.py",
+    # After a remote credential ended, only what the machine owner typed stays in its Bot.
+    "dashboard/chat_turn/turn_dispatch_gates.py",
+    "dashboard/remote_ended.py",
 }
 
 

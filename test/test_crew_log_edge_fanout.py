@@ -71,6 +71,7 @@ class TestBurstFanout:
     N_SESSIONS = 20
     ENTRIES_PER = 5
 
+    @pytest.mark.usefixtures("no_disk_sync")
     def test_burst_no_drops_and_accounting_correct(self):
         sessions = [_sid(i) for i in range(self.N_SESSIONS)]
         for sid in sessions:
@@ -255,6 +256,7 @@ class TestShutdownDrainsAll:
             assert len(started) == 2, f"{sid}: expected 2 turn/started"
             assert len(completed) == 2, f"{sid}: expected 2 turn/completed"
 
+    @pytest.mark.usefixtures("no_disk_sync")
     def test_shutdown_after_burst_nothing_lost(self):
         sessions = [_sid(500 + i) for i in range(10)]
         for sid in sessions:

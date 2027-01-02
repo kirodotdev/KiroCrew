@@ -243,6 +243,7 @@ async def bind_for_call(
     uri: str,
     instruction: str,
     steer: bool | None = None,
+    request_id: object = "",
 ) -> "tuple[Callable[[str], Awaitable[tuple[str, str]]] | None, str]":
     """What the calling *turn*'s subscribe stores with the subscription, and a refusal.
 
@@ -250,7 +251,8 @@ async def bind_for_call(
     the session run, is told which chat to use. Every subscribe stores the own chat's
     address, saving the chat first; with no running turn it has no right. Refused only
     when no address can be made. The binder answers that address and the signed right;
-    it is awaited inside the holder's commit, under its lock."""
+    it is awaited inside the holder's commit, under its lock. *request_id* is the
+    harness id the call came under, which a claude call's frame must have."""
     from kiro_crew.channel_host import wake_rights
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.handlers.automation import (
@@ -295,7 +297,9 @@ async def bind_for_call(
     asked: dict[str, Any] = {"server": server, "uri": uri, "instruction": instruction}
     if steer is not None:
         asked["steer"] = steer
-    if follows and not await _is_its_call(state, session_key, _CALL, asked, alive=alone):
+    if follows and not await _is_its_call(
+        state, session_key, _CALL, asked, alive=alone, request_id=request_id
+    ):
         follows = False
 
     async def bind(sub_id: str) -> tuple[str, str]:

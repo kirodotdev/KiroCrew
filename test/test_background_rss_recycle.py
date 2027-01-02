@@ -222,6 +222,29 @@ class TestARuntimeThatStartsOverTheCeilingIsHeld:
         await mgr.close_all()
 
 
+class TestAReusedNumberHasNoHistory:
+    @pytest.mark.parametrize(
+        ("recorded", "recycled"),
+        [
+            pytest.param("first", True, id="same-process"),
+            pytest.param("second", False, id="another-process"),
+            pytest.param(None, True, id="unknown"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_history_of_an_earlier_process_judges_no_other(self, cfg, recorded, recycled):
+        mgr = await _started_manager(cfg)
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+        provider.client._start_time = "first"
+        await _settled_at(mgr, 700)
+        provider.client._start_time = recorded
+
+        await _reading(mgr, 1890)
+
+        assert provider.shutdown.await_count == recycled
+        await mgr.close_all()
+
+
 class TestZeroFallsBackToTheBackgroundCeiling:
     """``session.watchdog_rss_max_mb = 0`` turns the chat-session sweep off, but
     the background runtime keeps ``BACKGROUND_RSS_FALLBACK_MB``."""

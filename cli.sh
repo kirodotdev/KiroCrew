@@ -1414,9 +1414,10 @@ print(",".join(named))
   # _run_step owns the signals while a step runs and puts these back.
   _VENV_BACKUP=""
   _VENV_MOVED=0
-  # Nothing at $VENV yet: everything there is this run's, removed on failure.
+  # Nothing at $VENV yet: all there is this run's, removed on failure. No earlier command either.
   _VENV_FRESH=0
-  if [ ! -e "$VENV" ] && [ ! -L "${VENV%/}" ]; then _VENV_FRESH=1; fi
+  _VENV_PREVIOUS="; until then the previous 'kirocrew' command may be unusable"
+  if [ ! -e "$VENV" ] && [ ! -L "${VENV%/}" ]; then _VENV_FRESH=1; _VENV_PREVIOUS=""; fi
   trap '_venv_rollback_on_exit' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -1486,7 +1487,7 @@ print(",".join(named))
         "installing the wheel into $VENV failed (see the pip output above). The previous install was restored and keeps working; re-run this installer to retry." \
         "installing the wheel into $VENV failed and the previous install could not be restored from $_VENV_BACKUP. Re-run this installer to complete the install."
     fi
-    err "installing the wheel into $VENV failed. Re-run this installer to complete the install; until then the previous 'kirocrew' command may be unusable."
+    err "installing the wheel into $VENV failed. Re-run this installer to complete the install$_VENV_PREVIOUS."
   fi
   # A zero exit from pip is not proof the install is usable: a rebuilt venv holding only
   # pip was observed in the field. Verify it as install.sh does, while the rollback is
@@ -1498,7 +1499,7 @@ print(",".join(named))
         "the wheel install into $VENV reported success but left no usable kirocrew (no importable kiro_crew or bin/kirocrew). The previous install was restored and keeps working; re-run this installer to retry." \
         "the wheel install into $VENV reported success but left no usable kirocrew, and the previous install could not be restored from $_VENV_BACKUP. Re-run this installer to complete the install."
     fi
-    err "the wheel install into $VENV reported success but left no usable kirocrew (no importable kiro_crew or bin/kirocrew). Re-run this installer to complete the install; until then the previous 'kirocrew' command may be unusable."
+    err "the wheel install into $VENV reported success but left no usable kirocrew (no importable kiro_crew or bin/kirocrew). Re-run this installer to complete the install$_VENV_PREVIOUS."
   fi
   # Committed: the wheel landed and imports, so the rebuilt venv is the install now.
   # Disarm the rollback BEFORE deleting the backup: a restore during that

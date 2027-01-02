@@ -305,6 +305,10 @@ it('forgets the account while it is off, and asks for the profile again once it 
   renderWithProviders(<DuplexVoiceRow />)
   const forget = await screen.findByRole('button', { name: 'Forget the confirmed AWS account' }, CHAIN)
   expect(screen.queryByTestId('aws-consent-account')).toBeNull()
+  // Which one, by its last four digits alone.
+  expect(screen.getByTestId('nova-sonic-account')).toHaveTextContent(/^AWS account …9012$/)
+  expect(forget).toHaveAccessibleDescription('AWS account …9012')
+  expect(document.body).not.toHaveTextContent('123456789012')
   asked.mockImplementation(() => new Promise(() => {}))  // asking AWS again takes seconds
   await userEvent.click(forget)
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Forget the confirmed AWS account' })).toBeNull(), CHAIN)

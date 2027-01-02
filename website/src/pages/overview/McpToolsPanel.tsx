@@ -11,7 +11,7 @@ import { reportForError } from '../../utils/errorReport'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
 import { McpToolOffInFile } from './McpDisabledWhere'
-import { McpToolGrantsNote, ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
+import { McpLaterTools, McpToolGrantsNote, ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
 
 /** What one tool does when a chat calls it. */
 type ToolRule = 'always' | 'ask' | 'off'
@@ -59,6 +59,7 @@ export default function McpToolsPanel({ server, tools, disabledTools, offInFile,
       </h4>
       {notice}
       <McpToolGrantsNote server={server} />
+      <McpLaterTools server={server} locked={locked} />
       <div className="overflow-hidden rounded-lg border border-border">
         {shown.map(t => (
           <ToolLine

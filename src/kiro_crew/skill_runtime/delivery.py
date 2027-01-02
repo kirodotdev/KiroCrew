@@ -855,10 +855,35 @@ def _recency_boost(loader: SkillsLoader, path_str: str, fingerprint: str = "") -
     return mtime if (time.time() - mtime) < sk._NEW_SKILL_BOOST_WINDOW_SECS else 0.0
 
 
+def _arrival_boost(loader: SkillsLoader, s: dict) -> float:
+    """Return the file's change time if the user's skill *s* arrived within the
+    boost window, else 0.0.
+
+    A copy or an unpack can keep the source's modification time, so a skill
+    installed today can look months old to ``_recency_boost``. The change time
+    is set when the copy is made (on Windows it is the creation time, which a
+    copy also sets). It comes from the row's fingerprint, so the file is not
+    stat'ed again; a confined project row has no fingerprint and gets no boost
+    here. A restore or a mode change moves it as well, so those skills count as
+    new for the same window.
+
+    Only the user's own skills count. The builtin sync re-copies shipped skills
+    on an update and keeps their packaged times on purpose, so their change time
+    would make every updated one look new.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    changed = _listing._fingerprint_ctime(str(s.get("fingerprint") or ""))
+    if changed is None or (time.time() - changed) >= sk._NEW_SKILL_BOOST_WINDOW_SECS:
+        return 0.0
+    return changed if loader._is_user_authored(s) else 0.0
+
+
 def _rank_key(loader: SkillsLoader, s: dict) -> tuple[float, float]:
     """Sort key for on-demand skills: (usage_hits, effective_recency).
     Higher sorts first. Falls back to recency-only if the ledger is absent."""
     boost = loader._recency_boost(s["path"], str(s.get("fingerprint") or ""))
+    boost = max(boost, _arrival_boost(loader, s))
     if loader._usage is None:
         return (0.0, boost)
     return loader._usage.score(s["key"], recency_boost=boost)

@@ -1,5 +1,6 @@
 # The agent browser's sign-in guard only assists, and the request-stage navigation guard is removed
 
+Summary: In Kiro's own Chromium no request is refused on account of sign-in: a bounce the background signer signs is opened again, any other goes on to the sign-in host with the edition's seeded session (re-pulled first when its source changed); the request-stage navigation guard is removed
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-04
 Supersedes: 2026-12-02-the-agent-browser-signs-in-without-a-domain-list.md, 2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md, 2026-12-03-a-page-built-sign-in-url-may-start-its-own-origins-sign-in.md, 2026-12-03-the-agent-browser-may-reach-the-sign-in-hosts-with-its-own-session.md

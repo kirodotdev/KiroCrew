@@ -213,6 +213,13 @@ logger = logging.getLogger("kiro_crew.dashboard.loop_watchdog")
 #: two clocks otherwise advance in lock-step; on the wall-clock fallback a
 #: small NTP slew stays far below this floor.
 SUSPEND_SKEW_MIN_SECS: float = 2.0
+#: A late poll whose process used at least this share of the gap in CPU time was
+#: late because this process's own threads kept the watchdog from the GIL, not
+#: because the host stopped the process: a paused process uses no CPU at all.
+#: shortcut: a pause that follows seconds of several busy native threads can reach
+#: this share too and then counts as the process's own time; lower the share's
+#: window to the late part only if that shows up.
+OWN_CPU_SHARE: float = 0.9
 
 #: Longest a silence may outlast the exit budget while the loop thread keeps
 #: taking major page faults.  Bounds the deferral so a thread that never stops
@@ -653,6 +660,7 @@ class LoopStallWatchdog:
         progress: LoopProgress | None = None,
         tree_hold: "TreeHold | None" = None,
         reasons: Callable[[dict[str, typing.Any]], object] | None = None,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         self._stall_after = stall_after
         # The budget as configured, and the one in force (:meth:`while_an_app_starts`).
@@ -753,7 +761,10 @@ class LoopStallWatchdog:
         self._exit_due = exit_after or 0.0
         self._exit_started = False
         self._pause_logged = False
+        self._own_pause_logged = False
         self._last_check_mono: float | None = None
+        self._cpu_clock = cpu_clock
+        self._last_check_cpu: float | None = None
         # Counts beats, so a paging deferral can tell that the loop beat after
         # it sampled and must leave the beat's fresh deadline alone.
         self._beat_generation = 0
@@ -1340,16 +1351,34 @@ class LoopStallWatchdog:
         current silence, and reset by a beat.  Logged once per silence.
         """
         prev, self._last_check_mono = self._last_check_mono, mono
+        cpu = self._cpu_clock()
+        prev_cpu, self._last_check_cpu = self._last_check_cpu, cpu
         if self._paused_generation != generation:
             self._paused_generation = generation
             self._paused = 0.0
             self._exit_due = self._exit_after or 0.0
             self._exit_started = False
             self._pause_logged = False
+            self._own_pause_logged = False
         if prev is None:
             return
         late = mono - prev - self._poll_interval
         if late <= 0:
+            return
+        used = cpu - prev_cpu if prev_cpu is not None else 0.0
+        if used >= OWN_CPU_SHARE * (mono - prev):
+            # This process ran the whole time: its own threads held the GIL. That is
+            # no host pause, so it counts toward the exit like any other silence.
+            if self._decides_exit and not self._own_pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
+                self._own_pause_logged = True
+                self._log.warning(
+                    "the stall watchdog's own thread could not run for about %.0fs while "
+                    "this process used %.0fs of CPU: its other threads held the GIL. The "
+                    "time counts toward the %.0fs stall exit",
+                    late,
+                    used,
+                    self._exit_after,
+                )
             return
         self._paused = min(silence, self._paused + late)
         if self._decides_exit and not self._pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
@@ -1473,6 +1502,7 @@ class LoopStallWatchdog:
             step = None
         # The step's own scan and stop are this thread's work, not a host pause.
         self._last_check_mono = self._now()
+        self._last_check_cpu = self._cpu_clock()
         if step is not None:
             self._hold_idle = step.idle
             self._hold_left = step.left
@@ -1696,6 +1726,7 @@ class LoopStallWatchdog:
         self._last_poll_mono = None
         self._last_poll_suspend = None
         self._last_check_mono = self._last_beat
+        self._last_check_cpu = self._cpu_clock()
         # Prime the authoritative dump-then-exit before the first beat.
         if self._exit_after is not None:
             try:

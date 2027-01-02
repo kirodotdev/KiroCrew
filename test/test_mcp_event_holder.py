@@ -706,6 +706,39 @@ def test_a_long_event_id_is_kept_under_a_stable_key() -> None:
     assert event_key(long_id) != event_key(long_id + "x")
 
 
+@pytest.mark.asyncio
+async def test_a_poll_backs_off_while_its_server_keeps_failing(tmp_path: Path) -> None:
+    from kiro_crew.mcp_gateway import event_holder as module
+    from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+
+    class _Listener(_Asked):
+        async def on_error(self, *_a: Any, **_k: Any) -> bool:
+            return False
+
+        async def on_page(self, *_a: Any) -> str:
+            return module.STORED
+
+    failed = {"error": {"code": -32000, "message": "502", "data": {"kind": "transient"}}}
+    asked = {"error": {"code": -32000, "message": "429", "data": {"retryAfterMs": 900000}}}
+    page = {"result": {"events": [], "resultType": "complete"}}
+    replies = iter([failed] * 7 + [asked, page, failed])
+    spec = HolderSpec(SESSION, CHANNEL, "fake", {"server_name": "fake"}, {"params": {}})
+    holder = EventHolder(spec, lambda: tmp_path / "no.sock", _Listener(True))  # type: ignore[arg-type]
+
+    async def request(*_a: Any) -> dict[str, Any]:
+        return next(replies)
+
+    holder._request = request  # type: ignore[method-assign]
+    poll = module._Poll("pr", {}, None)
+    waits = [await holder._poll_once(None, "evs_1", poll, 0) for _ in range(10)]  # type: ignore[arg-type]
+
+    low = holder._poll_min
+    assert waits[:3] == [low, low * 2, low * 4]
+    assert waits[6] == module.RECONNECT_MAX_SECS
+    assert waits[7] == 900.0
+    assert waits[9] == low
+
+
 class _Asked:
     """A listener that answers ``may_poll`` and records each ask."""
 
@@ -1150,3 +1183,22 @@ async def test_the_events_probe_says_no_events_only_when_the_server_answered_so(
             await holder.wait_live(0.01)
         assert isinstance(heard.value, NoEvents) is (offers is False)
         assert str(heard.value) == f"'fake' {said}"
+
+
+@pytest.mark.asyncio
+async def test_a_poll_replaced_before_its_first_page_wakes_whoever_waits_for_it(
+    tmp_path: Path,
+) -> None:
+    """An interval edit before the first page replaces the poll: the arm still waiting on
+    the first poll hears the replacement's first page, not the 30 s bound."""
+    from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+
+    spec = HolderSpec(SESSION, CHANNEL, "fake", {"server_name": "fake"}, {"params": {}})
+    holder = EventHolder(spec, lambda: tmp_path / "no.sock", _Asked(True))  # type: ignore[arg-type]
+    waited = holder.add("evs_1", EVENT, {"topic": "a", "interval_secs": 60}, None)
+    again = holder.add("evs_1", EVENT, {"topic": "a", "interval_secs": 300}, None)
+    assert again is waited
+    again.set()
+    # Once a first page was stored, a later poll has a first page of its own.
+    later = holder.add("evs_1", EVENT, {"topic": "a", "interval_secs": 60}, "c1")
+    assert later is not waited and not later.is_set()

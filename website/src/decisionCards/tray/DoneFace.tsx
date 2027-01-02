@@ -9,14 +9,17 @@
  * reduced motion everything is simply there. Hidden from assistive tech: the tray says
  * the answer once in its live region.
  */
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { motion } from 'framer-motion'
-import { Check, Trash2 } from 'lucide-react'
+import { Check, Info, Trash2, X } from 'lucide-react'
 import { ANSWER_DELAY_MS, SENT_LINE_DELAY_MS, TEXT_IN_MS, TEXT_RISE_PX } from './constants'
 
-/** *declined*: the owner will not answer, so a grey bin comes in where the tick would draw itself. */
-export function DoneFace({ answer, botName, reduced, declined = false }: { answer: string; botName: string; reduced: boolean; declined?: boolean }) {
+/** *declined*: the owner will not answer, so a grey bin comes in where the tick would draw itself;
+ *  *refused*: a command answered with no, where a cross does; *over*: its request was over before the answer, so
+ *  *answer* says that and nothing says it was sent. *receipt*: what the answer covers and until when.
+ *  It names the answer itself, so it stands in place of both lines. */
+export function DoneFace({ answer, botName, reduced, declined = false, refused = false, over = false, receipt }: { answer: string; botName: string; reduced: boolean; declined?: boolean; refused?: boolean; over?: boolean; receipt?: ReactNode }) {
   const { t } = useTranslation()
   const tick = useRef<HTMLSpanElement>(null)
   // Drawn by the card (`TrayCard`), on the same clock as the old content's fade-out, so
@@ -31,6 +34,7 @@ export function DoneFace({ answer, botName, reduced, declined = false }: { answe
     path.setAttribute('stroke-dashoffset', '-1')
     path.setAttribute('opacity', '0')
   }, [reduced])
+  const Mark = declined ? Trash2 : over ? Info : X
   const rise = (delay: number) => reduced
     ? {}
     : {
@@ -41,21 +45,23 @@ export function DoneFace({ answer, botName, reduced, declined = false }: { answe
   return (
     <div aria-hidden data-testid="decision-done-face" className="absolute inset-0 flex items-center justify-center px-6 pointer-events-none">
       <div className="grid justify-items-center text-center max-w-full" style={{ translate: '0 -6%' }}>
-        {declined ? (
+        {declined || refused || over ? (
           <span data-testid="decision-done-bin" className="mb-2 text-muted inline-flex" style={{ opacity: reduced ? 1 : 0 }}>
-            <Trash2 size={28} strokeWidth={2} aria-hidden />
+            <Mark size={28} strokeWidth={2} aria-hidden />
           </span>
         ) : (
           <span ref={tick} data-testid="decision-done-tick" className="mb-2 text-ok-text inline-flex">
             <Check size={28} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden />
           </span>
         )}
-        <motion.b {...rise(ANSWER_DELAY_MS)} className="text-[20px] font-semibold leading-[1.25] text-text line-clamp-2 [overflow-wrap:anywhere]">
-          {answer}
+        <motion.b {...rise(ANSWER_DELAY_MS)} className={`${receipt ? 'text-[15px] leading-[1.8] line-clamp-6 [&_span]:box-decoration-clone' : over ? 'text-[15px] leading-[1.45] line-clamp-5' : 'text-[20px] leading-[1.25] line-clamp-2'} font-semibold text-text [overflow-wrap:anywhere]`}>
+          {receipt ?? answer}
         </motion.b>
-        <motion.span {...rise(SENT_LINE_DELAY_MS)} className="mt-[3px] text-[13px] text-muted">
-          {t('decisionCards.sent_to', { name: botName })}
-        </motion.span>
+        {!over && !receipt && (
+          <motion.span {...rise(SENT_LINE_DELAY_MS)} className="mt-[3px] max-w-full text-[13px] text-muted [overflow-wrap:anywhere]">
+            {t('decisionCards.sent_to', { name: botName })}
+          </motion.span>
+        )}
       </div>
     </div>
   )

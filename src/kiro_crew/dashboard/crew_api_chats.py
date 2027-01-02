@@ -6,7 +6,10 @@ Who it serves:
   (:data:`crew_api_chat_names.SCOPE`). Token auth has already judged the credential
   (scope, pause, revoke) before this handler runs (``crew_api_auth``). A grant whose
   record lacks the scope's terms (``local_authorization.CHATS_LIST_TERMS``) lists no
-  chat. Its rows carry titles only while the grant's titles setting is on.
+  chat. Its rows carry titles only while the grant's titles setting is on. A grant
+  that holds ``chats:write`` is also listed the chats it created
+  (``crew_api_app_chats``), with titles, even without the chat list scope, and its
+  pages read no place another caller was served.
 * The machine owner, with titles.
 * A Shared Crew teammate, with titles, and with the chats every person started
   (``crew_api_teammate``). Any other caller gets ``403 owner_only``.
@@ -40,6 +43,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_chat_rows, local_authorization, tab_waits
 from kiro_crew.dashboard.conditional_get import is_not_modified, weak_content_etag
+from kiro_crew.dashboard.crew_api_app_chats import caller_grant
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit
 from kiro_crew.dashboard.crew_api_chat_names import PATH
@@ -99,7 +103,9 @@ class _Context:
     owner's principal ids and model ids, and the caller's grant terms. *any_creator*
     for a teammate's read (``crew_api_chat_rows.listed``)."""
 
-    def __init__(self, grant_id: str | None, owner_id: str, *, any_creator: bool = False) -> None:
+    def __init__(
+        self, grant_id: str | None, owner_id: str, *, any_creator: bool = False, door: bool = False
+    ) -> None:
         from kiro_crew.dashboard.crew_api_instance import _instance_id
         from kiro_crew.dashboard.crew_api_models import usable_models
         from kiro_crew.dashboard.token_secret import _get_secret
@@ -116,6 +122,8 @@ class _Context:
         self.owner_ids = owner_principal_ids(owner_id)
         self.shared = preview_enabled()
         self.any_creator = any_creator
+        #: The grant whose own chats (``crew_api_app_chats``) the read gives, else ``""``.
+        self.door_grant = grant_id if door and grant_id else ""
         if grant_id is None:
             self.allowed, self.titles = True, True
         else:
@@ -137,9 +145,11 @@ def owner_test(ids: frozenset[str]) -> Callable[[Any], bool]:
 
 async def _rows(state: Any, ctx: _Context, *, titles: bool) -> list[dict[str, Any]]:
     """Every chat row the caller of *ctx* may see, oldest first."""
+    from kiro_crew.dashboard.crew_api_app_chats import own_chat
     from kiro_crew.dashboard.slot_list_pass import shared_slot_list
 
-    if not ctx.allowed:
+    door = ctx.door_grant
+    if not ctx.allowed and not door:
         return []
     # The app audience's rows: every credential redaction runs on them.
     source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
@@ -154,6 +164,8 @@ async def _rows(state: Any, ctx: _Context, *, titles: bool) -> list[dict[str, An
         is_owner=ctx.is_owner(),
         shared=ctx.shared,
         any_creator=ctx.any_creator,
+        own=(lambda row, slot: own_chat(row, slot, door)) if door else None,
+        others=ctx.allowed,
     )
 
 
@@ -233,6 +245,7 @@ async def _list_chats(request: web.Request) -> web.Response:
         teammate = is_teammate(request)
     places = _teammate_places if teammate else _served_places
     grant_id = credential.grant_id if credential is not None else None
+    door = bool(caller_grant(request))
     if (loading := await tab_waits.crew_api_hold(request)) is not None:
         return loading
     state = request.app.get("state")
@@ -242,7 +255,7 @@ async def _list_chats(request: web.Request) -> web.Response:
         if state is None:
             raise RuntimeError("no dashboard state")
         owner_id = str(getattr(state, "owner_id", "") or "")
-        ctx = await asyncio.to_thread(_Context, grant_id, owner_id, any_creator=teammate)
+        ctx = await asyncio.to_thread(_Context, grant_id, owner_id, any_creator=teammate, door=door)
         _check_instances(request, ctx.instance)
         rows = await _rows(state, ctx, titles=ctx.titles)
         data, has_more = _page(
@@ -250,7 +263,8 @@ async def _list_chats(request: web.Request) -> web.Response:
             request.query.get("after"),
             limit,
             newest_first=newest_first,
-            places=places if ctx.allowed else {},
+            # An app's own chats are no other caller's: no place another was served is read.
+            places=places if ctx.allowed and not door else {},
         )
     except _Invalid as invalid:
         return contract_error(400, "invalid_request", str(invalid), request_id)
@@ -270,7 +284,8 @@ async def _list_chats(request: web.Request) -> web.Response:
     etag = await asyncio.to_thread(_etag, rows, instances)
     headers = {"ETag": etag, "Cache-Control": _CACHE_CONTROL}
     # Before the 304: an unchanged list means the client holds this very page.
-    _remember(data, places)
+    if not door:
+        _remember(data, places)
     if is_not_modified(request, etag):
         return web.Response(status=304, headers=headers)
     body = {

@@ -68,6 +68,8 @@ export function useLiveConversation(typed: HandsFreeSession, inputs: LiveConvers
   saidRef.current = said
   /** The open conversation has told something. Until then the tasks are what was known before. */
   const [told, setTold] = useState(false)
+  /** The gateway listens. Until then it may wait for a sign-in; what is said is kept. */
+  const [ready, setReady] = useState(false)
   const [error, setError] = useState(NO_ERROR)
   const [micLevel, setMicLevel] = useState(0)
   const [hearing, setHearing] = useState(false)
@@ -140,6 +142,7 @@ export function useLiveConversation(typed: HandsFreeSession, inputs: LiveConvers
     // A try to go on that failed is no new end.
     expiry.current ??= setTimeout(() => { expiry.current = undefined; setSaid(NOTHING_SAID) }, KEEP_SAID_MS)
     setTold(false)
+    setReady(false)
     setMicLevel(0)
     setVoiceLevel(0)
   }, [cancel])
@@ -155,7 +158,7 @@ export function useLiveConversation(typed: HandsFreeSession, inputs: LiveConvers
       setTold(true)
       setSaid(now)
     }
-    const talk = new LiveConversation(inputsRef.current.provider, { onTalk, onSign: touch, onLevel: setVoiceLevel }, saidRef.current, inputsRef.current.consent)
+    const talk = new LiveConversation(inputsRef.current.provider, { onReady: () => setReady(true), onTalk, onSign: touch, onLevel: setVoiceLevel }, saidRef.current, inputsRef.current.consent)
     live.current = talk
     talk.unlock()
     touch()
@@ -229,6 +232,8 @@ export function useLiveConversation(typed: HandsFreeSession, inputs: LiveConvers
     typedIn,
     level: open ? (said.speaking ? voiceLevel : micLevel) : typed.level,
     hearing: open ? hearing : typed.hearing,
+    /** It opens, and nobody hears yet. */
+    connecting: open && !ready,
     /** The conversation that is open now, or null. */
     talk,
     /** What was said, also for a while after its end, or null. */

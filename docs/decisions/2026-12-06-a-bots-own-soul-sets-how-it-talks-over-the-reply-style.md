@@ -1,5 +1,6 @@
 # A Bot's own Soul sets how it talks, over the reply style in Settings
 
+Summary: Every Bot has a Soul of its own, written in the Bot editor's Soul section; while its switch says the Soul sets how the Bot talks, that Bot's turns leave out the Settings reply style, and the reply language, CRITICAL RULES, safety rules and the Bot's permanent rules still rank above the Soul; every other agent keeps the Settings reply style.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-06
 

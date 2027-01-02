@@ -31,6 +31,9 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import finished
 
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("no_disk_sync")
+
 
 def _rows(count: int) -> list[tuple[dict, str]]:
     return [({"key": f"lesson.{i:012x}"}, f"rule number {i} " + "x" * 80) for i in range(count)]

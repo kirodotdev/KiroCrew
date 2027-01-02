@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
+from kiro_crew.auth.login.device_code_setting import CODE_SIGN_IN_EXTRA_KEY
 from kiro_crew.auth.login.endpoints import (
     DEFAULT_TOKEN_TTL_SECS,
     USER_AGENT,
@@ -603,6 +604,8 @@ async def _refresh_external_idp(
         data=form,
         headers={"User-Agent": USER_AGENT},
         proxy=resolve_proxy(endpoint),
+        # A code sign-in keeps renewals on the endpoint that issued the token.
+        allow_redirects=token.extra.get(CODE_SIGN_IN_EXTRA_KEY) is not True,
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)

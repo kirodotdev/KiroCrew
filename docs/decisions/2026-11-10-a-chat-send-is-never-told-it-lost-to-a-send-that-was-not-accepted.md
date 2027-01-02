@@ -1,5 +1,6 @@
 # A chat send is never told it lost to a send that was not accepted
 
+Summary: A chat send is never told it lost to a send that was not accepted, including while another send to the same session is still pending.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

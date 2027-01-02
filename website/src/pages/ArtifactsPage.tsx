@@ -71,7 +71,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // product does not offer it until the operator opts in, because every door
   // leads to spending in a real AWS account and to content on the open internet.
   const deployPreview = usePreviewFlag(PREVIEW_ARTIFACT_DEPLOY)
-  const [filter, setFilter] = useState('')
+  const [typedFilter, setFilter] = useState('')
+  // A phone's keyboard puts a space behind each word it suggests.
+  const filter = typedFilter.trim()
   const isMobile = useIsMobile()
   const [tagFilter, setTagFilter] = useState('')
   const [kindFilter, setKindFilter] = useState<string>('')
@@ -1184,7 +1186,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         <div className="flex flex-col gap-2 mb-3 pl-rail-offset-0 pr-rail-offset-0 md:flex-row md:flex-wrap md:items-center">
             <SearchInput
               placeholder={i18nT('pages.artifactsPage.filter_by_name_slug_description')}
-              value={filter}
+              value={typedFilter}
               onChange={(e) => setFilter(e.target.value)}
             />
             {/* The "all" row of each filter is the empty string, the value both

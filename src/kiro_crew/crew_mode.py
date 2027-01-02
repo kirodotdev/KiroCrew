@@ -279,6 +279,12 @@ def known_mate_roots() -> frozenset[str]:
     return frozenset(_known_mate_roots)
 
 
+def note_mate_root(key: str) -> None:
+    """Remember the closed mate thread *key* as a root: a start learns open ones alone. One
+    that is open is judged by its own row (:func:`stamp_rows`)."""
+    _known_mate_roots.add(key)
+
+
 def persisted_parents() -> dict[str, str]:
     """``{slot: creator slot}`` from the crew log's session tree, closed slots included.
 
@@ -727,6 +733,14 @@ def _live_creator_of(row: Mapping[str, Any]) -> str:
         if tracked is not None and key in tracked:
             return persisted_parents().get(key, "")
     return str(created_by or saved)
+
+
+def holder_of(slot: Any, key: str) -> str:
+    """The slot key that holds session *key* now, or ``""``. *slot* is its live slot, or
+    ``None`` when it is closed: then the session tree names its creator. No I/O."""
+    if slot is None:
+        return persisted_parents().get(key, "")
+    return _live_creator_of(_live_row(slot))
 
 
 def slot_is_crew_mode_root(slot: Any) -> bool:

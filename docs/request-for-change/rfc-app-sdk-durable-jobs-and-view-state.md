@@ -1,5 +1,6 @@
 ---
 title: App SDK durable jobs and view state
+summary: "`JobSDK` is wired into app contexts and `useAppViewState` ships with AWS Control as a consumer. A frontend `useAppJob` contract is still absent, so the durable-job surface is incomplete. Verified at `80bd0a81f`: `apps/job_sdk.py`, `apps/context.py`, `website/src/app-sdk/viewState.ts`, and `website/src/apps/aws-control/useDrivePageFiles.ts`."
 status: partial
 revision: v1
 author: Kiro Crew

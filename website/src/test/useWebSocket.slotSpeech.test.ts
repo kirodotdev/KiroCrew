@@ -333,6 +333,20 @@ describe('a registered chat is spoken as its reply streams', () => {
     expect(await spoken({})).toEqual(['I found three windows. Open Safari.', 'Then Notes. And Mail?\nOr both'])
   })
 
+  it('a view that hears what plays has a list item\'s number spoken with its item, never alone', async () => {
+    vi.mocked(api.voiceSynthesize).mockReset().mockResolvedValue({})
+    const end = speakRepliesOf('slot-1', { bySentence: true })
+    const { hook, ws } = await mount()
+    await frames(ws, userTurn, { type: 'chat_chunk', data: { slot: 'slot-1', content: 'Here is what a garden is.\n\n1. ', seq: 1 } })
+    await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content: 'A garden is a place where plants grow.\n2. People plant it', seq: 2 } })
+    await frames(ws, { type: 'chat_chunk', data: { slot: 'slot-1', content: ' on purpose.\n3. Water', seq: 3 } }, { type: 'chat_done', data: { slot: 'slot-1' } })
+    expect(vi.mocked(api.voiceSynthesize).mock.calls.map(call => call[1])).toEqual([
+      'Here is what a garden is.', '1. A garden is a place where plants grow.', '2. People plant it on purpose.', '3. Water',
+    ])
+    hook.unmount()
+    end()
+  })
+
   it('a view that hears what plays never has a flush cut a link, a table or a sentence still arriving', async () => {
     const spoken = async (opts: { bySentence?: boolean }) => {
       vi.mocked(api.voiceSynthesize).mockReset().mockResolvedValue({})

@@ -121,7 +121,7 @@ def _current_task_or_none() -> "asyncio.Task[Any] | None":
 
 
 #: The timer task an update runs on behalf of. ``_timer`` binds it only around its own
-#: ``update`` calls (``firing._tick_update``), so the binding reaches the shielded task
+#: ``update`` calls (``tick_bounds._tick_update``), so the binding reaches the shielded task
 #: in which ``update`` mutates and re-arms, and nothing else the tick spawns. From that
 #: task the running tick is not "the current task", and without this binding
 #: ``_cancel_timer`` would cancel the tick mid-await, skipping whatever the tick does
@@ -824,9 +824,9 @@ async def notify_cycle_failed(
             # stand-down), so charging it here would grow the counter
             # monotonically in the store and on the loop's API row while no bound
             # could ever act on it -- a write-only field. Monitor faults are
-            # bounded by the monitor's own ``consecutive_provider_errors``
-            # budget, not this stand-down, so skip the charge and keep the
-            # counter meaning exactly what the bound that reads it expects.
+            # bounded by the monitor's own runtime budget, not this
+            # stand-down, so skip the charge and keep the counter meaning
+            # exactly what the bound that reads it expects.
             return
         # A failed turn read nothing, so the person-wait hold must not count its
         # ledger as seen; in memory only -- losing it on a restart costs one turn.
@@ -1100,12 +1100,26 @@ def _cancel_timer(
     """
     # A boot turn belongs to the timer it was queued for; a re-arm starts without it.
     self._boot_pacer.forget(loop_id)
-    t = self._timers.pop(loop_id, None)
+    _retire_timer(
+        self, loop_id, self._timers.pop(loop_id, None), drop_claims=drop_claims, owe_push=owe_push
+    )
+
+
+def _retire_timer(
+    svc: AutoNudgeService,
+    loop_id: str,
+    t: "asyncio.Task[Any] | None",
+    *,
+    drop_claims: bool,
+    owe_push: bool,
+) -> None:
+    """Cancel *t*, a timer task already taken out of its table, under :func:`_cancel_timer`'s
+    rules. Shared with the conductor patrol's runner, whose table is its own."""
     if t is None or t.done():
         if drop_claims:
             # No live timer, yet the cycle ends: a claim a deferral kept goes too.
-            self._pending_monitor_wake.pop(loop_id, None)
-            self._pending_floor_tick.discard(loop_id)
+            svc._pending_monitor_wake.pop(loop_id, None)
+            svc._pending_floor_tick.discard(loop_id)
         return
     # Closed-loop check FIRST: it needs no running loop of its own, so a dead timer is
     # retired even from a synchronous caller.
@@ -1117,18 +1131,18 @@ def _cancel_timer(
         )
         return
     current = _current_task_or_none()
-    if t is current or t is _ACTING_TIMER.get() or t is self._admitted_transaction_owner.get():
+    if t is current or t is _ACTING_TIMER.get() or t is svc._admitted_transaction_owner.get():
         return
     t.cancel()
     if owe_push and (
-        loop_id in self._pushed_ticks
-        or (loop_id in self._pushed_running and t in self._running_callbacks)
+        loop_id in svc._pushed_ticks
+        or (loop_id in svc._pushed_running and t in svc._running_callbacks)
     ):
         # *owe_push*: a person's message or a settings update deferred a worker's push
         # (armed, or mid-probe) that has not delivered. Owe it as a boot replay is
         # owed: the next arm runs it at once (``_arm_from_deadline``). A replacing arm
         # (``_arm_timer``) and a cycle that ends owe nothing.
-        self._boot_replays.add(loop_id)
+        svc._boot_replays.add(loop_id)
     if not drop_claims:
         # Replacing a timer is not cancelling a cycle. ``_arm_timer`` cancels before
         # it creates, so every ordinary re-arm came through here -- including the
@@ -1145,18 +1159,21 @@ def _cancel_timer(
     # it -- which is the point of keeping them in one value. A cancelled cycle's
     # briefs must not ride the loop's next fire: they would name items a turn
     # nobody delivered had observed.
-    self._pending_monitor_wake.pop(loop_id, None)
-    self._pending_floor_tick.discard(loop_id)
+    svc._pending_monitor_wake.pop(loop_id, None)
+    svc._pending_floor_tick.discard(loop_id)
 
 
-def _arm_timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
+def _arms_refused(svc: AutoNudgeService) -> bool:
+    """Whether the service arms nothing now. Shared with the conductor patrol's runner."""
     # A drained owner must not repopulate the timer table shutdown just emptied.
-    if not self._accepting_mutations:
-        return
     # A maintenance copy is never started and is discarded when its view closes,
     # so a timer armed on it (a rolled-back removal) would outlive it and later
     # write back its stale snapshot.
-    if self._maintenance_only:
+    return not svc._accepting_mutations or svc._maintenance_only
+
+
+def _arm_timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
+    if _arms_refused(self):
         return
     self._cancel_timer(loop.id, drop_claims=False)
     # Any arm replaces the armed timer, so a push mark naming the old one is stale. A
@@ -1193,14 +1210,31 @@ def _arm_from_deadline(
     After ``shutdown()`` closes admission nothing is armed, so no timer or deadline
     persist outlives the teardown.
     """
-    from kiro_crew import autonudge as seams  # read at call time: the facade imports us
-
-    if not self._accepting_mutations:
-        return
     # A maintenance copy (see ``_arm_timer``) also queues no deadline persist: that
     # detached write would outlive the view like a timer.
-    if self._maintenance_only:
+    if _arms_refused(self):
         return
+    _arm_toward_deadline(
+        self,
+        loop,
+        after_turn=after_turn,
+        armed=self._timers.get(loop.id),
+        arm=lambda target, delay: self._arm_timer(target, delay=delay),
+    )
+
+
+def _arm_toward_deadline(
+    svc: AutoNudgeService,
+    loop: NudgeLoop,
+    *,
+    after_turn: bool,
+    armed: "asyncio.Task[Any] | None",
+    arm: Callable[[NudgeLoop, float], None],
+) -> None:
+    """:func:`_arm_from_deadline`'s rule, given the loop's *armed* task and the *arm* that
+    replaces it. Shared with the conductor patrol's runner, whose table is its own."""
+    from kiro_crew import autonudge as seams  # read at call time: the facade imports us
+
     monitor = loop.monitor
     if monitor is not None and monitor.version != MONITOR_STATE_VERSION:
         logger.info(
@@ -1211,23 +1245,22 @@ def _arm_from_deadline(
             MONITOR_STATE_VERSION,
         )
         return
-    if loop.id in self._boot_replays:
+    if loop.id in svc._boot_replays:
         # A conductor's boot replay that has not ticked yet, or a worker's push a
         # cancel retired (``_cancel_timer``). Whatever re-arms it first
         # (a turn's end, a settings update, a reconciler rescue) replays it now, as a
         # pushed tick, rather than at a deadline that may be an hour out. Marked after
         # arming, as ``start()`` marks it.
-        self._arm_timer(loop, delay=0.0)
-        self._pushed_ticks.add(loop.id)
+        arm(loop, 0.0)
+        svc._pushed_ticks.add(loop.id)
         return
     now = time.time()
     if loop.next_due_ts <= 0:
         loop.next_due_ts = now + loop.idle_secs
         if loop.monitor is not None:
             loop.monitor.next_probe_at = loop.next_due_ts
-        self._persist_soon()
-    pending = self._timers.get(loop.id)
-    if loop.id in self._pushed_ticks and pending is not None and not pending.done():
+        svc._persist_soon()
+    if loop.id in svc._pushed_ticks and armed is not None and not armed.done():
         # A worker's push armed this timer and its tick has not started. A deadline
         # arm would replace it and hold the report for the loop's whole cadence.
         return
@@ -1238,7 +1271,7 @@ def _arm_from_deadline(
         # other held loop is armed toward its deadline as any loop is, so its tick
         # still reaches the cycle cap and the stop sentinel. The release arms toward
         # the deadline.
-        self._arm_timer(loop, delay=SUBJECT_READ_SECS)
+        arm(loop, SUBJECT_READ_SECS)
         return
     remaining = loop.next_due_ts - now
     if remaining <= 0:
@@ -1254,7 +1287,7 @@ def _arm_from_deadline(
             delay = min(delay, left + _BUDGET_WAKE_SLACK_SECS)
     if after_turn and prompt_loop and not loop.waiting_on_person and cap_reached(loop):
         delay = min(delay, _CAP_STOP_GRACE_SECS)
-    self._arm_timer(loop, delay=delay)
+    arm(loop, delay)
 
 
 async def _reconcile_forever(self: AutoNudgeService) -> None:

@@ -195,8 +195,8 @@ def _holds_speech(audio: np.ndarray) -> bool:
     return False
 
 
-def _leading_quiet(audio: np.ndarray, speech_start: int) -> int:
-    """How many samples of *audio* are quiet to leave out ahead of the detected speech.
+def _leading_quiet(audio: np.ndarray, speech_start: int) -> int | None:
+    """How many samples of *audio* ahead of the detected speech hold none.
 
     An utterance's buffer starts where the last one ended, so it can open with a minute
     of a quiet room. Whisper picks the language from the start of what it is given and
@@ -207,12 +207,11 @@ def _leading_quiet(audio: np.ndarray, speech_start: int) -> int:
     language, so nothing is left out when that part may hold one the detector missed.
     It may when it shows either evidence of :func:`_holds_speech`. The room is measured on that part alone, so louder speech later
     cannot make a soft word pass for the room, and exact zeros count as quiet, so
-    neither can a noise gate around it. A quiet under :data:`MIN_LEADING_QUIET_SECS`
-    stays.
+    neither can a noise gate around it. ``None`` when that part is too short to tell.
     """
     quiet = speech_start - int(LEAD_IN_SECS * SAMPLE_RATE_HZ)
-    if quiet < int(MIN_LEADING_QUIET_SECS * SAMPLE_RATE_HZ):
-        return 0
+    if quiet < MIN_SPEECH_EVIDENCE_FRAMES * FRAME_SAMPLES:
+        return None
     frames = audio[: quiet - quiet % FRAME_SAMPLES].reshape(-1, FRAME_SAMPLES)
     frame_db = _frame_db(frames)
     room_db = float(np.percentile(frame_db, _QUIET_FLOOR_PERCENTILE))
@@ -244,6 +243,10 @@ class SttEvent:
     #: Internal final acknowledgement: cumulative input samples covered by this
     #: result, excluding decode padding and any coalesced next-utterance tail.
     audio_end_sample: int = field(default=0, compare=False)
+    #: Internal: where on that count the sound a final's words come from begins, ``None``
+    #: when that is not known. It can be a minute back: speech too quiet for the detector
+    #: is kept until louder speech comes.
+    audio_start_sample: int | None = field(default=None, compare=False)
     #: Internal: this final ends at the detector's length ceiling, not at silence
     #: (``vad.Endpointer.capped``), so the speaker may still be talking.
     cut: bool = field(default=False, compare=False)
@@ -286,6 +289,10 @@ class _Buffers:
     #: The quiet ahead of the speech that no decode gets (:func:`_leading_quiet`);
     #: ``None`` until the detector hears speech.
     quiet_samples: int | None = None
+    #: Where the sound of the words begins: with the buffer when that may hold a voice too
+    #: soft for the detector, at the detected speech when all ahead of it is quiet, ``None``
+    #: when too little is ahead of it to tell.
+    heard_from: int | None = 0
 
     def append(self, pcm: np.ndarray) -> None:
         """Add *pcm* to both buffers and keep the counts in step."""
@@ -300,13 +307,17 @@ class _Buffers:
         return phrase
 
     def speech_began(self, speech_start: int) -> None:
-        """Settle the leading quiet once, and leave it out of the first phrase.
+        """Settle the leading quiet once, and leave it out of the first phrase unless
+        it is under :data:`MIN_LEADING_QUIET_SECS`.
 
         No phrase is cut before speech is heard, so the first one still starts where
         the utterance does.
         """
         audio = np.concatenate(self.phrase)
-        self.quiet_samples = _leading_quiet(audio, speech_start)
+        quiet = _leading_quiet(audio, speech_start)
+        self.heard_from = speech_start if quiet else quiet
+        least = int(MIN_LEADING_QUIET_SECS * SAMPLE_RATE_HZ)
+        self.quiet_samples = 0 if quiet is None or quiet < least else quiet
         self.phrase = [audio[self.quiet_samples :]]
         self.phrase_samples -= self.quiet_samples
 
@@ -660,7 +671,13 @@ class LocalSession:
             # Room tone after a pause. Whole text only: a short word after a gated
             # (digitally silent) pause can also fail to latch the detector.
             text = ""
-        return SttEvent(KIND_FINAL, text=text, audio_end_sample=audio_end_sample)
+        heard_from = self._buffers.heard_from
+        return SttEvent(
+            KIND_FINAL,
+            text=text,
+            audio_end_sample=audio_end_sample,
+            audio_start_sample=None if heard_from is None else self._finalized_samples + heard_from,
+        )
 
     def cancel(self) -> None:
         """Abandon the session. Any in-flight decode is left to abort on its own."""

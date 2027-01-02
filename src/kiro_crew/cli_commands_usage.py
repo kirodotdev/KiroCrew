@@ -66,10 +66,17 @@ def _print_table(report: dict[str, Any], unattributed_key: str) -> None:
     for field, title, decimals in (("cost", "Cost", _MONEY_DECIMALS), ("tokens", "Tokens", None)):
         if any(row[field] is not None for row in report["rows"]):
             columns.append((field, title, decimals))
-    lines = [
-        (_UNATTRIBUTED_LABEL if row["key"] == unattributed_key else row["key"], row)
-        for row in report["rows"]
-    ]
+    # Here, not at module scope, like the readers this command loads. A stored name can carry
+    # terminal control codes: each is printed on one line with none of them live. That function
+    # keeps a tab, and a tab moves the columns after it, so a tab shows as \x09 here.
+    from kiro_crew.terminal_safe import safe_terminal_line
+
+    def shown(key: object) -> str:
+        if key == unattributed_key:
+            return _UNATTRIBUTED_LABEL
+        return safe_terminal_line(str(key)).replace("\t", "\\x09")
+
+    lines = [(shown(row["key"]), row) for row in report["rows"]]
     lines.append(("TOTAL", report["totals"]))
     cells = [[label] + [_figure(row[f], d) for f, _t, d in columns] for label, row in lines]
     header = [grouping.capitalize()] + [title for _f, title, _d in columns]

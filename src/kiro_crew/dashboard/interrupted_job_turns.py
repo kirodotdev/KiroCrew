@@ -12,9 +12,8 @@ So Kiro Crew starts one hidden turn there instead, that names the jobs:
   or a word of its turn. The next start reads it (:func:`take_wake`) and takes it off the
   disk once the event loop holds the turns, before it wakes anyone, so no chat is woken
   twice and a stop in between keeps them;
-* after a reload of a Bot's chat or worker that a changed setting asked for
-  (:func:`wake_after_reload`), at once: that reload waits for no job and stops the ones
-  that run.
+* after a reset that a reload or a changed setting of the chat asked for
+  (:func:`wake_after_reset`), at once: it waits for no job and stops the ones that run.
 
 Once a stop has begun (:func:`_stop_began`), the gateway starts no such turn and takes no
 wake record: the stop's record, or the one the start had not read, gives them to the next
@@ -363,7 +362,7 @@ def wake_after_crash(
         dash_bt._spawn(state, wake(state, group))
 
 
-# ── after a Bot's reload ──
+# ── after a reset ──
 
 
 def running_jobs(state: Any, slot_key: str) -> list[Job]:
@@ -371,12 +370,26 @@ def running_jobs(state: Any, slot_key: str) -> list[Job]:
     return _kas_jobs(bt.STORE.running(dash_bt.slot_session(state, slot_key)))
 
 
-def wake_after_reload(state: Any, slot: Any, jobs: list[Job]) -> None:
-    """A reload stopped *jobs*, read right before it (:func:`running_jobs`): wake *slot*,
+def wake_after_reset(state: Any, slot: Any, jobs: list[Job]) -> None:
+    """A reset stopped *jobs*, read right before it (:func:`running_jobs`): wake *slot*,
     whose agent ended its turn to wait for them. A message sent meanwhile goes first."""
+    from kiro_crew.shared_crew.turn_gate import independent_turn
+
     if jobs and may_start(slot):
         _owed(state)[slot.key] = _owe(jobs, slot._turns_started)
-        dash_bt._spawn(state, wake(state, [slot.key]))
+        with independent_turn():  # a reset at a turn's end is not that turn's admitted work
+            dash_bt._spawn(state, _wake_when_free(state, slot))
+
+
+async def _wake_when_free(state: Any, slot: Any) -> None:
+    from kiro_crew.dashboard import mode_scope
+
+    # An All chats press holds the first to its end: it writes twice, and a turn between the
+    # two would refuse Approve for me. A reload or a switch in one chat holds the second.
+    for change in (mode_scope._all_chats_lock(state), slot._lock):
+        async with change:
+            pass
+    await wake(state, [slot.key])
 
 
 # ── across a restart ──

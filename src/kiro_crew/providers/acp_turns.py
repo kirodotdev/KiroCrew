@@ -79,6 +79,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_output_bytes=e.tool_output_bytes,
         hook_tool_output=e.hook_tool_output,
         hook_tool_output_cut=e.hook_tool_output_cut,
+        tool_output_dropped=e.tool_output_dropped,
         # The fingerprints the credential card traces a source by. Dropping
         # them leaves every credential in the reply with no source.
         tool_output_credentials=e.tool_output_credentials,
@@ -497,7 +498,9 @@ async def compact(self: AcpProvider, context: str = "") -> None:
             }
 
 
-async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
+async def cancel(
+    self: AcpProvider, *, wait_ack_timeout: float = 0.0, recovery: bool = False
+) -> CancelOutcome:
     """Cancel in-flight operation via ACP session/cancel.
 
     A prompt still waiting at the request limit gate is ended there, with nothing
@@ -516,7 +519,9 @@ async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelO
         if isinstance(self._client, AcpSessionProvider):
             # The session can still owe a prompt an answer its handle stopped
             # tracking; the session provider cancels and waits for that one.
-            return await self._client.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
+            return await self._client.cancel_untracked_turn(
+                wait_ack_timeout=wait_ack_timeout, recovery=recovery
+            )
         logger.debug("provider.cancel: no active turn, skip")
         return "no_turn"
     if not self.capabilities.keeps_history_on_cancel:
@@ -525,7 +530,10 @@ async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelO
         # Pass the ack budget so the client's read-grace window matches how
         # long we will actually wait below — otherwise a budget above the
         # 10s floor is silently capped and the turn is torn down early.
-        await self._client.cancel_session(grace_secs=wait_ack_timeout)
+        if recovery:
+            await self._client.cancel_session(grace_secs=wait_ack_timeout, recovery=True)
+        else:
+            await self._client.cancel_session(grace_secs=wait_ack_timeout)
     except AcpError:
         logger.debug("provider.cancel: cancel_session raised AcpError", exc_info=True)
         return "error"

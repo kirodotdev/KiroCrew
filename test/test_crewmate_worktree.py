@@ -851,6 +851,19 @@ def test_paths_on_different_drives_are_not_contained(monkeypatch):
     assert cw._contains("C:\\repo", "D:\\ws") is False
 
 
+def test_a_project_on_another_drive_than_its_repository_gets_the_worktree_root(
+    tmp_path, monkeypatch
+):
+    def other_drive(_path, _start):
+        raise ValueError("path is on mount 'C:', start on mount 'Z:'")
+
+    if os.name != "nt":  # Windows raises this itself for the paths below
+        monkeypatch.setattr(cw.os.path, "relpath", other_drive)
+    no_toplevel = SimpleNamespace(_git_toplevel=lambda _path: None)
+    dest = str(tmp_path / "wt")
+    assert cw._mapped_cwd(no_toplevel, "Z:\\repo", dest, str(tmp_path)) == dest
+
+
 def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
     parent = str(tmp_path / "w" / "t")
     assert cw._contains(parent, "\\\\?\\" + os.path.join(parent, "src")) is True

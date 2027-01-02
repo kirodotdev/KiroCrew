@@ -1,5 +1,6 @@
 # A launch added beside an approved one reads as a new launch, not a changed command
 
+Summary: On MCP Management, a `changed_needs_reapproval` row whose approved launches all still run beside an unapproved one reads **Paused · new launch to approve** (doctor: `new launch not approved yet`); a row whose approved launch changed keeps **Paused · command changed**.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-07
 

@@ -698,6 +698,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
         "'bool' = False, yolo_answers: 'bool' = False, aws_first_use: 'str' = '', "
         "soft_confirm: 'str' = '', soft_confirm_why: 'str' = '', session_allow: 'str' = '', "
+        "safety_flagged: 'str' = '', "
         "deny_override: 'dict[str, str] | None' = None, "
         "requester: 'str' = '') -> 'bool'",
     ),
@@ -749,7 +750,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, slot: \"'_ChatSlot'\", coro: 'Any') -> 'Any'",
+        "(self, slot: \"'_ChatSlot'\", coro: 'Any', *, app_turn: 'bool' = False) -> 'Any'",
     ),
     "running_session_keys": ("function", False, False, "(self) -> 'frozenset[str]'"),
     "save_chat_pins": ("function", False, False, "(self) -> 'None'"),

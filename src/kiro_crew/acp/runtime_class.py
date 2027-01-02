@@ -748,12 +748,14 @@ class AcpRuntime:
         # descendant (_snapshot_descendants). Cancelled by the kill.
         self._descendant_rescan_task: asyncio.Task[None] | None = None
         # The shell commands the engine runs in sessions of their own, as
-        # ``pid -> start id``, and the one scan that records them at a tool
+        # ``pid -> start id``, and the one scan that records them after a tool
         # frame (``tool_commands``). An observed death ends the ones still running.
         self._tool_commands: dict[int, str] = {}
         self._tool_command_scan: asyncio.Task[None] | None = None
-        # Set by a tool frame while a scan runs: it reads the tree again at once.
+        # Set by a tool frame while a scan runs: it starts over.
         self._tool_command_wake: asyncio.Event | None = None
+        # Set by a background job that says it runs: the tree is read at once.
+        self._tool_command_job: asyncio.Event | None = None
         # The one pass that ends them, shared by every death observer and the kill.
         self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The background descendant passes still running

@@ -27,7 +27,8 @@ reads them; whether the evidence is convincing stays with the reviewers.
 3. RFC status. Each ``docs/request-for-change/rfc-*.md`` the diff adds or edits
    whose front matter says ``status: draft`` or ``proposed`` needs a body line
    ``RFC status: draft -- <why it lands as a draft>``; otherwise the author sets
-   ``status: accepted`` with a link to the maintainer's sign-off. ``docs/decisions/``
+   ``status: accepted`` with a link to the maintainer's sign-off. Each also needs a
+   one-line ``summary:`` in its front matter, as no table lists it. ``docs/decisions/``
    entries carry no status (every one has ``Decided by:``, and
    ``check_decisions_history.py`` keeps them immutable), so they are out of scope.
 
@@ -97,6 +98,8 @@ FRAME_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)|<img[\s>]|<video[\s>]|user-attachme
 WAIVER = "<!-- no-visual-delta -->"
 RFC_RE = re.compile(r"^docs/request-for-change/rfc-[^/]+\.md$")
 STATUS_RE = re.compile(r"^status:[ \t]*(?P<status>[A-Za-z-]+)", re.M)
+# One line: of a folded or literal block a search shows only the marker.
+SUMMARY_RE = re.compile(r'summary:[ \t]+"((?:[^"\\]|\\.)*)"[ \t]*')
 DRAFT_LINE_RE = re.compile(r"^(?:[-*+][ \t]+)?RFC status: *draft *(?:--|\u2014) *\S", re.I)
 
 GIT_PINNED = ("-c", "color.ui=never", "-c", "core.quotePath=true", "-c", "diff.renames=false")
@@ -343,6 +346,28 @@ def rfc_problems(body: str, rfcs: dict[str, str]) -> list[str]:
     return problems
 
 
+def rfc_summary_problems(rfcs: dict[str, str]) -> list[str]:
+    """RFCs with no one-line ``summary:`` in the front matter, where a search looks."""
+    problems = []
+    for path, text in sorted(rfcs.items()):
+        lines = text.splitlines()
+        if lines[:1] == ["---"] and "---" in lines[1:]:
+            summaries = [
+                line for line in lines[1 : lines.index("---", 1)] if line.startswith("summary:")
+            ]
+            if (
+                len(summaries) == 1
+                and (match := SUMMARY_RE.fullmatch(summaries[0]))
+                and match[1].strip()
+            ):
+                continue
+        problems.append(
+            f"{path} needs one 'summary:' line in its front matter. Say what it changes in "
+            "one or two sentences, in double quotes, with the words people search for"
+        )
+    return problems
+
+
 def enforced(created_at: str | None, enforce_from: str | None = None) -> bool:
     cutoff = enforce_from if enforce_from is not None else ENFORCE_FROM
     if not cutoff:
@@ -393,6 +418,7 @@ def main() -> int:
         ),
         *(f"Screenshots: {p}" for p in screenshot_problems(body, changed, ui_sha)),
         *(f"RFC status: {p}" for p in rfc_problems(body, rfcs)),
+        *(f"RFC summary: {p}" for p in rfc_summary_problems(rfcs)),
     ]
     if not findings:
         print("PR evidence names this head.")

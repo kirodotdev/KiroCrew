@@ -1,5 +1,6 @@
 # Background compaction is on by default, with its switch in Settings > Chat
 
+Summary: Background compaction is on by default now, before the RFC's bar, on every channel with LTS builds included, as `session.background_compaction`, a switch in Settings > Chat > Advanced below Auto-compact; an old Feature Preview value is not carried over, and an unreadable value reads as on. Supersedes decision 8 of rfc-background-compaction.md.
 Decided by: zejiangg (maintainer, @iamwhatever)
 Date: 2026-12-25
 Supersedes: rfc-background-compaction.md (decision 8 only)

@@ -33,7 +33,8 @@ inside the engine ends with it and is listed so. A command outside the engine's 
 can go on. An engine workflow goes on at the chat's next turn, or without a break on a
 shared engine.
 
-Who may call: the machine owner alone.
+Who may call: the machine owner, and the owner's ``owner_remote`` credential with
+``bots:restart`` for the Bots it made. That is asked again right before the Stop.
 """
 
 from __future__ import annotations
@@ -44,11 +45,19 @@ from typing import TYPE_CHECKING, Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import bot_restart_hold, crew_api_idempotency
+from kiro_crew.dashboard import (
+    bot_restart_hold,
+    crew_api_idempotency,
+    crew_api_owner_remote,
+)
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import Handler, owner_route
-from kiro_crew.dashboard.crew_api_owner_bot_config import _resolve_bot, audit_gated
+from kiro_crew.dashboard.crew_api_owner_bot_config import (
+    _resolve_bot,
+    audit_gated,
+    remote_refusal,
+)
 from kiro_crew.dashboard.crew_api_owner_bot_health import _bot_thread
 
 if TYPE_CHECKING:
@@ -77,6 +86,8 @@ async def _restart(request: web.Request) -> web.StreamResponse:
     if isinstance(resolved, web.Response):
         return resolved
     name, cfg = resolved
+    if (denied := await remote_refusal(request, name, cfg, OPERATION)) is not None:
+        return denied
     body, refused = await read_bounded_json(request, max_bytes=BODY_MAX, allow_absent=True)
     if refused is not None and refused.status != 400:
         return refused
@@ -94,9 +105,20 @@ async def _restart(request: web.Request) -> web.StreamResponse:
         return _untouched(rid, "bot_state_unknown", "the Bot's chat cannot be read")
     if slot is None:
         return _untouched(rid, "no_chat", "the Bot has no open chat to restart")
-    return await crew_api_idempotency.run_once(
-        request, {}, lambda: _restarted(state, slot, name, rid)
-    )
+
+    async def work() -> web.StreamResponse:
+        if crew_api_owner_remote.admitted(request) is not None:
+            # The caller decides how long its body took, and the Bot can be another's by now.
+            now = await _resolve_bot(request)
+            if isinstance(now, web.Response):
+                return now
+            if (ended := await remote_refusal(request, *now, OPERATION)) is not None:
+                return ended
+            if now[0] != name:
+                return _untouched(rid, "bot_state_unknown", "the Bot changed meanwhile")
+        return await _restarted(state, slot, name, rid)
+
+    return await crew_api_idempotency.run_once(request, {}, work)
 
 
 class _StopHolds:
@@ -417,6 +439,7 @@ async def _reload(state: DashboardState, slot: _ChatSlot) -> web.Response:
         busy=_busy,
         notice=_SESSION_RELOAD_NOTICE,
         refuse_on_subagents=False,
+        wake_jobs=False,
         on_respawn_ended=lambda failure: failed.append(failure) if failure else None,
     )
     start = slot._eager_spawn_task

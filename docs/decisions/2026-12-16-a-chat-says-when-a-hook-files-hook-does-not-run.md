@@ -1,5 +1,6 @@
 # A chat says when a hook file's hook does not run
 
+Summary: On the Kiro Agent backend a dashboard chat names, in one notice, up to three `~/.kiro/hooks` or turned-on `.kiro/hooks` hooks dropped because Kiro Crew cannot read their matcher (and counts the rest), the first time those files load in that chat, and says once per hook when a regex tool matcher could not be evaluated for a call; what loads, runs and blocks is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 

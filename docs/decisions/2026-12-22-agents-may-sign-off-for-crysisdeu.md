@@ -1,5 +1,6 @@
 # AI agents may sign off overrides and Sensitive Change records for @CrysisDeu
 
+Summary: @CrysisDeu grants agent sign-off for that account (`Agent sign-off grant: @CrysisDeu`).
 Decided by: Zezhen Xu (owner, @CrysisDeu)
 Date: 2026-12-22
 

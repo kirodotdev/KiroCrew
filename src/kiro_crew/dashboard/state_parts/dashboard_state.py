@@ -22,7 +22,7 @@ from aiohttp import web
 from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
-from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
+from kiro_crew.dashboard import browser_continue, pinned_memory_notices, pinned_session_order
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.file_index import FileIndexRegistry
     from kiro_crew.dashboard.listener_guard import ListenerGuard
     from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+    from kiro_crew.dashboard.members_roster_last import LastRoster
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
@@ -239,6 +240,8 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
+    # The last crew roster built for this state (``members_roster_last``).
+    _last_roster: "LastRoster | None" = None
     # Each agents folder's signature as last seen by a turn end or by the route write that
     # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
     # default is never shared state.
@@ -647,9 +650,11 @@ class DashboardState:
             subjects=lambda note, publisher: _dashboard_services.bridge_subjects(
                 self, note, publisher
             ),
-            # A keyed note's replacement is written and committed asynchronously,
-            # and the write can fail: the bridge waits for that commit.
-            committed=lambda note: self.last_notification_persist if note.get("key") else None,
+            # A keyed note's replacement and a note said again are written and committed
+            # asynchronously, and the write can fail: the bridge waits for that commit.
+            committed=lambda note: (
+                self.last_notification_persist if note.get("key") or note.get("repeats") else None
+            ),
         )
         # Lazy: the sink pulls in the Slack formatter, which a state import skips.
         from kiro_crew.notifications.bridge_slack import SlackBridgeSink
@@ -709,6 +714,9 @@ class DashboardState:
                 waits_on_person=True,
             )
         )
+        # Registered here for the same reason: a person's message in any channel calls off
+        # the turn that their chat would start by itself.
+        turn_ceiling.set_person_message_sink(browser_continue.channel_message)
         # A pinned-memory send runs on a prompt-build thread; its notices go through
         # the chat's live window, so they render at once and are saved with it.
         pinned_memory.set_notice_sink(pinned_memory_notices.sink_for(self))

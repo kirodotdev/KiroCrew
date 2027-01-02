@@ -179,6 +179,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelSafetySwitches.tsx': 'security',
   'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
+  'SecurityPanelCoderToken.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',
   'SecurityPanelBodyFields.tsx': 'security',
@@ -393,7 +394,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.
   'AppSessionMuteSection.tsx': { tab: 'notifications', params: { sub: 'sources' } },
-  // The "Learn when to ping from my answers" switch and the learned-rules list
+  // The "Let me choose how bots notify me" switch and the learned-rules list
   // NotificationsPanel's Sources page mounts.
   'NotificationsLearnedRules.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Web Push toggle NotificationsPanel's Desktop alerts page mounts.

@@ -71,7 +71,7 @@ def _app() -> web.Application:
         return await handler(request)
 
     app = web.Application(middlewares=[_internal])
-    app["state"] = SimpleNamespace(push_refresh=MagicMock())
+    app["state"] = SimpleNamespace(push_refresh=MagicMock(), _slots={}, get_slot=lambda _key: None)
     app.router.add_post("/api/crons/tools", cron.api_cron_tools)
     return app
 

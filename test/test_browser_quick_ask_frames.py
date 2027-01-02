@@ -393,6 +393,10 @@ class _SameProcessRelay:
             return {"backendNodeId": 99}
         if method == "DOM.getBoxModel":
             return {"model": {"content": [100, 200, 500, 200, 500, 500, 100, 500]}}
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
+        if method in ("DOM.enable", "DOM.discardSearchResults", "DOM.disable"):
+            return {}
         raise AssertionError(f"unexpected {method} {params}")
 
 
@@ -721,7 +725,7 @@ async def test_frame_secrets_count_toward_the_screenshot_guard(tmp_path: Path) -
     assert (await ops.run_op("screenshot", {}, ctx))["ok"] is True
 
 
-async def test_an_object_document_refuses_the_screenshot_with_the_live_view_open(
+async def test_an_object_document_that_cannot_be_left_blank_refuses_with_the_live_view_open(
     tmp_path: Path,
 ) -> None:
     # The live view counts cross-origin frames inside, but nothing walks an
@@ -772,6 +776,8 @@ class _FocusRelay:
             return {"frameTree": {"frame": {"id": "F1"}}}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 3}
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
         if method == "Runtime.evaluate" and sid == "TOP":
             return {"result": {"objectId": "o1"}}
         if method == "DOM.describeNode":

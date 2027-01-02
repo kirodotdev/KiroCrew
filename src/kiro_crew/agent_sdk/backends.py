@@ -1404,6 +1404,7 @@ from kiro_crew.agent_sdk.backends_members import (  # noqa: E402,F401 - re-expor
     ACP_BACKENDS_MEMBER_PANEL,
     ACP_BACKENDS_MEMBER_TOOL_LIMITS,
     crewmate_inherited_backend,
+    member_dispatch_backends,
 )
 from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-exported vocabulary
     _EFFORT_MODEL_REFUSAL_PHRASE_BY_BACKEND,

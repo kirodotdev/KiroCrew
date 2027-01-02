@@ -43,6 +43,21 @@ def test_a_command_in_a_shape_it_cannot_read_is_unreadable():
         assert _unreadable(params) and _text(params) is None, params
 
 
+def test_a_path_is_read_only_from_a_file_consent():
+    def named(consent):
+        return policy.request_path({"_meta": {"kiro": {"consent": consent}}})
+
+    assert named({"capability": "fs_read", "resource": "note.txt"}) == "note.txt"
+    assert named({"capability": "fs_write", "resource": "src/a.py"}) == "src/a.py"
+    # A command, a sub-agent and an MCP tool are resources too, and no path.
+    for capability in ("shell", "subagent", "mcp", None):
+        assert named({"capability": capability, "resource": "note.txt"}) is None
+    for params in ({}, {"_meta": "x"}, {"_meta": {"kiro": []}}, {"_meta": {"kiro": {}}}):
+        assert policy.request_path(params) is None
+    assert named({"capability": "fs_read", "resource": "  "}) is None
+    assert named({"capability": "fs_read", "resource": ["a", "b"]}) is None
+
+
 def test_real_deny_rules_refuse_a_builtin_destructive_command(monkeypatch):
     keystone_with_builtins_on(monkeypatch)
     assert policy.deny_reason("rm -rf /opt/build") is not None

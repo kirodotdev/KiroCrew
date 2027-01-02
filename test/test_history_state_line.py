@@ -25,6 +25,7 @@ from restore_window_helpers import end_background_tasks, next_start, restore, sa
 from kiro_crew import history as history_module
 from kiro_crew import (
     history_late_results,
+    history_listing_index,
     history_patience,
     history_state_line,
     history_state_places,
@@ -696,6 +697,8 @@ def test_a_row_is_saved_only_with_its_state_in_every_order(
     data, closed = _SHAPES[shape]
     log = _log(tmp_path)
     index, path = log._listing_index, log._path(KEY)
+    # The index reads the folder's stamp as its clock, so each listing reads the names again.
+    monkeypatch.setattr(history_listing_index, "_wall_ns", lambda: os.stat(index._base).st_mtime_ns)
     log._path("dashboard:chat-9").write_bytes(_bytes(_head(), _row(0)))
     if reader == "reread":
         path.write_bytes(_bytes(_head(), _row(0), _row(1)))

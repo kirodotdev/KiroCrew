@@ -74,7 +74,7 @@ if TYPE_CHECKING:
         _should_suppress_requeue,
         _terminal_error_meta,
         _turn_retry_outcomes,
-        turn_cause,
+        cycle_failure_kind,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -599,7 +599,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         # after cycle that can only fail the same way. Read with getattr: the
         # two ACP exception families tag this fact independently and share no base.
         _wake_id, _wake_gen = turn._wake_cycle or ("", 0)
-        slot._last_turn_cause = turn_cause(exc)  # For any turn: a watch's wake turn too.
+        slot._last_turn_cause = cycle_failure_kind(exc)  # For any turn: a watch's wake turn too.
         _note_cycle_start_failure(slot.key, exc, self_wake=turn._wake_cycle is not None)
         # A cycle that DID reach a model session and dispatched but then
         # died terminally here -- a backend error after retries were spent,
@@ -1043,7 +1043,8 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     # AcpError, so they land here -- and a member slot is exactly the
     # population that runs there. Reporting only in the AcpError branch would
     # leave the loops this bound exists for never backing off.
-    slot._last_turn_cause = turn_cause(exc)  # For any turn: a watch's wake turn too.
+    # For any turn, a watch's wake turn too, read as the loop's report below reads it.
+    slot._last_turn_cause = cycle_failure_kind(exc, _err_meta)
     _note_cycle_start_failure(slot.key, exc, self_wake=turn._wake_cycle is not None)
     # The SIBLING of the failed-cycle report in the AcpError branch (_on_acp_error_card),
     # for the same reason the start-failure report is duplicated here: a

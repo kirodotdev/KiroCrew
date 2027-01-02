@@ -179,9 +179,9 @@ export function ThirdPartyAppsCard() {
       ineffective: snap.ineffective,
       allowAll: snap.allowAll,
     })
-    // Trust changes gate whether an app's code may run, so the App Store's own
-    // enable/disable state can change underneath us — refetch it too.
-    qc.invalidateQueries({ queryKey: ['apps'] })
+    // Trust changes gate whether an app's code may run, so an app can be switched
+    // off underneath us: the mc:apps-changed listeners re-read what follows it.
+    window.dispatchEvent(new Event('mc:apps-changed'))
   }
   const setTrustAll = useMutation({
     mutationFn: (value: boolean) => api.setTrustAllApps(value),
@@ -318,7 +318,7 @@ export function ThirdPartyAppsCard() {
         ) : (
           <SettingsToggle
             label={i18nT('pages.settings.securityPanel.trustedApps.allow_all_label')}
-            description={i18nT('pages.settings.securityPanel.trustedApps.allow_all_description_summary')} hint={i18nT('pages.settings.securityPanel.trustedApps.allow_all_description')}
+            description={i18nT('pages.settings.securityPanel.trustedApps.allow_all_description_summary')}
             checked={ta?.allowAll === true}
             onChange={onTrustAllToggle}
             disabled={!ta}

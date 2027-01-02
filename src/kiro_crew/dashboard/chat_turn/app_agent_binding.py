@@ -81,7 +81,9 @@ def _refuse_app_bot_turn(
             slot.key,
             slot.agent,
         )
-        refusal = LOCAL_GRANT_TURN_REFUSAL
+        from kiro_crew.dashboard import crew_api_app_chats
+
+        refusal = crew_api_app_chats.refusal(slot) or LOCAL_GRANT_TURN_REFUSAL
     else:
         # The owner's own switch on an installed app's tab ends here too.
         logger.warning(

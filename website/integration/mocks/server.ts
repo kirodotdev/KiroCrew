@@ -460,7 +460,7 @@ export const handlers = [
 
   // Chat config endpoint
   http.get('/api/chat/config', () => {
-    return HttpResponse.json({ historyExpanded: false, notifLimit: 50, collapseAllSteps: true })
+    return HttpResponse.json({ notifLimit: 50, collapseAllSteps: true })
   }),
 
   // TaskKeeper endpoints

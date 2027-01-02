@@ -103,10 +103,10 @@ pins it.
 | Class | Examples | Why |
 |---|---|---|
 | Credential files | `~/.aws`, `~/.ssh`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gcloud`, `~/.azure`, `~/.docker/config.json`, `~/.kube/config` | The bytes are a bearer credential. An agent that can read them can act as you anywhere they are accepted. |
-| Desktop app session | the desktop app's cookie jar, `Network` under its app-data folder | It holds the dashboard session cookie. The app's `logs` folder beside it stays readable. |
+| Desktop app session | the desktop app's cookie jar: `Network`, `Cookies` and `Cookies-journal` under its app-data folder | It holds the dashboard session cookie. The app's `logs` folder beside it stays readable. |
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
-| Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
+| Exfiltration shapes | `curl -d @file`, `wget --post-file`, `Invoke-WebRequest -InFile`, `bitsadmin /upload`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
 | Destructive operations | `rm -rf /opt/build`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). One part is always on: deleting the filesystem root or your home directory itself, in a spelling it reads as one of them, is refused with no switch and no override, `sudo` included; paths under them follow the rules' switches. For example, it refuses the root written `/` and your home written `~`, `~/`, `$HOME`, `${HOME}` or `"$HOME"`, after `rm -rf`, `rm -Rf`, `rm -fr`, `rm -r -f`, `rm -R -f`, `rm --recursive --force` or `rm -rf --`. It does not read your home written as its full path, such as `/home/<you>` or `/root`: with the `local-destructive-rm-rf-root` rule on, `rm -rf /home/<you>` is refused, and so are `rm -Rf`, `rm -rF` and `RM -RF` on it, because the rule ignores letter case; `rm -fr`, `rm -r -f`, `rm -R -f`, `rm --recursive --force` and `rm -rf --` on that path are not. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
 | ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. A loopback port you listed as a tunnel to another machine is allowed (see below). Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
@@ -380,7 +380,10 @@ a built-in rule on by hand: add its id to the `enabled_ids` list in
 `denied_commands.json` in your data home. An id in that file's `disabled_ids`
 list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it.
 Settings has no switch that sets `disable_all`; when an older setup left it on,
-the section says so and offers a button that turns it off.
+the section says so and offers a button that turns it off. Turning off a rule that overlaps
+an always-on control (sensitive files, the cloud metadata address, git publishing) does not
+turn that control off: it still refuses what it covers. Your own patterns are
+Python-compatible regular expressions, checked with the built-in rules before a command runs.
 
 A rule with an override card has a **scope stop** instead of a switch: Off,
 Normal, Approve for me or Trust. It applies, and its card shows, in every

@@ -609,6 +609,19 @@ async def test_a_waiting_worker_report_goes_before_the_app_wakes(wake_world):
 
 
 @pytest.mark.asyncio
+async def test_a_wake_is_queued_behind_a_report_that_was_never_sent(wake_world):
+    state, slot, dispatched, _clock = wake_world
+    mate_thread_wakes._record_report(state, slot.key, "worker-1", "Worker", "finished")
+    await _flushed(state, slot, "the report's turn")
+    mate_thread_wakes.note_turn_end(state, slot, None)  # it ended before its prompt went out
+    await _flushed(state, slot, "the turn-end flush")
+    assert len(dispatched) == 1
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
+    await _flushed(state, slot, "the flush the wake asked for")
+    assert [d["actor"] for d in dispatched] == ["gateway", "gateway"]
+
+
+@pytest.mark.asyncio
 async def test_a_turn_end_that_runs_before_the_turn_releases_the_slot_still_delivers(wake_world):
     state, slot, dispatched, _clock = wake_world
     slot.running = True

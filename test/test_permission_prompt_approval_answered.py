@@ -29,6 +29,8 @@ from dashboard_approval_helpers import (
 
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.handlers import work_ledger
+from kiro_crew.dashboard.state_parts.transcript_rows import parse_cls_meta
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.mark.asyncio
@@ -65,3 +67,44 @@ async def test_an_approval_nobody_answered_is_not_noted(tmp_path):
         await _run_chat(state, slot, "hello")
 
     noted.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preview", "given", "left_out", "stated_whole", "whole"),
+    [
+        (True, '{"id": 1}', False, True, True),
+        (True, '{"id": 1}', True, True, False),  # an argument was dropped or hidden before
+        (True, '{"id": 1}', False, False, False),  # cut by the harness, or only its word for it
+        (True, '{"key": "%s"}', False, True, False),
+        (False, '{"id": 1}', False, True, False),
+    ],
+)
+async def test_an_input_is_marked_whole_only_when_nothing_was_hidden_or_left_out(
+    tmp_path, monkeypatch, preview, given, left_out, stated_whole, whole
+):
+    monkeypatch.setattr("kiro_crew.dashboard.decision_cards_gate.enabled", lambda cfg=None: preview)
+    state, client = _make_state(tmp_path, context_builder=_context_builder())
+    slot = _make_slot("chat-1-worker")
+    event = _permission_event()
+    event.tool_input = given.replace("%s", github_classic())
+    event.tool_input_redacted = left_out
+    event.raw_params_trusted = stated_whole
+    _set_stream(client, [event, _complete_event()])
+    shown: list[dict] = []
+
+    def read_card() -> None:
+        row = next(m for m in slot.messages if m.get("role") == "permission")
+        shown.append(parse_cls_meta(row["cls"]))
+
+    answer = asyncio.create_task(
+        _answer_approval(slot, "req-1", "rejected_once", before_answer=read_card)
+    )
+    try:
+        with _patch_stats():
+            await _run_chat(state, slot, "hello")
+    finally:
+        await _drain(answer)
+
+    assert shown[0]["tool_input"]
+    assert shown[0].get("input_whole") == ("1" if whole else None)

@@ -41,7 +41,6 @@ const MESSAGES: Array<[string, string, string[]]> = [
   ['pages.projectsPage.yaml_workflows_hard_dag', 'pages/ProjectsPage.tsx', ['<field/>']],
   ['pages.overview.promptsTab.invoke_prompts_in_chat', 'pages/overview/PromptsTab.tsx', ['<sop/>', '<get/>']],
   ['pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels', 'pages/settings/RemoteCrewPanel.tsx', ['<cmd/>']],
-  ['pages.settings.securityPanel.strictest_boundary_on_host_surface', 'pages/settings/SecurityPanelGovernance.tsx', ['<strong>', '</strong>', '<file/>']],
   ['pages.settings.securityPanel.no_policy_author_ceiling', 'pages/settings/SecurityPanelGovernance.tsx', ['<policy/>', '<profiles/>']],
   ['pages.settings.teamsPanel.messaging_endpoint_url', 'pages/settings/TeamsPanel.tsx', ['<url/>']],
   ['pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels', 'pages/settings/InstancesPanel.tsx', ['<cmd/>']],

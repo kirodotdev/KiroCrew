@@ -530,6 +530,7 @@ class TestConsentEndpointAsOwner:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 
         monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+        monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
         monkeypatch.setattr(
             ssh_auth_sock_consent,
             "_harness_masks",
@@ -553,6 +554,8 @@ class TestConsentEndpointAsOwner:
             "harness_labels": {"kiro": "Kiro CLI", "codex": "OpenAI Codex"},
             # The harnesses this gateway is set up to run, the only ones it names.
             "configured_harnesses": ["codex"],
+            # The separate Coder grant (test_coder_agent_env_scrub.py).
+            "coder_agent_env": {"present": True, "granted": False},
         }
         monkeypatch.setattr(
             ssh_auth_sock_consent, "forwarding_harnesses", lambda: ["kiro"], raising=True

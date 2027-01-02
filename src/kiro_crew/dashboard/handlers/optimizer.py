@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers.optimizer_prompt import (
 )
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.llm_helpers import AcpTimeoutError, _steer_host_deny, unfinished_turn_error
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
@@ -402,10 +403,17 @@ async def handle_optimize(request: web.Request) -> web.Response:
                             source="optimizer",
                             request_id=str(event.request_id),
                         )
-                        await _steer_host_deny(
-                            client, event, _OPTIMIZER_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                        reject_kwargs = host_reject_kwargs(
+                            event, _OPTIMIZER_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                         )
-                        await client.reject_tool(event.request_id)
+                        await _steer_host_deny(
+                            client,
+                            event,
+                            _OPTIMIZER_DENY_REASON,
+                            cause=DENY_CAUSE_SURFACE_POLICY,
+                            reason_sent=bool(reject_kwargs),
+                        )
+                        await client.reject_tool(event.request_id, **reject_kwargs)
                     elif event.kind == EVENT_COMPLETE:
                         # A rewrite the backend never finished, cut at a limit or
                         # sent no result for can stop in the middle of the prompt.

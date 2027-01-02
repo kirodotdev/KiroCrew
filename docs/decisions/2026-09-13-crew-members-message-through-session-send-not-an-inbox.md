@@ -1,5 +1,6 @@
 # Crew members message each other through `session_send`; there is no separate member inbox subsystem
 
+Summary: Crew members message each other through `session_send`; there is no separate member inbox subsystem, hop counter or rate limit.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-09-13
 
