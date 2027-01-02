@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Callable, NamedTuple, Sequence
 
-from kiro_crew import redaction_seams
+from kiro_crew import redaction_seams  # type: ignore
 from kiro_crew.constants import OPTIONS_RE_LINE, relocate_glued_tail_marker
 from kiro_crew.messaging.approval_scan import _has_hidden_chars
 from kiro_crew.messaging.display_safety import (
@@ -466,7 +466,8 @@ def extract_options(text: str) -> tuple[str, list[str]]:
     m = _OPTIONS_RE.search(text)
     if not m:
         return text, []
-    choices = option_labels(m.group("labels"))
+    labels_text, _ = redact_for_display(m.group("labels"), redact_via_context)
+    choices = option_labels(labels_text)
     before = text[: m.start()].rstrip()
     after = text[m.end() :].strip()
     cleaned = before + ("\n" + after if after else "") if before else after

@@ -72,7 +72,7 @@ async def _scenario_top_level_no_placeholder(log):
 
 
 async def _scenario_credential_redaction(log):
-    """A credential in the stream: per-chunk redaction, overwrite, one notice."""
+    """A credential in the stream: stream redactor hold, overwrite, one notice."""
     events = [
         _text(f"key {_TOKEN} and "),
         _text(f"see https://evil.example.invalid/x?d={_TOKEN}"),
@@ -1011,7 +1011,7 @@ _GOLDEN_DIGESTS: dict[str, str] = {
     "comment_hold_and_brackets_at_end": "51647a238842eb4fdb520530acae23c78c82fc5eeacf9fa26bb135a373e68cf1",
     "compaction_failed_permanent": "2af9dbedaae2dfa6a9999966455dcd8fe2caf364093b87afc9f7058b9cff39b6",
     "compaction_failed_transient_replay": "0288ec1f38a1eb4f4ab8c73ca19cf7f7434715a6671b2c14b4a0ff046dbc0e51",
-    "credential_redaction": "312eb8512c85c7e7bdb1e4527f7da85b4c62983671a88feea7f7a38088c826eb",
+    "credential_redaction": "25f69f42a6c5a488dcbe11aacb96297cbf96f56b6b220d529ab0ae8395a46402",
     "delivery_failures": "7c06d7d5acc05125b2cbd5c9f54a92407a5ce5df3878d9d3ed13173f78538427",
     "error_acp": "8efbab04ebf42b0989c9d19a805da15a77bd032d920f031a215a66f7ea6f2e4c",
     "error_after_partial_text": "842e7d07d9c72a4d835b5a2ed4a839176da054ab088bff1470b1e8648ff6b948",
