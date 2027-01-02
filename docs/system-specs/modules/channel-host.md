@@ -351,10 +351,12 @@ arm64 and x86_64) carries the Rust build at
 (`scripts/kas_platform_wheel.py --channel-slack-bin`), with the license and notice
 texts of every crate it is built from beside it in `THIRD-PARTY-NOTICES.txt`
 (`packaging/slack_rs_notices.py`, which fails the leg when a crate has no license
-file). The Linux legs build it in the
-digest-pinned `manylinux_2_28` image, so it needs no glibc past the 2.28 floor the
-wheel's tag promises, and a gate fails the leg when `objdump -T` shows a later
-`GLIBC_` version. `python -m kirocrew_channel_slack` execs it only when the entry's
+file). The Linux legs build it in a
+digest-pinned manylinux image, so it needs no glibc past the floor the wheel's tag
+promises: the `manylinux_2_28` legs in the `manylinux_2_28` image with a 2.28 floor,
+and the `manylinux_2_26_x86_64` (Amazon Linux 2) leg in the `manylinux2014` image
+with a 2.26 floor. A gate reads each leg's `glibc_floor` and fails the leg when
+`objdump -T` shows a later `GLIBC_` version. `python -m kirocrew_channel_slack` execs it only when the entry's
 `env` sets `SLACK_RUST_SERVER=1` and it is there and executable; otherwise (the
 default, the pure wheel, Windows, a source checkout) the Python server runs, so an
 entry's `command` is the same everywhere. The build stays opt-in until it has run
