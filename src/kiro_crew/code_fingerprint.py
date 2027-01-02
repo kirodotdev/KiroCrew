@@ -205,10 +205,35 @@ def same_scheme(a: str, b: str) -> bool:
     return a.startswith("mtime:") == b.startswith("mtime:")
 
 
+def code_origin() -> str:
+    """The version of the ``kiro_crew`` package THIS process imported, and its folder."""
+    from kiro_crew import __version__
+
+    return f"{__version__} {_PACKAGE_ROOT}"
+
+
+#: What :func:`take_code_fingerprint` hands to :func:`code_fingerprint`; else empty.
+_handed = ""
+
+
+def take_code_fingerprint(origin: object, value: object) -> None:
+    """Answer *value* from here on, unless this process has read its own.
+
+    It is what another process has just read of the package it imported from *origin*
+    (its :func:`code_origin`). Where that is this process's own, the two read the same
+    files, and one walk serves both. A value from elsewhere is not taken.
+    """
+    global _handed
+    if origin == code_origin() and isinstance(value, str) and value:
+        _handed = value
+        code_fingerprint()
+        _handed = ""
+
+
 @functools.lru_cache(maxsize=1)
 def code_fingerprint() -> str:
     """The fingerprint of the ``kiro_crew`` package THIS process imported."""
-    return _git_fingerprint(_PACKAGE_ROOT) or _mtime_fingerprint(_PACKAGE_ROOT)
+    return _handed or _git_fingerprint(_PACKAGE_ROOT) or _mtime_fingerprint(_PACKAGE_ROOT)
 
 
 async def warm_code_fingerprint() -> str:

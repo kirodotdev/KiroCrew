@@ -18,6 +18,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.code_fingerprint import take_code_fingerprint, warm_code_fingerprint
 from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
@@ -259,6 +260,8 @@ async def incumbent(self: GatewayManager) -> dict[str, Any] | None:
     listener). One that cannot be stopped is adopted, as main does.
     """
     pong = await self._ping_payload()
+    if runtime_fabric_on() and pong is not None:
+        await warm_code_fingerprint()  # the caller compares it with this pong's
     if not runtime_fabric_on() or pong is None or pong.get("runtime_fabric") is not True:
         return pong
     from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
@@ -282,6 +285,22 @@ async def incumbent(self: GatewayManager) -> dict[str, Any] | None:
         outcome,
     )
     return None if outcome in ("stopped", "absent") else pong
+
+
+async def spawn_and_confirm(self: GatewayManager) -> dict[str, Any] | None:
+    """``GatewayManager._spawn_and_confirm``, and then this process knows its code fingerprint.
+
+    The election compares it with the pong's next. Off, main has read it before. On, the
+    process started here has just read it for both: in this one the walk of the whole package
+    takes its turn with the boot's other threads, file by file, and slows them all. Whoever
+    else answers is compared with what this process reads itself.
+    """
+    pong = await self._spawn_and_confirm()
+    if runtime_fabric_on():
+        if pong is not None and self._process is not None and self._process.pid == pong.get("pid"):
+            take_code_fingerprint(pong.get("code_origin"), pong.get("fingerprint"))
+        await warm_code_fingerprint()
+    return pong
 
 
 async def adopt_or_restart(self: GatewayManager) -> str:

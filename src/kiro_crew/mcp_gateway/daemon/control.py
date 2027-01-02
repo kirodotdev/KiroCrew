@@ -17,7 +17,7 @@ import os
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew import opt2_pycache, platform_compat
-from kiro_crew.code_fingerprint import code_fingerprint
+from kiro_crew.code_fingerprint import code_fingerprint, code_origin
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
@@ -124,6 +124,9 @@ def _pong_payload() -> dict[str, Any]:
         # Its HTTP front holds the organization rule's gate (``http_rule``): a gateway
         # with the switch on replaces a daemon that does not name it.
         pong["front_rule"] = FRONT_RULE_VERSION
+        # Which package ``fingerprint`` was read from, so the gateway that started this
+        # daemon from the same one need not read it again (``manager_http_regrant``).
+        pong["code_origin"] = code_origin()
         from kiro_crew.mcp_gateway import gatewayd_fabric
 
         if gatewayd_fabric.front_missing():

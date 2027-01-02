@@ -486,8 +486,8 @@ class GatewayManager:
         # before our own spawn does. Round two assesses that daemon the same way
         # round one assessed the first, and the cap is what stops two instances
         # trading the socket indefinitely.
-        # Off-loop once, before the first _code_drift reads it synchronously.
-        await warm_code_fingerprint()
+        if not runtime_fabric_on():  # on, ``_regrant`` waits for it where a pong is compared
+            await warm_code_fingerprint()  # off-loop once, before _code_drift reads it
         for _attempt in range(_ELECTION_ROUNDS):
             incumbent = await _regrant.incumbent(self)
             if incumbent is not None:
@@ -532,7 +532,7 @@ class GatewayManager:
                     return False
                 # _SPAWN: the incumbent released the socket. Fall through.
 
-            spawned = await self._spawn_and_confirm()
+            spawned = await _regrant.spawn_and_confirm(self)
             if spawned is None:
                 return False
             if (
