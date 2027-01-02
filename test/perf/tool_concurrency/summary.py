@@ -4,8 +4,14 @@ Usage: ``python summary.py result-1.json [result-2.json ...] [--gate]``
 
 Per tool, over the runs given: p50 and p95 at 1, 5 and 20 callers (the median of the
 runs), the spread of p95 at 20 (lowest to highest run), timeouts, and the ratio
-p95(20) / p95(1), and at 20 callers the searches that answered from keywords alone and
-the saves left without a vector (neither moves the line). A tool is over the line when any call timed out, or when its ratio
+p95(20) / p95(1). At 20 callers it also counts calls, none of which moves the line: the
+no-vector notices (searches and recalls whose answer said it had no vector), the
+estimate from rows (recalls that returned rows and none with a cosine, the only count
+for an older target's recalls, which send no notice; it misses answers with no rows, and it also
+counts a recall that had the vector but found only keyword rows, so it can be off either
+way) and the saves without a vector (read after the level's last round, when the repair
+sweep may have filled some, so a lowest count). A tool is over the line when any call
+timed out, or when its ratio
 is above 3 AND its p95(20) is above 3 times the p95(20) of ``nothing_to_do``. That
 tool does no work, so its time at 20 callers is what every call pays on this runner.
 
@@ -48,6 +54,11 @@ def _median(values: list[float]) -> float | None:
 
 def _cell(value: float | None) -> str:
     return "-" if value is None else f"{round(value)}"
+
+
+def _count(levels: dict[int, list[dict[str, Any]]], key: str) -> str:
+    """The median over the runs of a call count at 20 callers; ``-`` when no row has it."""
+    return _cell(_median([row[key] for row in levels.get(20, []) if key in row]))
 
 
 def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[str], list[str]]:
@@ -100,12 +111,18 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             "-" if ratio is None else f"{ratio:.1f}x",
             str(timeouts),
             str(failures - timeouts),
+            # The tool's own note: keyword_only for a search, words_only for a recall.
             _cell(
                 _median(
-                    [row["keyword_only"] for row in levels.get(20, []) if "keyword_only" in row]
+                    [
+                        row.get("keyword_only", row.get("words_only"))
+                        for row in levels.get(20, [])
+                        if "keyword_only" in row or "words_only" in row
+                    ]
                 )
             ),
-            _cell(_median([row["no_vector"] for row in levels.get(20, []) if "no_vector" in row])),
+            _count(levels, "words_only_est"),
+            _count(levels, "no_vector"),
             str(load),
             {True: "**yes**", False: "no", None: "unknown"}[over],
             "yes" if tool in listed else "",
@@ -117,12 +134,19 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         f"Load at start: {[r.get('load_at_start') for r in results]}.",
         f"Over the line: a timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
         f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Times in ms; each cell is the "
-        "median of the runs. Keyword-only x20: searches that answered without the vector "
-        "leg; no vector x20: saves left without a vector; both count calls, not ms.",
+        "median of the runs. No-vector notices count the calls whose answer said it had "
+        "no vector; an older target's recalls send no notice (its searches do), so for "
+        "recalls there only the estimate counts. "
+        "The estimate counts the recalls that returned rows and none with a cosine; it "
+        "misses answers with no rows and also counts a recall that had the vector but "
+        "found only keyword rows, so it can be off either way. Saves without vector "
+        "count the learn_add saves still without a vector after the level's last round, "
+        "a lowest count. These three count calls (all the x20 calls of a run), not ms.",
         "",
         "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | ratio "
-        "| timeouts | refused | keyword-only x20 | no vector x20 | max load | over | listed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| timeouts | refused | no-vector notices x20 | no-vector estimate (from rows) x20 "
+        "| saves without vector x20 | max load | over | listed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         *(line for _, _, line in ranked),
     ]
     if red:
