@@ -605,6 +605,9 @@ class FakeFrames:
         self._counts = counts
         self.calls: list[tuple[Any, ...]] = []
 
+    def frame_of(self, tag: int) -> str:
+        return f"F{tag}"
+
     async def call(self, tag: int, method: str, local: str, *args: Any) -> Any:
         self.calls.append((tag, method, local, *args))
         if method == "resolve":
@@ -792,7 +795,7 @@ class _FocusRelay:
         return {}
 
 
-async def _allowed(_url: str) -> bool:
+async def _allowed(_url: str, _frame: str) -> bool:
     return True
 
 

@@ -77,9 +77,9 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "frame_owner_count": ("_local_frame_owner_count", ("coverable",)),
     "closed_secret_count": ("_local_closed_secret_count", ()),
     "page_clock": ("_local_page_clock", ("state",)),
-    "set_files": ("_local_set_files", ("expression", "files")),
+    "set_files": ("_local_set_files", ("expression", "files", "judged")),
     "chooser_files": ("_local_chooser_files", ("x", "y", "files", "opened")),
-    "drop_files": ("_local_drop_files", ("x", "y", "files")),
+    "drop_files": ("_local_drop_files", ("x", "y", "files", "judged")),
     "landing_url": ("_local_landing_url", ("points", "ref", "frame", "scrolls")),
 }
 
@@ -617,7 +617,9 @@ def _local_js_isolated(helpers: Any, expression: str) -> Any:
     return (out.get("result") or {}).get("value")
 
 
-def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, Any]:
+def _local_set_files(
+    helpers: Any, expression: str, files: Any, judged: list[str] | None = None
+) -> dict[str, Any]:
     """Set one ``<input type=file>`` to *files* (1 to :data:`_MAX_FILES` gateway-staged paths).
 
     *expression* is the walker's ``fileInput(ref, true)``, evaluated in the same
@@ -654,6 +656,8 @@ def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, Any
             _node_value(helpers, object_id, _ARM_FOLDER_INPUT)
             helpers.cdp("Page.bringToFront")
             loader = _top_loader(helpers)
+        if judged is not None and not _field_matches(helpers, object_id, judged):
+            return {"ok": False}
         helpers.cdp("DOM.setFileInputFiles", files=files, objectId=object_id)
         if folder:
             deadline = time.monotonic() + _FOLDER_WAIT_S
@@ -672,6 +676,8 @@ def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, Any
                 time.sleep(_POLL_S)
     finally:
         try:
+            if judged is not None:
+                helpers.cdp("Runtime.releaseObjectGroup", objectGroup=_LANDING_OBJECTS)
             helpers.cdp("Runtime.releaseObject", objectId=object_id)
         except Exception:  # noqa: BLE001 - the page dropped it already: nothing to free
             pass
@@ -764,7 +770,9 @@ def _own_frame(helpers: Any, frame_id: str) -> bool:
 _FRAME_NODES = frozenset({"IFRAME", "FRAME", "OBJECT", "EMBED", "PORTAL", "FENCEDFRAME"})
 
 
-def _local_drop_files(helpers: Any, x: float, y: float, files: Any) -> dict[str, Any]:
+def _local_drop_files(
+    helpers: Any, x: float, y: float, files: Any, judged: list[str] | None = None
+) -> dict[str, Any]:
     """Drop *files* (gateway-staged paths) at ``(x, y)``, pressing nothing.
 
     The browser is told a drag carrying those files entered, moved over and dropped
@@ -783,20 +791,42 @@ def _local_drop_files(helpers: Any, x: float, y: float, files: Any) -> dict[str,
     tree = helpers.cdp("Page.getFrameTree").get("frameTree") or {}
     top = (tree.get("frame") or {}).get("id")
     data = {"items": [], "files": files, "dragOperationsMask": 1}
-    for kind in ("dragEnter", "dragOver", "drop"):
-        # Again before each event: the page's own drag handlers run in between and
-        # can put a frame under the point.
-        if not top or not _drop_point_is_top(helpers, top, x, y):
-            if kind != "dragEnter":
-                helpers.cdp("Input.dispatchDragEvent", type="dragCancel", x=x, y=y, data=data)
-            return {"ok": False, "code": "frame_refused"}
-        helpers.cdp("Input.dispatchDragEvent", type=kind, x=x, y=y, data=data)
-    return {"ok": True}
+    try:
+        for kind in ("dragEnter", "dragOver", "drop"):
+            # Again before each event: the page's own drag handlers run in between and
+            # can put a frame under the point.
+            if not top or not _drop_point_is_top(helpers, top, x, y, judged):
+                if kind != "dragEnter":
+                    helpers.cdp(
+                        "Input.dispatchDragEvent",
+                        type="dragCancel",
+                        x=x,
+                        y=y,
+                        data={**data, "files": []},
+                    )
+                return {"ok": False, "code": "frame_refused"}
+            helpers.cdp("Input.dispatchDragEvent", type=kind, x=x, y=y, data=data)
+        return {"ok": True}
+    finally:
+        if judged is not None:
+            _free_landing(helpers)  # only now: nothing comes between a last look and its event
 
 
-def _drop_point_is_top(helpers: Any, top: str, x: int, y: int) -> bool:
+def _drop_point_is_top(helpers: Any, top: str, x: int, y: int, judged: list[str] | None) -> bool:
     """Whether the node the browser hits at ``(x, y)`` is in frame *top* and not a frame."""
-    frame, node, _x, _y = _hit(helpers, None, top, x, y)
+    try:
+        guard = None
+        if judged is not None:
+            # Held before it is compared: a handle names one document, as a world's number does not.
+            page = _in_world(helpers, None, top, _GUARD_WORLD, "document", by_value=False)
+            guard = (page["objectId"], judged[0])
+            if not _same_document(helpers, top, judged):
+                return False
+        frame, node, _x, _y = _hit(helpers, None, top, x, y, guard=guard)
+    except Exception:  # the judged document or the node went away before dispatch
+        if judged is None:
+            raise
+        return False
     return frame == top and _node_name(node) not in _FRAME_NODES
 
 
@@ -819,13 +849,15 @@ def _hit(
     x: float,
     y: float,
     part: tuple[float, float] | None = None,
+    guard: tuple[str, str] | None = None,
 ) -> tuple[str, dict[str, Any], float, float]:
     """The frame and the node the browser hits at a point of the view of *root*, session
     *sid*'s root frame (``None``: the tab's), and that point: ``x``, ``y``, or *part* of the
     view's size. No frame for a point outside the view, or in a page that is never at rest.
 
     The hit test counts from the top of the document, so it is asked again when the page
-    scrolled meanwhile: it answered for another place.
+    scrolled meanwhile: it answered for another place. With *guard*, a held document and the
+    address it was judged at, the last call says both: the view, and where that document is.
     """
     for _ in range(_HIT_TRIES):
         view = _in_world(helpers, sid, root, _GUARD_WORLD, _VIEW_JS)["value"]
@@ -848,10 +880,31 @@ def _hit(
             if "No node found" not in str(exc):
                 raise
         else:
-            if _in_world(helpers, sid, root, _GUARD_WORLD, _VIEW_JS)["value"] == view:
-                at = {"backendNodeId": hit.get("backendNodeId")}
-                node = helpers.cdp("DOM.describeNode", session_id=sid, **at)
-                return str(hit.get("frameId") or ""), node.get("node") or {}, x, y
+            stable = (
+                guard is not None
+                or _in_world(helpers, sid, root, _GUARD_WORLD, _VIEW_JS)["value"] == view
+            )
+            if stable:
+                node = helpers.cdp(
+                    "DOM.describeNode", session_id=sid, backendNodeId=hit.get("backendNodeId")
+                )
+                if guard is not None:
+                    reply = helpers.cdp(
+                        "Runtime.callFunctionOn",
+                        session_id=sid,
+                        objectId=guard[0],
+                        functionDeclaration=f"function () {{ return [{_VIEW_JS},"
+                        " this.defaultView.location.href]; }",
+                        returnByValue=True,
+                    )
+                    if reply.get("exceptionDetails"):
+                        return "", {}, x, y
+                    last, url = reply["result"]["value"]
+                    if _page_of(url) != _page_of(guard[1]):
+                        return "", {}, x, y
+                    stable = last == view
+                if stable:
+                    return str(hit.get("frameId") or ""), node.get("node") or {}, x, y
         time.sleep(_POLL_S)
     return "", {}, x, y
 
@@ -892,7 +945,9 @@ _LANDING_DEPTH = 16
 _NO_ADDRESS = ("about:", "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/")
 
 
-def _addresses(helpers: Any, sid: str | None, around: str) -> tuple[str, dict[str, str]]:
+def _addresses(
+    helpers: Any, sid: str | None, around: str, loaders: dict[str, str] | None = None
+) -> tuple[str, dict[str, str]]:
     """The root frame of session *sid*, and the address each frame of its process answers
     for; *around* is that of the document its root frame stands in."""
     tree = helpers.cdp("Page.getFrameTree", session_id=sid)["frameTree"]
@@ -903,6 +958,8 @@ def _addresses(helpers: Any, sid: str | None, around: str) -> tuple[str, dict[st
         url = str(node["frame"].get("url") or "")
         if held_by and (not url or url.startswith(_NO_ADDRESS)):
             url = held_by
+        if loaders is not None:
+            loaders[node["frame"]["id"]] = str(node["frame"].get("loaderId") or "")
         out[node["frame"]["id"]] = url
         pending += [(kid, url) for kid in node.get("childFrames") or []]
     return tree["frame"]["id"], out
@@ -934,18 +991,24 @@ def _while_there(look: Any, *args: Any) -> Any:
 _LANDING_OBJECTS = "kirocrew_landing"
 
 
+def _free_landing(helpers: Any) -> None:
+    """Let go of them. The page can be gone by then, which changes nothing of what was done."""
+    with contextlib.suppress(Exception):
+        helpers.cdp("Runtime.releaseObjectGroup", objectGroup=_LANDING_OBJECTS)
+
+
 def _local_landing_url(
     helpers: Any,
     points: list[tuple[float, float]] | None = None,
     ref: str = "",
     frame: str = "",
     scrolls: bool = False,
-) -> list[str] | None:
-    """The committed address of the innermost document that input lands in, one per point.
+) -> list[list[str]] | None:
+    """The address, frame id and loader id of each document that input lands in.
 
     At a point of the view: the document the browser's own hit test ends in, through closed
     shadow roots and into frames of other processes, each asked in a session of its own.
-    ``""`` when no page can be named there. With *scrolls* the addresses of all documents
+    Three empty strings when no page can be named. With *scrolls* the documents
     around it follow: a wheel can move any of them.
     For a *ref* of the walker (in the child *frame* that gave it): the page the element
     shows, if any, the one it stands in and all around that, since each moves when the
@@ -958,6 +1021,7 @@ def _local_landing_url(
     entered: dict[str, tuple[str, dict[str, str]]] = {}
     #: The place in the page around that holds each.
     around_of: dict[str, tuple[str, str]] = {}
+    loaders: dict[str, str] = {}
     now: dict[str, dict[str, str]] = {}
 
     def enter(target: str, around: str, held_at: tuple[str, str]) -> Any:
@@ -977,7 +1041,11 @@ def _local_landing_url(
                 (entered[process][0], address(*around_of[process])) if process else (None, "")
             )
             # In a page that is gone, a document it wrote has no address either.
-            read = _while_there(_addresses, helpers, sid, around) if around or not process else None
+            read = (
+                _while_there(_addresses, helpers, sid, around, loaders)
+                if around or not process
+                else None
+            )
             now[process] = read[1] if read else {}
         return now[process].get(holder, "")
 
@@ -989,10 +1057,15 @@ def _local_landing_url(
             at = _around(helpers, at, entered, around_of)
         return out
 
-    def by_ref() -> list[str] | None:
+    def row(place: tuple[str, str] | None) -> list[str]:
+        if place and (url := address(*place)) and (loader := loaders.get(place[1])):
+            return [url, place[1], loader]
+        return ["", "", ""]
+
+    def by_ref() -> list[list[str]] | None:
         found = _ref_landing(helpers, ref, frame, top, tab, enter)
-        urls = [address(*at) for at in [*found, *outwards(found[-1])]] if found else [""]
-        return urls if all(urls) else None  # with no address, its frame is gone
+        urls = [row(at) for at in [*found, *outwards(found[-1])]] if found else []
+        return urls if urls and all(at[0] for at in urls) else None
 
     def by_point(x: float, y: float) -> list[tuple[str, str]] | None:
         hit = _landing(helpers, x, y, top, tab, enter)
@@ -1004,7 +1077,7 @@ def _local_landing_url(
             return _while_there(by_ref)  # type: ignore[no-any-return]
         ways = [_while_there(by_point, float(x), float(y)) or [None] for x, y in points or ()]
         # A frame can have moved on since the first look: what was found has the address of now.
-        return [address(*place) if place else "" for way in ways for place in way]
+        return [row(place) for way in ways for place in way]
     finally:
         with contextlib.suppress(Exception):  # the tab went away, and its objects too
             if ref:
@@ -1084,7 +1157,7 @@ def _ref_landing(
         f"[(window.__kcRefs || new Map()).get({json.dumps(ref)})].find((e) => e && e.isConnected)",
         by_value=False,
     ).get("objectId")
-    stands = _standing_frame(helpers, sid, element) if element else ""
+    stands = _standing_frame(helpers, sid, element)[0] if element else ""
     if not stands:
         return None
     node = helpers.cdp("DOM.describeNode", session_id=sid, objectId=element)["node"]
@@ -1097,8 +1170,8 @@ def _ref_landing(
     return [(shown, shown), (process, stands)]
 
 
-def _standing_frame(helpers: Any, sid: str | None, element: str) -> str:
-    """The frame whose document *element* stands in, or ``""`` (gone from every page)."""
+def _standing_frame(helpers: Any, sid: str | None, element: str) -> tuple[str, str]:
+    """The frame and the document element that names it (both empty when gone)."""
     out = helpers.cdp(
         "Runtime.callFunctionOn",
         session_id=sid,
@@ -1110,9 +1183,9 @@ def _standing_frame(helpers: Any, sid: str | None, element: str) -> str:
     )
     page = (out.get("result") or {}).get("objectId")
     if not page:
-        return ""
+        return "", ""
     node = helpers.cdp("DOM.describeNode", session_id=sid, objectId=page)["node"]
-    return str(node.get("frameId") or "")
+    return str(node.get("frameId") or ""), page
 
 
 def _is_flat(corners: list[float]) -> bool:
@@ -1166,17 +1239,17 @@ def _local_chooser_files(
                 executionContextId=world,
                 objectGroup=_LANDING_OBJECTS,
             )
-            stands = _standing_frame(helpers, None, held["object"]["objectId"])
-        except Exception:  # noqa: BLE001 - the input or its page is gone
-            stands = ""
+            field = held["object"]["objectId"]
+        except Exception:  # the node or its frame went away
+            field = ""
+        try:
+            judged = [opened["address"], opened["frame"], opened["loader"]]
+            if not field or not _field_matches(helpers, field, judged):
+                return {"ok": False, "code": "frame_refused"}
+            helpers.cdp("DOM.setFileInputFiles", files=files, objectId=field)
+            return {"ok": True, "mode": opened["mode"]}
         finally:
-            helpers.cdp("Runtime.releaseObjectGroup", objectGroup=_LANDING_OBJECTS)
-        # A page may change its query while it is open: the grant is by origin and path.
-        now = _addresses(helpers, None, "")[1].get(stands, "")
-        if stands != opened["frame"] or _page_of(now) != _page_of(opened["address"]):
-            return {"ok": False, "code": "frame_refused"}
-        helpers.cdp("DOM.setFileInputFiles", files=files, backendNodeId=opened["node"])
-        return {"ok": True, "mode": opened["mode"]}
+            _free_landing(helpers)
     if files is not None:
         _check_files(files, "chooser_files")
     helpers.cdp("Page.setInterceptFileChooserDialog", enabled=True)
@@ -1198,8 +1271,10 @@ def _local_chooser_files(
         if not _own_frame(helpers, frame):
             return {"ok": False, "code": "frame_refused"}
         if files is None:
-            address = _addresses(helpers, None, "")[1].get(frame, "")
+            loaders: dict[str, str] = {}
+            address = _addresses(helpers, None, "", loaders)[1].get(frame, "")
             what = {"node": node, "frame": frame, "address": address, "mode": mode}
+            what["loader"] = loaders.get(frame, "")
             return {"ok": True, "opened": what}
         if len(files) > 1 and mode != "selectMultiple":
             return {"ok": False, "code": "not_multiple", "mode": mode}
@@ -1210,6 +1285,49 @@ def _local_chooser_files(
             helpers.cdp("Page.setInterceptFileChooserDialog", enabled=False)
         except Exception:  # noqa: BLE001 - the tab went away: nothing left to intercept
             pass
+
+
+#: The same text as ``frames._FIELD_ADDRESS``: this module runs in the helper's own process.
+_FIELD_ADDRESS = """function (root) {
+    const doc = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get.call(this);
+    let view = doc.defaultView;
+    if (!view || doc.documentElement !== root) return null;
+    while (view.location.protocol === 'about:' && view !== view.parent) view = view.parent;
+    return view.location.href;
+}"""
+
+
+def _field_matches(helpers: Any, field: str, judged: list[str]) -> bool:
+    """Whether the held *field* is in the *judged* document: its frame and loader, then, in one
+    last call, that it is still in that document and the page's address."""
+    try:
+        owner, root = _standing_frame(helpers, None, field)
+        if not _same_document(helpers, owner, judged):
+            return False
+        out = helpers.cdp(
+            "Runtime.callFunctionOn",
+            objectId=field,
+            functionDeclaration=_FIELD_ADDRESS,
+            arguments=[{"objectId": root}],
+            returnByValue=True,
+        )
+        url = out.get("result", {}).get("value")
+        return (
+            not out.get("exceptionDetails")
+            and isinstance(url, str)
+            and _page_of(url) == _page_of(judged[0])
+        )
+    except Exception:  # the document or its view could not be read
+        return False
+
+
+def _same_document(helpers: Any, stands: str, judged: list[str]) -> bool:
+    url, frame, loader = judged
+    if not (stands == frame and frame and url and loader):
+        return False
+    loaders: dict[str, str] = {}
+    now = _addresses(helpers, None, "", loaders)[1].get(stands, "")
+    return loaders.get(stands) == loader and _page_of(now) == _page_of(url)
 
 
 def _page_of(url: str) -> str:

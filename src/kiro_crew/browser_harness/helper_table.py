@@ -44,8 +44,8 @@ HELPERS: Mapping[str, tuple[str, ...]] = {
     "frame_owner_count": ("coverable",),
     "closed_secret_count": (),
     "page_clock": ("state",),
-    "set_files": ("expression", "files"),
+    "set_files": ("expression", "files", "judged"),
     "chooser_files": ("x", "y", "files", "opened"),
-    "drop_files": ("x", "y", "files"),
+    "drop_files": ("x", "y", "files", "judged"),
     "landing_url": ("points", "ref", "frame", "scrolls"),
 }

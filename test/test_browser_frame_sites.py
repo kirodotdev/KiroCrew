@@ -590,7 +590,7 @@ async def test_focus_that_moves_to_another_frame_as_one_answers_is_refused() -> 
                 return {"result": {"value": {"focused": True}}}
             return {}
 
-    async def ok(_url: str) -> bool:
+    async def ok(_url: str, _frame: str) -> bool:
         return True
 
     reg = fr.FrameRegistry()
@@ -629,7 +629,7 @@ async def test_a_frame_that_moves_while_it_answers_is_refused() -> None:
                 return {"result": {"value": {"focused": True}}}
             return {}
 
-    async def ok(url: str) -> bool:
+    async def ok(url: str, _frame: str) -> bool:
         return url == "https://ok.example/"
 
     reg = fr.FrameRegistry()

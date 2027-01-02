@@ -84,7 +84,7 @@ import functools
 import importlib
 import logging
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from aiohttp import web
@@ -136,6 +136,7 @@ from kiro_crew.browser_harness.upload_copy import COPY_ARG
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard import browser_continue
 from kiro_crew.dashboard.handlers import browser_windows
+from kiro_crew.dashboard.handlers.browser_landing import document_questions
 from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_own_origins import _own_origins
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
@@ -437,15 +438,11 @@ def build_context(
             raise HelperError("the browser is not running")
         await _GatedRelay(relay, caller_key or session_key).emulate(target_id, method, params)
 
-    async def _document_remote(host: str) -> Any:
-        # The tab the daemon is on now: the one whose landing is being judged.
-        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
-        read = getattr(relay, "document_remote", None)
-        if not callable(read):
-            return None
-        tab = await helper("current_tab")
-        target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
-        return read(target, host) if isinstance(target, str) and target else None
+    came_inward, shown_document = document_questions(
+        lambda: hub.bound_relay(session_key) or getattr(supervisor, "relay", None),
+        helper,
+        _listed_name,
+    )
 
     url_allowed = (
         _site_gate(sites, own_origins)
@@ -466,7 +463,10 @@ def build_context(
         sites=tuple(sites),
         url_allowed=url_allowed,
         check_host=lambda url: check_listed_host(url, _names()),
-        landing_inward=lambda url: listed_landing_inward(url, _document_remote, _names()),
+        landing_inward=lambda url, target="", frame="", loader="": listed_landing_inward(
+            url, functools.partial(came_inward, url, target, frame, loader), _names(), loader
+        ),
+        shown_document=shown_document,
         loop=_loop,
         mark=_mark,
         record=_record,
@@ -600,15 +600,17 @@ async def check_listed_host(url: str, mapped: frozenset[str] = frozenset()) -> A
 
 
 async def listed_landing_inward(
-    url: str, remote_of: Callable[[str], Any], mapped: frozenset[str] = frozenset()
-) -> bool:
-    """``host_vet.landing_inward``, never inward for a listed origin, always for an unlisted
-    one on a name the browser maps (:func:`check_listed_host`)."""
+    url: str,
+    came_inward: Callable[[], Awaitable[int]],
+    mapped: frozenset[str] = frozenset(),
+    loader: str = "",
+) -> int:
+    """Check listed origins and mapped names; a pinned document must still match its loader."""
     if await _listed_name(url):
-        return False
+        return await came_inward() if loader else False
     if _mapped_name(url, mapped):
         return True
-    return await host_vet.landing_inward(url, remote_of)
+    return await came_inward() if loader else await host_vet.landing_inward(url, came_inward)
 
 
 def _mapped_name(url: str, mapped: frozenset[str]) -> bool:
@@ -1079,35 +1081,32 @@ async def follow_current_tab(
     if owner not in (None, key):
         logger.debug("browser live: current tab %s belongs to %s, not streamed", target, owner)
         return None
-    # A popup that has not committed its first document reports url "": it is left
-    # to load (not sent to about:blank) but not streamed either, so no frame of the
-    # page it lands on is published before a later follow judges that URL. Only the
-    # exact string passes: a missing or non-string url is still judged.
+    # A popup with no document yet is left to load and stays off the stream.
     if tab.get("url") == "":
         if target in set(_ledgered_targets(supervisor)):
             hub.bind_target(key, target)
         await hub.stop_stream(key)
         return None
-    if tab.get("url") != "about:blank":
-        try:
-            refused = await harness_ops._refuse_committed_url(
-                build_context(
-                    key,
-                    supervisor,
-                    hub,
-                    caller_key=caller_key,
-                    sites=sites,
-                    own_origins=own_origins,
-                ),
-                url,
-            )
-        except BrowserRestarted:
-            # The browser stopped as the tab was read: its gate cannot judge the page.
-            return _restarted()
-        if refused is not None:
-            await hub.stop_stream(key)
-            hub.page_changed(key, url="about:blank", title="")
-            return refused
+    try:
+        refused = await harness_ops._refuse_committed_url(
+            build_context(
+                key,
+                supervisor,
+                hub,
+                caller_key=caller_key,
+                sites=sites,
+                own_origins=own_origins,
+            ),
+            url,
+            target=target,
+        )
+    except BrowserRestarted:
+        # The browser stopped as the tab was read: its gate cannot judge the page.
+        return _restarted()
+    if refused is not None:
+        await hub.stop_stream(key)
+        hub.page_changed(key, url="" if refused.get("left_in_place") else "about:blank", title="")
+        return refused
     if target in set(_ledgered_targets(supervisor)):
         hub.bind_target(key, target)
     stream = sess.stream if sess is not None else None

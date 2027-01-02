@@ -34,7 +34,7 @@ agent turn ──MCP browser(op, args)──▶ ops ──▶ supervisor.call(<h
 |---|---|
 | Driver install, environment fence, browser discovery, relay, supervisor, daemon launcher, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_io_pipes.py`, `chromium_stderr.py`, `daemon_launch.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
 | Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py`; the binary frame codec and common header every live view shares in the top-level `live_frames.py` |
-| The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `ops_walker.py` (assembles the walker source; `ops` stays the import path), `snapshot_walker.js`, `html_read.py` and `snapshot_walker_html.js` (the `read` op's html reader, which `html_read.INSTALL` sends once a document apart from the walker, since the whole walker rides on every call's 64 KiB IPC line), `snapshot_walker_media.js` (the walker's `media`, which `media.INSTALL` sends the same way), `closed_slots.py` (the closed shadow roots the walker is handed) in that package; `dashboard/handlers/browser_ops.py` |
+| The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `ops_walker.py` (assembles the walker source and renders its nodes as the outline; `ops` stays the import path), `snapshot_walker.js`, `html_read.py` and `snapshot_walker_html.js` (the `read` op's html reader, which `html_read.INSTALL` sends once a document apart from the walker, since the whole walker rides on every call's 64 KiB IPC line), `snapshot_walker_media.js` (the walker's `media`, which `media.INSTALL` sends the same way), `closed_slots.py` (the closed shadow roots the walker is handed) in that package; `dashboard/handlers/browser_ops.py` |
 | An app page's media buttons on its own agent's tab | `media.py` in that package; `dashboard/handlers/browser_media.py` |
 | Quick asks, the Secrets-vault sign-in, turn replay, decision-model help and the fast loop | `quick_ask.py`, `vault_fill.py`, `recording.py`, `decide.py`, `reflex.py`, `reflex_space.py`, `reflex_realtime.py` in that package; `dashboard/handlers/browser_ask.py`, `dashboard/handlers/browser_recordings.py` |
 | The live card in the transcript | `BrowserLiveCard*.tsx` under the chat page, the `useBrowserLive*` hooks, the binary-frame branch of `useWebSocket.ts`, and the shared frame decoder and paint pump in `website/src/live/` (`liveFrame.ts`, `livePaint.ts`) |
@@ -375,10 +375,10 @@ equal by a test):
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
 | `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, or, given an empty list, only the worker's own answers for the name when none is inward, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
-| `set_files` | `expression, files` | the worker's own `DOM.setFileInputFiles`: `expression` (the walker's `fileInput(ref, true)`) is evaluated in the walker's isolated world and must give a node, and `files` is 1 to 100 paths, the gateway's staged copies (the `upload` op). For a `webkitdirectory` node (read on the node in that world) it first sends `Page.bringToFront`, since the full Chrome build lists a staged folder into a folder field only for the active tab and Harness opens its tabs in the background, and, before the set, through `Runtime.callFunctionOn` on the node in that world, sets a flag on the node's wrapper there to false and adds a capture-phase `input` listener to the node's root (its document or shadow root, ahead of the page's own listeners on the field) that sets it true on the browser's own event whose target is the node (`isTrusted`; one the page dispatches is ignored) and then removes itself (the page cannot read or write the flag itself, and the reset keeps a flag an earlier upload left in the reused world from counting); it then reads that flag for up to 3 s, not the node's `files`, which the page's own `change` handler may already have cleared: a flag still false is `folder_field_unsupported`, nothing reported set; a flag read that fails because a new document replaced the page after the set (the top frame's `loaderId`, read just before the set, changed: the page navigated, as one that submits on its own `change` does) counts as filled |
+| `set_files` | `expression, files, judged` | the worker's own `DOM.setFileInputFiles`: `expression` (the walker's `fileInput(ref, true)`) is evaluated in the walker's isolated world and must give a node, and `files` is 1 to 100 paths, the gateway's staged copies (the `upload` op). For a `webkitdirectory` node (read on the node in that world) it first sends `Page.bringToFront`, since the full Chrome build lists a staged folder into a folder field only for the active tab and Harness opens its tabs in the background, and, before the set, through `Runtime.callFunctionOn` on the node in that world, sets a flag on the node's wrapper there to false and adds a capture-phase `input` listener to the node's root (its document or shadow root, ahead of the page's own listeners on the field) that sets it true on the browser's own event whose target is the node (`isTrusted`; one the page dispatches is ignored) and then removes itself (the page cannot read or write the flag itself, and the reset keeps a flag an earlier upload left in the reused world from counting); it then reads that flag for up to 3 s, not the node's `files`, which the page's own `change` handler may already have cleared: a flag still false is `folder_field_unsupported`, nothing reported set; a flag read that fails because a new document replaced the page after the set (the top frame's `loaderId`, read just before the set, changed: the page navigated, as one that submits on its own `change` does) counts as filled |
 | `chooser_files` | `x, y, files` or `opened, files` | the worker's own `upload via: chooser` (with no `files` it sets nothing and answers `opened`, the input and the address of its page; `opened` with the files sets them, with no click, while it is in that frame and the page there has that origin and path, else `frame_refused`): `Page.setInterceptFileChooserDialog` on for this call only, a click at `x, y`, then the first `Page.fileChooserOpened` within 3 s gets `DOM.setFileInputFiles` by its `backendNodeId`; `no_chooser`, `not_multiple` (2+ paths on `selectSingle`) and `not_folder_input` (`folder` on an input without `webkitdirectory`, read by `DOM.describeNode`) set nothing (the `upload` op itself never sends a folder this way: `_fits` refuses it first); a chooser opened in a frame that is not the tab's top frame or of its origin (`Page.getFrameTree`) is `frame_refused`; interception off in `finally` |
-| `drop_files` | `x, y, files` | the worker's own `upload via: drop`: no press; `Input.dispatchDragEvent` `dragEnter`, `dragOver`, `drop` at `x, y` carrying the staged paths; the browser's own hit test (`DOM.getNodeForLocation`, which counts from the top of the document, so where the view starts in it is added; through every shadow root, closed ones too, honouring `pointer-events: none` as the drop does) must find a node in the tab's top frame that is not itself a frame element (`IFRAME`, `FRAME`, `OBJECT`, `EMBED`, `PORTAL`, `FENCEDFRAME`), checked again before each of the three events (the page's own drag handlers run in between; a failed check after `dragEnter` sends `dragCancel`), else `frame_refused` |
-| `landing_url` | `points, scrolls` or `ref, frame` | the committed address of the innermost document that input at each point, or on a walker ref (of the child `frame`, when given), lands in: hit test, `DOM.describeNode` for the frame an element shows, and for a frame of another process `Target.attachToTarget` with its own frame tree, detached after the call, by the relay when the worker was stopped first (`CdpRelay.end_call`), and the remote objects it made are released. `""` when no page can be named there, `None` for a ref no page holds. With `scrolls` a point is followed by the documents around it; a ref always is |
+| `drop_files` | `x, y, files, judged` | the worker's own `upload via: drop`: no press; `Input.dispatchDragEvent` `dragEnter`, `dragOver`, `drop` at `x, y` carrying the staged paths; the browser's own hit test (`DOM.getNodeForLocation`, which counts from the top of the document, so where the view starts in it is added; through every shadow root, closed ones too, honouring `pointer-events: none` as the drop does) must find a node in the tab's top frame that is not itself a frame element (`IFRAME`, `FRAME`, `OBJECT`, `EMBED`, `PORTAL`, `FENCEDFRAME`), checked again before each of the three events (the page's own drag handlers run in between; a failed check after `dragEnter` sends `dragCancel`), else `frame_refused` |
+| `landing_url` | `points, scrolls` or `ref, frame` | `[url, frame id, loader id]` of the innermost document that input at each point, or on a walker ref (of the child `frame`, when given), lands in: hit test, `DOM.describeNode` for the frame an element shows, and for a frame of another process `Target.attachToTarget` with its own frame tree, detached after the call, by the relay when the worker was stopped first (`CdpRelay.end_call`), and the remote objects it made are released. `["", "", ""]` when no page can be named there, `None` for a ref no page holds. With `scrolls` a point is followed by the documents around it; a ref always is |
 
 `ops._page` interprets frame refs by default. Its keyword-only `frame_refs=False`
 keeps arguments literal in the top document while retaining URL refusal and
@@ -388,7 +388,12 @@ isolated-world dispatch. App browser recipes use that mode for every walker call
 `run.py`, Harness's MCP server, `upload_file` and the agent-helper loader are not
 reachable through it (`fill_input` is, and only the `fill` op calls it, always on
 `:focus`); the `upload` op uses the
-worker's own `set_files`, `chooser_files` and `drop_files`, never Harness's `upload_file`. A helper's failure comes back
+worker's own `set_files`, `chooser_files` and `drop_files`, never Harness's `upload_file`.
+With `judged` (an app's session, and a drop under a site grant) the worker compares the
+destination's frame, loader, origin and path. Immediately before setting a held field,
+the browser reads its current document and address together. Before each file drag event,
+the browser reads the final viewport and address together in the judged document's world.
+A change to the query or fragment alone does not change the judged page. A helper's failure comes back
 as `HelperError` with Harness's own one-line message; `HarnessNotInstalled` and
 `BrowserUnavailable` come out of `ensure()`.
 
@@ -2649,12 +2654,11 @@ for the page around it.
   that rested on it with the frame's address now (`recheck`).
 - The path checks, the size and count limits and the staged copy are those of any `upload`.
 - `upload._give_frame` gives the field the copy on the frame's own session. It holds the field
-  first and then judges the frame's address (`upload._refuse_frame`): the host the card or the
-  grant named (`trust_scope_changed`), and the committed-URL gate with an app's sites
-  (`frame_refused`). A frame that goes to another page takes the held field with it, so that
-  page gets no file.
-- The browser's record of where a document came from (`CdpRelay.document_remote`) is kept for
-  the tab, and a frame that went on by itself is not in it. So a site whose name the gateway
+  first and judges the document that owns it (`upload._refuse_frame`): the host the card or
+  grant named (`trust_scope_changed`) and the committed-URL gate with an app's sites
+  (`frame_refused`). The frame, loader, origin and path must still match at delivery.
+- The browser's record of where a document came from (`CdpRelay._note_document`) can miss one
+  that loaded before the relay was on its frame. So a site whose name the gateway
   cannot look up is `frame_refused`, where the tab's own page would be judged by that record.
 - Once the field has the files the op waits for nothing more: a takeover that cut such a wait
   short would drop the staged copy, which the form still reads when it is sent.
@@ -2665,7 +2669,8 @@ for the page around it.
   (`frame_refused`). A folder field is refused after the card and before that copy
   (`folder_field_unsupported`: Chrome lists a folder only for the tab in front, and only the
   worker's `set_files` reads that back).
-- A frame nested in a cross-origin frame has no ref, so nothing goes into it.
+- The frame walker can name fields in its same-origin child documents. A child without an
+  address of its own uses its containing document's address and its own frame and loader.
 
 Every op calls `live_hub.step`; `run_op`'s own `in_control` check is the backstop
 under the route's fence (the route holds the op until the hand-back, see Takeover).
@@ -2743,10 +2748,15 @@ one path of a site. An
 when the answer comes back: a frame that moves in the moment before the input event leaves
 the browser is not caught.
 **A click, hover, scroll, drag, selection and upload** are judged by where they land, in a
-session with its own `sites` only; an ordinary session makes no extra call. One worker
-helper, `landing_url`, answers the committed address of the innermost document, and
-`_frame_url_allowed` judges it (`frame_check.py`). A refusal is `site_not_allowed`, and
-nothing is sent.
+session with its own `sites`. A file drop or picker under a site grant also checks its
+destination; other actions in an ordinary session make no extra landing call. One worker
+helper, `landing_url`, answers the address, frame id and loader id of the innermost document, and
+`_all_allowed` judges each distinct document (`frame_check.py`). The relay then compares both the
+loader id and the address with what the browser shows, so a page that took another origin or path while
+it was judged is refused too. An initial landing refusal is `site_not_allowed` and no event
+is sent. A click or pointer drag is judged before its first event. A file drop also checks its
+destination before each drag event. If a later check fails, it stops with `frame_refused`
+and cancels the drag without files.
 At a *point* (`frame_check.aim`, right before the input; a scroll with no place named for
 the middle of the view, a drag for its start and each of its eight moves, in one call and
 before the press, and those very points are sent) the browser's own hit test decides,
@@ -2772,7 +2782,8 @@ around it hides it. The middle of a ref, of a `reflex` step and of the player a 
 clicks is a point of what a pinch leaves in view, as the
 points a caller gives are. A `screenshot` of a ref that is refused takes no picture. The files of an `upload` are judged again after they were
 copied, and for a file picker by the page its input is in, which need not be the page of the
-button: `chooser_files` first answers what opened and sets nothing. A document its parent
+button: `chooser_files` first answers what opened, its document's loader id included, and sets
+nothing. A document its parent
 wrote has the address of that parent, not of the tab, and so has the
 browser's PDF viewer. A `data:` or `blob:` page has no address a grant can name and is
 refused, as for the keyboard. Each address is read after every point was hit, or the ref's
@@ -2787,6 +2798,7 @@ are when no live view is left to ask.
 A frame still loading or attaching reads as unread too, so the snapshot's note
 tells the agent to wait for the load and snapshot again before working by
 coordinates.
+
 The quick ask's hit test at a field in a
 frame passes when the browser's topmost node there is the frame's `<iframe>`, or,
 for a same-process frame, a node of that same frame.
@@ -3079,18 +3091,25 @@ refusing them refused almost every site on such networks. A literal private IP i
 the URL is still refused by the spelling gate, but that is a check on how the URL
 is written: a name that answers the same private address opens, so neither check
 is an intranet fence. A name that does not resolve there (or not
-within the timeout) is admitted, as before the lookup existed, and its page is
-judged once it loads: the relay enables `Network` on its own session of each agent
-tab and keeps, per host, the remote address of the tab's last document response
-(`CdpRelay.document_remote`, any frame); a landing on such a name whose document,
-read for the tab the daemon is on, came from an inward address (the same rule) on the URL's own
-port is blanked (`host_vet.landing_inward`); `http_get` has no page to judge, so its worker holds its own lookup of such a name to the same rule (`helper_worker._checked_answers`). A failed lookup is reused for 30 s like
+within the timeout) is admitted, as before the lookup existed. The page of every
+admitted name, resolved or not, is also judged once it loads: the relay enables `Network` on its
+own session of each agent tab and of each out-of-process frame in it, and keeps which documents
+came from an inward address (the same rule) on any port of a known direct connection (`CdpRelay._note_document`), by
+loader id. Without a known route, only the URL's port counts. A cached page uses the last
+route for its host, address and port. A popup whose initial named document was not observed
+stays unread until its source is known. The relay reloads it once if its history identifies
+a non-form navigation and it holds nothing typed and not sent; otherwise an op on it is refused and the page is left as it is. A listed origin stays open in a blank page too. A blank frame inherits its nearest nonblank ancestor; a blank top page counts only frames of its effective origin, read in an isolated world.
+An opaque origin matches nothing. If the origin is unavailable and a frame needs a source check,
+the page stays unread and in place. In a session with its own sites clicks check the frame and loader the browser hit, including
+frames inside another process. A quick ask and a sign-in bind by the URL gate and the origin. Tab rows and navigation
+results name the document that was checked. For a tracked tab the relay asks which documents it shows now
+(`CdpRelay.came_from_inward`). A confirmed inward landing or a refused URL is blanked (`host_vet.landing_inward`), and a frame,
+a `tabs list` row or a named `js` target with one is left out or refused (`ops.landing_passes`); `http_get` has no page to judge, so its worker holds its own lookup of such a name to the same rule (`helper_worker._checked_answers`). A failed lookup is reused for 30 s like
 an answer (a host longer than 253 characters is never looked up or kept), and `tabs list` and frame reads look their hosts up at once. No proxy
 setting of this computer is consulted for the browser, since Chrome routes by its
-own. **Accepted residual:** a name whose answer changes between that lookup and
-Chrome's own (DNS rebinding) is not seen for a name that resolved here; the
-remote-address check runs only for an unresolved name, because behind a proxy a
-connection's remote address is the proxy's. Through a proxy, Chrome's or `http_get`'s, the
+own. Behind a proxy a connection's remote address is the proxy's, so such a page is not judged
+by it, on whatever port the proxy listens: Chrome reports the address space `Unknown` for it
+(`Network.responseReceivedExtraInfo`, `CdpRelay._note_route`). Through a proxy, Chrome's or `http_get`'s, the
 proxy looks the name up again, so this rule holds there only as far as the proxy's own
 destination rules (the `http_get` row under [Security](#security)).
 
@@ -3495,7 +3514,7 @@ modifies it, and the row is silent when the directory is absent.
 | A provider sends the tab somewhere the agent did not ask for | only after an agent `navigate` landed on a page of the provider's own (both domain lists, `https`, Kiro's Chromium, the opt-in on); the URL it returns must be `https`, in both domain lists and pass the committed-URL gate, and its landing is gated again; one try per op; the agent, the live card and the SEL see hosts and outcome codes, never the URL's path or query. A sign-in provider's `landing` is the other case: it is opened only on the origin's host, a host the op asked for, or the page the tab showed before it moved, with no domain-list condition, through the caller's URL gate, and the agent sees it as the tab's committed URL, its one-time value included (owner decisions `docs/decisions/2026-12-03-a-page-built-sign-in-url-may-start-its-own-origins-sign-in.md`, kept by `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`); the `sign_in` block and the SEL row name only its host. **Accepted residual:** the single-use URL is visible in the tab's own address and history (Credentials, residual iv) |
 | A provider reads a file the agent planted | `credential_files.read_source_file`: `O_NOFOLLOW`, `fstat` on the open descriptor, owner uid, no group/other bits, size cap |
 | A page in Kiro's Chromium reaches private-network addresses | **Accepted trade-off (a maintainer's decision, 2026-12-08).** With `browser.local_network_access` on (the default), every page, any origin, may send requests to private-network addresses this host reaches, with the browser's cookies for those hosts, as a desktop Chrome does once its prompt is allowed. That includes a public name that re-resolves to a private address (DNS rebinding), whose page is then same-origin with the private service and reads its responses, and a service on this host that listens beyond loopback (on 0.0.0.0, or a LAN, container-bridge or tailnet address), reached as a private address. `loopback-network` is never granted, so 127.0.0.1 and localhost (the gateway) stay blocked, and every IPv4 link-local address plus `host_vet`'s other metadata addresses (`local_network.METADATA_RANGES`, any port) are classed as loopback at launch, so they stay blocked too (a maintainer's decision, 2026-12-08); the person's own Chrome or Edge is unchanged; the setting off sends no grant (Settings > Security > Browser) |
-| Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins` and the exact `host:port` the owner's own words named in that chat, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** a public page that redirects to a loopback, private or link-local address has already sent that request when the landing is refused, because no hop is judged before it is sent (the request-stage navigation guard was removed under the owner's decision `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`, so sites that work on 0.13 are not refused mid-redirect); DNS rebinding (a public name resolving to a private address) is not seen by either check; names are not resolved. An address that reaches the gateway but is not one of its trusted origins passes |
+| Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins` and the exact `host:port` the owner's own words named in that chat, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** a public page that redirects to a loopback, private or link-local address has already sent that request when the landing is refused, because no hop is judged before it is sent (the request-stage navigation guard was removed under the owner's decision `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`, so sites that work on 0.13 are not refused mid-redirect); a name that resolves to a private address that is not inward is admitted, so neither check is an intranet fence. An address that reaches the gateway but is not one of its trusted origins passes |
 | Governance | `capabilities.browse` is checked on every call and a denial never falls back; the gateway asks it again, fail-closed, at every browser route, the engine start and every helper, so a direct POST or a policy pushed mid-session cannot keep a browser running |
 | Page content | treated as untrusted input; a URL, instruction or form target read off a page never decides the next navigation |
 | Agent obtains a vault login through a quick ask | the agent's `ask` and its outcome words are unchanged; the owner's card shows each login's entry name and username, never a password; a vault fill needs the person's click on the owner-only answer route (which refuses the internal secret) and goes through the same bound, re-verified fill; the item is re-read and re-matched against the bound origin at answer time; values never reach a log, the SEL, the replay, the live event, the poll or the tool result |

@@ -15,7 +15,7 @@ call (the browser entry in ``docs/decisions/``):
 * the own-tab fence: a ``js`` ``target_id`` and a ``cdp`` ``params.targetId`` must
   be a tab of the caller's (``ctx.agent_targets()``, what ``tabs switch`` admits);
   ``js`` also takes an out-of-process iframe inside one of those tabs, the id
-  ``iframe_target`` answers (:func:`_own_frames`). A named target's own URL must
+  ``iframe_target`` answers (:func:`_frames_of`). A named target's own URL must
   pass the navigate gate, which ``run_op`` asks only of the bound tab;
   Neither op takes a session id: no ledger says whose tab a session is on, so a
   call runs on the tab the op route bound, which is the caller's own;
@@ -134,27 +134,32 @@ def _frames_of(ctx: _ops.OpContext, by_id: dict[str, dict[str, Any]]) -> dict[st
     # Chromium's ``iframe`` TargetInfo names its owner in ``parentId`` (a target id),
     # beside ``parentFrameId``.
     tabs = set(ctx.agent_targets())
-    out: dict[str, str] = {}
-    for target_id, info in by_id.items():
-        if info.get("type") != "iframe":
-            continue
-        parent, seen = info.get("parentId"), {target_id}
-        while parent in by_id and by_id[parent].get("type") == "iframe" and parent not in seen:
-            seen.add(parent)
-            parent = by_id[parent].get("parentId")
-        if parent in tabs:
-            out[target_id] = str(info.get("url") or "")
-    return out
+    return {
+        target_id: str(info.get("url") or "")
+        for target_id, info in by_id.items()
+        if info.get("type") == "iframe" and _tab_of(by_id, target_id) in tabs
+    }
 
 
-async def _own_frames(ctx: _ops.OpContext) -> dict[str, str]:
-    """:func:`_frames_of` the browser's current targets."""
-    return _frames_of(ctx, await _browser_targets(ctx))
+def _tab_of(by_id: dict[str, dict[str, Any]], frame: str) -> Any:
+    """The target id of the page that holds the iframe target *frame*, through other iframes."""
+    parent, seen = by_id[frame].get("parentId"), {frame}
+    while parent in by_id and by_id[parent].get("type") == "iframe" and parent not in seen:
+        seen.add(parent)
+        parent = by_id[parent].get("parentId")
+    return parent
 
 
 async def _gated(ctx: _ops.OpContext, url: str) -> bool:
     """Whether a tab or frame on *url* passes the navigate gate (a blank page does)."""
     return url in ("", "about:blank") or await _ops.url_passes(ctx, url)
+
+
+async def _may_run_on(ctx: _ops.OpContext, by_id: dict[str, dict[str, Any]], target: str) -> bool:
+    """Whether the tab or frame *target* is on a page that may be read, as *by_id* has it."""
+    url, is_frame = str(by_id[target].get("url") or ""), by_id[target].get("type") == "iframe"
+    tab, frame = (str(_tab_of(by_id, target)), target) if is_frame else (target, "")
+    return await _gated(ctx, url) and not await ctx.landing_inward(url or "about:blank", tab, frame)
 
 
 async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, Any] | None:
@@ -171,9 +176,9 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     tabs = {t for t in ctx.agent_targets() if t in by_id}
     if target not in tabs and target not in _frames_of(ctx, by_id):
         return _ops.refusal("not_agent_tab", f"js: {_NOT_AGENT_TAB}")
-    url = str(by_id[target].get("url") or "")
-    if await _gated(ctx, url):
+    if await _may_run_on(ctx, by_id, target):
         return None
+    url = str(by_id[target].get("url") or "")
     from kiro_crew.browser_harness.recording import clean_url
 
     return _ops.refusal(
@@ -584,8 +589,9 @@ async def iframe_target(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, 
     sub = args.get("url_substr")
     if not isinstance(sub, str) or len(sub) > URL_SUBSTR_MAX:
         return _ops.refusal("bad_url_substr", "iframe_target needs a `url_substr` string")
-    for target_id, url in (await _own_frames(ctx)).items():
-        if sub in url and await _gated(ctx, url):
+    by_id = await _browser_targets(ctx)
+    for target_id, url in _frames_of(ctx, by_id).items():
+        if sub in url and await _may_run_on(ctx, by_id, target_id):
             return {"ok": True, "target_id": target_id, "url": clean_url(url)}
     return {"ok": True, "target_id": None}
 

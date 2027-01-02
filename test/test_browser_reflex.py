@@ -80,6 +80,8 @@ class Game:
         self.row[0] = str(int(self.row[0] or "0") + 2)
 
     async def helper(self, name: str, **kwargs: Any) -> Any:
+        if name == "current_tab":
+            return {"url": self.href}
         if name == "closed_secret_count":
             return 0
         if name == "frame_owner_count":
@@ -469,7 +471,7 @@ def test_a_refused_landing_url_stops_it_and_leaves_the_page(seam, tmp_path):
     game = Game()
     game.href = "http://10.0.0.1/admin"
     ctx, _ = _ctx(game, tmp_path, url_allowed=lambda url: not url.startswith("http://10."))
-    result = _run(GAME, ctx)
+    result = asyncio.run(reflex.run(ctx, GAME))
     assert result["stop"] == "redirect_refused" and game.href == "about:blank"
 
 
@@ -478,7 +480,7 @@ def test_a_refused_page_is_never_read_or_sent_to_the_provider(seam, tmp_path):
     game = Game()
     game.href = "http://10.0.0.1/admin"
     ctx, _ = _ctx(game, tmp_path, url_allowed=lambda url: not url.startswith("http://10."))
-    result = _run(GAME, ctx)
+    result = asyncio.run(reflex.run(ctx, GAME))
     assert result["stop"] == "redirect_refused"
     assert seam.provider.calls == [], "the URL gate runs before the page text leaves"
 
@@ -1149,3 +1151,13 @@ def test_every_action_is_its_own_replay_record(seam, tmp_path):
         ("press_key", {"key": "ArrowLeft"}, 2),
     ]
     assert all(result["ok"] for _op, _args, result, _mark in records)
+
+
+def test_reflex_checks_the_reported_tab_before_reading_its_page(tmp_path) -> None:
+    from unittest.mock import AsyncMock
+
+    ctx, _ = _ctx(Game(), tmp_path)
+    ctx.helper = AsyncMock(return_value={"targetId": "T1", "url": "about:blank"})
+    ctx.landing_inward = AsyncMock(return_value=2)
+    assert asyncio.run(reflex._landed_refusal(ctx))["code"] == "redirect_refused"
+    assert [call.args[0] for call in ctx.helper.await_args_list] == ["current_tab"]

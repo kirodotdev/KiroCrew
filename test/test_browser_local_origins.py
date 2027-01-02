@@ -328,13 +328,15 @@ _DEV_ANSWERS = {
 
 class _Sup:
     def __init__(self) -> None:
-        from unittest.mock import MagicMock
+        from unittest.mock import AsyncMock, MagicMock
 
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.relay = MagicMock()
         self.relay.agent_targets.return_value = ["T1"]
         self.relay.context_of.return_value = ""
-        self.relay.document_remote.return_value = ("127.0.0.1", 80)
+        self.relay.inward_documents = {"T1": {"doc": None}}
+        self.relay.shown_document = AsyncMock(return_value="doc")
+        self.relay.came_from_inward = AsyncMock(return_value=True)
         self.tab = {"targetId": "T1", "url": "about:blank", "title": "t"}
         self.token = ""
 

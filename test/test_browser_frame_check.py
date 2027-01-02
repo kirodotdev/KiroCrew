@@ -62,9 +62,9 @@ class _Frames:
             raise self.holder
         return str(self.holder)
 
-    async def focused(self, url_allowed: Callable[[str], Awaitable[bool]]) -> Any:
+    async def focused(self, url_allowed: Callable[[str, str], Awaitable[bool]]) -> Any:
         self.asked.append("focused")
-        return self.field if await url_allowed(self.at) else None
+        return self.field if await url_allowed(self.at, "F1") else None
 
     def frame_of(self, tag: int) -> str:
         return "F1" if tag == 1 else ""
@@ -73,10 +73,12 @@ class _Frames:
         self.asked.append(f"held {frame_id}")
         return True
 
-    async def coverage(self, _count: int, url_allowed: Callable[[str], Awaitable[bool]]) -> Any:
+    async def coverage(
+        self, _count: int, url_allowed: Callable[[str, str], Awaitable[bool]]
+    ) -> Any:
         if isinstance(self.why, Exception):
             raise self.why
-        return self.why if await url_allowed(self.at) else "a frame of another site"
+        return self.why if await url_allowed(self.at, "F1") else "a frame of another site"
 
 
 def _ctx(
@@ -101,7 +103,8 @@ def _ctx(
                 raise owners
             return owners
         if name == "landing_url":
-            return landing(kw) if landing else [APP]
+            urls = landing(kw) if landing else [APP]
+            return [[url, "F", "L"] for url in urls] if urls is not None else None
         assert name == "js_isolated", name
         method = kw["expression"].removeprefix(ops.WALKER_SOURCE).strip(".()")
         return answers[method]
@@ -367,7 +370,7 @@ async def test_a_ref_is_looked_up_in_the_frame_that_gave_it(
 async def test_a_file_picker_is_judged_by_the_page_its_input_is_in(
     address: str, refused: bool
 ) -> None:
-    out = await frame_check.chooser_address_refusal(_ctx(), address)
+    out = await frame_check.chooser_address_refusal(_ctx(), address, "F", "L")
     assert (out or {}).get("code") == ("site_not_allowed" if refused else None)
 
 
@@ -378,3 +381,17 @@ async def test_only_a_ref_of_a_frame_can_be_held_by_a_field_around_it() -> None:
     assert await frame_check.ref_held(_ctx(None), "f1e3") is True
     assert await frame_check.ref_held(_ctx(None), "e3") is False
     assert frames.asked == ["held F1"]
+
+
+async def test_input_checks_each_distinct_frame_and_loader_at_one_address() -> None:
+    from unittest.mock import AsyncMock
+
+    ctx = _ctx()
+    ctx.landing_inward = AsyncMock(
+        side_effect=lambda _url, _tab, frame, loader: (frame, loader) != ("G", "L2")
+    )
+    allowed = [APP, "G", "L2"]
+    assert await frame_check._all_allowed(ctx, [allowed, allowed])
+    ctx.landing_inward.assert_awaited_once_with(APP, "", "G", "L2")
+    assert not await frame_check._all_allowed(ctx, [allowed, [APP, "F", "L1"]])
+    assert not await frame_check._all_allowed(ctx, [[APP, "G", "L1"]])

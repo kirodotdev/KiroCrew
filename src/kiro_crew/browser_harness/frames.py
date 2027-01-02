@@ -34,6 +34,7 @@ check (:meth:`FrameOps.coverage`) reach it.
 from __future__ import annotations
 
 import asyncio
+import enum
 import functools
 import json
 import logging
@@ -67,6 +68,17 @@ SCALE_TOLERANCE_PX = 1.5
 #: Each costs a few calls in its own session (a world, two counts, a pierced DOM),
 #: so a page holding more is refused rather than walked.
 FRAME_COVERAGE_CAP = 32
+
+
+#: The address of the page a held field is in, if that is still the document of *root*: a
+#: srcdoc or blank document answers for the page around it. The worker has the same text.
+_FIELD_ADDRESS = """function (root) {
+    const doc = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get.call(this);
+    let view = doc.defaultView;
+    if (!view || doc.documentElement !== root) return null;
+    while (view.location.protocol === 'about:' && view !== view.parent) view = view.parent;
+    return view.location.href;
+}"""
 
 
 def split_frame_ref(ref: Any) -> tuple[int, str] | None:
@@ -204,6 +216,14 @@ class FrameRegistry:
         """``(frame_id, session_id)`` of every attached child frame directly under
         the tab."""
         return list(self._session.items())
+
+
+class Source(enum.IntEnum):
+    """The browser's verdict on the source of a committed document."""
+
+    OPEN = 0
+    INWARD = 1
+    UNKNOWN = 2
 
 
 async def enable_auto_attach(relay: Any, session_id: str) -> None:
@@ -707,15 +727,77 @@ class FrameOps:
 
     async def url(self, frame_id: str) -> str:
         """Read only the browser's committed URL, before any frame content is read."""
+        return (await self.document(frame_id))[0]
+
+    async def document(self, frame_id: str) -> tuple[str, str]:
+        """``(url, loader id)`` of the document *frame_id* shows, each ``""`` when unknown."""
         if not frame_id:
-            return ""
+            return "", ""
         try:
             sid = self.registry.session_of(frame_id)
-            if sid:
-                return await self.frame_url(frame_id, (sid, None))
-            return (await self._children()).get(frame_id, "")
+            tree = (await self._send("Page.getFrameTree", {}, sid or self.top))["frameTree"]
+            for node in [tree] if sid else tree.get("childFrames") or []:
+                frame = node["frame"]
+                if sid or frame.get("id") == frame_id:
+                    return str(frame.get("url") or ""), str(frame.get("loaderId") or "")
         except Exception:  # noqa: BLE001 - unknown URLs fail the caller's gate closed
-            return ""
+            pass
+        return "", ""
+
+    async def field_root(self, session: str, field: str) -> str:
+        """Hold the document element that names the field's frame."""
+        params = {
+            "objectId": field,
+            "functionDeclaration": "function () { return Object.getOwnPropertyDescriptor("
+            "Node.prototype, 'ownerDocument').get.call(this).documentElement; }",
+        }
+        return str(
+            (await self._send("Runtime.callFunctionOn", params, session))
+            .get("result", {})
+            .get("objectId")
+            or ""
+        )
+
+    async def field_document(self, session: str, root: str) -> tuple[str, str, str]:
+        """Address, frame and loader of the document whose element *root* is."""
+        from kiro_crew.browser_harness.relay import _no_address
+
+        if root:
+            node = (await self._send("DOM.describeNode", {"objectId": root}, session))["node"]
+            tree = (await self._send("Page.getFrameTree", {}, session))["frameTree"]
+            pending = [(tree, "")]
+            while pending:
+                entry, parent_url = pending.pop()
+                frame = entry["frame"]
+                url = (
+                    parent_url if parent_url and _no_address(frame) else str(frame.get("url") or "")
+                )
+                if frame["id"] == node.get("frameId"):
+                    return url, str(frame["id"]), str(frame.get("loaderId") or "")
+                pending.extend((kid, url) for kid in entry.get("childFrames") or [])
+        return "", "", ""
+
+    async def field_matches(self, session: str, field: str, root: str, url: str) -> bool:
+        """Whether *field* is still in the document of *root*, at the page of *url*: one call,
+        the last look before it gets files."""
+        from kiro_crew.browser_harness.relay import _page_of
+
+        call = {
+            "objectId": field,
+            "functionDeclaration": _FIELD_ADDRESS,
+            "arguments": [{"objectId": root}],
+            "returnByValue": True,
+        }
+        try:
+            out = await self._send("Runtime.callFunctionOn", call, session)
+        except Exception:  # the field or its document cannot be verified
+            return False
+        now = out.get("result", {}).get("value")
+        return (
+            not out.get("exceptionDetails")
+            and isinstance(now, str)
+            and _page_of(now) == _page_of(url)
+        )
 
     def frame_of(self, tag: int) -> str:
         return self.registry.frame_of(tag)
@@ -774,7 +856,9 @@ class FrameOps:
             nodes.append(n)
         return tag, url, nodes
 
-    async def focused(self, url_allowed: Callable[[str], Awaitable[bool]]) -> dict[str, Any] | None:
+    async def focused(
+        self, url_allowed: Callable[[str, str], Awaitable[bool]]
+    ) -> dict[str, Any] | None:
         """The focused field inside the child frame that holds focus, or ``None``.
 
         WHICH frame holds focus is read from the browser, not from any frame's
@@ -789,7 +873,9 @@ class FrameOps:
         """
         try:
             frame_id = await self.focus_frame()
-            if not frame_id or not await url_allowed(await self._url_in(self.top, frame_id)):
+            if not frame_id or not await url_allowed(
+                await self._url_in(self.top, frame_id), frame_id
+            ):
                 return None
             # One the outline left out, or in the page's own frame, is read here only.
             where = await self.where(frame_id) or await self._local_world(frame_id)
@@ -799,7 +885,7 @@ class FrameOps:
             # What was inspected still holds focus, itself, and still shows an allowed page.
             if await self.focus_frame(where) or await self.focus_frame() != frame_id:
                 return None
-            if not await url_allowed(await self._url_in(self.top, frame_id)):
+            if not await url_allowed(await self._url_in(self.top, frame_id), frame_id):
                 return None
         except Exception:  # noqa: BLE001 - unreadable: the caller fails closed
             return None
@@ -861,7 +947,7 @@ class FrameOps:
         return total
 
     async def coverage(
-        self, top_unchecked: int, url_allowed: Callable[[str], Awaitable[bool]]
+        self, top_unchecked: int, url_allowed: Callable[[str, str], Awaitable[bool]]
     ) -> str:
         """Why the frames the top walk could not read are not all checked, or
         ``""`` when every one of them is.
@@ -916,8 +1002,8 @@ class FrameOps:
                 f"the page holds {top_unchecked} frame(s) the walk cannot read, "
                 f"{direct} with a frame session, {read} read through the tab"
             )
-        for _frame_id, sid, _parent in sessions:
-            why = await self._frame_coverage(sid, url_allowed)
+        for frame_id, sid, _parent in sessions:
+            why = await self._frame_coverage(frame_id, sid, url_allowed)
             if why:
                 return why
         return ""
@@ -976,14 +1062,14 @@ class FrameOps:
         return out
 
     async def _local_coverage(
-        self, frame_id: str, url: str, url_allowed: Callable[[str], Awaitable[bool]]
+        self, frame_id: str, url: str, url_allowed: Callable[[str, str], Awaitable[bool]]
     ) -> tuple[str, int]:
         """Why the same-process frame *frame_id* is not covered, else ``("", n)``
         with *n* the frames inside it that its own walk read (:meth:`coverage`)."""
         host = "a same-site frame"
         try:
             host = urlsplit(url).hostname or host
-            if not await url_allowed(url):
+            if not await url_allowed(url, frame_id):
                 return f"{host}: a site the browser may not read", 0
             self.registry.local.add(frame_id)
             where = await self.where(frame_id)
@@ -1013,7 +1099,9 @@ class FrameOps:
             except Exception:  # noqa: BLE001 - already off or gone: nothing to undo
                 pass
 
-    async def _frame_coverage(self, sid: str, url_allowed: Callable[[str], Awaitable[bool]]) -> str:
+    async def _frame_coverage(
+        self, frame_id: str, sid: str, url_allowed: Callable[[str, str], Awaitable[bool]]
+    ) -> str:
         """Why the OOPIF on session *sid* is not covered, or ``""`` (:meth:`coverage`)."""
         from kiro_crew.browser_harness import dom_census  # deferred: keeps list-time imports small
 
@@ -1023,7 +1111,7 @@ class FrameOps:
             url = str(((tree.get("frameTree") or {}).get("frame") or {}).get("url") or "")
             # Only the host names the frame: a path or query can carry a token.
             host = urlsplit(url).hostname or host
-            if not await url_allowed(url):
+            if not await url_allowed(url, frame_id):
                 return f"{host}: a site the browser may not read"
             ctx = await self._isolated(sid)
             if ctx is None:

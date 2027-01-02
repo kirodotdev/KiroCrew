@@ -41,12 +41,12 @@ def _not_ext(url: str) -> bool:
     return "ext.example" not in url
 
 
-async def _allow_all(url: str) -> bool:
+async def _allow_all(url: str, _frame: str = "") -> bool:
     """The frame gate ``FrameOps.coverage`` awaits, allowing every site."""
     return _any_url(url)
 
 
-async def _refuse_ext(url: str) -> bool:
+async def _refuse_ext(url: str, _frame: str = "") -> bool:
     """The frame gate ``FrameOps.coverage`` awaits, refusing the proxy frame's site."""
     return _not_ext(url)
 
@@ -344,7 +344,7 @@ async def test_a_frame_with_no_committed_url_is_not_covered() -> None:
     ops_, _reg = _word_page(proxy={"url": ""})
     gate = ops._frame_url_allowed
     assert "may not read" in await ops_.coverage(
-        1, lambda url: gate(ops.OpContext(helper=_no_helper), url)
+        1, lambda url, frame: gate(ops.OpContext(helper=_no_helper), url, frame)
     )
 
 

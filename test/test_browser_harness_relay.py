@@ -472,6 +472,7 @@ async def test_the_daemon_cannot_open_a_tab_and_the_gateway_opens_each_in_its_co
         "Target.attachToTarget",
         "Emulation.setFocusEmulationEnabled",
         "Network.enable",
+        "Target.setAutoAttach",
         "Target.setDiscoverTargets",
     )
     sent = [(m["method"], m.get("params")) for m in browser.seen if m["method"] not in skip]

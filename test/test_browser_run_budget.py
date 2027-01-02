@@ -75,6 +75,7 @@ class Supervisor:
         self.relay = MagicMock()
         self.relay.agent_targets.side_effect = lambda: list(self.ledger)
         self.relay.context_of.return_value = ""  # every tab in the default context
+        self.relay.inward_documents = {}  # every document came from a public address
 
     def status(self) -> dict[str, Any]:
         return {"browser": {"kind": "kiro_chromium", "headless": True}, "connection": "connected"}

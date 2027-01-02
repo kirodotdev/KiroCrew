@@ -73,6 +73,8 @@ class Page:
         return int((end - self.t0) * 100)
 
     async def helper(self, name: str, **kw: Any) -> Any:
+        if name == "current_tab":
+            return {"url": "https://page.example/"}
         if name == "closed_secret_count":
             return 0
         if name == "frame_owner_count":

@@ -9,12 +9,13 @@ frames in the headless Chromium ``KIROCREW_TEST_CHROMIUM`` names.
 from __future__ import annotations
 
 import dataclasses
+import html
 import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from browser_upload_helpers import run_upload, sent
@@ -25,6 +26,7 @@ from test_browser_walker_shadow import CHROMIUM_ENV
 
 from kiro_crew import browser_host_trust as bht
 from kiro_crew.browser_harness import frames as fr
+from kiro_crew.browser_harness import helper_worker
 from kiro_crew.browser_harness import live_hub as hub_mod
 from kiro_crew.browser_harness import ops, upload
 from kiro_crew.browser_harness.host_vet import HostCheck
@@ -50,17 +52,27 @@ class _Relay:
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.given: dict[str, Any] = {}
+        self.owner = "F"
         self.url = FRAME
         self.field: dict[str, Any] = {"subtype": "node", "objectId": "o1"}
         self.fails = ""
 
-    async def send(self, method: str, params: dict[str, Any], sid: str) -> dict[str, Any]:
+    async def send(
+        self, method: str, params: dict[str, Any], sid: str, **_kw: Any
+    ) -> dict[str, Any]:
         assert sid == "S", "every message is for the frame's own session"
         self.sent.append(method)
         if method == self.fails:
             raise CdpError(method, {"message": "Cannot find context with specified id"})
         if method == "Page.getFrameTree":
-            return {"frameTree": {"frame": {"id": "F", "url": self.url}}}
+            return {"frameTree": {"frame": {"id": "F", "url": self.url, "loaderId": "L"}}}
+        if method == "Runtime.callFunctionOn" and params.get("arguments"):
+            assert params["arguments"] == [{"objectId": "root"}]
+            return {"result": {"value": self.url}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"objectId": "root"}}
+        if method == "DOM.describeNode":
+            return {"node": {"frameId": self.owner}}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 3}
         if method == "Runtime.evaluate" and "snapshot" in params["expression"]:
@@ -83,7 +95,7 @@ def _one_frame(relay: Any) -> fr.FrameOps:
     return fr.FrameOps(relay, "TOP", registry, "walker")
 
 
-async def _fine(_url: str) -> None:
+async def _fine(_url: str, _owner: str, _loader: str) -> None:
     return None
 
 
@@ -94,11 +106,13 @@ async def _give(relay: Any, judge: Any = _fine, tag: int = 1) -> Any:
 async def test_the_field_is_held_before_the_frame_s_address_is_judged() -> None:
     relay, judged = _Relay(), []
 
-    async def judge(url: str) -> None:
-        judged.append((url, relay.sent[-2:]))
+    async def judge(url: str, _owner: str, _loader: str) -> None:
+        judged.append((url, list(relay.sent)))
 
     assert await _give(relay, judge) == {"ok": True}
-    assert judged == [(FRAME, ["Runtime.evaluate", "Page.getFrameTree"])]
+    ((url, calls),) = judged
+    assert url == FRAME and calls.index("Runtime.evaluate") < calls.index("DOM.describeNode")
+    assert calls[-1] == "Page.getFrameTree"
     assert relay.given == {"files": ["/s/a.txt"], "objectId": "o1"}
     # A takeover cuts an op short where it waits, and its staged copy is then dropped: a
     # field that has its files is waited on no more.
@@ -108,7 +122,7 @@ async def test_the_field_is_held_before_the_frame_s_address_is_judged() -> None:
 async def test_a_frame_that_is_refused_gets_no_file_and_frees_the_field() -> None:
     relay, no = _Relay(), {"ok": False, "code": "site_not_allowed", "error": "no"}
 
-    async def judge(_url: str) -> dict[str, Any]:
+    async def judge(_url: str, _owner: str, _loader: str) -> dict[str, Any]:
         return no
 
     assert await _give(relay, judge) is no
@@ -164,6 +178,19 @@ class _Frames:
     async def url(self, _frame: str) -> str:
         return await self.url_for_ref(1)
 
+    async def document(self, _frame: str) -> tuple[str, str]:
+        return await self.url_for_ref(1), "L"
+
+    async def field_root(self, _session: str, _field: str) -> str:
+        return "root"
+
+    async def field_matches(self, _session: str, _field: str, _root: str, _url: str) -> bool:
+        return True
+
+    async def field_document(self, _session: str, _root: str) -> tuple[str, str, str]:
+        url, loader = await self.document("F")
+        return url, "F", loader
+
     async def _send(self, method: str, params: dict[str, Any], _sid: str) -> dict[str, Any]:
         if method == "DOM.setFileInputFiles":
             self.given.append(params["files"])
@@ -183,7 +210,7 @@ def receipt(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
 def _ctx(tmp_path: Path, frames: Any, **more: Any) -> ops.OpContext:
     async def helper(name: str, **_kw: Any) -> Any:
         assert name in ("current_tab", "landing_url"), f"{name}: the files are not the page's"
-        return {"url": PAGE} if name == "current_tab" else [PAGE]
+        return {"url": PAGE} if name == "current_tab" else [[PAGE, "F", "L"]]
 
     return ops.OpContext(
         helper=helper, upload_dir=tmp_path / "staged", frames=lambda: frames, **more
@@ -315,6 +342,7 @@ def route(monkeypatch: pytest.MonkeyPatch, _floor_monkeypatch: pytest.MonkeyPatc
     hub_mod.reset_live_hub()
     supervisor = _Supervisor()
     supervisor.tab = {"targetId": "T1", "url": PAGE, "title": "t"}
+    supervisor.relay.came_from_inward = AsyncMock(return_value=0)
     _install(monkeypatch, supervisor)
     _no_stream(monkeypatch)
     frames = _Frames(FRAME)
@@ -571,7 +599,7 @@ async def test_a_real_frame_that_moves_after_its_address_was_judged_gets_nothing
         await ops.run_op("snapshot", {}, tab.ctx)
         there = _url(ports, to, FORM % "")
 
-        async def moves(_url: str) -> None:
+        async def moves(_url: str, _owner: str, _loader: str) -> None:
             await tab.js(f"document.querySelector('iframe').src = {there!r}")
 
             async def moved() -> bool:
@@ -581,3 +609,186 @@ async def test_a_real_frame_that_moves_after_its_address_was_judged_gets_nothing
 
         out = await upload._give_frame(tab.frames, (1, "e1"), [str(file)], moves)
         assert out == {"ok": False} and await _title(tab) == ""
+
+
+@pytest.mark.parametrize("then", [(FRAME + "/private", "L"), (FRAME, "L2")])
+async def test_a_frame_that_goes_on_while_it_is_judged_gets_no_file(
+    tmp_path: Path, receipt: Path, then: tuple[str, str]
+) -> None:
+    now, asked = (FRAME, "L"), []
+
+    class Moves(_Frames):
+        async def document(self, _frame: str) -> tuple[str, str]:
+            return now
+
+    async def inward(*where: str) -> int:
+        nonlocal now
+        if _left(tmp_path) and where[3:]:  # the last look, once the files were copied
+            asked.append(where[3])
+            now = then
+        return 0
+
+    frames = Moves(FRAME)
+    ctx = _ctx(tmp_path, frames, approved_host="files.example", landing_inward=inward)
+    out = await run_upload(ctx, {"ref": "f1e1", "path": str(receipt)})
+    assert out["ok"] is False and frames.given == [] and _left(tmp_path) == []
+    assert asked[-1] == "L"
+
+
+async def test_file_owner_must_still_be_the_judged_frame() -> None:
+    relay = _Relay()
+
+    async def judge(*_row: str) -> None:
+        relay.owner = "other"
+
+    assert await _give(relay, judge) == {"ok": False}
+    assert not relay.given
+
+
+@pytest.mark.parametrize("inner", [FRAME + "/nested", "about:srcdoc"])
+async def test_framed_file_uses_the_nested_document_and_allows_query_changes(inner: str) -> None:
+    class Nested(_Relay):
+        async def send(
+            self, method: str, params: dict[str, Any], sid: str, **kw: Any
+        ) -> dict[str, Any]:
+            out = await super().send(method, params, sid, **kw)
+            if (
+                method == "Runtime.callFunctionOn"
+                and params.get("arguments")
+                and not inner.startswith("about:")
+            ):
+                return {"result": {"value": inner}}
+            if method == "Page.getFrameTree":
+                out["frameTree"]["childFrames"] = [
+                    {"frame": {"id": "K", "url": inner, "loaderId": "child"}}
+                ]
+            return out
+
+    relay = Nested()
+    relay.owner = "K"
+
+    async def judge(url: str, owner: str, loader: str) -> None:
+        nonlocal inner
+        assert (url, owner, loader) == (FRAME if inner == "about:srcdoc" else inner, "K", "child")
+        inner += "?step=2"
+        relay.url += "?step=2"
+
+    assert await _give(relay, judge) == {"ok": True}
+    assert relay.sent[-1] == "DOM.setFileInputFiles"
+
+
+@real
+@pytest.mark.parametrize("srcdoc", [False, True])
+async def test_nested_same_origin_field_receives_the_file(
+    tmp_path: Path, ports: tuple[int, int], srcdoc: bool  # noqa: F811
+) -> None:
+    async with _tab(tmp_path) as tab:
+        form = FORM % " parent.document.title = document.title;"
+        if srcdoc:
+            page = _framed(ports, ("localhost",), f'<iframe srcdoc="{html.escape(form)}"></iframe>')
+        else:
+            page = _framed(ports, ("localhost", "localhost"), form)
+        await tab.open(_url(ports, "top", page), 1)
+        assert (await _shown(tab, tmp_path))["ok"]
+
+        async def read() -> bool:
+            return await _title(tab) == "receipt.txt:total 12.50"
+
+        await async_wait_until(read)
+
+
+@real
+async def test_a_real_field_that_moves_to_another_document_gets_nothing(
+    tmp_path: Path, ports: tuple[int, int]  # noqa: F811
+) -> None:
+    file = tmp_path / "receipt.txt"
+    file.write_text("total 12.50", encoding="utf-8")
+    async with _tab(tmp_path) as tab:
+        page = _framed(ports, ("localhost",), FORM % "" + '<iframe srcdoc="<p>"></iframe>')
+        await tab.open(_url(ports, "top", page), 1)
+        await ops.run_op("snapshot", {}, tab.ctx)
+        where = await tab.frames.where(tab.frames.frame_of(1))
+        assert where is not None
+
+        async def inside(expression: str) -> Any:
+            params = {"expression": expression, "contextId": where[1], "returnByValue": True}
+            out = await tab.relay.send("Runtime.evaluate", params, where[0])
+            return out["result"].get("value")
+
+        async def moves(*_row: str) -> None:
+            await inside("frames[0].document.body.append(document.querySelector('input'))")
+
+        out = await upload._give_frame(tab.frames, (1, "e1"), [str(file)], moves)
+        assert out == {"ok": False}
+        assert await inside("frames[0].document.querySelector('input').files.length") == 0
+
+
+@pytest.mark.parametrize("address", [None, FRAME + "/else", FRAME + "?q"])
+async def test_frame_checks_the_held_document_last(address: str | None) -> None:
+    class Field(_Relay):
+        async def send(
+            self, method: str, params: dict[str, Any], sid: str, **kw: Any
+        ) -> dict[str, Any]:
+            out = await super().send(method, params, sid, **kw)
+            if method == "Runtime.callFunctionOn" and params.get("arguments"):
+                return {"result": {"value": address}}
+            return out
+
+    relay = Field()
+    accepted = address == FRAME + "?q"
+    assert (await _give(relay))["ok"] is accepted
+    assert bool(relay.given) is accepted
+    if accepted:
+        assert relay.sent[-2:] == ["Runtime.callFunctionOn", "DOM.setFileInputFiles"]
+
+
+async def test_held_address_readers_agree() -> None:
+    assert fr._FIELD_ADDRESS == helper_worker._FIELD_ADDRESS
+
+
+@real
+@pytest.mark.parametrize(("via", "navigate"), [("input", False), ("drop", False), ("drop", True)])
+async def test_app_page_receives_the_file_only_at_the_judged_path(
+    tmp_path: Path, ports: tuple[int, int], via: str, navigate: bool  # noqa: F811
+) -> None:
+    body = (
+        FORM % ""
+        if via == "input"
+        else (
+            '<body style="height:100vh" ondragover="event.preventDefault()" '
+            'ondrop="event.preventDefault(); document.title=String(event.dataTransfer.files.length)">Drop</body>'
+        )
+    )
+    if navigate:
+        body += "<script>document.ondragenter = () => history.pushState(null, '', '/next')</script>"
+    url = _url(ports, "top", body)
+    async with _tab(tmp_path) as tab:
+        await tab.open(url, 0)
+        ctx = dataclasses.replace(
+            tab.ctx,
+            sites=(url,),
+            url_allowed=lambda address: address == url,
+            upload_dir=tmp_path / "staged",
+        )
+        args: dict[str, Any] = {"via": via}
+        if via == "input":
+            out = await ops.run_op("snapshot", {}, ctx)
+            (line,) = [row for row in out["snapshot"].splitlines() if "[file]" in row]
+            args["ref"] = line.split("[ref=")[1].split("]")[0]
+        else:
+            args.update(x=30, y=30)
+        file = tmp_path / "receipt.txt"
+        file.write_text("total 12.50", encoding="utf-8")
+        result = await run_upload(ctx, {**args, "path": str(file)})
+        if navigate:
+            assert result["ok"] is False and result["code"] == "frame_refused"
+            assert await tab.js("location.pathname") == "/next"
+            assert await tab.js("document.title") == ""
+            return
+        assert result["ok"]
+
+        async def delivered() -> bool:
+            title = await tab.js("document.title")
+            return title == ("receipt.txt:total 12.50" if via == "input" else "1")
+
+        await async_wait_until(delivered)

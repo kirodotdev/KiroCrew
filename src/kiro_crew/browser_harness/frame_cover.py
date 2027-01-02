@@ -150,7 +150,7 @@ async def can_cover(ctx: _ops.OpContext, at: str = "") -> bool:
     try:
         owners = await ctx.helper("frame_owner_count", coverable=True)
         if frames is not None and await _frames_hold(
-            frames, lambda url: _ops._frame_url_allowed(ctx, url)
+            frames, lambda url, frame: _ops._frame_url_allowed(ctx, url, frame)
         ):
             return False
     except Exception:  # noqa: BLE001 - no tree, or not for certain
@@ -158,7 +158,9 @@ async def can_cover(ctx: _ops.OpContext, at: str = "") -> bool:
     return bool(seen == owners)
 
 
-async def _frames_hold(frames: _frames.FrameOps, allowed: Callable[[str], Awaitable[bool]]) -> bool:
+async def _frames_hold(
+    frames: _frames.FrameOps, allowed: Callable[[str, str], Awaitable[bool]]
+) -> bool:
     """Whether a frame the live view reads holds a filled secret field, or cannot be asked. The
     same frames as in ``FrameOps.count``, but one at an address that is not *allowed* is left out
     unread: it is blank like all of them."""
@@ -167,7 +169,7 @@ async def _frames_hold(frames: _frames.FrameOps, allowed: Callable[[str], Awaita
     asks = f"{frames.walker}.askedValues() + {frames.walker}.secretValues()"
     for frame, sid in known:
         url = await frames._url_in(frames.top, frame)
-        if not await allowed(url):
+        if not await allowed(url, frame):
             continue
         where = (sid, await frames._isolated(sid)) if sid else await frames.where(frame)
         if where is None and frame not in frames.registry.local:
@@ -188,7 +190,7 @@ async def take(
     and add to *notes* what the picture lacks. Answers whether all of that is certain, and the
     refusal where the page itself is the reason. Without the first the picture is not kept."""
     url = await _address(ctx)
-    if url != "about:blank" and not await _ops.landing_passes(ctx, url):
+    if not await _ops.landing_passes(ctx, url):
         return False, None
     try:
         # The address last: what stands in it is not looked at again.

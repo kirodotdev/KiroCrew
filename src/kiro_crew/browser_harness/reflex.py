@@ -968,14 +968,7 @@ class Loop:
 
 async def _landed_refusal(ctx: _ops.OpContext) -> dict[str, Any] | None:
     """The URL gate on the page the tab is on now, before it is read or sent."""
-    try:
-        state = await _ops._page(ctx, "state")
-    except Exception:  # noqa: BLE001 - mid-navigation; the next read judges it
-        return None
-    href = str(state.get("href", "")) if isinstance(state, dict) else ""
-    if href and href != "about:blank":
-        return await _ops._refuse_committed_url(ctx, href)
-    return None
+    return await _ops._refuse_current_url(ctx)
 
 
 def _handoff(label: str) -> str:
