@@ -161,13 +161,16 @@ def test_a_remote_worker_is_never_flagged_stalled_here():
     assert only == {"worker": "", "stale_at_ms": 0, "looping": False, "remote_running_until_ms": 0}
 
 
-def _record(running=True, pending=False, crew="connected", ingested=_stamp(1), roster=True):
+def _record(
+    running=True, pending=False, crew="connected", ingested=_stamp(1), roster=True, read_at=None
+):
     return SimpleNamespace(
         running=running,
         pending_approval=pending,
         crew_state=crew,
         ingested_at=ingested,
         roster_read=roster,
+        roster_read_at=read_at or (ingested if roster else None),
     )
 
 
@@ -204,7 +207,9 @@ def test_a_pull_that_did_not_read_the_roster_never_renews_the_running_bound(monk
 
     heard = _remote_board(monkeypatch)
     crew_work.remote_moved("chat-7", "r", _record(ingested=_stamp(9)))
-    crew_work.remote_moved("chat-7", "r", _record(ingested=_stamp(0), roster=False))
+    crew_work.remote_moved(
+        "chat-7", "r", _record(ingested=_stamp(0), roster=False, read_at=_stamp(9))
+    )
     (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
     read_at = (NOW - timedelta(minutes=9)).timestamp()
     assert only["remote_running_until_ms"] == int((read_at + REMOTE_PULL_FRESH_SECS) * 1000)

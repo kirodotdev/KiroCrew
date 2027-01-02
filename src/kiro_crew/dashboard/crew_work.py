@@ -469,10 +469,8 @@ def remote_moved(board: str, item_id: str, record: Any) -> None:
     up = getattr(record, "crew_state", None) in ("connected", "connecting")
     running = up and getattr(record, "running", False)
     running = running and not getattr(record, "pending_approval", False)
-    if running and not getattr(record, "roster_read", False):
-        return
     if running:
-        stamp = getattr(record, "ingested_at", None)
+        stamp = getattr(record, "roster_read_at", None)
         at = parse_stamp(stamp) if stamp else None
         if at is not None:
             until = int((at.timestamp() + REMOTE_PULL_FRESH_SECS) * 1000)
