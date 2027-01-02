@@ -170,7 +170,7 @@ def test_a_dropped_notice_is_counted_and_said(monkeypatch, caplog):
         "id), 2",
     ]
     assert "a wait one of them would have ended runs to its own end" in said[0]
-    assert said[0].endswith("and one a failed turn lost is not told")
+    assert said[0].endswith("and one that lost its turn is not told")
     assert held._DROPPED == {"session": 5, "notice": 1, "text": 0, "id": 2}
     assert list(held._HELD) == ["s5"]
     assert list(held._HELD["s5"]) == ["n"]
@@ -206,12 +206,12 @@ def test_a_notice_whose_id_is_not_kept_is_counted(caplog, notice_id):
     assert [r.levelname for r in caplog.records if r.name == held.__name__] == ["WARNING"]
 
 
-def test_a_notice_kas_starts_a_turn_for_is_not_held():
+def test_a_notice_kas_starts_a_turn_for_ends_no_sleep():
     """An idle session's notice opens a wake turn: no turn is running to hold it for."""
     from kiro_crew.agent_sdk import held_job_notices as held
 
     assert jobs.observe_frame(SID, _notice_row(buffered=False)) is True
-    assert SID not in held._HELD
+    assert held.take_for_wait(SID, "w1") is False
 
 
 def test_a_user_steer_read_mid_turn_leaves_a_held_notice():

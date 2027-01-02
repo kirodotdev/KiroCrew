@@ -1139,9 +1139,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 ):
                     if _webhook_inbox is not None:
                         _webhook_inbox.note_dropped(slot.key, removed_queue)
-                from kiro_crew.dashboard import stop_report_hold
+                from kiro_crew.dashboard import failed_job_turns, stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)
+                # Nor is the edited turn told a job's result the cut part left unread.
+                failed_job_turns.forget(state, slot.key, session_key)
                 # A report still queued for the cut suffix is settled as a held one is: a
                 # completion, or a recovery that replays one (its debt is keyed by its text).
                 settle_drained_subagent_notices(
