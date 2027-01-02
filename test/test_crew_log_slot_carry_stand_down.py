@@ -1,6 +1,6 @@
 """A slot carry that did not land closes no older crew log, so the sweep keeps them all.
 
-``emit_session._write_carries`` queues each older unit's ``superseded`` close only after
+``emit_carry._write_carries`` queues each older unit's ``superseded`` close only after
 the carry's one group commit landed. The two stand-downs between the fold and that
 commit -- a state too large for one entry, and a store that refuses the append -- each
 return before the closes, so the older units stay the slot's only record of its state

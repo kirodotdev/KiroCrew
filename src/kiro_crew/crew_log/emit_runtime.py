@@ -21,6 +21,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 
 from kiro_crew.crew_log.emit_state import (
@@ -149,11 +150,16 @@ def _writer() -> "CrewLogWriter":
                 # Imported here: the writer modules stay off the gateway boot path.
                 from kiro_crew.crew_log import writer_groups
                 from kiro_crew.crew_log.writer import DEFAULT_LIMITS, CrewLogWriter
+                from kiro_crew.crew_log.writer_limits import configured_lanes
 
                 _writer_instance = CrewLogWriter(
                     _late_handle,
                     executor=_writer_pool,
-                    limits=_next_limits if _next_limits is not None else DEFAULT_LIMITS,
+                    limits=(
+                        _next_limits
+                        if _next_limits is not None
+                        else replace(DEFAULT_LIMITS, lanes=configured_lanes())
+                    ),
                     retry_delay=_late_retry_delay,
                     on_grew=_notify_growth,
                     warnings=warnings,

@@ -4742,6 +4742,7 @@ directions. Regenerated from that call, every marked path:
 - `instances.enabled`, `instances.tunnel_base_port`
 - `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`
 - `messaging.dm_scope`
+- `session.crew_log_writer_lanes`
 - `slack.transport`
 - `tunnel.enabled`, `tunnel.name_mode`, `tunnel.name_override`, `tunnel.relay_enabled`, `tunnel.relay_lease_credential`, `tunnel.relay_lease_region`, `tunnel.relay_lease_token_type`, `tunnel.relay_lease_url`
 

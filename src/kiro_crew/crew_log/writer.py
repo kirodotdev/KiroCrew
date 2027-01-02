@@ -1241,7 +1241,7 @@ class CrewLogWriter:
 
         A ``FOLLOW_ON`` the job submits for its OWN unit continues it -- a late write that
         moves itself onto its slot's lane (``late_writes.hand_to_carrier``), a carry doing
-        the same (``emit_session._write_carries``). Queued at the tail it would land after
+        the same (``emit_carry._write_carries``). Queued at the tail it would land after
         jobs submitted after the job, so :meth:`submit` hands it back here, and the caller
         puts it where the job was, ahead of them, and ends the pass so the next claim takes
         the unit on its lane. Per thread, and restored on the way out, so a job that writes

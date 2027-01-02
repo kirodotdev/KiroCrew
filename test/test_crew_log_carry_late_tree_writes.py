@@ -1,7 +1,7 @@
 """A tree record that lands in a slot's older unit keeps that unit through retention.
 
 A slot holding a session-tree or creation record keeps every older unit: its carry stands
-down (``emit_session._holds_tree_record``). A record whose writer resolved the older unit
+down (``emit_carry._holds_tree_record``). A record whose writer resolved the older unit
 before the reset (``session_handoff._move_tree_edge`` reads the target's id before it
 awaits the recipient's) is appended where it was named, as every tree record is, and may
 land after the carry read the unit or after the unit was closed ``superseded``. The tree,

@@ -69,7 +69,7 @@ def _record_on_slot_lane(
     """Append one ledger entry for *slot* in ONE writer job, and answer with its receipt.
 
     The job runs in *session_id*'s bucket, and the writer holds one slot's units to one
-    lane (``writer_groups``), so the successor's carry commit (``emit_session._write_carries``)
+    lane (``writer_groups``), so the successor's carry commit (``emit_carry._write_carries``)
     runs wholly before or wholly after it. In the job: when a later unit of *slot* already
     carried *fold* (:func:`~kiro_crew.crew_log.late_writes.hand_to_carrier`), the same job
     is handed to the slot's newest unit, whose own bucket runs it and asks again;

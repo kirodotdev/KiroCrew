@@ -182,7 +182,7 @@ CARRIED_SESSION_FOLD_NAMES: Final[tuple[str, ...]] = ("status",)
 #: The folds a slot's newest unit CARRIES: every slot-keyed fold, advertised or part of
 #: one, every tree fold, and the session folds above. No fold carries a retired type's
 #: entry or an app's own guest entry, so an older unit holding one is never closed
-#: ``superseded`` (``emit_session._fold_carry``). A ``session/carried`` entry holds
+#: ``superseded`` (``emit_carry._fold_carry``). A ``session/carried`` entry holds
 #: one of them's state over every unit the slot ran under before it, and the drivers that
 #: fold a slot's units replace the state with it
 #: (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`), so a unit the slot
