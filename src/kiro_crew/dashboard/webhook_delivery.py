@@ -195,13 +195,20 @@ async def _resolve_slot(state: DashboardState, target: dict[str, str], label: st
 
 
 def _clean(text: str) -> str:
-    """*text* with credentials and exfiltration links redacted and prompt markers inert."""
-    from kiro_crew.context_assembly.markers import neutralize_untrusted_text
+    """*text* with credentials and exfiltration links redacted and prompt markers inert.
+
+    The dashed turn fences go too: the turn scan leaves them alone, and this text is
+    placed in the turn.
+    """
+    from kiro_crew.context_assembly.markers import (
+        _neutralize_dashed_turn_fences,
+        neutralize_untrusted_text,
+    )
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
     text, _ = redact_exfiltration_urls(text)
     text, _ = redact_credentials(text)
-    return neutralize_untrusted_text(text)
+    return _neutralize_dashed_turn_fences(neutralize_untrusted_text(text))
 
 
 def _app_refusal(app: str, target: dict[str, str]) -> str:

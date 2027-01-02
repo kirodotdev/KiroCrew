@@ -34,6 +34,7 @@ from kiro_crew.agent_switch_command import pickable_agent_names
 from kiro_crew.context_assembly.markers import (
     UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE,
     UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN,
+    _neutralize_dashed_turn_fences,
     neutralize_sender_tag,
     neutralize_untrusted_text,
 )
@@ -786,8 +787,12 @@ def _quoted_message_turn(target: "DiscordTargetMessage") -> str:
     # match is neutralized here and they find nothing. And any line break other
     # than ``\n`` could later become one and start an unindented line, so every
     # boundary ``str.splitlines`` knows becomes ``\n`` FIRST: the scrubs then see
-    # the same lines the indent is applied to.
-    scrubbed = neutralize_sender_tag(neutralize_untrusted_text("\n".join(body.splitlines())))
+    # the same lines the indent is applied to. The dashed turn fences are scrubbed
+    # here too: the turn scan leaves them alone, since two surfaces put real ones in a
+    # turn, so nothing later removes one from the quote.
+    scrubbed = neutralize_sender_tag(
+        _neutralize_dashed_turn_fences(neutralize_untrusted_text("\n".join(body.splitlines())))
+    )
     body = "\n".join(f"    {line}" for line in scrubbed.split("\n"))
     lines = [
         f'[Sent with "Ask Kiro about this" on a Discord message{author}.]',
