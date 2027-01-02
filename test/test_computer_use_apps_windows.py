@@ -108,6 +108,13 @@ class TestTransientPopupsAreNotApplications:
             assert resolved.window_id == 0x3950136, f"popup_first={popup_first}"
             assert resolved.window_title == "Untitled - Paint"
 
+    def test_a_tooltip_of_task_manager_is_not_task_manager(self, monkeypatch) -> None:
+        """Seen on Windows Server 2025: with its menu open, the window on top is a tooltip."""
+        tip = _info(hwnd=6, title="PopupHost", cls="Xaml_WindowedPopupClass", exe="Taskmgr.exe")
+        real = _info(hwnd=5, title="Task Manager", cls="TaskManagerWindow", exe="Taskmgr.exe")
+        monkeypatch.setattr(ffi, "window_list", lambda: (tip, real))
+        assert apps_windows.resolve_app("taskmgr").window_title == "Task Manager"
+
     def test_a_real_window_whose_class_merely_CONTAINS_popup_is_kept(self, monkeypatch) -> None:
         # The exclusion is a PREFIX test, so an ordinary application that happens to
         # have "Popup" somewhere in its class name is not silently unreachable.
