@@ -346,51 +346,85 @@ def _mmr_rerank(
     max_score = max(c[score_key] for c in candidates)
     if max_score <= 0:
         max_score = 1.0
-    n = len(candidates)
     texts = [c.get(text_key, "") for c in candidates]
-    token_cache: list[set[str] | None] = [None] * n
     if not all(type(t) is str for t in texts):
         # A non-str text raises in _tokenize; tokenizing every row up front raises
         # it before any score is divided, exactly where the eager pass does.
-        token_cache = [_tokenize(t) for t in texts]
-
-    def _tokens(i: int) -> set[str]:
-        tokens = token_cache[i]
-        if tokens is None:
-            tokens = token_cache[i] = _tokenize(texts[i])
-        return tokens
-
-    if min(limit, n) <= 0:
+        for text in texts:
+            _tokenize(text)
+    if limit <= 0:
         return []
+    bounds = [lam * (c[score_key] / max_score) for c in candidates]
+    return [candidates[i] for i in _mmr_select(bounds, texts.__getitem__, limit=limit, lam=lam)]
 
+
+def _mmr_select(
+    bounds: list[float],
+    text_of: Callable[[int], str],
+    *,
+    limit: int,
+    lam: float,
+    more: Callable[[float], bool] | None = None,
+) -> list[int]:
+    """The indexes of up to *limit* candidates, in the order MMR picks them.
+
+    ``bounds[i]`` is the relevance term of candidate *i* and ``text_of(i)`` its text, which
+    is asked for only when the candidate has to be compared.
+
+    A caller that has read only the head of its ranking passes *more*. A step that has
+    visited every candidate calls it with the best MMR value it found. It either appends
+    the relevance terms of further candidates to *bounds* and returns ``True``, or returns
+    ``False`` because no unread candidate has a relevance term that reaches that value.
+    Such a caller adds its candidates by falling relevance, NaN last.
+    """
     # bounds[i] is the relevance term, an upper bound on candidate i's MMR value when
     # 1 - lam >= 0: the diversity penalty (1 - lam) * max_sim is then >= 0 because
     # Jaccard is in [0, 1], and a float a - b with b >= 0 never exceeds a. Scanning
     # candidates by descending bound, a candidate whose bound is strictly below the
     # best MMR found in the step cannot win or tie, and neither can any after it.
     # A NaN or infinite bound breaks that ordering, so such pools scan every row.
-    bounds = [lam * (c[score_key] / max_score) for c in candidates]
     can_stop = lam <= 1 and all(math.isfinite(b) for b in bounds)
-    order = sorted(range(n), key=lambda i: (-bounds[i], i)) if can_stop else range(n)
+    order = list(range(len(bounds)))
+    if can_stop:
+        order.sort(key=lambda i: (-bounds[i], i))
+    token_cache: dict[int, set[str]] = {}
+
+    def _tokens(i: int) -> set[str]:
+        tokens = token_cache.get(i)
+        if tokens is None:
+            tokens = token_cache[i] = _tokenize(text_of(i))
+        return tokens
 
     # max_sim[i] is the largest Jaccard between i and selected[:covered[i]]; a scan
     # extends it only over the rows picked since i was last visited, so every pair
     # is compared at most once and only rows the scan reaches are tokenized.
-    max_sim = [0.0] * n
-    covered = [0] * n
-    chosen = [False] * n
+    max_sim = [0.0] * len(bounds)
+    covered = [0] * len(bounds)
+    chosen = [False] * len(bounds)
     selected: list[int] = []
     penalty_weight = 1 - lam
 
-    for _ in range(min(limit, n)):
+    while len(selected) < limit:
         best_idx = -1
         # Initialize to -inf, not -1.0: with negative scores (see the max_score guard
-        # above) relevance is negative, so an MMR value of 0.6*relevance - 0.4*max_sim
-        # can reach or fall below -1.0 (e.g. relevance=-1, max_sim=1 -> mmr=-1.0). A
-        # -1.0 floor with strict `>` would then select nothing, hit `best_idx < 0`, and
-        # break early — silently returning fewer results than `limit`.
+        # in _mmr_rerank) relevance is negative, so an MMR value of 0.6*relevance -
+        # 0.4*max_sim can reach or fall below -1.0 (e.g. relevance=-1, max_sim=1 ->
+        # mmr=-1.0). A -1.0 floor with strict `>` would then select nothing, hit
+        # `best_idx < 0`, and break early — silently returning fewer results than `limit`.
         best_mmr = -float("inf")
-        for idx in order:
+        position = 0
+        while True:
+            if position == len(order):
+                if more is None or not more(best_mmr):
+                    break
+                added = range(len(order), len(bounds))
+                order.extend(added)
+                max_sim.extend(0.0 for _ in added)
+                covered.extend(0 for _ in added)
+                chosen.extend(False for _ in added)
+                continue
+            idx = order[position]
+            position += 1
             if chosen[idx]:
                 continue
             bound = bounds[idx]
@@ -414,8 +448,7 @@ def _mmr_rerank(
             break
         selected.append(best_idx)
         chosen[best_idx] = True
-
-    return [candidates[i] for i in selected]
+    return selected
 
 
 def _is_selective_keyword(word: str) -> bool:

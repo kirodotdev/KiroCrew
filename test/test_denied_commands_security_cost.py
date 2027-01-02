@@ -867,8 +867,8 @@ class TestNestedPayloadExtractionIsLinear:
             # dash-free padding never reaches it and its progression would hold
             # vacuously), but ``-x`` is not a command flag, herestring, or glued
             # carrier, so the shape still yields no payload -- all cost, no
-            # output, the padding shape from the report.
-            assert security._nested_shell_payloads(["bash", "-x"] * (n // 2)) == []
+            # output.  ``env`` reads the one stop table, every shell word before ``-c`` the other.
+            assert security._nested_shell_payloads(["env", *["bash", "-x"] * (n // 2), "-c"]) == []
             return (
                 counts["tables"],
                 counts["basename"],
@@ -879,7 +879,9 @@ class TestNestedPayloadExtractionIsLinear:
         sizes = (2000, 4000, 6000)
         results = [measured(n) for n in sizes]
 
-        # (1) The stop tables are built once per call, independent of size.
+        # (1) The stop tables are built once per call, independent of size, and only when read.
+        counts["tables"] = 0
+        assert security._nested_shell_payloads(["grep", "--", "f"]) == [] and not counts["tables"]
         for tables, _, _, _ in results:
             assert tables == 2, (
                 f"_next_stop_indexes ran {tables} times for one call -- the env "
@@ -919,7 +921,7 @@ class TestNestedPayloadExtractionIsLinear:
         past-the-dashes table; the payload lookups after that are O(1) reads of
         it.  A regression has to break one of these:
 
-          1. ``_next_stop_indexes`` runs exactly TWICE per call, however long
+          1. ``_next_stop_indexes`` runs exactly ONCE per call, however long
              the run -- a rebuilt or per-program table breaks the constant;
           2. the ``_is_not_double_dash`` call count grows as an exact arithmetic
              progression in n -- the predicate is consulted once per token while
@@ -966,7 +968,7 @@ class TestNestedPayloadExtractionIsLinear:
         results = [measured(n) for n in sizes]
 
         for tables, _ in results:
-            assert tables == 2, (
+            assert tables == 1, (
                 f"_next_stop_indexes ran {tables} times for one call -- the "
                 "past-the-dashes table must be built exactly once, not rebuilt "
                 "per program token"
@@ -1465,7 +1467,7 @@ class TestDataConsumerGuardIsChargedPerFrameNotPerTriggerToken:
         [
             "_is_credential_mint",
             "_self_kill_span",
-            "_matches_self_subcommand",
+            "_self_cli_calls",
             "_judge_ssh_to_self",
         ],
     )
@@ -1901,10 +1903,10 @@ class TestEscapedBacktickBodyIsReadLinearly:
         # The single-quoted spelling takes the same message-value reading.
         ratio = work / self._work(quoted)
         assert ratio <= 1.5, f"escaped backticks cost {ratio:.2f}x single-quoted ones"
-        # Escaped dollars open no substitution, so the walk skips the quote check
-        # (two character walks, about 2.4x here); the old reading cost about 490x.
+        # Escaped dollars open no substitution, so the walk returns most steps' text unread
+        # (about 4.8x here); a reading of every remainder after a mark costs about 490x.
         ratio = work / self._work(dollar)
-        assert ratio <= 4, f"escaped backticks cost {ratio:.2f}x escaped dollars"
+        assert ratio <= 8, f"escaped backticks cost {ratio:.2f}x escaped dollars"
 
     @pytest.mark.parametrize(
         "cmd",

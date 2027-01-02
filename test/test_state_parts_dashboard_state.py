@@ -212,7 +212,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, msg_type: 'str', data: 'object', msg: 'str') -> 'None'",
+        "(self, msg_type: 'str', data: 'object', msg: 'str | None') -> 'None'",
     ),
     "_broadcast_slots_note": (
         "function",

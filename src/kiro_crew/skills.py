@@ -105,6 +105,7 @@ from kiro_crew.skill_runtime import search as _search
 from kiro_crew.skill_runtime import served as _served  # noqa: F401
 from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
 from kiro_crew.skill_runtime import versions as _versions
+from kiro_crew.skill_runtime import walked_origins as _walked_origins
 from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
 from kiro_crew.skill_runtime.catalog import (  # noqa: F401
     _GLOB_CHARS,
@@ -512,6 +513,8 @@ class SkillsLoader:
         #: ``(path, fingerprint) -> resolves into a shipped root``; see
         #: ``skills_selection._is_user_authored``.
         self._shipped_root_memo: dict[tuple[str, str], bool] = {}
+        #: Who shipped the rows of the newest walk; see ``skill_runtime.walked_origins``.
+        self._walked_origins = _walked_origins.NOTHING_WALKED
         #: ``(path, fingerprint) -> os.path.realpath(path)`` for the Context Budget
         #: screen's apps test; see ``dashboard.handlers.skill_budget._origin``.
         self._budget_realpath_memo: dict[tuple[str, str], str] = {}

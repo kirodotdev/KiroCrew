@@ -64,6 +64,22 @@ export interface UseVirtualChatOptions<T> {
   /** Session ID — partitions the persisted height cache. */
   sessionId: string
   /**
+   * The key the reading position is stored under (defaults to sessionId). Two
+   * lists of one chat have different session ids and share one key. `null` for
+   * a list whose place its caller keeps, such as a window of old rows: nothing
+   * is stored for it here, and nothing is read.
+   */
+  positionKey?: string | null
+  /**
+   * The row a new `sessionId` opens at, in place of the stored position and of
+   * `initialPlacement`. Asked once, in the render that brings the new list,
+   * whose rows must already hold it. Follow starts released. With `top` the row
+   * is held that many px below the top of the viewport while the rows above it
+   * are measured; without it the first frame shows the row in the middle of the
+   * viewport, and the caller's own jump lands it. `null` keeps the default entry.
+   */
+  entryRow?: () => { index: number; top?: number } | null
+  /**
    * Whether to pin the scroll position to the bottom on item appends.
    * Default: true. The user scrolling away from the bottom always disables
    * pinning regardless of this option (see Property 7).

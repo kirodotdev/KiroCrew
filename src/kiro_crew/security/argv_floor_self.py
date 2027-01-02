@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, NamedTuple
 # keep resolving the unpatched object and the instrument would count nothing.
 from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
-from .argv_floor_self_cli import _operands_lead_with, _written_chat_lead
+from .argv_floor_self_cli import _written_chat_lead
 from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
     _PYTHON_ACCEPTED_NAMES,
     _PYTHON_BODY_NODE_CAP,
@@ -49,6 +49,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _python_body_is_data,
     _submitted_body,
 )
+from .deny_audit_rows import unread
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
     _decoded_b64_literal_sources,
@@ -869,8 +870,8 @@ def _echo_placements(text: str) -> "dict[int, str]":
 
     try:
         commands = read_commands(text, heredocs=True, nested=False)
-    except Exception:
-        return {}
+    except Exception as exc:
+        return unread(exc, {})
     places: "dict[int, str]" = {}
     state: list = [None, 0, False]  # command word, words after it, inside an open ``[[``
     # A live ``$(``/``<(``/``>(`` or backtick saves the command it cuts and its word's kind;
@@ -1485,7 +1486,8 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
 # plain command. Matching on the tokenized argv -- the same de-escaped, de-quoted
 # view the kill/token floors use (``_self_token_frames``) -- resolves every such
 # spelling, and these floors alone enforce them (``_SELF_PROTECTION_UNGATED_FLOOR_IDS``).
-# The per-verb predicates and their verb sets are in ``argv_floor_self_subcommand``.
+# The matcher, the per-verb predicates and their verb sets are in
+# ``argv_floor_self_subcommand``.
 
 
 def _self_cli_operands(
@@ -1878,58 +1880,6 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
         seen = {tuple(tokens) for tokens in frames}
         frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
     return frames
-
-
-@reads_quoted_separators
-def _matches_self_subcommand(
-    text_lower: str,
-    spec: "tuple[object, ...]",
-    words_match: "Callable[[list[str]], bool] | None" = None,
-) -> bool:
-    """True if the product CLI is invoked with leading operand words *spec*.
-
-    Covers the direct form (``kirocrew`` as the argv program) and the module form
-    (``python -m kiro_crew``), collecting operands after the CLI/module so the same
-    shell de-escaping the regex tier cannot see is caught for both -- e.g.
-    ``python -m kiro_crew -\\v restart``, which the interpreter-position regex misses.
-    With *words_match*, that callable decides instead, given every word the CLI
-    receives with its ``-`` words kept, for a grammar whose flags take values.
-    """
-    if not _self_floor_can_fire(text_lower):
-        return False
-    for tokens in _self_subcommand_frames(text_lower):
-        programs = _argv_programs(tokens)
-        # Once per FRAME, not once per token, to keep the floor linear in token count.
-        scan = _self_module_flag_scan(tokens)
-        # Same reason, for the command-level half of ``_data_consumer_exempt``: see
-        # ``_is_credential_mint``.
-        disqualified: "bool | None" = None
-        for i in range(len(tokens)):
-            prog_idx = _self_program_index(tokens, i, scan)
-            if prog_idx is None:
-                continue
-            # ``echo kirocrew restart`` / ``echo python -m kiro_crew restart`` print words.
-            if disqualified is None:
-                disqualified = _shell_normalizer._data_consumer_command_disqualified(tokens)
-            if _data_consumer_exempt(
-                prog_idx,
-                tokens[prog_idx],
-                programs,
-                tokens,
-                command_disqualified=disqualified,
-            ):
-                continue
-            for g in (False, True):
-                if words_match is None:
-                    hit = _operands_lead_with(
-                        _self_cli_operands(tokens, prog_idx, glued_words=g), spec
-                    )
-                else:
-                    words = _self_cli_operands(tokens, prog_idx, glued_words=g, keep_options=True)
-                    hit = words_match(words)
-                if hit:
-                    return True
-    return False
 
 
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"

@@ -19,9 +19,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import history_patience
+from kiro_crew.history_cache import _METADATA_CACHE_MAX
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+
+#: The longest tab id the listing notes. Kiro Crew's own have 12 characters.
+_NOTED_TAB_CHARS = 64
 
 
 def _history_facade() -> Any:
@@ -46,6 +50,12 @@ class TabChainReads:
         self._saved_tab_ids: set[str] = set()
         #: A transcript could not be read when the index was built, so the index may lack it.
         self._partial = False
+        #: The files are being read for an index, which can miss what is written meanwhile.
+        self._building = False
+        #: Tabs the listing found that the index lacks, or can lack once it is built. As many as
+        #: first lines are kept; one more, for the others and for an id that is too long to keep,
+        #: stands under the empty key, which no index holds.
+        self._found: dict[str, str] = {}
 
     def _chain_keys(self, key: str) -> list[str]:
         """Return the established chronological tab chain for *key* (never empty)."""
@@ -63,11 +73,15 @@ class TabChainReads:
         chained read touches (the derivation seam) can name them before reading;
         such a caller reads an empty result as ``[key]``.
         """
-        metadata = self._log.get_metadata(key)
+        # The line itself, without the per-turn fields kept beside the transcript
+        # (``history_turn_state``): none of them names a tab, and reading them opens
+        # their file, here once for every chain a request looks up.
+        metadata, _state = self._log._read_metadata_state(key)
         tab_id = metadata.get("tab_id")
         if not tab_id:
             return []
         with self._log._lock:
+            self._take_found()
             if self._log._tab_id_index is None or self._lacks(key, tab_id):
                 self._log._rebuild_tab_id_index()
             members = (self._log._tab_id_index or {}).get(tab_id, [])
@@ -85,6 +99,14 @@ class TabChainReads:
         if not self._partial or own in members:
             return False
         return bool(_history_facade().can_hold_tab_id_index_entry(key))
+
+    def _take_found(self) -> None:
+        """Drop the index if it lacks a tab that the listing found. The owner lock is held. Takes
+        every note: the next build sees each file that was found before it."""
+        found = [self._found.popitem() for _ in range(len(self._found))]
+        index = self._log._tab_id_index
+        if index is not None and any(own not in index.get(tab_id, ()) for own, tab_id in found):
+            self._log._tab_id_index = None
 
     def _members_hold(self, key: str, tab_id: str, members: list[str]) -> bool:
         """Whether *members* may be joined for *key*, whose own line names *tab_id*.
@@ -148,12 +170,12 @@ class TabChainReads:
                 stat = path.stat()
             except OSError:
                 return None
-            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            stamp = self._log._cache_identity(stat)  # as the listing tells a changed file
             cached = self._log._tab_id_by_key.get(key)
             held = saved.get(path.stem)
             if cached is not None and cached[0] == stamp:
                 return cached[1]
-            if held is not None and held[0] == self._log._cache_identity(stat):
+            if held is not None and held[0] == stamp:
                 tab_id = held[1]
                 self._saved_tab_ids.add(key)
             else:
@@ -174,13 +196,18 @@ class TabChainReads:
             return tab_id
 
         index: dict[str, list[str]] = {}
-        paths = sorted(self._log._dir.glob(facade._TAB_ID_INDEX_GLOB))
-        read = history_patience.read_each(_tab_of, paths, late=self.invalidate_tab_id_cache)
-        self._partial = sum(tab_id is not None for _path, tab_id in read) < len(paths)
-        for path, tab_id in read:
-            if tab_id:
-                index.setdefault(tab_id, []).append(facade._index_key_for_stem(path.stem))
-        self._log._tab_id_index = index
+        self._building = True
+        try:
+            paths = sorted(self._log._dir.glob(facade._TAB_ID_INDEX_GLOB))
+            read = history_patience.read_each(_tab_of, paths, late=self.invalidate_tab_id_cache)
+            # A folder that could not be listed looks empty, and an empty one costs nothing again.
+            self._partial = not paths or sum(tab is not None for _path, tab in read) < len(paths)
+            for path, tab_id in read:
+                if tab_id:
+                    index.setdefault(tab_id, []).append(facade._index_key_for_stem(path.stem))
+            self._log._tab_id_index = index
+        finally:  # a build that gives up has ended too
+            self._building = False
 
     def invalidate_tab_id_cache(self) -> None:
         """Mark the owner tab-id index stale for the next chained read."""
@@ -198,10 +225,29 @@ class TabChainReads:
             index = self._log._tab_id_index
             if index is None:
                 return
-            keys = index.get(tab_id)
-            if not keys:
+            chained, keys = _own_key(key), index.get(tab_id, [])
+            if chained in keys:
+                return
+            moved = any(chained in other for other in index.values())
+            whole = self._log._tab_id_by_key and not self._partial  # built, from every file
+            if moved or not (keys or whole):
                 self._log.invalidate_tab_id_cache()
                 return
-            chained = _own_key(key)
-            if chained not in keys:
-                keys.append(chained)
+            # A tab that a whole index lacks is new. A build would hold up every chat.
+            index[tab_id] = sorted([*keys, chained], key=self._log._path)
+
+    def found_tab(self, stem: str, tab_id: str | None) -> None:
+        """The listing read *tab_id* in *stem*'s file. The next chained read has the index built
+        again if it lacks the tab: another process wrote it. Takes no lock, for a build holds it
+        longer than the listing may wait, so it must not touch the index a reader is using. With
+        no index and no build there is nothing to note: the next build reads the file."""
+        building = self._building  # asked first: a build that has ended has left its index
+        index = self._log._tab_id_index
+        if not tab_id or (index is None and not building):
+            return
+        if _history_facade().can_hold_tab_id_index_entry(stem):
+            own = _own_key(stem)
+            # What a standing index holds, the one that is being built can still lack.
+            if building or own not in (index or {}).get(tab_id, ()):
+                kept = len(self._found) < _METADATA_CACHE_MAX and len(tab_id) <= _NOTED_TAB_CHARS
+                self._found[own if kept else ""] = tab_id if kept else ""

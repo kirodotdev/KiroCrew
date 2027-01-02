@@ -178,6 +178,18 @@ def _read(*, strict: bool = False) -> dict:
 
 STATE_MAX_BYTES = 8 * 1024 * 1024
 
+#: Moved by every write of this process, under ``_lock``.
+_writes = 0
+
+
+def state_writes() -> int:
+    """How often this process has written the sidecar.
+
+    A kept answer that read the sidecar ends with the next write of this process, which its
+    file's stamp alone would show only to a reader that looks at the file.
+    """
+    return _writes
+
 
 def _write(data: dict, *, on_staged: Callable[[int], None] | None = None) -> None:
     payload = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
@@ -191,11 +203,15 @@ def _write(data: dict, *, on_staged: Callable[[int], None] | None = None) -> Non
     # document is left as it is.
     if already_holds(path, encoded, mode=0o600):
         return
-    # Synced: a power cut could otherwise leave the renamed file empty, and every chat
-    # refuses to start while this file cannot be read.
-    atomic_write(
-        path, payload, restrict_to_owner=True, fsync=not on_event_loop(), on_staged=on_staged
-    )
+    global _writes
+    try:
+        # Synced: a power cut could otherwise leave the renamed file empty, and every chat
+        # refuses to start while this file cannot be read.
+        atomic_write(
+            path, payload, restrict_to_owner=True, fsync=not on_event_loop(), on_staged=on_staged
+        )
+    finally:
+        _writes += 1  # also for a write that failed after its rename
 
 
 # Schema-v1 section names live with their strict reader, below the resolver in

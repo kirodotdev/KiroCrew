@@ -58,7 +58,7 @@ CHATS: dict[str, dict] = {
 
 _MARK = "SAID "
 _PROBE = """
-import asyncio, json, pathlib, sys, threading, time
+import asyncio, json, pathlib, sys, threading, time, urllib.parse
 
 the_loops_thread, elsewhere = threading.get_ident(), []
 
@@ -132,6 +132,9 @@ async def main():
         built[name] = json.loads(body)["total"]
     found = await first_stage_chat.list_from_transcripts(stage.dashboard_state)
     late = sorted(list(sys.modules)[here:])
+    with_chats = sorted(sys.modules)
+    when = urllib.parse.quote(json.loads(body)["messages"][0]["ts"])
+    await keep("around", f"/api/chat/slots/{name}?limit=1&around_ts={when}", signed_in)
     await keep("stop", "/api/shutdown", secret, method="POST")
     said = {
         "status": status,
@@ -141,7 +144,7 @@ async def main():
         "told": told,
         "elsewhere": elsewhere,
         "loaded": first,
-        "loaded with the chats": sorted(sys.modules),
+        "loaded with the chats": with_chats,
         "late": [name for name in late if name.startswith("kiro_crew")],
     }
     await stage.close()
@@ -229,6 +232,9 @@ def test_a_saved_chat_loads_no_handler_and_no_session(said: dict) -> None:
         "kiro_crew.session",
         "kiro_crew.slack.gateway",
         "kiro_crew.slack.handler",
+        # For a reader who asks for one row, which few starts have.
+        "kiro_crew.dashboard.slot_detail_around",
+        "kiro_crew.history_row_find",
     }
     assert sorted(others & loaded) == []
     # Loaded with the module, a step at a time, and not inside an answer.

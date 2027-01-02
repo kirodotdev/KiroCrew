@@ -4,10 +4,31 @@
  *  chunk-seq floor a snapshot vouches for, and the bounded-page identity rules
  *  every slot-detail reducer cuts and merges by. Nothing here touches chat
  *  state; callers pass the arrays in. */
+import { isDraft, original } from '@reduxjs/toolkit'
 import type { ChatMessage } from '../../types'
 import { isStopEvent } from '../../lib/stopEvent'
 import { jsonEqual } from '../../utils/structuralEqual'
 import { secureRandomId } from '../../utils/secureId'
+
+/** A held row list as PLAIN store rows, for a read that only LOOKS.
+ *
+ *  A whole-list scan over the Immer draft mints a proxy per row it touches,
+ *  and another for that row's `meta`, so the same scan costs several times
+ *  what it costs over the base array -- paid again on every live frame, for
+ *  every row the tab holds. The reducers that rebuild the list wholesale read
+ *  it this way already; the live-frame appliers read it per scan.
+ *
+ *  Two rules make it safe, and both are the caller's:
+ *   - Only a read whose answer cannot have changed earlier in the SAME
+ *     dispatch. The base array carries no row appended, spliced or mutated
+ *     through the draft since the dispatch began -- `streamFlush` lands a
+ *     reasoning chunk and a content chunk for one slot in a single dispatch,
+ *     so a scan over `thinking` row CONTENT must stay on the draft.
+ *   - Take it at the read site. A view taken once per applier goes stale at
+ *     the first write, and the thinking filter REPLACES `state.messages`.
+ *
+ *  Writes always go through the draft. */
+export const plainRows = (rows: ChatMessage[]): ChatMessage[] => (isDraft(rows) ? original(rows) ?? rows : rows)
 
 /** Durable client-side identity for a message born WITHOUT a `ts` that will be
  *  mutated across dispatches (streaming/thinking accumulation). ChatPage keys

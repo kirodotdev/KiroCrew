@@ -497,7 +497,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/crew_workers.py", "_lane_head"),
                 # A Bot thread's list reads its app wake turns' live rows the same way.
                 ("handlers/crew_workers.py", "_wake_rows"),
-                ("handlers/work_ledger_board.py", "_build_board"),
+                ("handlers/crew_board_facts.py", "board_now"),
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),

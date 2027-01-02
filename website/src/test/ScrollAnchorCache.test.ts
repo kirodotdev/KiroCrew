@@ -25,6 +25,17 @@ describe('ScrollAnchorCache', () => {
     expect(loadScrollAnchor('s2')).toEqual({ key: 'row-def', top: 12 })
   })
 
+  it('keeps a place in old rows for this page only', () => {
+    const stored = () => localStorage.getItem(ANCHOR_KEY_PREFIX + 's1')
+    saveScrollAnchor('s1', { key: 'k', top: -5 })
+    saveScrollAnchor('s1', { key: 'k', top: -5, row: { mid: 'm-1' } })
+    expect([loadScrollAnchor('s1')?.row, stored()]).toEqual([{ mid: 'm-1' }, null])
+    saveScrollAnchor('s1', { key: 'k', top: -5 })
+    expect(loadScrollAnchor('s1')).toEqual({ key: 'k', top: -5 })
+    localStorage.setItem(ANCHOR_KEY_PREFIX + 's1', JSON.stringify({ key: 'k', top: -5, row: { mid: 'm-1' } }))
+    expect(loadScrollAnchor('s1')).toBeNull()
+  })
+
   it('returns null when nothing is saved', () => {
     expect(loadScrollAnchor('nope')).toBeNull()
   })

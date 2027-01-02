@@ -518,6 +518,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_built_metrics_recorder,
     _reset_decision_burst_windows,
 )
+from conftest_resets_deny_gate_memory import _forget_kept_deny_gate_allows  # noqa: E402,F401
 from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
 from conftest_resets_dev_switches import _no_recorded_dev_switches  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -639,6 +640,7 @@ from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_detached_pod_children,
     _reset_pod_host_lend_cache,
 )
+from conftest_resets_prepared_view import _forget_prepared_views  # noqa: E402,F401
 from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
 from conftest_resets_reader_warnings import _fresh_reader_warn_once_sets  # noqa: E402,F401
 from conftest_resets_reasoning_effort import _reset_reasoning_effort_globals  # noqa: E402,F401
@@ -658,6 +660,10 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
 from conftest_resets_remote_woken import _forget_remote_woken_bots  # noqa: E402,F401
+from conftest_resets_render_memo import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_kept_rows,
+    _forget_rendered_rows,
+)
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
@@ -747,6 +753,7 @@ from conftest_resets_spawn_instead import _no_spawn_instead_line_carried  # noqa
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
+from conftest_resets_switch_interval import _keep_the_switch_interval  # noqa: E402,F401
 from conftest_resets_tags_revision import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unsaved_tags_revision_epoch,
 )

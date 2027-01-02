@@ -79,6 +79,7 @@ _OWNERS = tuple(
         "member_scope",
         "route_guards",
         "workspace",
+        "skill_view",
         "skill_roots",
         "skill_catalog",
         "skill_listing",

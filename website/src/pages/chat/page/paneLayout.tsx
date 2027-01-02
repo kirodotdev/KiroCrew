@@ -24,6 +24,7 @@ import { memorySwitchTimeoutMs } from '../../../utils/memorySwitchTimeout'
 import { forgetSlotSuccession } from '../../../utils/slotSuccession'
 import type { MemorySwitchContext } from '../memoryModeSwitch'
 import { carryComposerDraft } from '../composerDraftCarry'
+import { useViewHold } from '../ViewHold'
 import { crewWindowShown } from '../crew-window/crewWindowStore'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
@@ -104,8 +105,10 @@ export function usePaneLayoutState({
   // `dashboard.default_project`, so keying on slot+path re-fires for every new
   // chat in the same repo — forever. The Git TAB is still created unconditionally
   // (same as the folder tab below), so the panel is one click away when off.
+  // Not while the page waits for a clicked chat: the panel is that chat's already.
+  const pageHold = useViewHold()
   useEffect(() => {
-    if (!activeSlot || !_slotProject || projectGitError) return
+    if (!activeSlot || !_slotProject || projectGitError || pageHold.held()) return
     if (!projectGit?.repo) return
     // Do not consume the marker before the opt-in's value is known — see
     // `autoOpenGitPanelKnown`.
@@ -124,7 +127,7 @@ export function usePaneLayoutState({
     // Board (or the tab the person picked) in front either way.
     tabsCtl.openView('git', { automatic: !autoOpenGitPanel || tabsCtl.boardFirst })
     if (autoOpenGitPanel) dispatch(openActivityPanel())
-  }, [activeSlot, _slotProject, projectGit?.repo, projectGitError, tabsCtl, dispatch, autoOpenGitPanel, autoOpenGitPanelKnown])
+  }, [activeSlot, _slotProject, projectGit?.repo, projectGitError, tabsCtl, dispatch, autoOpenGitPanel, autoOpenGitPanelKnown, pageHold])
 
   const [sidebarPinned, setSidebarPinned] = useState(() => safeGetItem('mc-sidebar-pinned') !== 'false')
   const sidebarPinnedRef = useRef(sidebarPinned)

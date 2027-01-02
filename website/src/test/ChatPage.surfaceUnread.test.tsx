@@ -7,13 +7,13 @@
  * that became unread while the user was on /chat would inflate the sidebar's "show only unread"
  * toggle count (and prevent its auto-drain effect from disabling the filter when
  * the same-surface inbox actually drained). This test asserts the prop
- * ChatSidebar receives is already scoped to the page's surface — i.e. the wiring
- * of `surfaceUnreadSlots` (built from `filterUnreadKeysBySurface`) is what's
- * passed in, not the raw store value.
+ * ChatSidebar receives is already scoped to the page's surface — i.e. what
+ * `useListedRows` answers (`unreadSlots`, built with `surfaceUnreadKeys`) is
+ * what's passed in, not the raw store value.
  *
  * Helper-level unit coverage of `filterUnreadKeysBySurface` lives in
  * `surfaces.test.tsx`. This file pins the wiring step so a regression that
- * swaps `surfaceUnreadSlots` back for `unreadSlots` in ChatPage fails a test.
+ * hands the sidebar the store's own `unreadSlots` fails a test.
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, act } from '@testing-library/react'

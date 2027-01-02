@@ -50,7 +50,7 @@ def dm_binding_path(slug: str) -> Path:
     does on demand.
     """
     validate_slug(slug)
-    root = member_records.records_dir(DM_BINDINGS_DIR_NAME).resolve()
+    root = member_records.resolved_records_dir(DM_BINDINGS_DIR_NAME)
     target = (root / f"{slug}.json").resolve()
     # Defence in depth behind validate_slug, mirroring member_dir: a symlinked
     # component must not land the binding outside its records directory.

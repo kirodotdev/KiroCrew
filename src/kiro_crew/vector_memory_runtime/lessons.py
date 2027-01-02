@@ -25,6 +25,7 @@ from kiro_crew import context_omissions, injection_receipts
 from kiro_crew import memory_lesson_fold as _lesson_fold
 from kiro_crew import memory_lesson_topic_index as _topic_index
 from kiro_crew import memory_lesson_words as _lesson_word_rules
+from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
 from kiro_crew import memory_usage
@@ -57,6 +58,7 @@ from kiro_crew.project_scope import (
     scope_selector_is_inadmissible,
 )
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
+from kiro_crew.vector_memory_runtime import one_step_reads as _one_step_reads
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery, _RecallSpaceChanged
 
@@ -667,20 +669,33 @@ def has_any_lesson(store: VectorMemoryStore) -> bool:
 
     Selects only ``key`` and ``value_json``, never the embedding blobs. The key proves
     whether a legacy in-band separator marks a clause. Read through the key index,
-    as recall's lesson rows are (:func:`_lesson_rows_sql`).
+    as recall's lesson rows are (:func:`_lesson_rows_sql`). One lesson that renders
+    answers it, so the first few are read before the whole population.
     """
-    rows = store._fetch_all_locked(_lesson_rows_sql(store, "key, value_json"))
-    for row in rows:
-        decoded = decode_lesson_value(row["value_json"])
-        if decoded is not UNREADABLE and _renderable_lesson_text(decoded, row["key"]):
-            return True
+    sql = _lesson_rows_sql(store, "key, value_json")
+    for limit in (_FIRST_LESSONS, -1):
+        rows = store._fetch_all_locked(f"{sql} LIMIT {limit}", read=_LESSON_TEXTS)
+        for row in rows:
+            decoded = decode_lesson_value(row["value_json"])
+            if decoded is not UNREADABLE and _renderable_lesson_text(decoded, row["key"]):
+                return True
+        if len(rows) < _FIRST_LESSONS:
+            break
     return False
 
+
+#: The lessons :func:`has_any_lesson` reads first. Almost every stored lesson renders.
+_FIRST_LESSONS = 8
 
 #: The ``semantic_memory`` view's columns, read from the relation under it.
 _LESSON_COLUMNS = (
     "key, value_json, confidence, source, created_at, updated_at, is_deleted, embedding"
 )
+
+_LESSON_ROWS = _one_step_reads.PackedRows(
+    *_LESSON_COLUMNS.split(", "), real="confidence", vector="embedding"
+)
+_LESSON_TEXTS = _one_step_reads.text_rows("key", "value_json")
 
 
 def _lesson_rows_sql(store: VectorMemoryStore, columns: str) -> str:
@@ -741,22 +756,36 @@ def get_lessons(
     """
     if after_key is not None:
         sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " AND key > ? ORDER BY key LIMIT ?"
-        rows = store._fetch_all_locked(sql, (after_key, -1 if limit is None else limit))
+        rows = store._fetch_all_locked(
+            sql, (after_key, -1 if limit is None else limit), read=_LESSON_ROWS
+        )
         return [dict(r) for r in rows]
-    sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " ORDER BY updated_at DESC, key"
+    sql = _lesson_rows_sql(store, _LESSON_COLUMNS)
     # On the same concurrent context-injection path as get_semantic_context
     # (get_lessons_context runs on executor threads while lesson writes are
     # offloaded to workers), so the fetch must be serialized on the shared
     # connection. _db_lock is reentrant, so callers that already hold it
     # remain safe.
     if limit is not None and limit > 0:
-        sql += " LIMIT ? OFFSET ?"
-        rows = store._fetch_all_locked(sql, (limit, max(0, offset)))
-    else:
-        # Unbounded: the whole population the similarity scorers rank over, so it
-        # is counted as a population scan; the LIMIT branch is not.
-        rows = store._fetch_all_locked(sql, scan="semantic")
-    return [dict(r) for r in rows]
+        sql += " ORDER BY updated_at DESC, key LIMIT ? OFFSET ?"
+        rows = store._fetch_all_locked(sql, (limit, max(0, offset)), read=_LESSON_ROWS)
+        return [dict(r) for r in rows]
+    # Unbounded: the whole population the similarity scorers rank over, so it
+    # is counted as a population scan; the LIMIT branch is not.
+    rows = store._fetch_all_locked(sql, scan="semantic", read=_LESSON_ROWS)
+    return newest_first([dict(r) for r in rows])
+
+
+def newest_first(rows: list[dict]) -> list[dict]:
+    """Order lesson *rows* in place by ``updated_at DESC, key``, and return them.
+
+    For rows read whole: SQLite's sorter would copy every vector twice. Both orders are
+    one, because SQLite compares the bytes of UTF-8 and Python the code points, and
+    UTF-8 keeps the order of the code points. ``reverse`` keeps equal stamps in key order.
+    """
+    rows.sort(key=lambda row: row["key"])
+    rows.sort(key=lambda row: row["updated_at"], reverse=True)
+    return rows
 
 
 def count_lessons(store: VectorMemoryStore) -> int:
@@ -790,12 +819,23 @@ def count_session_lessons(store: VectorMemoryStore, project_dir: str | Path | No
     reply carrying both would give two totals for one word. Eligibility is judged
     at recall time (validity windows, a recall's ``as_of``), so this is not kept
     in the count cache. Reads only ``key`` and ``value_json``, not the embedding
-    blobs ``get_lessons()`` carries.
+    blobs ``get_lessons()`` carries, and nothing when this recall already rendered
+    its lesson block for *project_dir*: that block's total is the answer.
     """
+    answers = recall_filters.shared_eligibility(store)
+    if answers is not None and (key := _block_total_key(project_dir)) in answers:
+        return answers[key]
     with store._db_lock:
-        rows = store._fetch_all_locked(_lesson_rows_sql(store, "key, value_json"))
+        rows = store._fetch_all_locked(
+            _lesson_rows_sql(store, "key, value_json"), read=_LESSON_TEXTS
+        )
         lesson_rows = store._eligible_rows(rows, "directive")
     return len(_renderable_entries(lesson_rows, project_dir))
+
+
+def _block_total_key(project_dir: str | Path | None) -> tuple[str, str | Path | None]:
+    """Where one recall's share keeps the total its lesson block counted."""
+    return ("lesson_block_total", project_dir)
 
 
 def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
@@ -1116,6 +1156,9 @@ def get_lessons_context(
         # they are compared in come from one snapshot.
         fold_space = _lesson_fold.store_space(store) if fold_mode != _lesson_fold.MODE_OFF else None
     entries = _renderable_entries(lesson_rows, project_dir)
+    answers = recall_filters.shared_eligibility(store)
+    if answers is not None and not exclude_keys:
+        answers[_block_total_key(project_dir)] = len(entries)
     if not entries:
         return ""
     if background:

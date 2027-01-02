@@ -144,6 +144,16 @@ def _confirmed_absent(path: str | None) -> bool:
     return False
 
 
+def _json_text(value: object) -> str:
+    """*value* as the one argument of a ``json_each`` statement.
+
+    Characters stay as they are: a name SQLite cannot hold (a lone surrogate from a file
+    name that is not UTF-8) is refused when the argument is bound, as a field bound on its
+    own is, and is never stored as other bytes.
+    """
+    return json.dumps(value, ensure_ascii=False)
+
+
 #: Lone surrogates cannot be encoded, so an increment that lands in that block
 #: skips past it to the first scalar value above.
 _SURROGATE_START = 0xD800
@@ -508,9 +518,30 @@ class SkillSearchIndex:
                 return {}
 
     def store_metadata(self, rows: Sequence[tuple[str, str, dict]]) -> bool:
-        """Publish only metadata parsed from the caller's safely admitted bytes."""
+        """Publish only metadata parsed from the caller's safely admitted bytes.
+
+        A whole set takes three statements, each fed one JSON argument
+        (``json_each``). Every ``sqlite3`` step gives up the interpreter lock, and a
+        turn beside a busy thread waits up to one switch interval to get it back, so a
+        statement per row and per word would wait thousands of times in the listing
+        after an update or a restored home. A path given twice keeps its last row, its
+        metadata and its words alike.
+        """
         if not rows:
             return True
+        stored = {
+            path: (fingerprint, json.dumps(meta, ensure_ascii=False))
+            for path, fingerprint, meta in rows
+        }
+        words = {
+            path: sorted(
+                recall_terms(
+                    f"{meta.get('_catalog_key', '')} {meta.get('name', '')} "
+                    f"{meta.get('description', '')}".lower()
+                )
+            )
+            for path, _fingerprint, meta in rows
+        }
         with self._lock:
             # This connection's own commits do not move its data_version.
             self._metadata_memo = None
@@ -518,22 +549,22 @@ class SkillSearchIndex:
             if db is None:
                 return False
             try:
-                db.executemany(
-                    "INSERT OR REPLACE INTO skill_metadata(path, fingerprint, metadata) VALUES (?, ?, ?)",
-                    [
-                        (path, fingerprint, json.dumps(meta, ensure_ascii=False))
-                        for path, fingerprint, meta in rows
-                    ],
+                db.execute(
+                    "INSERT OR REPLACE INTO skill_metadata(path, fingerprint, metadata) "
+                    "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), "
+                    "json_extract(value, '$[2]') FROM json_each(?)",
+                    (_json_text([(path, *row) for path, row in stored.items()]),),
                 )
-                for path, _fingerprint, meta in rows:
-                    db.execute("DELETE FROM skill_meta_term WHERE path = ?", (path,))
-                    terms = recall_terms(
-                        f"{meta.get('_catalog_key', '')} {meta.get('name', '')} {meta.get('description', '')}".lower()
-                    )
-                    db.executemany(
-                        "INSERT OR IGNORE INTO skill_meta_term(term, path) VALUES (?, ?)",
-                        [(term, path) for term in terms],
-                    )
+                db.execute(
+                    "DELETE FROM skill_meta_term WHERE path IN (SELECT value FROM json_each(?))",
+                    (_json_text(list(stored)),),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO skill_meta_term(term, path) "
+                    "SELECT word.value, json_extract(listed.value, '$[0]') "
+                    "FROM json_each(?) AS listed, json_each(listed.value, '$[1]') AS word",
+                    (_json_text(list(words.items())),),
+                )
                 db.commit()
                 return True
             except (sqlite3.Error, OSError):

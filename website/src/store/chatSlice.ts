@@ -35,7 +35,7 @@ import { forgetSlotUploadFailure } from '../utils/slotUploadFailures'
 import { initialState, type ChatState } from './chat/state'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
-import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
+import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, plainRows, reconcileOptimisticEcho } from './chat/transcript'
 import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
 import { cardOutlivesTurn } from './chat/coordinatorApprovals'
@@ -65,6 +65,8 @@ import { mcpAppReducers } from './chat/mcpApps'
 import { addSlotListCases, evictSlotState } from './chat/slotResidue'
 import { addSlotSwitchCases, liftUnconfirmed, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
+import { addHistoryWindowCases } from './chat/historyReads'
+import { historyWindowReducers, withHistoryWindow } from './chat/historyWindow'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
@@ -189,26 +191,6 @@ export const batchedTextAboveFloor = (
 
 /** One `chat_message` frame as the WebSocket hook hands it to `sseChatMessage`. */
 type ChatFrame = TurnIdentityFields & { slot: string; role: string; content: string; ts?: string; seq?: number; gen?: string; cls?: string; meta?: Record<string, unknown>; kind?: string; batched?: boolean; parts?: BatchedChunkPart[] }
-
-/** A held row list as PLAIN store rows, for a read that only LOOKS.
- *
- *  A whole-list scan over the Immer draft mints a proxy per row it touches,
- *  and another for that row's `meta`, so the same scan costs several times
- *  what it costs over the base array -- paid again on every live frame, for
- *  every row the tab holds. The reducers that rebuild the list wholesale read
- *  it this way already; the live-frame appliers read it per scan.
- *
- *  Two rules make it safe, and both are the caller's:
- *   - Only a read whose answer cannot have changed earlier in the SAME
- *     dispatch. The base array carries no row appended, spliced or mutated
- *     through the draft since the dispatch began -- `streamFlush` lands a
- *     reasoning chunk and a content chunk for one slot in a single dispatch,
- *     so a scan over `thinking` row CONTENT must stay on the draft.
- *   - Take it at the read site. A view taken once per applier goes stale at
- *     the first write, and the thinking filter REPLACES `state.messages`.
- *
- *  Writes always go through the draft. */
-const plainRows = (rows: ChatMessage[]): ChatMessage[] => (isDraft(rows) ? original(rows) ?? rows : rows)
 
 /**
  * Path B (native session grid): apply a WS chat frame for a NON-active slot
@@ -1085,6 +1067,7 @@ const chatSlice = createSlice({
     ...workflowReducers,
     ...mcpAppReducers,
     ...historyNoticeReducers,
+    ...historyWindowReducers,
     setPendingInput(state, action: PayloadAction<string | null>) { state.pendingInput = action.payload; state.pendingInputSend = false },
     /** Stage text that ChatPage sends at once in the active session (see `pendingInputSend`). */
     stagePendingSend(state, action: PayloadAction<string>) { state.pendingInput = action.payload; state.pendingInputSend = true },
@@ -1153,6 +1136,7 @@ const chatSlice = createSlice({
     addSlotSwitchCases(builder)
     addSlotRefreshCases(builder)
     addLifecycleCases(builder)
+    addHistoryWindowCases(builder)
     builder
       .addCase(streamFlush, (state, action) => { applyStreamFlush(state, action.payload) })
       .addCase(deleteSlot.fulfilled, (state, action) => {
@@ -1283,7 +1267,7 @@ const chatSlice = createSlice({
 })
 
 export const {
-  setCloseRefused, clearCrewItemsOverlay,
+  setCloseRefused, clearCrewItemsOverlay, closeHistoryWindow, restoreHeldChat,
   setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, forkSourceStarted, forkSourceSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, noteDisplacedQuestion, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
   removeThinking, confirmOptimisticSend, markSendUnconfirmed, dropUnconfirmedRow, retireRecoveredNotice, recordSendAttempt, resolveOptimisticSteer, removeByApprovalId, retireSwappedRows, resolveApprovalRow, resolveShownApprovalRow, resolveNativeApprovalRows, resolveElicitationRow, clearSlotHydrated, holdHydratedSlotPane, clearPendingPermissions, setSlotRunning, setSlotStopping, settleStopNotRunning, startLocalTurn, startServerTurn, endLocalTurn, syncSlotRunningFromServer, setSlotState, setSlotStatusDetail, setStopPressedAt, clearMessages, clearSlotCache, truncateAfterIndex, replaceMessages, hydrateSlotMessages, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, sseThinkingChunk, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages,
   sseContextUsage, setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio,
@@ -1498,10 +1482,12 @@ export {
 } from './chat/selectors'
 export { clearSwitchSlotGone, setSwitchSlotGone, switchSlot, switchSlotNoticeCopy, type SwitchSlotArg } from './chat/slotSwitch'
 export { refreshSlot, warmSlotCache } from './chat/slotRefresh'
+export { loadNewerHistory, loadOlderHistory, openHistoryWindow, type OpenHistoryResult } from './chat/historyReads'
+export { drawnMessages, drawnPaging, heldChat, historyWindowOf, rowRef, switchInFlight, type HistoryTarget, type ReadingRow } from './chat/historyWindow'
 export { wireTurnIdentity } from './chat/runState'
 export { WINDOW_WALK_MAX_PAGES } from './chat/windowWalk'
 export { PENDING_OPEN_LEASE_MS, captureForkOrigin, clearHistorySessions, createSlot, deleteHistorySession, fetchHistory, forkMayOpen, forkSlot, listForkedSlot, promoteSlot, resumeFromHistory, resumeStillOpening, selectNewChatOpening, selectOpeningSession, type ForkOrigin } from './chat/lifecycle'
 export { openCreatedSlot } from './chat/openCreatedSlot'
 export { isBootChat, primeBootChat } from './chat/bootChat'
 
-export default withRefreshRevision(chatSlice.reducer)
+export default withRefreshRevision(withHistoryWindow(chatSlice.reducer))

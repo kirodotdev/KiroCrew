@@ -22,6 +22,8 @@ import * as activity from './chat/activity'
 import * as automations from './chat/automations'
 import * as composerCards from './chat/composerCards'
 import * as crewApiItems from './chat/crewApiItems'
+import * as historyReads from './chat/historyReads'
+import * as historyWindow from './chat/historyWindow'
 import * as lifecycle from './chat/lifecycle'
 import * as mcpApps from './chat/mcpApps'
 import * as messages from './chat/messages'
@@ -121,6 +123,7 @@ const FAMILIES: Record<string, Record<string, unknown>> = {
   workflows: workflows.workflowReducers,
   mcpApps: mcpApps.mcpAppReducers,
   lifecycle: lifecycle.historyNoticeReducers,
+  historyWindow: historyWindow.historyWindowReducers,
 }
 
 describe('reducer families', () => {
@@ -183,6 +186,8 @@ const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
   ]],
   ['slotSwitch', slotSwitch, ['clearSwitchSlotGone', 'setSwitchSlotGone', 'switchSlot', 'switchSlotNoticeCopy']],
   ['slotRefresh', slotRefresh, ['refreshSlot', 'warmSlotCache']],
+  ['historyReads', historyReads, ['loadNewerHistory', 'loadOlderHistory', 'openHistoryWindow']],
+  ['historyWindow', historyWindow, ['drawnMessages', 'drawnPaging', 'heldChat', 'historyWindowOf', 'rowRef', 'switchInFlight']],
   ['runState', runState, ['wireTurnIdentity']],
   ['windowWalk', windowWalk, ['WINDOW_WALK_MAX_PAGES']],
   ['lifecycle', lifecycle, ['PENDING_OPEN_LEASE_MS', 'captureForkOrigin', 'clearHistorySessions', 'createSlot', 'deleteHistorySession', 'fetchHistory', 'forkMayOpen', 'forkSlot', 'listForkedSlot', 'promoteSlot', 'resumeFromHistory', 'resumeStillOpening', 'selectNewChatOpening', 'selectOpeningSession']],

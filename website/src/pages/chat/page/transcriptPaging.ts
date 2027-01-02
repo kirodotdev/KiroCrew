@@ -1,26 +1,25 @@
 import { useRef, useEffect, useCallback, useLayoutEffect, useMemo, useState, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { store, type AppDispatch } from '../../../store'
 import type { PinnedPromptState } from '../../../utils/pinnedPrompt'
-import { loadOlderMessages, abortActiveOlderFetch } from '../../../store/chatSlice'
+import { loadOlderMessages, loadOlderHistory, abortActiveOlderFetch, drawnPaging, historyWindowOf } from '../../../store/chatSlice'
 import type { DisplayItem } from '../types'
 import {
   EARLIER_BAR_SELECTOR, earlierAffordanceInView, inputOnEarlierBar, shouldPaginateOlder, OLDER_WALK_MAX_PAGES_PER_INPUT, shouldContinueOlderWalk, shouldAutoFillOlder,
-  OLDER_TOP_POLL_MS, OLDER_WALK_ACTIVE_MS, OLDER_LANDING_SETTLE_MS, OLDER_FILL_SLACK_PX, REAL_GESTURE_AUTH_MS,
+  OLDER_TOP_POLL_MS, OLDER_WALK_ACTIVE_MS, OLDER_LANDING_SETTLE_MS, OLDER_FILL_SLACK_PX, OLDER_RETRY_COOLDOWN_MS, REAL_GESTURE_AUTH_MS,
 } from '../pagination'
 import { inspectorOn, devLog } from '../../../dev/scrollInspector'
 import { type SelectionEndpoints, restoreEndpointToTranscript, rowEndpoints, nextRetainedRange } from '../../../utils/selectionRetention'
 import { useVirtualChat } from '../../../hooks/virtualizer/useVirtualChat'
 import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
 import type { SlashStage } from '../ChatInput'
+import { placeOnScreen, rowOnScreen, type TranscriptList } from './drawnTranscript'
+import { useNewerHistory } from './newerHistory'
+import { useOldRowsPlace } from './oldRowsPlace'
 import { rowHeightFeatures, ROW_HEIGHT_PRIOR } from '../../../utils/rowHeightFeatures'
 
 // The walk's gates and tunings live in pagination.ts so the pane transcript's
 // walk (chat-core/transcript/useEarlierHistoryWalk) reads the same numbers.
 export { shouldAutoFillOlder } from '../pagination'
-
-/** Min gap between scroll-gesture-driven retries of a failed older-history
- * page. One request per gesture on a dead link, not one per scroll event. */
-const OLDER_RETRY_COOLDOWN_MS = 1500
 
 interface TranscriptScrollRefsOptions {
   activeSlot: string | null
@@ -129,21 +128,32 @@ interface TranscriptPagingOptions {
   virtualKey: (it: DisplayItem, i: number) => string
   /** True while a jump to a message is pending: a scroll event then leaves an in-flight older page alone. */
   jumpWalkingRef?: MutableRefObject<boolean>
+  /** How the virtualizer takes the rows on screen. Default: the slot's live list. */
+  list?: TranscriptList
 }
 
 /**
  * The transcript virtualizer and every door that pages older history into it: the
  * top sentinel, the earlier-messages bar, the top-parked walk poll and the retry on a
- * failed page, the selection retention across row recycling, the spinner placement,
- * and the slash-command refusal report.
+ * failed page, the rows below a window of old ones (`newerHistory.ts`), the selection
+ * retention across row recycling, the spinner placement, and the slash-command refusal
+ * report.
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useTranscriptPaging({
   dispatch, activeSlot, slotRunning, slotHasMore, scrollerRef, canMeasure, scrollerWidthBucket, vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef,
   walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef, mountIndexRef, estimateRowTopRef, displayItemsRef, setPinExpanded, setPinned, updatePinnedPrompt, isStreaming,
-  setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, jumpWalkingRef,
+  setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, jumpWalkingRef, list,
 }: TranscriptPagingOptions) {
+  // Rows that do not reach the live end: nothing follows them, and their end is not the bottom.
+  const inHistory = !!list?.inHistory
+  // The next page above the rows on screen, whichever list they are.
+  const readingRow = useCallback(() => rowOnScreen(vScrollerElRef.current, displayItemsRef.current), [vScrollerElRef, displayItemsRef])
+  const loadOlder = useCallback(() => {
+    if (historyWindowOf(store.getState().chat)) void dispatch(loadOlderHistory(readingRow))
+    else void dispatch(loadOlderMessages())
+  }, [dispatch, readingRow])
   // (Sticky widget detection removed — widgets now unmount with the
   // window like any other item. See useVirtualChat call below for the
   // memory-vs-flicker trade-off rationale.)
@@ -179,7 +189,7 @@ export function useTranscriptPaging({
    * done nothing at all.
    */
   const handleTopReached = useCallback(() => {
-    const chat = store.getState().chat
+    const chat = drawnPaging(store.getState().chat)
     if (!shouldPaginateOlder({ loadingOlder: chat.loadingOlder, slotHasMore: chat.slotHasMore })) return
     // A bottom-FOLLOWED reader on a SCROLLABLE transcript did not ask for
     // this: the top sentinel only reaches them through boot/measurement
@@ -239,8 +249,8 @@ export function useTranscriptPaging({
       sentinelPagesSinceInputRef.current += 1
     }
     if (inspectorOn()) devLog('OLDER', 'sentinel')
-    void dispatch(loadOlderMessages())
-  }, [dispatch, earlierBarInView, displayItemsRef, lastRealInputAtRef, sentinelPagesSinceInputRef, vFarmIsMeasuredRef, vScrollerElRef])
+    loadOlder()
+  }, [loadOlder, earlierBarInView, displayItemsRef, lastRealInputAtRef, sentinelPagesSinceInputRef, vFarmIsMeasuredRef, vScrollerElRef])
   /**
    * The click path needs no gate beyond the in-flight check the thunk already makes.
    *
@@ -253,14 +263,14 @@ export function useTranscriptPaging({
    * more than the hunt it saves. Their in-flight cue is a spinner on the item instead.
    */
   const handleLoadEarlier = useCallback(() => {
-    if (store.getState().chat.loadingOlder) return
+    if (drawnPaging(store.getState().chat).loadingOlder) return
     // The reader asked for this one page: it also ends a walk an earlier gesture
     // started, so a Retry after a failed automatic page brings no pages of its own.
     walkPagesSinceInputRef.current = OLDER_WALK_MAX_PAGES_PER_INPUT
     sentinelPagesSinceInputRef.current = OLDER_WALK_MAX_PAGES_PER_INPUT
     if (inspectorOn()) devLog('OLDER', 'manual-bar')
-    void dispatch(loadOlderMessages())
-  }, [dispatch, walkPagesSinceInputRef, sentinelPagesSinceInputRef])
+    loadOlder()
+  }, [loadOlder, walkPagesSinceInputRef, sentinelPagesSinceInputRef])
 
   // Prices unmeasured rows from their content; one reader per width scope.
   const rowHeightModel = useMemo(() => {
@@ -275,7 +285,10 @@ export function useTranscriptPaging({
     getStableId: stableAnchorId,
     getAltId: anchorAltId,
     prefetchStartIndex,
-    sessionId: activeSlot ?? '__no_slot__',
+    sessionId: list?.sessionId ?? activeSlot ?? '__no_slot__',
+    positionKey: list?.positionKey,
+    entryRow: list?.entryRow,
+    followOutput: !inHistory,
     // Width-bucketed height scope: measured row heights are only valid for
     // the width they were measured at. Breakout tables use the full pane, so
     // the uncapped 16px buckets re-measure desktop resizes as well as phones.
@@ -318,10 +331,10 @@ export function useTranscriptPaging({
     // virtualizer track that one row's growth every RO tick instead of
     // debouncing it into a stale-then-jump spacer (see the `streamingIndex`
     // option's doc and useVirtualChat.spacerLurch.test.tsx).
-    streamingIndex: isStreaming && renderedDisplayItems.length > 0 ? renderedDisplayItems.length - 1 : undefined,
+    streamingIndex: !inHistory && isStreaming && renderedDisplayItems.length > 0 ? renderedDisplayItems.length - 1 : undefined,
     // `slotRunning`, not `isStreaming`: a turn spends much of its life in tool
     // calls with no streaming row named, and follow has to keep working there.
-    runActive: !!slotRunning,
+    runActive: !inHistory && !!slotRunning,
     onTopReached: handleTopReached,
   })
   const { retainRange } = virt
@@ -356,7 +369,7 @@ export function useTranscriptPaging({
   // at-bottom state for the jump-to-bottom pill. The virtualizer owns slot
   // entry, streaming follow, and append-pin; ChatPage only triggers explicit
   // jumps (send, jump-to-latest pill) through these.
-  const isAtBottom = virt.isAtBottom
+  const isAtBottom = virt.isAtBottom && !inHistory
   // Mirror the virtualizer's follow API into the refs the early effects/handlers
   // (declared above) read. Done in a layout effect rather than the render body
   // so a concurrent render React throws away can't write stale callbacks into
@@ -473,7 +486,7 @@ export function useTranscriptPaging({
     const t = setInterval(() => {
       const el2 = virt.scrollerRef?.current
       if (!el2 || el2.clientHeight <= 0) return
-      const chat = store.getState().chat
+      const chat = drawnPaging(store.getState().chat)
       if (prevLoading && !chat.loadingOlder) lastLanding = Date.now()
       prevLoading = chat.loadingOlder
       const walking = lastLanding > walkLastInputAtRef.current
@@ -507,7 +520,7 @@ export function useTranscriptPaging({
       // climb, which is when they are asking for it.
       if (Date.now() - lastScrollEvt > OLDER_WALK_ACTIVE_MS) return
       if (!chat.slotHasMore || chat.loadingOlder || chat.slotOlderError) return
-      if (chat.slotCursorKey !== chat.activeSlot) return
+      if (!chat.cursorIsForActiveSlot) return
       // Same contract as the idle prefetch: a page lands only on FULLY
       // MEASURED geometry. Without this the walk outran the farm and piled
       // unmeasured rows over the parked reader -- every measurement landing
@@ -518,7 +531,7 @@ export function useTranscriptPaging({
       for (let i = 0; i < nRows; i++) { if (!virt.farmIsMeasured(i) && virt.farmInReach(i)) return }
       walkPagesSinceInputRef.current += 1
       if (inspectorOn()) devLog('OLDER', `walk p${walkPagesSinceInputRef.current}`)
-      void dispatch(loadOlderMessages())
+      loadOlder()
     }, OLDER_TOP_POLL_MS)
     return () => {
       clearInterval(t)
@@ -529,7 +542,7 @@ export function useTranscriptPaging({
       el?.removeEventListener('pointerdown', notePress)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- listeners re-arm on these triggers only; handlers read refs
-  }, [slotHasMore, dispatch, virt.scrollerRef])
+  }, [slotHasMore, loadOlder, virt.scrollerRef])
 
   // The sticky in-flight spinner is only meaningful where pages LAND — at the
   // top of the loaded transcript. `loadingOlder` is now true for the whole
@@ -575,17 +588,26 @@ export function useTranscriptPaging({
       const up = st < prevTop
       prevTop = st
       if (!up) return
-      const chat = store.getState().chat
+      const chat = drawnPaging(store.getState().chat)
       if (!chat.slotOlderError || chat.loadingOlder || !chat.slotHasMore) return
       const now = Date.now()
       if (now - olderRetryAtRef.current < OLDER_RETRY_COOLDOWN_MS) return
       olderRetryAtRef.current = now
       if (inspectorOn()) devLog('OLDER', 'error-retry')
-      void dispatch(loadOlderMessages())
+      loadOlder()
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [dispatch, activeSlot, virt.scrollerRef])
+  }, [loadOlder, activeSlot, virt.scrollerRef])
+  const retryNewer = useNewerHistory({ dispatch, scrollerRef, inHistory, listId: list?.sessionId, rows: renderedDisplayItems, readingRow })
+  useOldRowsPlace({
+    activeSlot, scrollerRef, inHistory, listId: list?.sessionId, jumpWalkingRef,
+    place: () => {
+      const items = displayItemsRef.current
+      const on = placeOnScreen(vScrollerElRef.current, items)
+      return on && { key: stableAnchorId(items[on.index], on.index), alt: anchorAltId(items[on.index], on.index), top: on.top, row: on.row }
+    },
+  })
   // No "load more" pagination indicator with virtualization — the
   // windowing engine swaps mounted/placeholder automatically.
 
@@ -601,6 +623,6 @@ export function useTranscriptPaging({
     setRefusedPress(res ? slashRefusal(res) : null)
   }, [setRefusedPress])
   return {
-    handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,
+    handleLoadEarlier, retryNewer, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,
   }
 }

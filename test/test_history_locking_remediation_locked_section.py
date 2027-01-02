@@ -111,18 +111,24 @@ class TestReducedLockHold:
         assert [m["content"] for m in fresh._read_messages("k")] == ["a", "b"]
 
     @pytest.mark.parametrize(("write", "applied"), _HOT_METADATA_WRITES)
-    @pytest.mark.parametrize("interleaved", ["append", "metadata edit"])
+    @pytest.mark.parametrize("interleaved", ["append", "append to a lone CR", "metadata edit"])
     def test_a_write_between_the_sync_and_the_rename_is_kept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write, applied, interleaved
     ) -> None:
         """Another writer lands after the staged copy was synced, before the lock.
 
-        The staged copy does not match the file, so it is discarded and the edit
-        is recomputed under the lock: the other writer's row or field survives.
+        A row added at the end goes into the staged copy. An edit of line 0 makes
+        that copy stale, so it is discarded and the edit is recomputed under the
+        lock. So does a row when the copy was built from the whole text, as a
+        chat with a lone carriage return is. Either way the other writer's row or
+        field survives.
         """
         from kiro_crew import history_rewrite
 
         log = _two_rows(tmp_path)
+        if interleaved == "append to a lone CR":
+            with open(log._path("k"), "ab") as transcript:
+                transcript.write(b"\r \n")
         real_stage = history_rewrite.stage_replacement
         fired: list[str] = []
 
@@ -130,7 +136,7 @@ class TestReducedLockHold:
             staged = real_stage(path, content, **kwargs)
             if not fired:
                 fired.append(staged)
-                if interleaved == "append":
+                if interleaved != "metadata edit":
                     log.append("k", "user", "late")
                 else:
                     log.update_metadata("k", {"agent": "other"})
@@ -146,7 +152,7 @@ class TestReducedLockHold:
         meta = fresh.get_metadata("k")
         assert applied(meta)
         rows = [m["content"] for m in fresh._read_messages("k")]
-        if interleaved == "append":
+        if interleaved != "metadata edit":
             assert rows == ["a", "b", "late"]
         else:
             assert rows == ["a", "b"]
@@ -158,38 +164,39 @@ class TestReducedLockHold:
     ) -> None:
         """The locked rebuild never needs room for two whole-transcript copies.
 
-        When an append lands after staging, the stale staged file is removed
-        before the locked rewrite writes its own copy, so a disk with room for
-        one replacement still takes the edit.
+        When another edit of line 0 lands after staging, the stale staged file is
+        removed before the locked rewrite writes its own copy, so a disk with room
+        for one replacement still takes the edit.
         """
         from kiro_crew import history_rewrite
 
         log = _two_rows(tmp_path)
         real_stage = history_rewrite.stage_replacement
-        real_rewrite = history_rewrite.rewrite_transcript
+        real_write = history_rewrite.atomic_write
         staged_names: list[str] = []
         stale_present_at_rewrite: list[bool] = []
 
-        def stage_then_append(path, content, **kwargs):
+        def stage_then_edit(path, content, **kwargs):
             staged = real_stage(path, content, **kwargs)
             if not staged_names:
                 staged_names.append(staged)
-                log.append("k", "user", "late")
+                log.update_metadata("k", {"agent": "other"})
             return staged
 
-        def recording_rewrite(path, content):
+        def recording_write(path, content, **kwargs):
             stale_present_at_rewrite.append(Path(staged_names[0]).exists())
-            real_rewrite(path, content)
+            real_write(path, content, **kwargs)
 
-        monkeypatch.setattr(history_rewrite, "stage_replacement", stage_then_append)
-        monkeypatch.setattr(history_rewrite, "rewrite_transcript", recording_rewrite)
+        monkeypatch.setattr(history_rewrite, "stage_replacement", stage_then_edit)
+        monkeypatch.setattr(history_rewrite, "atomic_write", recording_write)
 
         write(log)
 
         assert stale_present_at_rewrite == [False], "the stale staged copy was still on disk"
         fresh = ConversationLog(base_dir=tmp_path)
-        assert applied(fresh.get_metadata("k"))
-        assert [m["content"] for m in fresh._read_messages("k")] == ["a", "b", "late"]
+        meta = fresh.get_metadata("k")
+        assert applied(meta) and meta["agent"] == "other"
+        assert [m["content"] for m in fresh._read_messages("k")] == ["a", "b"]
 
     @pytest.mark.parametrize(("write", "applied"), _HOT_METADATA_WRITES)
     def test_a_same_length_edit_that_restores_the_mtime_is_kept(

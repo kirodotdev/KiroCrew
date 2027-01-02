@@ -1,0 +1,6 @@
++72
+`gate_state`: the sets the sensitive-path gate matches a canonical path against, as one
+value to compare (`canonical_gate_state`), and the spellings that value does not decide
+(`gate_state_decides`). The skills page keeps its built list while the value stays equal,
+instead of asking the gate again about every one of its files at every read. No rule, set
+or verdict changed.

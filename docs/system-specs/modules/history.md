@@ -122,20 +122,22 @@ use:
   owners, the served slot, the logger and the patch reach.
 - `history_projection.py` owns locked metadata updates and permanent deletion
   (`SessionMetadataProjection`) and is a mirrored facade
-  (`kiro_crew._facade_mirror`) over two sibling owners, lowest layer first:
+  (`kiro_crew._facade_mirror`) over three sibling owners, lowest layer first:
   `history_projection_contract.py` (`DISPLAY_ONLY_ROLES`, the chained page and revision types, the bounded
   readers' tuning and chunked line splitter, `drop_persisted_tail_prefix`, and
-  the `kiro_crew.history` logger the projections share) and
-  `history_projection_reads.py` (`TranscriptReadProjection`: bounded transcript
-  reads, tab-chain/index projection, metadata reads, and previews). The facade
+  the `kiro_crew.history` logger the projections share),
+  `history_projection_index.py` (`RowIndexReads`: the sparse row index of a
+  transcript and the reads that find their rows through it) and
+  `history_projection_reads.py` (`TranscriptReadProjection`, built on it: bounded
+  transcript reads, chained pages, metadata reads, and previews). The facade
   binds every name it imported and serves the moved ones, so a patch of
   `kiro_crew.history_projection.<name>` reaches every owner that reads it.
   `TranscriptRevisionChanged` keeps `kiro_crew.history_projection` as its
   `__module__`, because its name reaches tracebacks; `TranscriptPage` and
   `TranscriptReadProjection` name their owner (nothing reads it). New read work
-  goes to `history_projection_reads.py`, which is close to the line cap, so a
-  new read family gets an owner of its own; a name both projections need goes
-  to `history_projection_contract.py`. `test/test_history_projection_facade.py`
+  goes to `history_projection_reads.py`, which is past the line count a file is
+  split at, so a new read family gets an owner of its own; a name both projections
+  need goes to `history_projection_contract.py`. `test/test_history_projection_facade.py`
   pins the owners, the exception's module, the logger and the patch reach.
   `history_metadata_line.py`, outside the facade and importing nothing of the
   store, defines the metadata-line states (`METADATA_LINE_*`, which the facade
@@ -161,15 +163,21 @@ use:
   `test/test_history_metadata_line.py` pins that both readers agree.
   `history_page_index.py` is such an owner, outside the facade: it keeps the
   bounded-page index base on disk and carries it across first-line rewrites
-  (see "Bounded transcript pages"), and the reads owner imports it inside the
+  (see "Bounded transcript pages"), and the index owner imports it inside the
   functions that use it, so the facade serves none of its names.
-  `history_tab_chains.py` (`TabChainReads`, the base class of
-  `TranscriptReadProjection`) is outside the facade too: which files make one
-  chat (`chained_keys`, the tab-id index and its invalidation).
+  `history_tab_chains.py` (`TabChainReads`, the base class of `RowIndexReads`)
+  is outside the facade too: which files make one chat (`chained_keys`, the
+  tab-id index and its invalidation). A metadata write adds a new tab to the index in
+  place. A delete, a chat's change of tab, an unreadable transcript and another
+  process's tab, which the listing finds, have it built again.
 - `history_rewrite.py` owns locked compaction rewrites and size-based rotation,
-  and holds the synced whole-file replace (`rewrite_transcript`) and two
-  metadata-line rewrite helpers (`rewrite_metadata_line`,
-  `rewrite_head_streaming`).
+  and holds the synced whole-file replace (`rewrite_transcript`), the
+  metadata-line rewrite under the lock (`rewrite_head_streaming`, and
+  `replace_line` with what must follow it: `LineWrite` restores the mtime, carries
+  the stored row count and tells this process's readers that the rows only moved)
+  and the name of the one beside other writers (`rewrite_metadata_line`).
+  `history_metadata_rewrite.py` does that one's work and is loaded by the first
+  such write (see "Durable replace" under "Session Archive").
 - `history_listing_index.py` owns `SessionListingIndex`, the in-memory row index
   behind `list_sessions_indexed`, `list_sessions_current` and the index half of
   `listing_has_messages` (see "The listing index" under `ConversationLog`). `__init__`
@@ -219,6 +227,9 @@ binds from them. New work goes to the owner of its responsibility:
 | Owner | Owns |
 |---|---|
 | `history_archive_text.py` | the archive half of the search corpus: `rotated_segment_paths` (a key's segments, oldest first, shared with `read_rotated_messages`, listed through `history_files.archive_segments_listed`, so a chat whose stem is `<stem>__more` keeps its segments and an `archive/` folder that cannot be listed raises `OSError` instead of reading as never rotated), `iter_rotated_texts` (the `reason="rotate"` segments' message texts, streamed through `jsonl_util.bounded_records` so a record past `_SEGMENT_RECORD_CAP` is skipped, which `_iter_message_texts` yields before the live file's; each comes with its `row_identity`, the row's `meta.mid` or else a digest of its line, and a row an earlier segment held, or a live row the archive yielded, is skipped, so the rows a rotation that stopped between its archive write and its live rewrite leaves in two files, and the overlapping segment the next rotation writes, are counted once; index and chunk rows stored before that rule are not rebuilt for it, since only a chat left in that state differs and its rows are rebuilt once its transcript next changes) and `remove_expired_segments` (retention's delete: per chat, under that chat's `_locked(stem)`, the lock under which `index_session` and `chunk_session` write their rows (`history_index_hold.py`), it first drops the chat's search index rows, semantic chunk rows and chat history search cache (`chat_search_cache.drop`, which also removes every cache whose tab chain reads the chat; a cache built before a size rotation holds the rows the rotation moved into the segments) under every spelling its caches know (as `delete_session` does; the stores key rows by the transcript stem `list_sessions` returns), and unlinks the expired segments and moves the stem's cache generations only once all three drops succeeded, so an index pass that read a segment either finds the segment list changed when it takes the lock and writes nothing, or wrote before the purge and has its rows dropped by it, and a failed drop keeps the segments for the next sweep to retry; a chat whose lock times out keeps its segments too), and `finish_staged_archives` (the same sweep finishing a chat delete that left its staged folder behind; see `delete_session`) |
+| `history_line_writes.py` | what this process itself wrote to a transcript, for the readers that would otherwise take it for another writer's work: the first-line writes the chat's next save may append after (`note`, `since`), and the chain of appends and first-line writes the row index follows (`begin`, `appending`, `line_changed`, `follow`, `invalidated`; see "Bounded transcript pages") |
+| `history_indexed_file.py` | an open transcript with its row index, for a reader that looks for a row by what it holds: the lines of one stride a byte test takes, each with the number of its row (`lines`), and the row of one (`record`), refused (`FileMoved`) when the file is not, or did not stay, the one its index describes. `dashboard/prompt_above.py` finds the prompt above a page with it |
+| `history_row_find.py` | where a chat's row is that has one id or one time (`Wanted`): `in_live_files` searches the bytes of the chain's files for the string as JSON spells it and decodes only a line that has it, `in_archive` searches the `rotate` segments that the chat's record counts. `dashboard/slot_detail_around.py` finds the row of `?around=` with it |
 | `history_archive_tail.py` | a chat's newest rows continued into its `rotate` segments: `newest_first` (the live rows, then each segment read from its end only as far as the reader goes) and `recent` (what `ConversationLog.recent` and `derive_recent` return when the live file holds fewer messages than asked). A chat with no archive is read from its live files alone (`live_or_archived`), and the archive is looked for again after that read, since a first rotation during it moves rows. An archive that cannot be read is logged; `derive_recent` then raises `ArchivedRowsUnreadable`, which carries the newest rows it did read. It does so too for a segment it gets to that holds fewer rows than were written, or is gone without a note from retention that it was clear |
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
@@ -270,21 +281,37 @@ bounded in-memory sparse index per transcript revision, mapping every row
 stride to a byte offset. The stride starts at 128 rows and doubles whenever the
 entry would exceed 1024 checkpoints, so an entry's size is capped regardless of
 transcript length. A file-stamp or invalidation-generation change makes the
-cached entry unusable; an exact revision reuses it. The next scan then either
-starts at byte zero or resumes from the last complete scan: the projection keeps
-that scan (`_page_index_base`: the first line's length, the record boundary it
-stopped at, a blake2b digest of three 4 KiB body windows -- the start of the body,
-the last checkpoint and the bytes before the boundary -- plus the byte before and
-the 64 bytes after EVERY checkpoint, the row count, the
-checkpoints and the transient-free prefix `clean_end`) across invalidation, because `ConversationLog.append` invalidates on
-every write and the file only grows by appends. The base is identified by content,
-never by inode (`history_page_index.relocate`): the open handle it is about to read
-is checked with every offset moved by the first line's change in length, must reach
-the moved boundary (equal means nothing was appended, and nothing is scanned), and
-must hash to the saved digest there; the scan then covers only the rows after the
-boundary. A final row without a line terminator is never used as a boundary. When
-the first line is itself a row (a legacy file with no metadata line) it is part of
-the digested body, and a change to its length refuses the base.
+cached entry unusable; an exact revision reuses it. `ConversationLog.append`
+invalidates on every write and the file only grows by appends, so what is known of
+the file outlives the revision (`_page_index_kept`, one record per transcript). The
+next index goes on from it in the first of these ways that holds:
+
+1. **This process wrote everything since.** `history_line_writes` keeps a chain of
+   file stamps for each transcript, which its appends and streamed first-line writes
+   take on. While the chain ends at the stamp the file has now, the rows are where they
+   were, moved by the first line's change in length: only the bytes behind them are
+   read and parsed. Any other write, in this process or outside it, gives the file another
+   stamp, and that ends the chain. The module's docstring names the writers one by one.
+2. **The content shows that the rows are there.** The base is the first line's length,
+   the boundary of an earlier scan, a blake2b digest of three 4 KiB body windows -- the
+   start of the body, the last checkpoint and the bytes before the boundary -- plus the
+   byte before and the 64 bytes after EVERY checkpoint, the row count, the checkpoints
+   and the transient-free prefix `clean_end`. It is identified by content, never by
+   inode (`history_page_index.relocate`): the open handle it is about to read is checked
+   with every offset moved by the first line's change in length, must reach the moved
+   boundary, and must hash to the saved digest there; the scan then covers only the rows
+   after the boundary. When the first line is itself a row (a legacy file with no
+   metadata line) it is part of the digested body, and a change to its length refuses
+   the base.
+3. **Nothing holds**, and the scan starts at byte zero.
+
+A check costs one read per checkpoint, and so does a new base. So a base is kept until
+the file has grown by 256 KiB since (`history_page_index.due`) or more rows follow it
+than it has checkpoints. The first of the two ends way 1 for one index too: what this
+process appends is checked again at that pace. A page of a chat with 700 checkpoints
+takes fewer than ten reads after a write of this process
+(`test/test_history_index_own_writes.py`). A final row without a line terminator is
+never used as a boundary.
 
 The base also survives a restart, a copy and every rewrite that keeps the rows
 (`kiro_crew.history_page_index`). For a transcript of 256 KiB or more it is
@@ -314,20 +341,37 @@ The index is built lazily by the first paginated read of a revision (one O(rows)
 byte scan off the event loop); authoritative full reads (restore, search, export,
 consolidation) never build or touch it, so callers that never paginate pay
 nothing for the feature. A page seeks to
-the nearest checkpoint and decodes only the intersecting range plus at most one
-stride. Tab-chain membership and ordering come from the same `_tab_id_index` (see
+the nearest checkpoint, decodes only the intersecting range plus at most one
+stride, and reads nothing behind the first checkpoint after it. Tab-chain membership and ordering come from the same `_tab_id_index` (see
 "The saved transcript heads" for what it is built from) as
 `read_messages_chained`, including its terminal fallback (a chain none of whose
 members yields a row is served from the key's own file); there is no second
 lineage model, and a chain whose membership changes during a page read is treated
 as a revision change.
 
+The transient-free prefix is the one part of the base that its check does not prove: a row
+between two windows can have another role by now. Behind a first line of another length,
+which another process may have written, `relocate` therefore takes no byte as free, and the
+next open searches the file again (`slot_window_tail`). The process that wrote the line
+knows that the rows stayed. `history_rewrite.LineWrite.done` tells its index
+(`RowIndexReads.line_changed`), which moves the kept base and the one on disk, prefix
+included. So an open after a rename, a close or a memory pass searches only the rows added
+since, also when the gateway started again in between (`test/test_history_index_own_writes.py`
+counts the bytes).
+
 The index stores counts and offsets only, never message content. The persisted base
 is trusted no further than the in-memory one: it sits beside the transcript with the
 same permissions, every row a page returns is decoded from the transcript itself,
 and a writer able to forge it can rewrite the transcript directly. In-memory validity
 requires the full file stamp (`mtime_ns`, `ctime_ns`, size, inode, device) and the process-wide
-history invalidation generation. An unpinned page read whose revision changes
+history invalidation generation. The stamp is taken by path and from the open file that is
+read, and the two must agree. On Windows its `ctime_ns` is the creation time, the one time
+both looks have there (`platform_compat.change_ns`), so a write of another program that stays
+in place, keeps the size and puts the mtime back leaves the stamp as it was. If that write
+moved rows, pages between the places it changed are wrong until way 2 checks the content again
+(`test_a_write_that_no_stamp_shows_is_found_at_the_next_check`): after 256 KiB more, after a
+write of another program that the stamp does show, or in a new process. Nothing finds it
+before. An unpinned page read whose revision changes
 mid-read is retried once; a read pinned to an `expected_revision` is not, since
 the stamp that broke the pin cannot recur, and the caller's retry policy decides.
 The `limit=0` total/revision probe never falls back to a full read: after its
@@ -368,13 +412,49 @@ When every row of the disk suffix carries a `meta.mid`, a row the window holds
 under an id that appears once there is served as the window's copy, as the
 no-limit route serves it, so an in-place edit not yet flushed (a variant switch)
 does not repaint the text it replaced. A suffix row no window row matches (another
-writer's append) is served from disk where it sits. While an unrotated transcript is
-still exactly what the slot's last save wrote (`dashboard/slot_saved_suffix.py`: the
-save's append basis names the file at the page's revision, the same frozen prefix
-and every window row unchanged, a transient row after them such as a turn's `done`
-aside) and each durable window row carries its own
-`meta.mid`, the merge is given the window's durable rows as that suffix: it serves
-the window's copy of each of them anyway, so the page reads no suffix row.
+writer's append) is served from disk where it sits.
+
+What a page took from the transcript is kept per chat with the chain revision it was read
+at (`dashboard/slot_kept_rows.py`), and a later page that finds this revision opens no
+file. A suffix row the window holds is kept as its `meta.mid` alone: the merge serves the
+window's copy of it, with an edit not yet flushed. Any other suffix row is kept decoded, and
+so is every row of the newest page of a row whose window has not loaded. A read is kept only
+when the files' mtime and ctime were more than two seconds old as it began
+(`history_settled.py`), because two writes in one tick of a file system's clock can leave one
+stamp. So the first page after a save reads the rows from the file: another writer can have
+changed it in that tick. The newest prompt above a page is kept the same way. The store holds
+the file's own text, 8 MiB of rows for all chats and 2 MiB for one. Each page masks it as it
+renders, for the person who asked.
+
+A page takes two worker-thread hops, since on a busy gateway a hop, which waits for the
+interpreter twice, costs more than the reads. The first makes every read the page needs, in
+the order `dashboard/slot_page_read.py` gives. The second cuts a display floor, renders,
+encodes, tags and compresses the answer (`conditional_get.prepare_json_forms`). A third runs
+only when the window changed during the first (*Consistent transcript snapshot*), for a
+`cron:` line's floor, and once per process for the saved context readings. The newest page of
+an unchanged chat that never rotated opens no file: one stat of the archive folder says that
+it has no segment (`history_archive_tail.owns_segments`), and its tab is told from the
+metadata line this process already holds. Rows older than a loaded window are read from
+the file each time. `test/scale_budget/test_slot_detail_budget.py` holds the counts.
+
+A read that passes `around=<meta.mid>` gets the page with that row in its middle, for a
+link or a search hit that knows a row by its id (`dashboard/slot_detail_around.py`). It is
+the page of `before = min(total, index + ceil(limit / 2))`, through the same checks and
+steps, plus `around_index`: the row's index as `next_before` counts, so the row is
+`messages[around_index - next_before]`. `around_ts=<ts>` names it by its time, and a row can
+have no id. The row with both names is taken, as two rows can have one id. Else it is the
+newest with the id, and when no row has that, the oldest with the time. Only a line
+that has the name as a JSON string is decoded, or the whole stride it is in where a blank or
+torn line stands there (`history_row_find.py`). Rows can come and
+go between the search and the read of the page: a page without the row is not served. The
+full reader then looks for it in all rows, as it does when the files cannot be searched.
+A row that the chat does not show is `404 message_not_found`, the same answer for every
+reason: a row of another chat, one that a rewind took, an answered permission card, one
+behind a display floor. Past the byte budget the page gives up the rows that are furthest
+from the row, on either side, and never the row. `around` goes with `limit` (200 when
+omitted; only a read that names a `limit` leaves a chat that nobody opened unloaded) and
+with `identity`. Together with `before`, `cursor`, `from`, `since` or `digest`, with both
+names empty or with one longer than 200 characters it is `400 invalid_query_params`.
 
 A poller of the newest page reads it incrementally (`dashboard/slot_detail_delta.py`;
 its callers are the app-sdk `ChatEmbed`, which issues the read on a poll and,
@@ -385,14 +465,16 @@ the dashboard store's newest-page reads, `api.chatSlotDetail` in
 gets `cursor: {from, since, digest}`: the page's first and last row indices and a
 digest over the rows in `[from, since)`, so the last row (the folded streaming
 row) is never inside it. The digest is built from each row's render-memo identity
-(`wire_render.prepare_message_rows`: a keyed digest of the whole stored row, the
-redaction context and the running flag -- what the render memo already trusts to
-mean "renders the same"), never from display text. Each row is serialized once
+(`wire_render.prepare_message_rows`: a keyed digest of the whole stored row and the
+render context -- what the render memo already trusts to mean "renders the same"),
+never from display text. The context names how redaction answers this reader, so the
+owner's page with redaction off has cursors too, and turning redaction on makes the next
+read of every open tab a full page. Each row is serialized once
 and both its fragment and its identity come from that snapshot, so an in-place
 edit the event loop makes mid-render cannot pair one row's fragment with
-another row's identity. A streaming chunk, an OAuth row
-(its render reads live endpoint approvals) and every row in an owner-view scope
-have no identity, so a span holding one issues no cursor. Echoing `from` +
+another row's identity. A streaming chunk and an OAuth row
+(its render reads live endpoint approvals) have no identity, so a span holding one
+issues no cursor. Echoing `from` +
 `since` + `digest` composes the page as before, reaching back to `from`, and
 compares the digest of that span again. Equal
 answers only the rows from `since` on, marked `delta: {from, since}`, with
@@ -419,13 +501,20 @@ row, or `null` when nothing is older or no prompt was found
 completion envelope and not a retracted steer, the backend twin of the
 pinned-prompt banner's `isPromptMessage`. The scan starts with rows the read holds
 but does not send (a byte-budget cut, a cursor's reach back), then the composed
-window rows above the page, then the durable prefix one `read_messages_chained_page`
-of 250 rows at a time, and stops at the first prompt or after `PROMPT_ABOVE_SCAN_ROWS`
-(10,000) rows. The durable part runs after the page's consistent read, so it never
-lengthens a retried attempt, and it is not pinned to the page's revision: an append
-does not move durable rows older than the window. Any read failure there, an
-undecodable row or a rewrite meanwhile, ends the scan with `null`, never the page. The row is rendered by `wire_render` like a page
-row. A transcript with a display floor answers `null`, and the no-limit route never
+window rows above the page, then the durable prefix, and stops at the first prompt or
+after `PROMPT_ABOVE_SCAN_ROWS` (10,000) rows. In the chat's files it goes by their row
+index (`history_indexed_file.py`), newest stride first: of a stride's lines only those
+whose bytes can be a prompt are decoded, and the newest prompt of a whole stride, or that
+it holds none, is kept while this process alone writes the file (way 1 of "Bounded
+transcript pages"), so the next page of the chat reads the prompt and little more. A file
+that does not stay what its index says is scanned one
+`read_messages_chained_page` of 250 rows at a time, with the same answer.
+The durable part runs after the page's own reads, in the same hop, and it is not pinned
+to the page's revision: an append does not move durable rows older than the window. Its
+prompt is kept for the revision only when the files are still at that revision after the
+scan, and then the next page of an unchanged chat reads nothing for it. Any read failure
+there, an undecodable row or a rewrite meanwhile, ends the scan with `null`, never the
+page. The row is rendered by `wire_render` like a page row. A transcript with a display floor answers `null`, and the no-limit route never
 carries the field. Every page read the dashboard makes through `api.chatSlotDetail`
 asks for it and records it by page start (`website/src/api/promptAbove.ts`). A
 probe narrower than the held newest page (a hover preview), the app-sdk `ChatEmbed`
@@ -461,29 +550,32 @@ After a Close*).
 ### Slot-detail rendered row memo
 
 `dashboard/wire_render.py` keeps rendered row JSON in a process-local bounded
-LRU. Unfilled pages use `_prepare_messages`; a delayed worker fills their rows.
-Each memo entry records the page that last stored or read it. When the cap
-evicts an entry, a filled page that a read has used is forgotten, so its next
-read is `_prepare_messages` again and schedules a fresh fill instead of missing
-row by row. A fill the cap undoes before any read used it (the page lost a row
-while its own fill ran, or the reader cycles through more pages than the memo
-holds) marks the page plain for eight reads before it is filled again. A memo
-read digests the redaction context before and after its rows; when the context
-moved, every row the memo answered is rendered again against the live context,
-nothing from that read is stored and no row identity is issued.
-Filled pages reuse fragments only when the complete source row and render
-context match. The context reuses `_display_redaction_cache_key("")`, so changes
-to that key's redaction dependencies invalidate row fragments too. OAuth rows are never
-memoized: every response rechecks live child identity and endpoint approval.
-Owner-view scopes neither read nor fill the memo.
+LRU. A read keeps the rows it renders on its way: no page is rendered a second
+time to fill the memo. The newest page is kept with redaction on and off alike. An older
+page and a whole-history read of up to 2,000 rows are kept while redaction applies to the
+reader; with redaction off they are only rendered, since a reader asks for them once and
+a row then costs less to render than to digest
+(`keeps_single_reads`). A fragment is reused only when the complete source row and the
+render context match. The context (`_context_digest`) reuses
+`_display_redaction_cache_key("")`, so changes to that key's redaction dependencies
+invalidate row fragments too, and adds whether the credential pass stands down for this
+reader and the blocked-link hosts: a fragment shown as written is found only by a reader
+whose own answer is as written. A read digests the context before and after its rows;
+when it moved, or the redaction setting was published meanwhile, every row is rendered
+again against the live context, nothing from that read is stored and no row identity is
+issued. The first read that sees the setting changed drops every fragment. OAuth rows are
+never memoized: every response rechecks live child identity and endpoint approval.
+Where the credential pass stands down (`chat_utils_display._redact_for_display`), a
+string is returned as it is, with no digest, no cache lookup and no scan.
 The per-string cache still serves cold reads, changed rows and other callers.
 The security-posture inventory classifies this module as an internal projection
 of the existing dashboard output sink, not as a separate egress boundary.
 The memo removes the per-string pass and rendered-output encoding on a row hit;
 it still encodes and hashes the source row to detect in-place changes.
 
-Retained fragments are limited to 16 MiB of charged output and 60,000 entries;
-page state is bounded independently. Slot detail joins these JSON fragments
+Retained fragments are limited to 16 MiB of charged output and 60,000 entries, and one
+read keeps at most a quarter of that, its newest rows, so a long page does not push out
+the others. Slot detail joins these JSON fragments
 between separately encoded response fields without changing response bytes.
 
 ### The dashboard transcript window (frontend)
@@ -521,6 +613,42 @@ the least recently touched pruned first, in `utils/widthFamilyGc.ts`), and `Scro
 `vc_anchor3_`. `MeasureFarm.tsx` is the off-screen measuring component and
 `inPlaceResize.ts` the in-place resize notes. Browser storage holds measurements
 and reading positions only, never message content.
+
+**A restore records where it put the reader.** The hook holds a reader still by comparing
+each row with the place where it last saw it, a record that is kept while the pane changes
+width (the side panel slides in as the chat opens). So the restore reads the rows again right
+after each write of its own, the placement and every settle correction: kept through that
+write, the record would make the next growing row undo it.
+
+**A row that draws nothing is measured at 0.** A reply without visible text, a turn of
+hidden steps, and a marker whose setting is off take a place in the list and no room on
+screen. Automatic paging waits until every row in reach is measured, so such a row must
+count as measured, and its own box decides. A box with a width and no height was laid out
+and is empty: 0 is its height. A box without a width was not laid out (a hidden ancestor,
+`display: none`, a DOM without layout), and its 0 is refused. The mounted rows and the
+measure farm share this rule, so a host gives every row a box that keeps its width: the
+chat page's empty wrappers drop their padding (`empty:py-0`) and are not hidden. A 0 is out
+of the mean and the fit that price the rows not measured yet, it is not persisted, and a
+reader is never held by such a row.
+
+**Two lists of one chat** (its live rows, a window of old ones) have different session ids
+and share the height scope. The caller's `positionKey` says where the position of each is
+stored, or that it is not (`null`). A new session id can also open at a row the caller names
+(`entryRow`): the first frame shows that row, and follow starts released. The spacer geometry
+is read again when the other list comes under the scope, because it can have as many rows.
+
+**A spacer is as tall as the rows it replaces.** The height tree takes new measurements when
+the reader rests. A row that leaves the drawn range before that gives the tree its measured
+height in the render that drops it (`HeightIndex.settleRows`). With the old height, the text
+would jump back against the wheel at the end of a long scroll.
+
+**A turn that grows at its tail keeps its top**, while it grows and for 400 ms after
+(`TAIL_SETTLE_MS`): a row that took messages, or a turn the foot of a window of old rows cut.
+Every capture names the reader's row by the one id its correction looks it up by: the host's
+stable id where it gives one, else the key. A height sync announced while the capture of an
+earlier one still waits is captured in the commit that pays the earlier one. A render starts
+without a capture: one that a render left which React threw away would be paid by a later
+commit, with all that the reader has scrolled since.
 
 Follow (`followPolicy.ts` over the pure `FollowController.evaluateAutoPin`) keeps
 a reader at the end of the transcript, and decides "is the reader still at the
@@ -682,6 +810,8 @@ owners behind it are:
 | `windowWalk.ts` | the bounded older-window walk (`walkWindowBackTo`) `refreshSlot`, `switchSlot` and `warmSlotCache` take when their newest window misses the rows a tab holds; see the bounded-read rule below |
 | `slotCache.ts` | what a slot-detail page writes besides its rows (`parkActiveTranscript` is the one writer of the outgoing active slot's cache entry): the active paging cursor (`has_more` and `next_before` become `slotHasMore` and `slotOldestIndex`), a background pane's page with its has-more, bounded, and (while more history remains) `next_before` cursor (`slotPaneNextBefore`) markers, the retained server `total` baseline, and the context meter |
 | `messages.ts` | edits to a cached transcript outside the live frame: the optimistic send and its confirmation, streaming and final text, patches by tool-call id / `mid` / `ts`, and a background pane's one-time hydrate |
+| `historyWindow.ts` | the second list of rows, drawn in place of the live one while the reader is far from the live end (`historyWindow`), the count of how often the drawn list was replaced (`historyEntry`), and every transition between the two lists: open, extend at either end, join, close |
+| `historyReads.ts` | the reads that feed it: the rows around a jump target in one request, the next page above it and the next page below it |
 | `thinking.ts` | client-only reasoning rows, re-seated after every server replace or parked until their anchor pages in |
 | `queue.ts` | queued rows, hydrated from a slot-detail `queue` field |
 | `lifecycle.ts` | the Older-sessions list (`fetchHistory`) and its paging, and resume and delete of a history row |
@@ -694,6 +824,99 @@ returned tail and its `running`, `stopping`, `turn`, and `turn_gen` status field
 come from the same newest edge. When the cap is spent, or the held rows carry no
 `meta.mid` to anchor on, the replacing reducer keeps no head: the rows above the
 walked window leave the tab and are one page-back away.
+
+**Rows far from the live end are a second list.** `messages` always ends at the
+live end; the live reducers, the composer, run state, approvals, title and queue
+rely on that. A reader who jumps to an old message needs rows that do not reach it:
+the history window (`store/chat/historyWindow.ts`). While one is set for the active chat,
+the transcript draws it in place of `messages` (`drawnMessages`, `drawnPaging`).
+
+- *Open.* `openHistoryWindow` asks once for the `HISTORY_WINDOW_ROWS` (200) rows
+  around the target (`around` / `around_ts`, see
+  [Bounded transcript pages](#bounded-transcript-pages)). Rows that reach the live list
+  extend it and no window is set. `missing` (404 `message_not_found`, or a page on which no
+  row would draw the target) and `unsupported` (a gateway without `around` answers its
+  newest page, with no `around_index`) change nothing: the caller says so or pages back.
+- *Extend.* `loadOlderHistory` and `loadNewerHistory` read one page past an edge, each
+  with one row the window already holds, and the rows join only when that row comes back
+  where the window has it. The byte budget cuts a page at its old end, so below the window
+  fewer rows are asked for until they fit (`readBelow`). When the rows do not join, the chat
+  was rewound or rotated under the window: it opens again around the row on screen
+  (`rowOnScreen`), and the live list takes over when that row is gone too. Id and time name
+  a row, never the id alone, which a client can choose (`isSameRow`, `indexOfMessage`).
+  Rows of an answer that are not saved (the reply in flight, an unanswered approval or
+  question) take a position and go into no window, so positions are counted from its first
+  and last saved row (`savedRowsOf`).
+- *When.* Older pages are asked for as in the live list, the next newer one while three
+  screens of rows or less are left below the reader (`pages/chat/page/newerHistory.ts`). One
+  move of the reader, or the opening of the list, buys two pages: a page whose rows all
+  belong to one folded turn adds no height and would ask for the next by itself. A page
+  lands on a still scroller (`whenScrollQuiet`). The line below the rows (`NewerMessagesBar`)
+  has one height in each state, so it moves nothing: a spinner while a page is on its way, a
+  Retry after one failed (`newerError`). The reader's next move asks again as well, after a
+  cooldown.
+- *Read again.* The window is read again around the row on screen when the person allows the
+  host of a blocked link in it (the gateway decides which links are live as it serves a row),
+  and when a refresh loaded `messages` so far back that they reach into it. When that row is
+  gone, the live end shows.
+- *Join.* A window whose rows reach the first row of `messages` becomes the head of
+  `messages` in the same step, so there are always rows below a window and no "has newer
+  rows" flag exists. When a refresh loaded `messages` further back than the window, `messages`
+  alone takes over. To the virtualizer it is the same list, so the reader sees no movement.
+- *Close.* `closeHistoryWindow` (the jump-to-latest button, the End key, a send while
+  "Jump to the bottom when you send" is on), `/clear` and a chat that turns out to be gone
+  show the live list. A message does not, whoever sent it: it joins `messages`, and the
+  reader stays. Nor does opening the chat that is open already: `messages` is read again
+  behind the window, and no page joins it until then, because the switch counts rows in it
+  (`_switchLiveFrom`). A request belongs to the list that was drawn when it was made: once
+  the window is closed its answer is `gone`, and a jump that waits for it ends.
+- *Leave and return.* A chat that is no longer the active one loses its window in the same
+  reduction (`withHistoryWindow`), and so does a chat page that goes away. The place in it is
+  kept with the message of its row (`useOldRowsPlace`), in memory only: after a load the chat
+  opens at its live end. A chat that comes on screen with such a place opens a window around
+  that row, held where it was (`returnTop` in `transcriptPins.ts`), behind the skeleton any
+  restore shows. The first thing that says where the page stands ends the way back and
+  forgets the place (`endReturnRef`): a message the chat is opened for, a jump, the reader's
+  own scroll, a send, Continue, Regenerate, the way to the live end, a scroll to a row
+  (minimap, turn keys, "Show in chat"). A jump ends the one before it as it starts and drops a
+  restore that still waits for its row (`dropOwedRestore`). When the row is gone, the chat
+  opens at its live end and says nothing.
+- *Edit and resend.* A prompt edited from the window ends the chat at that row: the rows
+  above it become `messages`, with the window's own paging edge (`adoptWindow`). A refused
+  rewind puts both lists back (`heldChat`, `restoreHeldChat`) and keeps what came in since.
+
+Reasoning rows exist in this browser only. Those of a window that closes wait in
+`thinkingOrphans` and return with the rows they belong to. A patch to a saved row
+(`chat_message_update`) reaches the window's copy too.
+
+What shows or acts on a row on screen reads the drawn list (`useDrawnTranscript`): turns,
+turn navigation, the pinned prompt, pins, quotes, links, fork and edit. What is about the
+live chat reads `messages`: the composer, run state, approvals, announcements, the newest
+error, Regenerate, a reply's variants and the chord that edits the last request. In a window
+no tool row counts as running, the last reply has no footer because its turn may go on below,
+and the footer of the chat is hidden. To the virtualizer each list is its own (`<slot>#<n>`,
+`n` from `historyEntry`), opened at the row the jump named, or at its end. The Bots page,
+split panes and crew windows draw the live list only.
+
+One turn can be longer than a window: then pages land inside one display row, at either end.
+Two rules keep the reader in place there. A row keeps the key it was first drawn under while
+the message that led it then is in it (`heldRowKeys`), through the join too, so its element
+and its open fold stay. And the turn that the foot of a window cuts (`cut`, set by
+`applyWindowFoot` unless the turn holds the reply the runner stamped as its last) has no
+conclusion yet: a collapse-all fold keeps none of its replies out, for the last one loaded
+would be shown as the answer and leave the screen as the next page lands. When that page
+shows that it was the answer, it opens at once: an ease would move the text under a reader
+who is scrolling.
+
+**A jump to a message reads one page, however old the message is.** Every jump of the chat
+page (a pin, a quote, a search hit, a link, the pinned prompt) ends in
+`handleJumpToPinnedMessage` (`pages/chat/page/transcriptPins.ts`). A message on screen is
+scrolled to. Any other one is asked for with `openHistoryWindow` (`pages/chat/page/farJump.ts`),
+or, when old rows cover the live row that shows it, the live list comes back at that row.
+The row gets the mark, fold reveal and place on screen of a loaded one. A newer jump, the
+reader's own scroll and leaving the chat end the request. Only a gateway without `around`
+is paged back with `loadOlderMessages` until the message is there or the history ends;
+that is the paging the **Search all chats** entry below speaks of.
 
 **A held window is re-read when it comes back on screen.** A slot that was off
 screen while the socket was down missed every frame of that gap: the reconnect warms
@@ -736,6 +959,42 @@ pane or restores the previous chat, because the chat is gone. An announced open
 that failed raises the pane's `failed` notice keyed to that chat: it shows, with a
 Retry that repeats the announced open, only while that chat is the active one, and
 a `switchSlot` or `refreshSlot` load of that chat clears it.
+
+**A click on a session changes the page once.** A click, Enter or Space on a row of
+the sessions sidebar, and its source chip (`chat-sidebar/openRow.ts`), marks that row in the
+click's own commit, whatever the gateway does. The page keeps the chat it shows until the
+clicked one's rows are in the store, and then changes once: rows, title, message box, side
+panel and address together. Rows the tab already holds come in the click's own commit. An
+answer that takes longer than `HOLD_LIMIT_MS` (150 ms) gets the skeleton, so a slow gateway
+never looks like a click nobody heard, and a failed read shows what a failed open shows.
+
+`switchSlot` knows nothing of this: the store moves to the clicked chat at the click. The
+page reads it through a store of its own (`store/viewHold.ts`, put in place by
+`pages/chat/ViewHold.tsx` around `ChatPage`) that answers with the state from before the
+click while it holds, so everything on the page shows one chat, and ending a hold at any
+moment shows the page there would be without one. The sidebar reads the real store
+(`LiveStore`), and so does `useAppStore()` wherever it is called, for a read at an event or
+after an await. A second click takes the place of the first, and a click back on the chat on
+screen ends the hold. Only a page that draws one chat holds: split view, a crew window, a
+pop-out and an embedded page follow the click at once, as every other way to open a session
+does (a tab, a shortcut, the palette, a notification, a link, the recents flyout).
+
+What a person does before the page has changed (`pages/chat/viewHoldInput.ts`) ends the hold
+first, so nothing acts on a chat that is not on screen:
+
+- What was in the message box before the click stays the old chat's draft. What is typed,
+  pasted or dropped after it goes to the clicked chat, whose message box has the caret once
+  the page has changed.
+- Enter, Escape, the person's own stop shortcut and a press on the chat or its side panel do
+  nothing: Send, Steer, Stop, an approval or an answer aimed at the old chat reaches no chat.
+  Dictation that ends by itself sends nothing and leaves its text in the box, and the
+  push-to-talk key starts it for the clicked chat.
+- A press on another session row is the next pick, and the hold stays for it.
+
+What the page does by itself asks `useViewHold().held()` first. While it names a chat, the
+page opens and closes no side panel (the Board, the Git panel): the panel's state is the
+clicked chat's already. A cron note that arrives for the old chat stays unread, because its
+row is not drawn.
 
 **A closed chat answers the click at once.** Resuming a chat from Older Sessions, the
 palette or a notification rebuilds it from its transcript, which can take seconds. From
@@ -790,7 +1049,8 @@ devtools as `window.__kcSlotReads()` (`website/src/dev/slotReadCounts.ts`); a
 production build records nothing.
 
 `loadOlderMessages` stays in the facade. The chat host answers the hook's
-older-page request with it; it reads the page before `slotOldestIndex` and lands
+older-page request with it (with `loadOlderHistory` while a window of old rows is
+drawn); it reads the page before `slotOldestIndex` and lands
 it only while the slot it was read for is still active. A switch, closing the
 active chat, a `slot_clear` (`/clear`) for it, and a resume once the server accepts
 it cancel the page in flight; a resume that then does not take the view costs one
@@ -1030,7 +1290,7 @@ order, and pins that no owner imports the facade:
 | `SessionSourceChips.tsx` | a row's pull-request and issue chips: the provider mark, the one status glyph a change chip shows (`chipStatusGlyph`), and the `+N` overflow that fetches the links the slots payload leaves out |
 | `scope.ts` | the shell's interface: `ChatSidebarProps`, and `SidebarScope`, the one object of props, shell state, owner-hook results and confirming callbacks the shell builds after its last hook call and hands every render owner below |
 | `laneRows.tsx` | how a lane draws its rows: `renderSessionRow` (each row behind its window stub, stamped in paint order and clamped at `SIDEBAR_DISPLACEMENT_WINDOW`), the dormant section and its hover hold, the Older Sessions hint that ends a lane, and the crew groups |
-| `folderBlocks.tsx` | the tree's folder blocks: the folder header row and its hover cluster, the shared dropdown/context action renderer used by tree and board headers, the body with the pinned conductor card and the sorted and dormant rows, the hidden-folder reveal, and the folder-scoped create-failure notice |
+| `folderBlocks.tsx`, `SteadyPart.tsx` | the tree's folder blocks: the folder header row (drawn again only when a value it shows changed) and its hover cluster, the shared dropdown/context action renderer used by tree and board headers, the body with the pinned conductor card and the sorted and dormant rows, the hidden-folder reveal, and the folder-scoped create-failure notice |
 | `listLanes.tsx`, `boardLane.tsx`, `columnDragFeedback.ts` | the conductor, flat and tree lanes, with the drag overlay and the chat-area drop targets the flat and tree lanes share (the open chat, or each Split View pane; the conductor lane has no drag and drop), and the tree lane's two orders for the ungrouped bucket (below the folders, filling the lane, or above them with a lane tail filling the space below; `dashboard.unfiled_sessions_above_folders`, see config.md "Unfiled sessions above folders"); the tag-column board with its column headers, filter popover, card drop, column folder blocks (and the same two orders for a column's unfiled cards) and unfile strip; and what a column reorder shows while a header grip is dragged: the whole column is the drag image, the dragged column dims, and the column under the pointer draws an accent bar on the side the dragged column takes on release (data attributes on the columns rather than shell state, because `dragover` repeats many times a second) |
 | `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables; the lane toggle is the shared `IconButton`, which shows the button's name, what the next press does, as its hint after a short intent delay on hover, at once on keyboard focus, and never on a touch tap; it carries no native `title`, and its icon crossfades between lanes and takes no pointer events, so the hover target is the button itself) and its shelf (the active filter chips and the list-level notices) |
 | `HistoryPane.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane; the one folder create / settings modal |
@@ -1160,7 +1420,8 @@ call-site table, the hover-state rows and the restyle ratchet name each owner fi
 **A chat switch.** The default export is a thin outer layer over the body
 (`ChatSidebarBody`, memoized). The outer layer takes `activeSlot`, `unreadSlots`,
 `canStageSessionRef` and `chatDropTarget`, the props a chat switch or the first open
-changes, and keeps them out of the body's props: the first two in the row-status
+changes (the first two from the real store, ahead of the page: `LiveSidebar` in
+`pages/chat/page/SessionsSidebarChrome.tsx`), and keeps them out of the body's props: the first two in the row-status
 store (the unread set keeps its identity while its members hold, because the chat
 page hands a new array on every switch), the other two in contexts. A switch
 therefore re-renders the rows whose highlight or divider changes and the window
@@ -1172,6 +1433,27 @@ just-left entry it records), a code-channel worker that must not fold, the clean
 panel while it is open, and a session drag (the drop zone's refusal; the drop
 re-reads the store). An unread change still re-renders the body, since the Unread
 chip, its count and the unread-first folder order depend on it.
+
+**A slots frame.** Every event of a listed session ends in a frame that replaces the
+session list, so the body renders on each one: its lists, counts and order come from
+the whole list. Below the body only what the frame changed is drawn: a row with its
+window stub (`LaneRow` in `laneRows.tsx`) when its own view differs, and a folder's
+header row with its two menus when one of the values it shows differs (`SteadyPart`,
+whose `reads` name them all). What one frame draws therefore does not grow with the
+number of sessions (`ChatSidebar.rowMemo.test.tsx`). A header that is not drawn again
+keeps the handlers of its last draw, so the folder actions in the scope forward to the
+latest ones.
+
+The chat page beside the list does not render for it. Of a session that is not open
+the page reads what names, places and links it, and whether it waits on the person,
+never its work: `samePageRows` in `pages/chat/page/pageEnvironment.ts` passes a list
+on only when the open session's row moved or another row moved outside `WORK_FIELDS`,
+so a field not named there counts. The lists that show every session's work (the
+sidebar, the recents flyout, the embedded sessions list) read the store themselves
+(`useListedRows`), and code in the page that needs another session's work does the
+same. The page's close rule asks only whether a list came after a close hold retired,
+so `useUrlSidCloseHolds` follows the list count no further than that list
+(`ChatPage.otherRowWriteBodies.test.tsx`).
 
 New sidebar code goes to the owner whose row above names its responsibility, not
 to `ChatSidebar.tsx`: a new filter dimension is one entry in `rows.ts`, and a new
@@ -1327,6 +1609,17 @@ side is the irreversible false positive, which nothing undoes.
 - `indexed_rows_for_stems(stems)` — the listing rows of the transcripts *stems* name, as `{canonical key: row copy}`, as current as `list_sessions_indexed`. It copies only the rows asked for, so a caller that needs a few rows (the Telemetry folder roll-up: the closed sessions its window names) costs the window, not every session. A stem is looked up by its canonical key, so a stacked `dashboard_` copy answers with the listing's one row for that conversation, and a stem with no transcript has no entry. Over an index bound it is the direct scan, filtered.
 - `listing_has_messages(key)` — `has_messages` for an untitled listing row that did not come from the index, and for an indexed row that `indexed_has_messages` could not answer. It answers from the index row when that row's reads settled the answer: True when one of the first 21 lines of the head scan is not a metadata line (an unparseable line counts, as in `has_messages`) or a cached parse holds a message, False when the file ended within those lines. It replays this process's bumps first. Before it uses an index answer, it stats the transcript and requires the entry's cache identity to match. A stale index answer falls through to `_has_messages_cache`, so a direct append by another process is visible without an index refresh. Otherwise it reads `_has_messages_cache`, keyed on the file's cache identity and write generation, and a miss runs the locked `has_messages`. The memory-boundary gates (member store, session create, members roster, Slack thread parent, chat fork) keep the locked, uncached `has_messages`.
 - `agent_usage()` — returns `{agent_name: (session_count, last_used_mtime)}`; built on `list_sessions_indexed()` (the same rows as `list_sessions()`) so it inherits canonical-session dedup + symlink-skip (counts per logical conversation). Used by `GET /api/agents` to order the roster most-used-first, degrading to config order on failure.
+- The listing index takes the store's names from `platform_compat_dirs.read_directory`: a few
+  kernel calls for the whole folder. `os.scandir` gives the interpreter lock away at every
+  name, and a pass runs on every listing while a chat was saved within the last two seconds.
+- A search reads the index in one step and stats each chat once. `SessionSearchIndex.shortlist`
+  takes every stored row of the window and every needle's candidates from one snapshot, each
+  as ONE value (`_sqlite_compat.rows_in_one_step`): the driver gives the interpreter lock away
+  for each row it hands over, so a window read row by row waits one switch interval per chat
+  while another thread computes. That read vouches for no row. `_index_shortlist` stats each
+  transcript that has a row AFTER it, and uses the row only when it describes that stat
+  (`IndexRow.describes`), so a chat that grew in between is scanned.
+  `test/test_history_index_one_step_reads.py` pins both counts.
 - `history_index.py` stores file freshness identities without truncation: signed-64-bit
   `st_dev`/`st_ino` values remain SQLite INTEGERs; wider values use prefixed decimal
   TEXT (`i:<value>`) to avoid INTEGER-affinity conversion to floating point. Sync,
@@ -1834,7 +2127,9 @@ fails takes its slot back; it is not owed to anybody meanwhile.
 A row's window load reads that window through the page index
 (`dashboard/slot_window_tail.py`): the newest `_WINDOW_ROWS` rows from
 `read_messages_chained_page`, the older row count from its total, and the durable
-prefix count proved equal to it by a byte search for transient roles. A hit, a
+prefix count proved equal to it by a byte search for transient roles. The search reads
+256 KiB at a time (`_SEARCH_BYTES`): each call keeps the interpreter lock until it returns,
+and one over a mapped file would keep it while the disk is read, too. A hit, a
 page read that fails, or an archive the chat's record does not vouch for takes the
 full chained read instead. A resume from History (`POST /api/chat/slots/{slot}/resume`)
 of a chain larger than `slot_window_tail.TAIL_WINDOW_THRESHOLD_BYTES` (16 MiB) reads
@@ -1858,7 +2153,8 @@ the slot detail page read, a fork and a peer transfer). A bounded open (`GET
 /api/chat/slots/{slot}` with `limit`) of a row whose window has not loaded does not
 load it: the row holds nothing in memory, so `slot_window_tail.read_row_page`
 serves the page as a ranged read of the transcript, decoding only the rows it
-returns, behind the same transient-role byte search. A hit, a failed read, a row that owes
+returns, behind the same transient-role byte search. The newest page is kept
+(`slot_kept_rows`), so the next one of an unchanged file reads and searches nothing. A hit, a failed read, a row that owes
 its "not saved" notice (*A chat stored only under an old file name*), a load
 that lands during the read, or a rotated archive whose rows the page needs or
 whose row count is not stored sends the open down the usual
@@ -2107,7 +2403,8 @@ back: a saved row is looked up only by a key the restore owes.
   still on its way to the slot, and its transcript's own first line all say so
   (`_on_record`, `short_list_boot.shows_again`): a channel conversation goes incognito in
   the channel, on its transcript alone. The transcripts are looked at again whenever the
-  directory moved, and at shutdown.
+  directory moved, and at shutdown: a stat for each, and a read of the first line only
+  where the file is not the one the kept row was made from.
 - **A permanent delete** takes the chat's row out at once
   (`delete_routes._forget_saved_copies`), by the tab's key or by the transcript it runs
   on, which is not its own for a scheduled job's tab. It deletes the file whole when no
@@ -2341,8 +2638,9 @@ no longer destroy older turns.
   `history_line_writes` notes it and the next save still appends. The note holds no
   text: the save reads the line from the file. Such a write may be put in place
   unsynced, so a save that has no new row to append still syncs the file. A line write that
-  rebuilds the file from text, or under the lock because the file changed while the
-  write was staged, is not noted. A tool row saved while its call still ran, and a
+  rebuilds the file from text is not noted, and one that took in rows of another writer is
+  noted from the file with those rows on, which the save does not know, so the save writes
+  whole. A tool row saved while its call still ran, and a
   reply saved before its last word, can gain the rest later without a whole rewrite
   (`dashboard/late_results.py`). The save puts what the row gained on the next new row,
   as `meta.crew_tool.late`, and appends; `history_late_results.py` puts it back on its
@@ -2664,8 +2962,11 @@ no longer destroy older turns.
 
   `PAGE` leaves `_dirty_gen` out because every row of a running turn moves it: held
   still, it spent all four attempts and the page fell to the full reader, whose cost is
-  the whole transcript. The page reads its disk suffix first and captures the window on
-  the loop after it, the order the full reader has, so a row added during the read is in
+  the whole transcript. The page captures the window on the loop, makes its whole read in
+  one hop, and captures the window again. When neither the rows, nor `_dirty_gen` (an
+  edit in place), nor the newest row's text (a streamed one) moved, the page stands.
+  Otherwise it is composed again from the second capture over the disk rows already read,
+  the order the full reader has, so a row added during the read is in
   the page. A trim still spends the attempt, and so does a row that left the window during
   the read (a rewind, a regenerate): the disk rows already read would bring it back.
 
@@ -3556,8 +3857,8 @@ no longer destroy older turns.
 - **The persisted-entry memo.** `_build_message_entry` caches the post-redaction
   entry keyed by a hash of the whole message plus its attachment target, bounded
   by `dashboard.chat_entry_cache_max_entries` / `chat_entry_cache_max_bytes`
-  (re-read after a config write) and a per-entry ceiling; a window longer than
-  the entry bound, or whose content alone exceeds the byte bound, skips the memo.
+  (re-read after a config write) and a per-entry ceiling. An entry is charged its
+  key, the entry and its written line; of a longer window the newest rows that fit use it.
 - **Consolidation offset & rotation generation**: `last_consolidated` is an
   absolute message index. The readers that slice or count by it
   (`consolidated_offset`, `unconsolidated_count`, `get_unconsolidated`,
@@ -3785,15 +4086,21 @@ archived instead of being permanently deleted:
   which has no `fsync` switch: rotation, compaction, `mark_consolidated`, the
   consolidation sub-offset, `update_metadata`, `clear_closed`, and the agent
   selection rollback. That holds for the metadata-only rewrites too, since they
-  replace the whole file. The three hot ones (`mark_consolidated`, the
-  sub-offset write and `update_metadata`) go through
+  replace the whole file. The hot ones (`mark_consolidated`, the sub-offset
+  write, the prefs position and `update_metadata`) go through
   `history_rewrite.rewrite_metadata_line`, which stages and syncs the
-  replacement before taking the session lock, then under the lock renames it
-  only if the file still holds exactly the bytes the edit was built from (and
-  the key still names the same path). Anything else, an append or another
-  rewrite in between, discards the staged copy and rebuilds the edit under the
-  lock, synced there. So appenders never wait on the flush, and no row or field
-  that landed in between is lost. The directory is synced after the lock is
+  replacement before taking the session lock. Under the lock it compares the
+  rows of the staged copy with the rows of the file, byte for byte, and renames
+  the copy only if the file still holds exactly the line 0 and the rows the edit
+  was built from (and the key still names the same path). Rows that were only
+  added after those are copied to the staged file then, and those alone are
+  synced there. Anything else, another rewrite or an edit in between, discards
+  the staged copy and rebuilds the edit under the lock, synced there. So
+  appenders never wait on the flush of the whole chat, a chat that goes on
+  talking does not make the whole copy again under its lock, and no row or field
+  that landed in between is lost. An edit that writes nothing reads line 0 and
+  no row. Pinned by `test/test_history_metadata_rewrite.py`.
+  The directory is synced after the lock is
   released, best effort, since the rename has already happened. The dashboard
   save in `chat_persistence.py` calls `atomic_write(..., fsync=True)` itself.
   The channel transcript migration syncs the directory (`fsync_dir`) before
@@ -3918,7 +4225,7 @@ archived instead of being permanently deleted:
   whole-file save that put archived rows back at the head of the live file,
   rows on both sides of a rotation cut that the full read takes for copies),
   when a chain member after the first rotated, when the count moved during the
-  read, when the page starts at the first live row or reaches below it, when
+  read, when a page's archived rows cannot be read alone (`archive_page`), when
   the prompt-above scan runs out of live rows with budget left, and when the
   window's oldest durable row is not the row at the slot's `_disk_older_count`
   (a rotation landed under a loaded window). A segment of another reason, or an
@@ -4129,7 +4436,7 @@ writer:
   publishes a prefix of the transcript. That whole-file path is the fallback:
   `_update_metadata_locked` first tries `history_rewrite.rewrite_head_streaming`,
   which reads only line 0, stages the new line 0 through `atomic_write` and copies
-  the rows after it in 1 MiB chunks, so the transcript is never held in memory.
+  the rows after it in 4 MiB chunks, so the transcript is never held in memory.
   It writes the same bytes, except that `\r\n` row ends (the ones `append_line`
   writes on Windows) stay as they are where the whole-file path folds them to
   `\n`, and the stored message count carries over because no row changed. A file
@@ -4138,9 +4445,8 @@ writer:
   are not UTF-8) writes nothing there and takes the whole-file path. A line 0
   ending in `\r\n` is read as ending in `\n`. A non-durable merge whose new line 0
   is byte-equal to the stored line re-serialized (the bytes a rewrite would
-  publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
-  through the same checks the copy makes, without writing them, and a body the
-  copy would refuse takes the whole-file path, as a rewrite does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
+  publish) has its callback return `history_rewrite.KEEP_HEAD`: no row is read and
+  nothing is written, and the merge returns True, so `require_write` callers and
   `after_commit_under_lock` still see the fields as committed: opening a Bot chat
   and admitting a turn merge fields that are usually there already, and a copy of
   a long transcript under the session lock otherwise costs seconds per merge. A
@@ -4151,10 +4457,10 @@ writer:
   line 0 already holds its binding. After every check the bind makes, the bind reads
   line 0 under the transcript lock and skips the merge when its own compare-and-set
   predicate passes and the line holds every field the merge would write, as
-  `record_agent_selection` does for a Bot chat's turn. None of the merge's row checks
-  runs: a bare `\r` row, which the whole-file path folds into a row end, stays as it
-  is until a write that rewrites the file, and a chat with a row that is not UTF-8,
-  whose file that path copies whole on every merge, keeps its file. A metadata read
+  `record_agent_selection` does for a Bot chat's turn. A skipped merge and one that
+  changes nothing read no row: a bare `\r` row, which the whole-file path folds into
+  a row end, stays as it is until a write that rewrites the file, and a chat with a
+  row that is not UTF-8 keeps its file. A metadata read
   finds the chat's last state line through `history_state_places`, which searches the
   whole file once when the file does not match its note, as after a replacement
   without `history_state_places.replaced`. A plain chat's turn reads the record
@@ -4168,7 +4474,7 @@ writer:
   predicate's refusal and a binding committed before the lock is granted.
   `test/scale_budget/test_turn_admission_work.py` pins that a warm plain-chat send
   merges no binding its line holds, that a changed binding is merged, and that the
-  warm send opens its transcript 2 fewer times than the same send with the skip off.
+  warm send opens its transcript once less than the same send with the skip off.
   The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
@@ -4443,6 +4749,25 @@ the loop would read and decode the whole transcript. Both go through one counter
    fills no cache. It never takes the per-file writer lock, because an on-loop
    `_locked` caller acquires that lock blocking and would otherwise wait out the
    whole count.
+
+The stored count outlives the writes that change no row, so a turn that ends after a
+rename or a memory pass counts nothing. Each writer settles it under the transcript's
+lock:
+
+| Writer | The stored count |
+|---|---|
+| an append, a dashboard save that appends | plus the rows it wrote |
+| a write of line 0 alone that copies the rows (rename, tags, agent, the markers of a memory pass, memory mode, lease, retry record), `clear_closed`, `repair_undecodable`, the removal of a torn state line | carried (`carry_count`): both first lines are counted, since a damaged one can be a row to the full count |
+| a write of line 0 that takes the whole file (bytes the copy refuses) | removed |
+| a compaction | the rows it wrote |
+| a rotation | the rows it kept when the count before equals its lines, so that every line is a row; else removed |
+| a dashboard save that replaces the file | the rows before the window plus the rows it wrote when it copied the older rows from the file (`store_count_after_write`); else left stale |
+| a rewind, an edit, a channel merge, another program | left stale: the size or the mtime differs, and the next count reads the file |
+
+A writer that puts the mtime back never leaves an old count behind: the new file could
+match it by chance. The exception is the closing save of a chat that shares its transcript,
+for example with a channel: when it writes the file from its text instead of copying the
+older rows, it puts the mtime back and leaves the count stale.
 
 Neither reads the config on the loop either: a config load stats the config files,
 and on a slow disk one stat can hold the loop. The turn-end check and the session-end

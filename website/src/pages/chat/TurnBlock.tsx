@@ -296,14 +296,14 @@ type FoldMode = 'interim' | 'collapseAll' | 'default'
  * The settled set contains the running set, so completion only ever folds
  * more rows. It never opens a row the window had folded.
  */
-function foldCandidates(items: TurnItem[], appToolCallIds: ReadonlySet<string>, mode: FoldMode, complete: boolean, pinnedRows: ReadonlySet<TurnItem>, isDismissedNotice: (m: ChatMessage) => boolean): number[] {
+function foldCandidates(items: TurnItem[], appToolCallIds: ReadonlySet<string>, mode: FoldMode, complete: boolean, cut: boolean, pinnedRows: ReadonlySet<TurnItem>, isDismissedNotice: (m: ChatMessage) => boolean): number[] {
   const tools = items.flatMap((it, i) => isTool(it, appToolCallIds) && isCountedRow(it, isDismissedNotice) ? [i] : [])
   const out = new Set(tools.slice(0, Math.max(0, tools.length - LIVE_ACTIVITY_WINDOW)))
   if (complete && mode === 'default') tools.forEach(i => out.add(i))
   if (complete && mode !== 'default') {
     const { end, wholeTurn } = mode === 'interim'
       ? { end: items.length, wholeTurn: false }
-      : collapseAllFoldRange(items)
+      : collapseAllFoldRange(items, cut)
     const pinned = mode === 'interim' ? NO_PINNED_ROWS : pinnedRows
     for (let i = 0; i < end; i++) {
       const it = items[i]
@@ -399,9 +399,13 @@ function findConclusionIdx(items: TurnItem[]): number {
  * An allowlist, not a list of exemptions, so a row kind added later stays
  * visible rather than silently folding. A turn that has a conclusion folds
  * exactly as before.
+ *
+ * A `cut` turn (the foot of a window of old rows) has no conclusion yet: the last
+ * reply loaded is most likely a step, and shown as the answer it would leave the
+ * screen when the rest of the turn arrives below it.
  */
-const collapseAllFoldRange = (items: TurnItem[]): { end: number; wholeTurn: boolean } => {
-  const conclusionIdx = findConclusionIdx(items)
+const collapseAllFoldRange = (items: TurnItem[], cut: boolean): { end: number; wholeTurn: boolean } => {
+  const conclusionIdx = cut ? -1 : findConclusionIdx(items)
   return conclusionIdx < 0
     ? { end: items.length, wholeTurn: true }
     : { end: conclusionIdx, wholeTurn: false }
@@ -686,6 +690,9 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     }
     return r
   }
+  // What a page of rows unfolds in a turn that was cut opens at once: no act of the
+  // reader asked for it, and an ease would move the text under their scroll.
+  const [eased, setEased] = useState(!turn.cut)
   // The row holding keyboard focus, read from document focus events: rows
   // are siblings with no shared parent element, and a fold under the focused
   // element would drop focus to <body>.
@@ -718,8 +725,8 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // A dismiss drops its notice from the count at once, not on the next flush.
   const isDismissedNotice = useDismissedSpecHooksNotice()
   const candidates = useMemo(
-    () => foldCandidates(items, appToolCallIds, mode, turn.complete, pinnedRows, isDismissedNotice),
-    [items, appToolCallIds, mode, turn.complete, pinnedRows, isDismissedNotice],
+    () => foldCandidates(items, appToolCallIds, mode, turn.complete, !!turn.cut, pinnedRows, isDismissedNotice),
+    [items, appToolCallIds, mode, turn.complete, turn.cut, pinnedRows, isDismissedNotice],
   )
   const fold = useMemo(() => {
     const rows = new Set<number>()
@@ -850,7 +857,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   items.forEach((it, i) => {
     const k = rowKey(i)
     if (i === fold.first) {
-      out.push(<CollapseToggle key={`fold-${k}`} expanded={open} onToggle={() => setOpen(!open)} label={label} />)
+      out.push(<CollapseToggle key={`fold-${k}`} expanded={open} onToggle={() => { setEased(true); setOpen(!open) }} label={label} />)
       if (forkHintInFold) {
         out.push(
           <div key={`fork-hint-${k}`} className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
@@ -869,7 +876,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
         aria-hidden={folded || undefined}
         {...(folded ? { inert: '' } : {})}
         data-fold-row={k}
-        className={`grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none ${
+        className={`grid grid-cols-[minmax(0,1fr)] ${eased ? 'transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none' : ''} ${
           folded ? 'grid-rows-[0fr] opacity-0'
           // An open fold's rows keep the dimmed rail the folded section always
           // had, drawn on the row itself at the content edge.

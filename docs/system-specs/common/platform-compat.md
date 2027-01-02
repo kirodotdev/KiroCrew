@@ -36,7 +36,8 @@ is defined in an owner module beside it. Import and patch every one as
     CPU time and footprint, its children and group members, and who holds a file or
     its `flock`;
   - `platform_compat_runtime`: the UTF-8 environment and console, the re-exec and exit
-    seams, the process alarm and the boot and awake clocks, the open-file limit,
+    seams, the process alarm, the boot and awake clocks, Windows' 1 ms timer tick (held only
+    while something waits, as `switch_interval.FineTimer` does), the open-file limit,
     `strftime`, interpreter discovery and the launcher hops, the isolated argv a Python
     child is spawned with, Windows on Arm, and a saved command followed to the desktop
     app's current runtime (its lookup, `moved_bundle_command`, loads only when needed);
@@ -63,6 +64,9 @@ is defined in an owner module beside it. Import and patch every one as
   - `platform_compat_ancestry`: a process's whole chain of parents, other users'
     processes included, or an error where it cannot be read. Imported from its own path,
     not served by the facade;
+  - `platform_compat_dirs`: the entries of a directory that can hold many thousand, read
+    with a few `getdents64` calls on Linux and by `os.scandir` elsewhere. Imported from
+    its own path, not served by the facade;
   - `platform_compat_ports`: which process is behind a TCP endpoint: the peer of a
     loopback connection and the listeners on a port;
   - `platform_compat_descendants`: a process's descendants, walked from one snapshot of
@@ -169,6 +173,8 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Spawn isolation | `start_new_session=IS_POSIX` + `creationflags=CREATE_NEW_PROCESS_GROUP` | bare `start_new_session=True` |
 | Spawn a console helper from the windowless gateway | `creationflags=_SUBPROCESS_NO_WINDOW` (`CREATE_NO_WINDOW` on Windows, `0` on POSIX) | no flag (each helper flashes a console window) |
 | Run a console program as a Task Scheduler action in the user's logon session (the pod's `.cmd` wrapper) | `pod._windows_launch.exec_action`, the action `pod.windows.render_task_xml` registers: `pythonw.exe -I -c` with `LAUNCHER_PROGRAM`, which starts the system `cmd.exe` on the wrapper with `CREATE_NO_WINDOW`; the processes under it inherit that hidden console. A `%` in either program's path falls back to the wrapper as the action, because Task Scheduler expands `%NAME%` there with no escape | the `.cmd` as the action (an `InteractiveToken` task shows its console window for the pod's whole life, and closing it sends `CTRL_CLOSE_EVENT` to every attached process, the gateway included) |
+| LIST a directory that can hold many thousand entries while other threads compute (the session store) | `platform_compat_dirs.read_directory(path, suffix, limit=None)`: at most *limit* entries with `name`, `path`, `is_symlink()` and `stat()`, in the order and with the errors of `os.scandir`. On Linux one kernel call gives a buffer full of names, so the interpreter lock is given away once per buffer | `os.scandir` or `os.listdir`, which give the lock away at every entry: 14,000 names took 8.6 s beside three computing threads, and 0.07 s with the helper |
+| Hold a look at a path (`os.stat`) against a look at an open handle of it (`os.fstat`), the change time included | `change_ns(stat_result)`: `st_ctime_ns` on POSIX; on Windows the creation time, which both looks have (`st_birthtime_ns`, before Python 3.12 `st_ctime_ns`). It tells no change there, so the mtime, the size or the content has to | `st_ctime_ns` of both: on Windows from Python 3.12 on a path gives the creation time there and a handle the time of the last change, so the two never match once the file changed |
 | Walk a tree without leaving it | skip entries where `lstat_is_name_surrogate(info)` is true (Windows junctions and other name-surrogate reparse points); remove a tree in a sweep with `rmtree_force(path)` | `S_ISDIR` alone on an `lstat` result (it reports a junction as a plain directory and walks into the target) |
 | Tell two mounts of one directory apart (a bind mount shares its source's device and inode) | `mount_identity(path, dir_fd=)` -> `(mount id, device major, device minor, inode)` through `statx(STATX_MNT_ID)`, following symlinks and `/proc` magic links; with `dir_fd` and an empty path it names the descriptor. `None` off Linux, before Linux 5.8, or on any failure. Reached through `syscall()` where glibc has no `statx` wrapper, as `rename_noreplace` is | `os.stat` alone, which reports a bind and its source as one directory |
 | Read when a file or directory was created | `birth_time(stat_result, path=, dir_fd=)` -> seconds or `None`: `st_birthtime` where `os.stat` has it (macOS, the BSDs, Windows on Python 3.12; `st_ctime` on earlier Windows), else on Linux `statx(STATX_BTIME)` through the same `_statx_call` as `mount_identity`, reading `path` without following a final symlink or the descriptor alone with `dir_fd`; `None` on a filesystem that records no birth time | `st_birthtime`, which Linux's `os.stat` never provides, or `st_ctime`, which is the inode change time there |

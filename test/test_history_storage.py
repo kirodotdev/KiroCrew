@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections import defaultdict
 from unittest.mock import MagicMock
 
@@ -619,6 +620,11 @@ class TestConversationLogConcurrency:
         errors: list[BaseException] = []
         stop = _StopAfterTurns()
 
+        def let_an_appender_on() -> None:
+            # A read that is served from memory holds the interpreter until it is taken away,
+            # and an append needs it after each of its file calls.
+            time.sleep(0)  # flake-ok: hands the interpreter on, waits for nothing
+
         def appender(sid: int) -> None:
             i = 0
             while not stop.is_set():
@@ -630,6 +636,7 @@ class TestConversationLogConcurrency:
 
         def recenter(sid: int) -> None:
             while not stop.is_set():
+                let_an_appender_on()
                 try:
                     r = log.recent(f"s{sid}", max_messages=5)
                     assert isinstance(r, list)
@@ -640,6 +647,7 @@ class TestConversationLogConcurrency:
 
         def reader(sid: int) -> None:
             while not stop.is_set():
+                let_an_appender_on()
                 try:
                     msgs = log.read_messages(f"s{sid}")
                     assert isinstance(msgs, list)

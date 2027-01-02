@@ -11355,6 +11355,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "Frühere Nachrichten laden",
         "load_failed": "Frühere Nachrichten konnten nicht geladen werden",
+        "load_newer_failed": "Neuere Nachrichten konnten nicht geladen werden",
         "retry": "Erneut versuchen"
       },
       "sectionMarkerRow": {

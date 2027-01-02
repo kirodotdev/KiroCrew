@@ -21,6 +21,7 @@ import os
 from collections.abc import Callable
 
 from kiro_crew import agent as agent_mod
+from kiro_crew import agent_discovery
 from kiro_crew.acp_backends import selectable_backend_values
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.doctor_checks import mcp
@@ -82,6 +83,8 @@ def test_the_shared_pass_prints_what_each_projection_prints_alone(monkeypatch) -
     _, again = _helper_reads(monkeypatch, mcp._doctor_unresolved_mcp_refs)
     assert again == out
     monkeypatch.setattr(acp, "default_crew_servers_pass", contextlib.nullcontext)
+    # The names of an unchanged folder are kept between two projections too.
+    monkeypatch.setattr(agent_discovery, "AGENTS_DIR_MEMO_ENABLED", False)
     reads_alone, alone = _helper_reads(monkeypatch, mcp._doctor_unresolved_mcp_refs)
     assert max(reads_alone.values()) > 1, "premise: without the pass each projection reads again"
     assert alone == out

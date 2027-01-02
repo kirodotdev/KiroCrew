@@ -4,6 +4,14 @@
 skill file, annotates each row with the agents whose specs load it, and warns about
 skills found outside the trusted roots.
 
+Every read of the disk goes through ``_shared_skill_view``, or is noted there, so the
+skills page can ask whether the rows still stand instead of listing again. What a new
+read here adds must be noted the same way, before it is used. A file or folder that is there
+and could not be read makes the rows ``unprovable``: they are shown once, because nothing
+about it changes when it can be read again. Delivery counts are the one input that moves all
+day by itself: ``current_skill_rows`` puts the present ones into rows already built, without
+reading a file.
+
 Served through :mod:`kiro_crew.dashboard.handlers._shared`, which callers and tests
 import and patch; this module never imports it."""
 
@@ -14,10 +22,17 @@ import logging
 import os
 import stat
 import unicodedata
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, BinaryIO, NamedTuple
 
-from kiro_crew.agent_discovery import expand_skill_uri, parsed_agent_specs
+from kiro_crew import skill_listing_version
+from kiro_crew.agent_discovery import (
+    expand_skill_uri,
+    parsed_agent_specs,
+    spec_cache_generation,
+)
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.handlers._shared_skill_catalog import (
     _resolved_path_is_sensitive,
@@ -25,12 +40,25 @@ from kiro_crew.dashboard.handlers._shared_skill_catalog import (
 )
 from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _edition_skill_roots,
-    listing_resolve,
-    one_listing_view,
     resolved_skill_file,
     split_package_key,
 )
+from kiro_crew.dashboard.handlers._shared_skill_view import (
+    listing_facts,
+    listing_is_dir,
+    listing_is_file,
+    listing_lexists,
+    listing_realpath,
+    listing_resolve,
+    listing_stat,
+    listing_value,
+    listing_verdict,
+    one_listing_view,
+)
+from kiro_crew.dashboard.parsed_files import ParsedFiles
+from kiro_crew.dashboard.view_facts import note_config_writes
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.gate_walk import one_walk
 from kiro_crew.link_screen_memo import ancestor_link_memo
 from kiro_crew.security import (
     gate_expands_spelling,
@@ -38,6 +66,7 @@ from kiro_crew.security import (
     is_sensitive_path,
 )
 from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted
+from kiro_crew.skill_trust import trust_writes
 from kiro_crew.skills import _with_canonical_globs
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers._shared")
@@ -48,6 +77,9 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers._shared")
 
 # Maximum SKILL.md content we'll read just to extract frontmatter description.
 _KIRO_SKILL_FRONTMATTER_BYTES = 4096
+
+#: ``(description, always)`` of each Kiro skill file, read again when the file changed.
+_SKILL_HEADS: ParsedFiles[tuple[str, bool]] = ParsedFiles(max_bytes=4 << 20)
 
 
 def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
@@ -62,12 +94,12 @@ def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]
 
     out: list[tuple[str, Path]] = []
     user_dir = Path.home() / ".kiro" / "skills"
-    if user_dir.is_dir() and not _skill_root_is_sensitive(user_dir):
+    if listing_is_dir(user_dir) and not _skill_root_is_sensitive(user_dir):
         out.append(("kiro-user", user_dir))
-    out.extend(replica_skill_roots())
+    out.extend(listing_value(replica_skill_roots))
     if project_dir:
         ws_dir = project_dir / ".kiro" / "skills"
-        if ws_dir.is_dir() and not is_sensitive_path(str(ws_dir)):
+        if listing_is_dir(ws_dir) and not listing_value(partial(is_sensitive_path, str(ws_dir))):
             out.append(("kiro-workspace", ws_dir))
     return out
 
@@ -83,15 +115,19 @@ def _skill_root_is_sensitive(root: Path) -> bool:
     :func:`is_sensitive_path`.
     """
     spelled = str(root)
+    bounded = partial(is_sensitive_path, spelled)
     if gate_expands_spelling(spelled):
-        return is_sensitive_path(spelled)
+        return listing_value(bounded)
     try:
-        resolved = os.path.realpath(spelled, strict=True)
-    except OSError:
-        return is_sensitive_path(spelled)
+        resolved = str(listing_resolve(root, strict=True))
+    except (OSError, RuntimeError):
+        return listing_value(bounded)
     if gate_expands_spelling(resolved):
-        return is_sensitive_path(spelled)
-    return is_sensitive_canonical_path(spelled) or is_sensitive_canonical_path(resolved)
+        return listing_value(bounded)
+    return any(
+        listing_verdict(path, partial(is_sensitive_canonical_path, path))
+        for path in (spelled, resolved)
+    )
 
 
 def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
@@ -101,19 +137,29 @@ def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
     # credential file (e.g. ~/.kiro/skills/evil/SKILL.md → ~/.aws/credentials).
     # Checking the root dir is not enough — individual files must be checked.
     try:
-        resolved_md = skill_md.resolve(strict=True)
+        resolved_md = listing_resolve(skill_md, strict=True)
     except OSError:
         return "", False
-    if _resolved_path_is_sensitive(resolved_md):
+    # Asked at every build: a head read before is no reason to show it now.
+    if listing_verdict(str(resolved_md), partial(_resolved_path_is_sensitive, resolved_md)):
         return "", False
+    try:
+        seen = listing_stat(str(skill_md))
+    except OSError:
+        return "", False
+    try:
+        return _SKILL_HEADS.read(str(resolved_md), seen, _read_skill_head, listing_facts())
+    except OSError:
+        listing_facts().unprovable()
+        return "", False
+
+
+def _read_skill_head(file: BinaryIO) -> tuple[str, bool]:
+    """``(description, always)`` from the first bytes of an open ``SKILL.md``."""
     # ``utf-8-sig`` drops a leading byte-order mark, so a file saved as
     # "UTF-8 with BOM" still opens with the column-0 ``---`` fence, as it
     # does for the skills loader.
-    try:
-        with resolved_md.open("rb") as f:
-            head = f.read(_KIRO_SKILL_FRONTMATTER_BYTES).decode("utf-8-sig", errors="replace")
-    except OSError:
-        return "", False
+    head = file.read(_KIRO_SKILL_FRONTMATTER_BYTES).decode("utf-8-sig", errors="replace")
     # The loader's own grammar: only a column-0 key is a field, so an indented
     # ``description:`` inside a nested block (``inputs[].description``) never
     # replaces the skill's own, and both readers agree on what a row says.
@@ -130,28 +176,31 @@ def list_kiro_skills(project_dir: Path | None = None) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     for source, root in _kiro_skill_roots(project_dir):
+        listing_facts().names(str(root))
         try:
             entries = sorted(root.iterdir())
         except OSError:
+            listing_facts().unprovable()
             continue
-        for entry in entries:
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
-            skill_md = entry / "SKILL.md"
-            if not skill_md.is_file():
-                continue
-            desc, always = _parse_skill_description(skill_md)
-            out.append(
-                {
-                    "key": f"{source}/{entry.name}",
-                    "name": entry.name,
-                    "description": desc,
-                    "path": str(skill_md),
-                    "dir": str(entry),
-                    "always": always,
-                    "source": source,
-                }
-            )
+        # The gate judges every file on its own; the walk reads its anchors once for all.
+        with one_walk():
+            for entry in entries:
+                skill_md = entry / "SKILL.md"
+                # One question for both: a name under an entry exists only in a folder.
+                if entry.name.startswith(".") or not listing_is_file(skill_md):
+                    continue
+                desc, always = _parse_skill_description(skill_md)
+                out.append(
+                    {
+                        "key": f"{source}/{entry.name}",
+                        "name": entry.name,
+                        "description": desc,
+                        "path": str(skill_md),
+                        "dir": str(entry),
+                        "always": always,
+                        "source": source,
+                    }
+                )
     return out
 
 
@@ -248,10 +297,43 @@ def _expand_agent_globs(
             if g
         ]
         if globs:
-            expanded.append(
-                (name, _with_canonical_globs(globs, project_dir, cache=canonical_cache))
-            )
+            expanded.append((name, _canonical_globs(globs, project_dir, canonical_cache)))
     return expanded
+
+
+def _canonical_globs(
+    globs: list[str], project_dir: str | Path | None, cache: dict[tuple[str, str], str]
+) -> list[str]:
+    """``_with_canonical_globs``, each glob spelled through the open listing view."""
+    scope = str(project_dir) if project_dir is not None else ""
+    for glob in globs:
+        if (glob, scope) not in cache:
+            cache[(glob, scope)] = _canonical_spelling_noted(glob, project_dir)
+    return _with_canonical_globs(globs, project_dir, cache=cache)
+
+
+def _canonical_spelling_noted(glob: str, project_dir: str | Path | None) -> str:
+    """*glob*'s canonical spelling, as the catalog spells it, with what decides it noted.
+
+    A literal prefix that resolves to itself is its own spelling whatever the gate says, so
+    the folders it was read through are all there is to note. Any other goes through the
+    gate, whose answer follows from the prefix's target and the gate's sets. A glob nothing
+    was resolved for (a wildcard first, a project's own, any on Windows) is asked again.
+    """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from kiro_crew.skill_runtime.catalog import _canonical_glob, _spelled_canonically
+
+    targets: list[str] = []
+
+    def realpath(path: str) -> str:
+        targets.append(listing_realpath(path))
+        return targets[-1]
+
+    if _spelled_canonically(glob, project_dir, realpath=realpath):
+        return glob
+    spell = partial(_canonical_glob, glob, project_dir)
+    return listing_verdict(targets[0], spell) if targets else listing_value(spell)
 
 
 class _AgentMatch(NamedTuple):
@@ -288,11 +370,12 @@ def _alias_leaves(
     for base, _globs in aliases:
         key = str(base)
         if key not in listed:
+            listing_facts().names(key)
             try:
                 listed[key] = frozenset(_fold_leaf(n) for n in os.listdir(base))
             except OSError:
                 # A missing prefix has no alias under it, as ``lexists`` would find.
-                listed[key] = frozenset() if not os.path.lexists(base) else None
+                listed[key] = frozenset() if not listing_lexists(key) else None
             except ValueError:
                 # A prefix no path can name (an embedded NUL in a spec's resource):
                 # skip nothing, so ``_alias_hit`` answers as it did without this check.
@@ -334,8 +417,13 @@ def _build_agent_match_index(expanded_agents: list[tuple[str, list[str]]]) -> _A
     from kiro_crew.skill_runtime.catalog import _alias_candidates
     from kiro_crew.skills import skills_dir, validate_file_path
 
-    root = str(skills_dir())
-    real_root = validate_file_path(root)
+    root = str(listing_value(skills_dir))
+    # The canonical gate answers on this thread, so a full path pool is no refusal here.
+    validated = partial(validate_file_path, root, canonical_gate=True)
+    if os.name == "nt":  # the gate screens a network path before anything resolves it
+        real_root = listing_value(validated)
+    else:
+        real_root = listing_verdict(listing_realpath(os.path.expanduser(root)), validated)
     roots = (os.path.abspath(root), *((real_root,) if real_root else ()))
     signatures: dict[tuple[str, ...], int] = {}
     listed: dict[str, frozenset[str] | None] = {}
@@ -413,7 +501,12 @@ def _agents_loading_skill_indexed(skill_md: Path, index: _AgentMatchIndex) -> li
         if inside is None:
             # A row outside the skills root (a project row) is never resolved.
             inside = _within_any(os.path.abspath(skill_md), index.roots)
-        return bool(inside and _alias_hit(skill_md, agent.aliases))
+        return bool(
+            inside
+            and _alias_hit(
+                skill_md, agent.aliases, realpath=listing_realpath, lexists=listing_lexists
+            )
+        )
 
     for agent in index.agents:
         hit = answers.get(agent.signature) if agent.signature >= 0 else None
@@ -464,7 +557,7 @@ def skill_rows_for_globs(
     crew skill symlinked into ``~/.kiro/skills``) still finds the skill.
     """
     with ancestor_link_memo():
-        index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
+        index = _build_agent_match_index([("", _canonical_globs(globs, project_dir, {}))])
     return [
         row
         for row in rows
@@ -479,9 +572,7 @@ def skill_rows_for_globs(
 # The parsed-agents snapshot lives in ``agent_discovery.parsed_agent_specs``
 # — one cache, one signature, one invalidation point shared with the
 # ``list_agents`` cache (the agent write paths clear both through
-# ``clear_list_agents_cache``). Skill rows themselves stay uncached: the
-# endpoint's documented freshness contract is about skills on disk, not
-# agent specs.
+# ``clear_list_agents_cache``).
 
 
 def _load_parsed_agents() -> list[tuple[str, dict[str, Any], Path]]:
@@ -567,7 +658,8 @@ def annotate_skills_with_agents(
     (:func:`~kiro_crew.link_screen_memo.ancestor_link_memo`), so globs that share
     parent folders test each folder once.
     """
-    parsed = _load_parsed_agents()
+    listing_facts().live(spec_cache_generation, spec_cache_generation())
+    parsed = listing_value(_load_parsed_agents)
     with ancestor_link_memo():
         index = _build_agent_match_index(_expand_agent_globs(parsed, project_dir=project_dir))
     for s in skills:
@@ -578,7 +670,53 @@ def annotate_skills_with_agents(
         try:
             s["loaded_by_agents"] = _agents_loading_skill_indexed(Path(path), index)
         except Exception:
+            listing_facts().unprovable()
             s["loaded_by_agents"] = []
+
+
+#: The fields of a listed row that follow the delivery ledger.
+_DELIVERY_FIELDS = ("deliveries", "last_used_at")
+
+
+class _Survey(NamedTuple):
+    """What one build read, before the rows for one file become one (:func:`_merged_rows`)."""
+
+    #: Every source's rows in listing order, their delivery counts blank where they are
+    #: filled in from the ledger.
+    rows: list[dict[str, Any]]
+    #: Per row, :func:`_skill_file_identity`.
+    identities: list[tuple[int, int] | None]
+    #: Per row, the key its deliveries are counted under; ``None`` for a row without a count.
+    counted_as: list[str | None]
+    #: ``~/.kiro/skills`` as spelled and as resolved.
+    user_roots: tuple[Path, Path]
+    #: Each row's path to its canonical form, for matching the rows again.
+    resolved: dict[str, str]
+
+
+class SkillRows(list[dict[str, Any]]):
+    """The listed rows, with what it takes to put the present delivery counts into them."""
+
+    def __init__(
+        self, survey: _Survey, deliveries: dict[str, tuple[int, float]] | None = None
+    ) -> None:
+        super().__init__(_merged_rows(survey, deliveries))
+        self.survey = survey
+        #: The delivery counts these rows show.
+        self.deliveries = deliveries
+
+
+def current_skill_rows(
+    rows: list[dict[str, Any]], deliveries: dict[str, tuple[int, float]] | None
+) -> list[dict[str, Any]]:
+    """*rows* with the counts of *deliveries*: the same object when it shows them already.
+
+    The ledger moves with every skill a turn is handed, so the files behind the rows are not
+    read again for it. Rows a stand-in made carry no survey and are returned as they are.
+    """
+    if not isinstance(rows, SkillRows) or rows.deliveries == deliveries:
+        return rows
+    return SkillRows(rows.survey, deliveries)
 
 
 def collect_skills_blocking(
@@ -612,10 +750,18 @@ def collect_skills_blocking(
     the caller awaits it and hands us the structured rows.
 
     One build resolves each folder once (:func:`one_listing_view`); nothing it
-    resolved outlives the call, so every call reads the disk as it is.
+    resolved outlives the call, so every call reads the disk as it is. A caller that
+    opened the view itself gets every input noted in its facts, sealed here when the
+    build read nothing it could not note.
     """
     with one_listing_view():
-        return _collect_skills_in_view(skills_loader, package_skills, project_dir)
+        deliveries = skill_listing_version.deliveries_seen(skills_loader)
+        survey = _survey_skills(
+            skills_loader, package_skills, project_dir, blank_counts=deliveries is not None
+        )
+        rows = SkillRows(survey, deliveries)
+        listing_facts().seal()
+        return rows
 
 
 def project_adds_no_skills(project_dir: Path) -> bool:
@@ -684,60 +830,145 @@ def project_adds_no_skills(project_dir: Path) -> bool:
     return True
 
 
-def _collect_skills_in_view(
+def _note_loader_rows(skills_loader: Any) -> None:
+    """Note what the loader's rows are about to be made from.
+
+    Its catalog list and the files behind it. A file changed by hand is listed anew when the
+    loader's own re-walk finds it, which asking for the list again sets off as a listing does.
+    """
+    facts = listing_facts()
+    version = skill_listing_version.listing_version(skills_loader)
+    if version is None:
+        facts.unprovable()
+        return
+    facts.value(partial(skill_listing_version.listing_version, skills_loader), version)
+    facts.live(
+        partial(skill_listing_version.writes_seen, skills_loader),
+        skill_listing_version.writes_seen(skills_loader),
+    )
+    for _name, skill_file, _within in version[0]:
+        try:
+            listing_stat(str(skill_file))
+        except (OSError, ValueError):
+            pass  # noted, and the loader answers for the row itself
+
+
+def _without_counts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in row.items() if k not in _DELIVERY_FIELDS} for row in rows]
+
+
+def _project_rows_seen(skills_loader: Any, project_dir: Path) -> list[dict[str, Any]]:
+    """The project's own rows, as they are noted: a delivery is no change of the project."""
+    return _without_counts(skills_loader.catalog_project_skills(project_dir))
+
+
+def _project_rows(skills_loader: Any, project_dir: Path) -> list[dict[str, Any]]:
+    """The rows of *project_dir*'s own ``.kiro/skills``, marked with the operator's consent."""
+    facts = listing_facts()
+    # A grant, a revocation or a flip of the switch in this process is seen before its own
+    # answer goes out.
+    facts.live(trust_writes, trust_writes())
+    note_config_writes(facts)
+    # A workspace row is LISTABLE without consent but only USABLE with it:
+    # $token expansion and context injection both resolve through
+    # SkillsLoader, which gates the project root on the operator's grant.
+    # Marking the row lets the picker offer that consent instead of handing
+    # back a token that silently expands to nothing.
+    trusted = listing_value(partial(_is_project_trusted, project_dir))
+
+    # The loader's containment-only catalog IS the definition of what
+    # consent could make loadable. It intentionally bypasses trust
+    # enforcement so genuine untrusted rows remain visible, while its
+    # confined no-follow read keeps linked targets untouched.
+    try:
+        rows = skills_loader.catalog_project_skills(project_dir)
+    except Exception:  # noqa: BLE001 — a listing must not die on enumeration
+        logger.warning("skills catalog: enumeration failed; listing no workspace rows")
+        facts.unprovable()
+        return []
+    facts.value(partial(_project_rows_seen, skills_loader, project_dir), _without_counts(rows))
+    for row in rows:
+        row["key"] = f"kiro-workspace/{row.get('key', '')}"
+        row["source"] = "kiro-workspace"
+        row["trusted"] = trusted
+    return rows
+
+
+def _survey_skills(
     skills_loader: Any,
     package_skills: list[dict[str, Any]],
     project_dir: Path | None,
-) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = skills_loader.list_skills()
-    for s in result:
+    *,
+    blank_counts: bool,
+) -> _Survey:
+    """Read every source of the catalog in the open view. The steps are
+    :func:`collect_skills_blocking`'s."""
+    _note_loader_rows(skills_loader)
+    rows = skill_listing_version.listed_rows(skills_loader, listing_facts().unprovable)
+    counted_as: list[str | None] = [row.get("key") for row in rows]
+    for s in rows:
         s.setdefault("source", "kirocrew")
+        if s.get("metadata_indexed") is False:
+            # Its metadata could not be stored; the next listing tries again.
+            listing_facts().unprovable()
     _warn_skills_outside_roots(package_skills)
-    result.extend(package_skills)
+    rows.extend(package_skills)
     # The legacy scanner is valid for the operator-owned global Kiro directory,
     # but it resolves and reads project link targets before containment can be
     # checked. Never pass the project to it: pre-consent project rows must come
-    # from the loader's confined no-follow enumeration below.
-    workspace_rows = list_kiro_skills()
+    # from the loader's confined no-follow enumeration.
+    rows.extend(list_kiro_skills())
+    counted_as.extend([None] * (len(rows) - len(counted_as)))
     if project_dir is not None:
-        # A workspace row is LISTABLE without consent but only USABLE with it:
-        # $token expansion and context injection both resolve through
-        # SkillsLoader, which gates the project root on the operator's grant.
-        # Marking the row lets the picker offer that consent instead of handing
-        # back a token that silently expands to nothing.
-        trusted = _is_project_trusted(project_dir)
+        project_rows = _project_rows(skills_loader, project_dir)
+        counted_as.extend(row["key"][len("kiro-workspace/") :] for row in project_rows)
+        rows.extend(project_rows)
+    # Before the rows are resolved: a file looked at itself needs no look at its name.
+    identities = [_skill_file_identity(row) for row in rows]
+    annotate_skills_with_agents(rows, project_dir=project_dir)
+    _qualify_colliding_package_rows(rows, project_dir)
+    user_root = Path.home() / ".kiro" / "skills"
+    resolved: dict[str, str] = {}
+    for path in {str(row["path"]) for row in rows if row.get("path")}:
+        with suppress(OSError, RuntimeError, ValueError):
+            resolved[path] = str(listing_resolve(Path(path), strict=True))
+    if blank_counts:
+        for row, key in zip(rows, counted_as, strict=True):
+            if key is not None:
+                row.update(dict.fromkeys(_DELIVERY_FIELDS))
+    return _Survey(
+        rows,
+        identities,
+        counted_as,
+        (user_root, Path(listing_realpath(str(user_root)))),
+        resolved,
+    )
 
-        # The loader's containment-only catalog IS the definition of what
-        # consent could make loadable. It intentionally bypasses trust
-        # enforcement so genuine untrusted rows remain visible, while its
-        # confined no-follow read keeps linked targets untouched.
-        try:
-            project_rows = skills_loader.catalog_project_skills(project_dir)
-        except Exception:  # noqa: BLE001 — a listing must not die on enumeration
-            logger.warning("skills catalog: enumeration failed; listing no workspace rows")
-            project_rows = []
-        for row in project_rows:
-            row["key"] = f"kiro-workspace/{row.get('key', '')}"
-            row["source"] = "kiro-workspace"
-            row["trusted"] = trusted
-        workspace_rows.extend(project_rows)
-    result.extend(workspace_rows)
-    annotate_skills_with_agents(result, project_dir=project_dir)
-    _qualify_colliding_package_rows(result, project_dir)
-    rows = _one_row_per_skill_file(result)
+
+def _merged_rows(
+    survey: _Survey, deliveries: dict[str, tuple[int, float]] | None
+) -> list[dict[str, Any]]:
+    """The survey's rows with one row per skill file and their delivery counts. Reads no file.
+
+    *deliveries* of ``None`` leaves each row's own count as its source gave it.
+    """
+    copies = [{**row} for row in survey.rows]
+    if deliveries is not None:
+        for row, key in zip(copies, survey.counted_as, strict=True):
+            if key is not None:
+                row.update(skill_listing_version.usage_fields(deliveries, key))
+    rows = _one_row_per_skill_file(copies, survey.identities)
     # ``list_kiro_skills`` reads top-level folders only, so a skill in a category folder
     # (``utils/tiny-url``) reached through ``skills.extra_paths`` is listed under its bare
     # key alone, while an agent's mapping of it reads back as ``kiro-user/utils/tiny-url``
     # (``kiro-user/`` leads the catalog walk). A row in the user skills folder answers to
     # that key too, or the skill editor flags the mapping as not installed. The
     # loader spells each skill file resolved, so a linked folder is matched both ways.
-    user_root = Path.home() / ".kiro" / "skills"
-    user_roots = (user_root, Path(os.path.realpath(user_root)))
     for row in rows:
         if row.get("source") == "kiro-workspace":
             continue
         parent = Path(row.get("path") or "").parent
-        for root in user_roots:
+        for root in survey.user_roots:
             try:
                 key = f"kiro-user/{parent.relative_to(root).as_posix()}"
             except ValueError:
@@ -776,7 +1007,7 @@ def _qualify_colliding_package_rows(rows: list[dict[str, Any]], project_dir: Pat
     if not colliding:
         return
     key_for_file: dict[Path, str] = {}
-    for key, catalog_file in package_skill_catalog(project_dir).items():
+    for key, catalog_file in listing_value(partial(package_skill_catalog, project_dir)).items():
         resolved = resolved_skill_file(catalog_file)
         if resolved is not None:
             key_for_file.setdefault(resolved, key)
@@ -804,9 +1035,9 @@ def _skill_file_identity(row: dict[str, Any]) -> tuple[int, int] | None:
     if not raw:
         return None
     try:
-        st = os.stat(raw)
+        st = listing_stat(raw)
         if stat.S_ISDIR(st.st_mode):
-            st = os.stat(os.path.join(raw, "SKILL.md"))
+            st = listing_stat(os.path.join(raw, "SKILL.md"))
     except (OSError, ValueError):
         return None
     if not st.st_ino:
@@ -849,7 +1080,9 @@ def _row_rank(row: dict[str, Any]) -> int:
     return 1
 
 
-def _one_row_per_skill_file(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _one_row_per_skill_file(
+    rows: list[dict[str, Any]], identities: list[tuple[int, int] | None] | None = None
+) -> list[dict[str, Any]]:
     """Collapse rows that list the same SKILL.md into one row.
 
     Two sources can reach one file -- ``skills.extra_paths`` naming
@@ -859,12 +1092,14 @@ def _one_row_per_skill_file(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     still finds the skill through whichever spelling its glob matched, and the
     dropped keys ride along as ``aliases`` for readers that look a row up by key,
     and the dropped paths as ``alias_paths`` for :func:`skill_rows_for_globs`,
-    which matches an agent's globs against every spelling.
+    which matches an agent's globs against every spelling. *identities* are the rows'
+    :func:`_skill_file_identity`, for a caller that has them.
     """
+    if identities is None:
+        identities = [_skill_file_identity(row) for row in rows]
     out: list[dict[str, Any]] = []
     seen: dict[tuple[int, int], int] = {}
-    for row in rows:
-        ident = _skill_file_identity(row)
+    for row, ident in zip(rows, identities, strict=True):
         if ident is None:
             out.append(row)
             continue

@@ -1099,8 +1099,20 @@ def redact_via_context(text: str) -> str:
     except Exception:
         from kiro_crew.security import redact as _security_redact
 
+        global _last_redact_degrade
         _REDACT_DEGRADES.count = _redact_degrades() + 1
+        _last_redact_degrade = object()
         return _security_redact(text)
+
+
+#: Replaced at each such failure, whatever thread it was on.
+_last_redact_degrade = object()
+
+
+def last_redact_degrade() -> object:
+    """The mark of the latest failure. For an answer that is kept: its masks may run on
+    other threads than the one that keeps it."""
+    return _last_redact_degrade
 
 
 #: Per-thread count of :func:`redact_via_context` falling back to the bare

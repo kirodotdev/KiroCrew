@@ -111,9 +111,9 @@ import threading
 import unicodedata
 import zlib
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Collection, Iterable, Iterator, NamedTuple, Sequence
 
-from kiro_crew._sqlite_compat import fts5_available, is_cjk_char, sqlite3
+from kiro_crew._sqlite_compat import fts5_available, is_cjk_char, rows_in_one_step, sqlite3
 from kiro_crew.owner_only_files import mkdirs_owner_only, prepare_owner_only_sqlite
 from kiro_crew.search_fold import fold_text
 from kiro_crew.sqlite_wal import enable_wal, wal_truncated
@@ -208,12 +208,23 @@ def content_digest(texts: Sequence[str]) -> bytes:
 
 
 class IndexRow(NamedTuple):
-    """What the search path needs to know about one vouched-for row."""
+    """What the search path needs to know about one session's row."""
 
     rowid: int
     doc_chars: int
     #: :func:`content_digest` of the row's texts, as 32 hex characters.
     digest: str
+    #: The file the texts were read from: mtime, size, device and inode, as stored.
+    file: tuple[int, int, int | str, int | str]
+
+    def describes(self, st: os.stat_result) -> bool:
+        """Whether the transcript *st* was taken of is the one this row was read from."""
+        return self.file == (
+            st.st_mtime_ns,
+            st.st_size,
+            _sqlite_stat_identity(st.st_dev),
+            _sqlite_stat_identity(st.st_ino),
+        )
 
 
 #: Version of the stored term representation. A bump makes existing rows
@@ -518,33 +529,24 @@ class SessionSearchIndex:
         if not self.available or not stats:
             return {}
         try:
-            rows = self._fresh_from(self._ensure_open(), stats)
+            rows = self._rows_from(self._ensure_open(), stats)
         except Exception:
             return {}
-        return {key: row.rowid for key, row in rows.items()}
+        return {key: row.rowid for key, row in rows.items() if row.describes(stats[key])}
 
     @staticmethod
-    def _fresh_from(
-        conn: sqlite3.Connection, stats: dict[str, os.stat_result]
-    ) -> dict[str, IndexRow]:
-        """Freshness for *stats*, read through an already-open connection."""
-        rows = conn.execute(
-            "SELECT session_key, fts_rowid, mtime_ns, size, dev, ino, doc_chars, digest"
-            " FROM session_entry"
-        ).fetchall()
-        fresh: dict[str, IndexRow] = {}
-        for key, rowid, mtime_ns, size, dev, ino, doc_chars, digest in rows:
-            st = stats.get(key)
-            if st is None:
-                continue
-            if (
-                st.st_mtime_ns == mtime_ns
-                and st.st_size == size
-                and _sqlite_stat_identity(st.st_dev) == dev
-                and _sqlite_stat_identity(st.st_ino) == ino
-            ):
-                fresh[key] = IndexRow(rowid, int(doc_chars), bytes(digest).hex())
-        return fresh
+    def _rows_from(conn: sqlite3.Connection, keys: Collection[str]) -> dict[str, IndexRow]:
+        """The stored row of each of *keys*, read through an already-open connection."""
+        rows = rows_in_one_step(
+            conn,
+            "session_key, fts_rowid, doc_chars, lower(hex(digest)), mtime_ns, size, dev, ino",
+            "session_entry",
+        )
+        return {
+            key: IndexRow(rowid, doc_chars, digest, (mtime_ns, size, dev, ino))
+            for key, rowid, doc_chars, digest, mtime_ns, size, dev, ino in rows
+            if key in keys
+        }
 
     def sync(
         self,
@@ -866,21 +868,28 @@ class SessionSearchIndex:
             # An IN list, not a join: joined, SQLite may pick a plan that scans every
             # entry once per hit (seconds on a large index). This reads each entry at
             # most once, and by ``_ENTRY_ROWID_INDEX_SQL`` once a sync has built it.
-            rows = conn.execute(
-                "SELECT session_key FROM session_entry WHERE fts_rowid IN"
+            rows = rows_in_one_step(
+                conn,
+                "session_key",
+                "session_entry WHERE fts_rowid IN"
                 f" (SELECT rowid FROM {table} WHERE {table} MATCH ?)",
                 (expr,),
-            ).fetchall()
-            out[pos] = {r[0] for r in rows}
+            )
+            out[pos] = {key for (key,) in rows}
         return out
 
     def shortlist(
-        self, stats: dict[str, os.stat_result], needles: Sequence["SearchNeedle"]
+        self, keys: Collection[str], needles: Sequence["SearchNeedle"]
     ) -> tuple[dict[str, IndexRow], dict[int, set[str]] | None]:
-        """Freshness and candidates, read from ONE database snapshot.
+        """The stored row of each of *keys*, and the candidates, from ONE snapshot.
 
-        Reading them separately races the backfill, and the race silently drops a
-        result. A row present when freshness is read and dropped before the
+        A row here is not vouched for yet. The caller stats each transcript AFTER this
+        read and uses a row only when it :meth:`describes <IndexRow.describes>` that stat.
+        A stat taken before the read would vouch with an observation older than the row it
+        certifies: a transcript that grew in between would be judged by its old text.
+
+        Reading rows and candidates separately races the backfill, and the race silently
+        drops a result. A row present when the rows are read and dropped before the
         candidate lookups leaves its session BOTH vouched for (so the caller does
         not treat it as unvouched) and absent from every candidate set (so the
         caller excludes it) — losing a session the scan path would have returned.
@@ -888,9 +897,9 @@ class SessionSearchIndex:
         session at the window boundary is routinely in one snapshot and out of the
         other, so this is an ordinary interleaving rather than a rare one.
 
-        Swapping the two calls does not fix it, it only moves the hole to a row
+        Swapping the two reads does not fix it, it only moves the hole to a row
         that ARRIVES between them: that session would be absent from candidates
-        and present in freshness, and excluded just the same. One snapshot is the
+        and hold a row, and excluded just the same. One snapshot is the
         fix. WAL gives a read transaction a stable view, so both answers describe
         the same index state and the caller's ``unvouched`` set is derived from it.
 
@@ -904,9 +913,9 @@ class SessionSearchIndex:
             conn = self._ensure_open()
             conn.execute("BEGIN")
             try:
-                fresh = self._fresh_from(conn, stats) if stats else {}
+                rows = self._rows_from(conn, keys) if keys else {}
                 candidates = self._candidates_from(conn, lookups) if lookups else None
-                return (fresh, candidates)
+                return (rows, candidates)
             finally:
                 conn.execute("COMMIT")
         except Exception:

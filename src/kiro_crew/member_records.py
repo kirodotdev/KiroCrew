@@ -114,8 +114,14 @@ _O_NONBLOCK: int = getattr(os, "O_NONBLOCK", 0)
 
 
 def records_root() -> Path:
-    """``<data home>/member-records``, resolved from the data home on every call."""
-    return data_home().resolve() / MEMBER_RECORDS_LEAF
+    """``<data home>/member-records``, resolved from the data home on every call.
+
+    Inside a :func:`~kiro_crew.resolved_pass.resolved_pass` the data home is resolved once.
+    """
+    from kiro_crew.resolved_pass import once_per_pass  # not at a helper server's start
+
+    home = data_home()
+    return once_per_pass(("home", str(home)), home.resolve) / MEMBER_RECORDS_LEAF
 
 
 class RecordsNotMoved(OSError):
@@ -137,6 +143,14 @@ def records_dir(kind: str) -> Path:
     """
     _require_moved(kind)
     return records_root() / kind
+
+
+def resolved_records_dir(kind: str) -> Path:
+    """:func:`records_dir` with every link on the way followed, once per pass."""
+    from kiro_crew.resolved_pass import once_per_pass  # not at a helper server's start
+
+    named = records_dir(kind)
+    return once_per_pass(("records-dir", str(named)), named.resolve)
 
 
 def named_records_dir(kind: str) -> Path:

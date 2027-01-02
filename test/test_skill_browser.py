@@ -763,13 +763,13 @@ class TestExpandAgentGlobs:
             for j in range(5)
         ]
         decided: list[str] = []
-        real_spelling = catalog._canonical_spelling
+        real_spelling = catalog._spelled_canonically
 
-        def recording_spelling(pattern, project_dir):
+        def recording_spelling(pattern, project_dir, **readers):
             decided.append(pattern)
-            return real_spelling(pattern, project_dir)
+            return real_spelling(pattern, project_dir, **readers)
 
-        monkeypatch.setattr(catalog, "_canonical_spelling", recording_spelling)
+        monkeypatch.setattr(catalog, "_spelled_canonically", recording_spelling)
         expanded = _expand_agent_globs(parsed)
 
         # Five agents name the one path; its spelling is worked out exactly once.
@@ -892,9 +892,9 @@ class TestAgentMatchIndex:
         seen: list[str] = []
         real_validate = skills_module.validate_file_path
 
-        def recording_validate(raw: str) -> str | None:
+        def recording_validate(raw: str, **gate) -> str | None:
             seen.append(raw)
-            return real_validate(raw)
+            return real_validate(raw, **gate)
 
         monkeypatch.setattr(skills_module, "validate_file_path", recording_validate)
         index = _build_agent_match_index(expanded)
@@ -933,9 +933,9 @@ class TestAgentMatchIndex:
         calls: list[Path] = []
         real_hit = catalog_module._alias_hit
 
-        def counted(path, candidates):
+        def counted(path, candidates, **readers):
             calls.append(path)
-            return real_hit(path, candidates)
+            return real_hit(path, candidates, **readers)
 
         monkeypatch.setattr(catalog_module, "_alias_hit", counted)
 

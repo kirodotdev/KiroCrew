@@ -26,8 +26,8 @@ from kiro_crew.consolidation_write_child import ChildUnavailable
 from kiro_crew.recall_pool import RecallPool
 from kiro_crew.vector_memory import VectorMemoryStore
 from kiro_crew.vector_memory_runtime import episodic_search as episodic_mod
+from kiro_crew.vector_memory_runtime import facts_block as facts_mod
 from kiro_crew.vector_memory_runtime import lessons as lessons_mod
-from kiro_crew.vector_memory_runtime import semantic as semantic_mod
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and /proc")
 
@@ -110,7 +110,7 @@ def _forbid_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*_a, **_k):
         raise AssertionError("read ran in this process")
 
-    monkeypatch.setattr(semantic_mod, "get_semantic_context", boom)
+    monkeypatch.setattr(facts_mod, "get_semantic_context", boom)
     monkeypatch.setattr(episodic_mod, "get_episodic_context", boom)
     monkeypatch.setattr(lessons_mod, "get_lessons_context", boom)
 
@@ -180,7 +180,7 @@ class TestEndToEnd:
     def test_all_three_reads_match_the_gateway(
         self, store, pool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        expected_sem = semantic_mod.get_semantic_context(store, QUERY, 1500, facts_only=True)
+        expected_sem = facts_mod.get_semantic_context(store, QUERY, 1500, facts_only=True)
         expected_epi = episodic_mod.get_episodic_context(store, _vector(EPISODE), EPISODE, 3000)
         expected_les = lessons_mod.get_lessons_context(store, **_lessons_kwargs())
         assert "kubernetes" in expected_sem
@@ -291,7 +291,7 @@ class TestEndToEnd:
     def test_concurrent_callers_share_the_children(
         self, store, pool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        expected = semantic_mod.get_semantic_context(store, QUERY, 1500, facts_only=True)
+        expected = facts_mod.get_semantic_context(store, QUERY, 1500, facts_only=True)
         _forbid_in_process(monkeypatch)
         out: list[str] = []
         errors: list[BaseException] = []
@@ -341,7 +341,7 @@ class TestEndToEnd:
         monkeypatch.setattr(rp, "settings", lambda: (1, 1))
         monkeypatch.setattr(rp, "get_pool", lambda size, max_mb: handle)
         try:
-            expected = semantic_mod.get_semantic_context(store, QUERY, 1500, facts_only=True)
+            expected = facts_mod.get_semantic_context(store, QUERY, 1500, facts_only=True)
             _forbid_in_process(monkeypatch)
             for _ in range(2):
                 assert store.get_semantic_context(QUERY, 1500, facts_only=True) == expected
@@ -662,7 +662,7 @@ class TestServeLoopInProcess:
         def boom(*_a, **_k):
             raise RuntimeError("scoring blew up")
 
-        monkeypatch.setattr(semantic_mod, "get_semantic_context", boom)
+        monkeypatch.setattr(facts_mod, "get_semantic_context", boom)
         out = io.BytesIO()
         stdin = self._lines(self._job(store, "semantic", {"query_text": QUERY}), {"op": "exit"})
         assert rp._serve(stdin, out) == 0

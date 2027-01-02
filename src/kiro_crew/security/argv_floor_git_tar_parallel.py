@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 
+from . import shell_normalizer as _shell_normalizer
 from .argv_floor_ssh import _dequoted, _unmask_separators
+from .shell_normalizer import _glob_could_expand_to
 
 _SEPARATORS = frozenset({":::", "::::", ":::+", "::::+"})  # GNU ``parallel`` input separators
 # A replacement string ``parallel`` puts each input in place of: ``{}``, ``{.}``, ``{1/}``...
@@ -41,6 +43,12 @@ _GIT_TAR_WORD_CAP = 4096
 def _unmasked(token: str) -> str:
     """*token* with the floor's quoted-separator sentinels restored, de-quoted."""
     return _dequoted(_unmask_separators(token).strip())
+
+
+def _is_parallel(word: str) -> bool:
+    """Whether program *word* runs GNU ``parallel`` (a glob is read as every name it CAN be)."""
+    verb = _unmasked(_shell_normalizer._program_basename(word))
+    return verb == "parallel" or _glob_could_expand_to(verb, ("parallel",))
 
 
 def _parallel_replacements(opts: "list[str]", argv: "list[str]") -> "tuple[list[str], bool, bool]":

@@ -88,9 +88,10 @@ from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_MAX_BYTES,
     HistoryCacheCoordinator,
     _FileChangeCacheEntry,
+    _KeptRowIndex,
     _LRUCache,
     _SearchTextCache,
-    _TranscriptIndexBase,
+    _StrideFinds,
     _TranscriptRowIndexEntry,
     metadata_entry_weight,
 )
@@ -511,9 +512,13 @@ class ConversationLog:
         self._page_index_cache: _LRUCache[_TranscriptRowIndexEntry] = _LRUCache(cache_max)
         #: The last complete row index per transcript, deliberately NOT dropped by
         #: ``_invalidate_cache``: an append only extends the file, so the next
-        #: bounded page scans the new bytes instead of the whole file. It is
-        #: re-validated against the file on every use (see ``_TranscriptIndexBase``).
-        self._page_index_base: _LRUCache[_TranscriptIndexBase] = _LRUCache(cache_max)
+        #: bounded page scans the new bytes instead of the whole file. Each use proves
+        #: that the file still holds its rows (see ``_KeptRowIndex``).
+        self._page_index_kept: _LRUCache[_KeptRowIndex] = _LRUCache(cache_max)
+        #: Where the prompts are in the strides of that index that were searched for one
+        #: (``dashboard/prompt_above.py``). An entry is a few numbers for each stride, of
+        #: which an index has 1,024 at most.
+        self._prompt_strides: _LRUCache[_StrideFinds] = _LRUCache(cache_max)
         #: Bounded memo of ``(identity, gen, doc_chars, casefolded_blob)`` per
         #: session, for :meth:`search_sessions`. A hit needs both identity and
         #: generation (:meth:`_cache_gen`), because a rewrite through another
@@ -553,10 +558,9 @@ class ConversationLog:
         #: bounded LRU. Values are 12-char ids.
         #:
         #: Two guards. The pop in _invalidate_cache covers this instance's writes,
-        #: which restore mtime (_restore_mtime). The stamp (st_mtime_ns, st_size,
-        #: st_ino) covers hand edits and other instances' writes; ino is needed
-        #: because an equal-length rewrite keeps mtime and size.
-        self._tab_id_by_key: dict[str, tuple[tuple[int, int, int], str]] = {}
+        #: which restore mtime (_restore_mtime). The stamp (``_cache_identity``)
+        #: covers hand edits and other instances' writes, as in the listing.
+        self._tab_id_by_key: dict[str, tuple[CacheIdentity, str]] = {}
         #: Bumped by _invalidate_cache. The rebuild samples it before reading a
         #: file's metadata and declines to memoize if it moved, so a store cannot
         #: land after a concurrent writer's pop and resurrect a stale id.
@@ -605,17 +609,18 @@ class ConversationLog:
 
     def _path(self, key: str) -> Path:
         p = self._dir / f"{_safe_key(key)}.jsonl"
-        if not p.exists():
-            # Back-compat: Slack threads created before the canonical
-            # ``slack:<ts>`` session-key migration logged under the bare
-            # thread_ts filename. Keep reading/appending the legacy file for
-            # those threads so a thread active across the migration doesn't
-            # split its log; brand-new threads create the canonical file.
-            bare = legacy_key(key)
-            if bare is not None:
-                legacy = self._dir / f"{_safe_key(bare)}.jsonl"
-                if legacy.exists():
-                    return legacy
+        # Back-compat: Slack threads created before the canonical
+        # ``slack:<ts>`` session-key migration logged under the bare
+        # thread_ts filename. Keep reading/appending the legacy file for
+        # those threads so a thread active across the migration doesn't
+        # split its log; brand-new threads create the canonical file. No other
+        # key has a second name, so no file is looked at for one: every read of
+        # every transcript comes through here, several times per request.
+        bare = legacy_key(key)
+        if bare is not None and not p.exists():
+            legacy = self._dir / f"{_safe_key(bare)}.jsonl"
+            if legacy.exists():
+                return legacy
         return p
 
     def has_log(self, key: str) -> bool:

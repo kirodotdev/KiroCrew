@@ -11,10 +11,12 @@ import { useTurnStepper } from '../useTurnStepper'
 import { offerPanelView, openPanelView } from '../../../hooks/usePanelTabs'
 import { useChatNavigation } from '../../../hooks/useChatNavigation'
 import { useChatPins } from '../../../hooks/useChatPins'
+import { clearScrollAnchor, loadScrollAnchor } from '../../../hooks/virtualizer/ScrollAnchorCache'
 import { usePaneOnline } from '../../../lib/offlineReading'
+import { hasMessageJumpFor } from '../../../lib/pendingMessageJump'
 import type { ChatMessage } from '../../../types'
 import { i18nT } from '../../../i18n/t'
-import { buildMessageToDisplayIdx, supersededSuccessorIdx } from '../groupDisplayItems'
+import { buildMessageToDisplayIdx } from '../groupDisplayItems'
 import { userResendText } from '../userMessageText'
 import { findQuotedReply } from '../quotedReply'
 import { mayEdit } from '../../../api/editRule'
@@ -22,29 +24,7 @@ import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 import { isKasMarkerRow } from '../../../utils/kasMarkerRow'
 import { pinNoticeText } from '../pinNotices'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-
-/**
- * The row a jump to `messages[idx]` should land on. A superseded steer is not
- * drawn; the server names the row that ran in its place (`meta.supersededBy`,
- * `superseded_steer._retire_superseded_steer_row`), so a pin, quote or link saved
- * before the drain lands there. Returns `idx` when the row is not superseded or
- * its successor is not in `messages`, which is exactly when the row is still
- * drawn (`isHiddenSupersededSteer`).
- */
-export function drawnSuccessorIdx(messages: ChatMessage[], idx: number): number {
-  // The same rule that hides the row, so a jump lands exactly where the row
-  // is no longer drawn and nowhere else.
-  const at = supersededSuccessorIdx(messages, idx)
-  return at >= 0 ? at : idx
-}
-
-/** Where the message a jump names sits in `messages`: by `mid` when the jump has one,
- *  else by `ts`. A mid in hand never falls through to ts, which takes a same-tick twin. */
-function indexOfMessage(messages: ChatMessage[], ts: string, mid?: string): number {
-  return mid
-    ? messages.findIndex(m => (m.meta as Record<string, unknown> | undefined)?.mid === mid)
-    : messages.findIndex(m => m.ts === ts)
-}
+import { drawnSuccessorIdx, indexOfMessage, type FarJump } from './farJump'
 
 /**
  * Where a jump-to-message came from, because the three entry points owe the
@@ -62,6 +42,7 @@ function indexOfMessage(messages: ChatMessage[], ts: string, mid?: string): numb
 type PendingJumpOrigin = 'pin' | 'earlier' | 'link' | 'quote' | 'search'
 
 export { LANDED_HIGHLIGHT_MS } from './jumpMark'
+export { drawnSuccessorIdx } from './farJump'
 
 /** SINGLE writer for the not-found copy, so a new origin cannot reach the reader
  *  wearing another origin's wording. */
@@ -71,13 +52,37 @@ const jumpUnavailableNotice = (origin: PendingJumpOrigin): string =>
       : origin === 'quote' ? i18nT('pages.chat.quoteCard.message_unavailable')
         : i18nT('pages.chat.pins.message_unavailable')
 
+/** A jump that waits for the rows that hold its message. */
+interface PendingJump {
+  slotKey: string
+  messageTs: string
+  mid?: string
+  // Required, not optional: the entry points render different copy, and a new
+  // caller that omitted it would silently show pin wording.
+  origin: PendingJumpOrigin
+  /** Put in composer: fill the composer with the message once it resolves. */
+  fill?: boolean
+  /** The pinned card's jump: land the prompt under the card, as its loaded-row jump does. */
+  landUnderCard?: boolean
+  /** `FarJump.entry` when the jump was made: another value means it brought its own list. */
+  entry?: number
+  /** This gateway cannot read the rows around a message, so the jump pages back to it. */
+  walk?: boolean
+  /** Not a jump but a return: the chat was left from old rows, which open again with this
+   *  row so far below the top. It says nothing, also when the row is gone. */
+  returnTop?: number
+}
+
 interface TranscriptPinsOptions {
   embedded?: boolean
   dispatch: AppDispatch
   isMobile: boolean
   activeSlot: string | null
+  /** The rows the transcript draws, and their latest-value ref. */
   messages: ChatMessage[]
   messagesRef: MutableRefObject<ChatMessage[]>
+  /** The ref of the chat's live rows, whose newest request Cmd/Ctrl+Up edits. Default: `messagesRef`. */
+  liveMessagesRef?: MutableRefObject<ChatMessage[]>
   slotRunning: boolean
   splitMode: boolean
   crewWindow: { instanceId: string; key: string; } | null
@@ -115,20 +120,28 @@ interface TranscriptPinsOptions {
   insertIntoComposer: (text: string) => void
   /** Set while a jump to a message is pending: the transcript's scroll events then leave an in-flight older page alone. */
   jumpWalkingRef?: MutableRefObject<boolean>
+  /** Set while the chat is on its way back to the place it was left at: ends that. */
+  endReturnRef?: MutableRefObject<() => void>
+  /** Reaches a message no row on screen shows in one request. Without it a jump pages back. */
+  farJump?: FarJump
+  /** The message the page's address names, until it is jumped to, and its chat (`useTranscriptJumps`). */
+  initialMsgRef?: MutableRefObject<string | null>
+  initialSidRef?: MutableRefObject<string | null>
 }
 
 /**
  * Navigating the transcript: turn navigation and the Alt+Up/Down stepper, pinned
  * messages (pin, unpin, notices), and the jumps to a pinned, quoted or last-edited
- * message, including paging back until the target loads.
+ * message, including the read of the rows around a target that is not loaded.
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useTranscriptPins({
-  embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
+  embedded, dispatch, isMobile, activeSlot, messages, messagesRef, liveMessagesRef = messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
   isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-  renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer, jumpWalkingRef,
+  renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer, jumpWalkingRef, endReturnRef, farJump, initialMsgRef, initialSidRef,
 }: TranscriptPinsOptions) {
+  const inHistory = !!farJump?.inHistory
   // Who may edit which row, for the Cmd/Ctrl+Up target below.
   const editViewer = useEditRuleViewer()
   // Search, pins, tool focus, and deep links navigate the rows the virtualizer
@@ -160,7 +173,7 @@ export function useTranscriptPins({
   const turnStepAnnouncement = useTurnStepper({
     active: !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot,
     turns: chatNav.sections,
-    windowed: slotHasMore && cursorIsForActiveSlot,
+    windowed: inHistory || (slotHasMore && cursorIsForActiveSlot),
     scrollerRef,
     landingInset: pinnedJumpChrome,
     jump: scrollToPinnedPrompt,
@@ -188,32 +201,38 @@ export function useTranscriptPins({
   // (which carries the not-found / unavailable answers) so it renders as an
   // error rather than as status text.
   const [pinLoadError, setPinLoadError] = useState<string | null>(null)
-  const [pendingPinnedJump, setPendingPinnedJump] = useState<{
-    slotKey: string
-    messageTs: string
-    mid?: string
-    // Required, not optional: the entry points render different copy, and a new
-    // caller that omitted it would silently show pin wording.
-    origin: PendingJumpOrigin
-    /** Put in composer: fill the composer with the message once it resolves. */
-    fill?: boolean
-    /** The pinned card's jump: land the prompt under the card, as its loaded-row jump does. */
-    landUnderCard?: boolean
-  } | null>(null)
+  const [pendingPinnedJump, drawPendingJump] = useState<PendingJump | null>(null)
   // Async page completions belong to the jump object that started them. A
   // loading-state render keeps that identity; a replacement jump or chat switch
-  // does not.
-  const pendingPinnedJumpRef = useRef(pendingPinnedJump)
-  pendingPinnedJumpRef.current = pendingPinnedJump
+  // does not. The ref names the newest jump at once: the state does so a render
+  // later, and the answer of the jump before it can come in between.
+  const pendingPinnedJumpRef = useRef<PendingJump | null>(null)
   const activeSlotRef = useRef(activeSlot)
   activeSlotRef.current = activeSlot
   const pinnedJumpPageLoadsRef = useRef(0)
+  // The request for the rows around a pending jump's message, and whose it is.
+  const askedRef = useRef<{ jump: PendingJump; cancel: () => void } | null>(null)
+  const dropAsk = useCallback(() => { askedRef.current?.cancel(); askedRef.current = null }, [])
+  useEffect(() => dropAsk, [dropAsk])
+  /** The one writer. A request ends with its jump: rows nobody waits for must not replace the list. */
+  const setPendingPinnedJump = useCallback((jump: PendingJump | null) => {
+    dropAsk()
+    pendingPinnedJumpRef.current = jump
+    drawPendingJump(jump)
+  }, [dropAsk])
+  const endPendingJump = useCallback(() => setPendingPinnedJump(null), [setPendingPinnedJump])
   // Reads `messagesRef`, not `messages`: the array is new on every streamed
   // frame, and this resolver sits under `handleJumpToQuote`, a transcript
   // renderers memo dep, so a `messages` dep re-rendered every mounted row on
   // every frame. The pending-jump effect below lists `messages` itself, so it
   // still re-resolves when paged rows land.
-  const jumpToLoadedPinnedMessage = useCallback((messageTs: string, mid?: string, fill = false, landed = false, landUnderCard = false): boolean => {
+  const jumpToLoadedPinnedMessage = useCallback((messageTs: string, mid?: string, { fill, landed = false, landUnderCard, arrived }: {
+    fill?: boolean
+    landed?: boolean
+    landUnderCard?: boolean
+    /** The jump brought these rows: no others lie between there and here, so it does not glide. */
+    arrived?: boolean
+  } = {}): boolean => {
     const messages = messagesRef.current
     // Mid-based resolution when a mid is known; ts ONLY for legacy pins that carry none.
     // Falling through to ts with a mid in hand takes a same-tick twin, which is the wrong row.
@@ -227,7 +246,7 @@ export function useTranscriptPins({
       const row = rowOfMessage(messages[msgIdx])
       if (row < 0) return false
       scrollToPinnedPrompt(row)
-    } else if (!navToMessage(messages[msgIdx], { behavior: 'smooth', align: 'center' })) return false
+    } else if (!navToMessage(messages[msgIdx], { behavior: arrived ? 'auto' : 'smooth', align: 'center' })) return false
     setPinNotice(null)
     setPinLoadError(null)
     // Any jump drops a quote's words; a quote's own jump sets them again after.
@@ -250,42 +269,49 @@ export function useTranscriptPins({
   // then receives the request at mount and acknowledges it on consumption.
   const handleEditLastRequest = useCallback(() => {
     if (!activeSlot || slotRunning || regenerating || activeSlotRemoteBound) return
-    const msgs = messagesRef.current
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role !== 'user') continue
+    const newest = (): number => liveMessagesRef.current.findLastIndex(m => m.role === 'user'
       // A steer taken back, and a workflow's marker row, draw no bubble to edit.
-      if (msgs[i].meta?.steerState === 'retracted' || isKasMarkerRow(msgs[i])) continue
+      && m.meta?.steerState !== 'retracted' && !isKasMarkerRow(m)
       // A decision card's answer is not the owner's to edit (`utils/decisionCardAnswer`).
-      if (answersDecisionCard(msgs[i].meta)) continue
+      && !answersDecisionCard(m.meta)
       // Only the viewer's own rows are editable (`api/editRule`): the newest of those.
-      if (!mayEdit(editViewer, msgs[i].meta as Record<string, unknown> | undefined)) continue
-      if (!navToMessage(msgs[i], { behavior: 'auto', align: 'center' })) return
-      setEditLast({ seq: ++editSeqRef.current, ts: msgs[i].ts || '', index: i })
-      return
+      && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined))
+    let i = newest()
+    if (i < 0) return
+    if (inHistory) {
+      // The newest request is a live row: draw that list first. Its rows can move as it comes back.
+      const { ts, meta } = liveMessagesRef.current[i]
+      let back = false
+      flushSync(() => { back = !!farJump?.backTo({ ts, mid: typeof meta?.mid === 'string' ? meta.mid : undefined }) })
+      if (!back) return
+      i = newest()
     }
-  }, [activeSlot, slotRunning, regenerating, activeSlotRemoteBound, navToMessage, editSeqRef, messagesRef, setEditLast, editViewer])
+    const target = liveMessagesRef.current[i]
+    if (!target || !navToMessage(target, { behavior: 'auto', align: 'center' })) return
+    setEditLast({ seq: ++editSeqRef.current, ts: target.ts || '', index: i })
+  }, [activeSlot, slotRunning, regenerating, activeSlotRemoteBound, navToMessage, editSeqRef, liveMessagesRef, setEditLast, editViewer, inHistory, farJump])
   /** True when the jump (and its fill) landed now; false when it is pending or unavailable. */
   const handleJumpToPinnedMessage = useCallback((messageTs: string, mid: string | undefined, { origin, fill, landUnderCard }: { origin: PendingJumpOrigin; fill?: boolean; landUnderCard?: boolean }): boolean => {
     // A jump that lands at once replaces a pending one, so its fill cannot fire later.
-    if (jumpToLoadedPinnedMessage(messageTs, mid, fill, origin === 'link', landUnderCard)) { setPendingPinnedJump(null); return true }
-    // Pending while the message may still turn up: older history to page in, a
-    // cursor that still describes another chat, or rows on screen that trail
-    // the list, where a loaded message has no row yet (the effect below waits
-    // for the rows before it reads the message as gone).
-    if (activeSlot && (rowsTrailList || !cursorIsForActiveSlot || (slotHasMore && slotOldestIndex > 0))) {
+    if (jumpToLoadedPinnedMessage(messageTs, mid, { fill, landed: origin === 'link', landUnderCard })) { endPendingJump(); return true }
+    // Pending while the message may still turn up: older history to read, rows
+    // below a window of old ones, a cursor that still describes another chat, or
+    // rows on screen that trail the list, where a loaded message has no row yet
+    // (the effect below waits for the rows before it reads the message as gone).
+    if (activeSlot && (rowsTrailList || !cursorIsForActiveSlot || inHistory || (slotHasMore && slotOldestIndex > 0))) {
       pinnedJumpPageLoadsRef.current = 0
       setPinNotice(null)
       setPinLoadError(null)
-      setPendingPinnedJump({ slotKey: activeSlot, messageTs, mid, origin, fill, landUnderCard })
+      setPendingPinnedJump({ slotKey: activeSlot, messageTs, mid, origin, fill, landUnderCard, entry: farJump?.entry })
       return false
     }
     // Same writer as the async branch below, so the synchronous dead-link case
     // cannot drift into pin wording while the paging case reports the truth.
     setPinNotice(jumpUnavailableNotice(origin))
     return false
-  }, [activeSlot, cursorIsForActiveSlot, jumpToLoadedPinnedMessage, rowsTrailList, slotHasMore, slotOldestIndex])
+  }, [activeSlot, cursorIsForActiveSlot, jumpToLoadedPinnedMessage, rowsTrailList, slotHasMore, slotOldestIndex, inHistory, farJump?.entry, setPendingPinnedJump, endPendingJump])
   // A sent quote card jumps to the quoted row through the pinned-message jump,
-  // which already pages older history in when the target is off the loaded window.
+  // which reads the rows around a target that is not loaded.
   const handleJumpToQuote = useCallback((q: MessageQuote) => {
     if (!q.ts) return
     handleJumpToPinnedMessage(q.ts, q.mid, { origin: 'quote' })
@@ -305,17 +331,17 @@ export function useTranscriptPins({
         return
       }
       // As in handleJumpToPinnedMessage: landing at once replaces a pending jump.
-      setPendingPinnedJump(null)
+      endPendingJump()
       setQuoteMark({ ts, mid: mid ?? null, quoted })
     }
-  }, [messagesRef, jumpToLoadedPinnedMessage])
+  }, [messagesRef, jumpToLoadedPinnedMessage, endPendingJump])
   // The pins list's own entry point, so pin copy is claimed HERE by a caller that
   // means it rather than inherited by one that passed nothing.
   const handleJumpToPin = useCallback((messageTs: string, mid?: string) => {
     handleJumpToPinnedMessage(messageTs, mid, { origin: 'pin' })
   }, [handleJumpToPinnedMessage])
-  // The history search's "Show in chat": the same jump, which pages older
-  // history in for a hit the loaded rows do not reach, and flashes the row.
+  // The history search's "Show in chat": the same jump, which reads the rows
+  // around a hit the loaded rows do not reach, and flashes the row.
   const handleJumpToSearchHit = useCallback((messageTs: string, mid?: string) => {
     handleJumpToPinnedMessage(messageTs, mid, { origin: 'search' })
   }, [handleJumpToPinnedMessage])
@@ -325,20 +351,53 @@ export function useTranscriptPins({
   const handlePutPinInComposer = useCallback((messageTs: string, mid?: string): boolean => (
     handleJumpToPinnedMessage(messageTs, mid, { origin: 'pin', fill: true })
   ), [handleJumpToPinnedMessage])
-  // Any pending jump pages its own history and writes the scroll position itself, so a scroll event must not abort the page in flight.
+  // Any pending jump reads its own history and writes the scroll position itself, so a scroll event must not abort the read in flight.
   const jumpPending = !!pendingPinnedJump
   useEffect(() => {
     if (!jumpWalkingRef) return
     jumpWalkingRef.current = jumpPending
     return () => { jumpWalkingRef.current = false }
   }, [jumpPending, jumpWalkingRef])
+  // Where a chat opens, decided once each time it comes on screen: at the message it is
+  // opened for, whichever way that one is named, and only without one at the place in old
+  // rows it was left at.
+  const shownSlot = farJump ? activeSlot : null
+  const returnedToRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!pendingPinnedJump) return
+    if (returnedToRef.current === shownSlot) return
+    returnedToRef.current = shownSlot
+    if (!shownSlot || pendingPinnedJumpRef.current?.slotKey === shownSlot || hasMessageJumpFor(shownSlot)) return
+    if (initialMsgRef?.current && (initialSidRef?.current ?? shownSlot) === shownSlot) return
+    const place = loadScrollAnchor(shownSlot)
+    if (place?.row) setPendingPinnedJump({ slotKey: shownSlot, messageTs: place.row.ts ?? '', mid: place.row.mid, origin: 'earlier', returnTop: place.top })
+  }, [shownSlot, initialMsgRef, initialSidRef, setPendingPinnedJump])
+  // Going back there is the page's own idea. The first thing the reader does that says
+  // where the page stands ends it, and the place is forgotten: a message they send, the
+  // way to the live end, and each scroll to a row (minimap, turn keys, "Show in chat"),
+  // which this event announces.
+  const returnSlot = pendingPinnedJump?.returnTop === undefined ? null : pendingPinnedJump.slotKey
+  useEffect(() => {
+    if (!returnSlot || !endReturnRef) return
+    const end = () => { endPendingJump(); clearScrollAnchor(returnSlot) }
+    endReturnRef.current = end
+    window.addEventListener('mc-chat-scroll-jump', end)
+    return () => {
+      endReturnRef.current = () => {}
+      window.removeEventListener('mc-chat-scroll-jump', end)
+    }
+  }, [returnSlot, endReturnRef, endPendingJump])
+  useEffect(() => {
+    // This render can trail a jump made since: that one has a render of its own.
+    if (!pendingPinnedJump || pendingPinnedJumpRef.current !== pendingPinnedJump) return
     if (pendingPinnedJump.slotKey !== activeSlot) {
       pinnedJumpPageLoadsRef.current = 0
-      setPendingPinnedJump(null)
+      endPendingJump()
       return
     }
+    const { messageTs, mid, landUnderCard, returnTop } = pendingPinnedJump
+    const returns = returnTop !== undefined
+    // The list opens at the row by itself, and so does the live list when it holds it.
+    if (returns && indexOfMessage(messages, messageTs, mid) >= 0) { endPendingJump(); return }
     // Captured per effect run so the async branches below report the entry point
     // this jump came from, not whichever one ran last.
     const notFoundNotice = jumpUnavailableNotice(pendingPinnedJump.origin)
@@ -347,15 +406,23 @@ export function useTranscriptPins({
     const loadFailedNotice = pendingPinnedJump.origin === 'earlier' || pendingPinnedJump.origin === 'link' || pendingPinnedJump.origin === 'search'
       ? i18nT('components.chatPane.earlier_messages_load_failed')
       : notFoundNotice
+    const notFound = () => {
+      pinnedJumpPageLoadsRef.current = 0
+      if (returns) clearScrollAnchor(pendingPinnedJump.slotKey)
+      else setPinNotice(notFoundNotice)
+      endPendingJump()
+    }
     // Split View and a crew window hide this chat's composer, so a pending fill
     // that lands while either is open is dropped.
     const fill = pendingPinnedJump.fill && !(splitMode && splitFeatureEnabled) && !crewWindow
-    if (jumpToLoadedPinnedMessage(pendingPinnedJump.messageTs, pendingPinnedJump.mid, fill, pendingPinnedJump.origin === 'link', pendingPinnedJump.landUnderCard)) {
+    const arrived = pendingPinnedJump.entry !== undefined && pendingPinnedJump.entry !== farJump?.entry
+    const boundedPage = activeViewIsBoundedPage && !inHistory
+    if (jumpToLoadedPinnedMessage(messageTs, mid, { fill, landed: pendingPinnedJump.origin === 'link', landUnderCard, arrived })) {
       pinnedJumpPageLoadsRef.current = 0
       // A jump resolved against the bounded page is provisional: the full
       // transcript prepends older rows, so re-resolve once it has replaced it.
       // The composer fill is not: it happened once, just now.
-      if (!activeViewIsBoundedPage) setPendingPinnedJump(null)
+      if (!boundedPage) endPendingJump()
       else if (pendingPinnedJump.fill) setPendingPinnedJump({ ...pendingPinnedJump, fill: false })
       return
     }
@@ -365,7 +432,7 @@ export function useTranscriptPins({
     // message on the oldest page would be reported unavailable one commit
     // before its row draws. A jump to a message that is not loaded yet
     // decides nothing from the rows: it needs the next older page either way.
-    const targetLoaded = indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0
+    const targetLoaded = indexOfMessage(messages, messageTs, mid) >= 0
     if (rowsTrailList && targetLoaded) return
     // The cursor still describes the chat we left; wait for the switch to settle
     // rather than read its has-more as this chat's.
@@ -374,16 +441,34 @@ export function useTranscriptPins({
     // as nothing here. An older page cannot draw it, so walking on would page
     // the whole history in only to give the same answer. A bounded page is the
     // exception: the full transcript has not replaced it yet.
-    if (targetLoaded && !activeViewIsBoundedPage) {
-      pinnedJumpPageLoadsRef.current = 0
-      setPinNotice(notFoundNotice)
-      setPendingPinnedJump(null)
-      return
-    }
-    if (!slotHasMore || slotOldestIndex <= 0) {
-      pinnedJumpPageLoadsRef.current = 0
-      setPinNotice(notFoundNotice)
-      setPendingPinnedJump(null)
+    if (targetLoaded && !boundedPage) { notFound(); return }
+    const target = { ts: messageTs, mid, top: landUnderCard ? pinnedJumpChrome() : returnTop }
+    if (inHistory) {
+      // The message can be one of the live rows that the old rows on screen cover.
+      if (farJump?.backTo(target)) return
+    } else if (!slotHasMore || slotOldestIndex <= 0) { notFound(); return }
+    if (farJump && !pendingPinnedJump.walk) {
+      if (!farJump.ready || askedRef.current?.jump === pendingPinnedJump) return
+      const jump = pendingPinnedJump
+      const { answer, cancel } = farJump.ask(target)
+      askedRef.current = { jump, cancel }
+      const stillWanted = () => {
+        if (askedRef.current?.jump === jump) askedRef.current = null
+        return pendingPinnedJumpRef.current === jump && activeSlotRef.current === jump.slotKey
+      }
+      answer.then(kind => {
+        if (!stillWanted()) return
+        if (kind === 'missing' || (returns && kind === 'unsupported')) notFound()
+        else if (kind === 'unsupported') setPendingPinnedJump({ ...jump, walk: true })
+        else if (kind === 'gone') endPendingJump()
+        // `page`: the rows are in the list, and their render runs this effect again.
+      }).catch(err => {
+        if (!stillWanted()) return
+        // Ended by another read of this chat, not by the reader: ask again.
+        if (isSupersededPagingRejection(err)) { setPendingPinnedJump({ ...jump }); return }
+        if (!returns) setPinLoadError(loadFailedNotice)
+        endPendingJump()
+      })
       return
     }
     if (loadingOlder) return
@@ -395,8 +480,7 @@ export function useTranscriptPins({
     // bounded by the history itself -- the target is found, `slotHasMore` goes
     // false, or `slotOldestIndex` reaches 0 -- and it is walking history the reader
     // ASKED for by tapping the pin, which is not the unasked loading this branch is
-    // about. The real fix for a very distant pin is a server query that fetches
-    // AROUND a message id; until that exists, paging is the honest behaviour.
+    // about. Only a gateway that cannot read the rows around a message gets here.
     pinnedJumpPageLoadsRef.current += 1
     if (inspectorOn()) devLog('OLDER', `jump p${pinnedJumpPageLoadsRef.current}`)
     const requestedJump = pendingPinnedJump
@@ -405,11 +489,7 @@ export function useTranscriptPins({
       && activeSlotRef.current === requestedJump.slotKey
     )
     void dispatch(loadOlderMessages()).unwrap().then(result => {
-      if (requestStillOwnsJump() && result === null) {
-        pinnedJumpPageLoadsRef.current = 0
-        setPinNotice(notFoundNotice)
-        setPendingPinnedJump(null)
-      }
+      if (requestStillOwnsJump() && result === null) notFound()
     }).catch(err => {
       // Cancelled or refused means the user switched chat, not that the pin is
       // unreachable.
@@ -419,7 +499,7 @@ export function useTranscriptPins({
       if (!requestStillOwnsJump()) return
       pinnedJumpPageLoadsRef.current = 0
       setPinLoadError(loadFailedNotice)
-      setPendingPinnedJump(null)
+      endPendingJump()
     })
   }, [
     activeSlot,
@@ -427,12 +507,17 @@ export function useTranscriptPins({
     crewWindow,
     cursorIsForActiveSlot,
     dispatch,
+    endPendingJump,
+    farJump,
+    inHistory,
     jumpToLoadedPinnedMessage,
     loadingOlder,
+    setPendingPinnedJump,
     // The resolver reads the rows through `messagesRef`, so a page of older
     // rows landing must re-run this effect on its own.
     messages,
     pendingPinnedJump,
+    pinnedJumpChrome,
     // The rows catching up with the list runs it again too.
     rowsTrailList,
     slotHasMore,
@@ -500,7 +585,7 @@ export function useTranscriptPins({
   // store's update of that abort renders on its own, ahead of a state update a
   // scroll event queued. Left queued, that render still saw the jump waiting
   // with no page in flight and asked for the same page again.
-  const cancelPageWalk = useCallback(() => { flushSync(() => setPendingPinnedJump(null)) }, [])
+  const cancelPageWalk = useCallback(() => { flushSync(endPendingJump) }, [endPendingJump])
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)

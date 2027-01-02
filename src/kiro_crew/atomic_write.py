@@ -332,7 +332,7 @@ def append_line(
     fsync: bool = False,
     opener: Callable[[str, int], int] | None = None,
     check_tail: bool = True,
-) -> None:
+) -> int:
     """Append *line* and a line ending to *path*, or leave the file as it was.
 
     A full disk keeps the bytes a failed ``write`` already accepted, so a bare
@@ -353,6 +353,7 @@ def append_line(
     masked by the umask, as the builtin gives it. ``check_tail=False`` skips
     the one-byte tail read, for a caller that knows the file ends in a newline
     because it wrote that end itself and the file is unchanged since.
+    Returns by how many bytes the file grew.
     """
     target = Path(path)
     data = _encode(line + "\n", newline=None)
@@ -363,10 +364,7 @@ def append_line(
         | getattr(os, "O_BINARY", 0)
         | getattr(os, "O_NOFOLLOW", 0)  # 0 where os.O_NOFOLLOW does not exist
     )
-    if opener is not None:
-        fd = opener(os.fspath(target), flags)
-    else:
-        fd = os.open(target, flags, 0o666)
+    fd = opener(os.fspath(target), flags) if opener else os.open(target, flags, 0o666)
     try:
         size = os.fstat(fd).st_size
         if size and check_tail:
@@ -385,6 +383,7 @@ def append_line(
                     "append_line: could not take back a failed append to %s", target, exc_info=True
                 )
             raise
+        return len(data)
     finally:
         os.close(fd)
 

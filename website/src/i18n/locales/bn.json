@@ -11355,6 +11355,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "আগের বার্তা লোড করুন",
         "load_failed": "আগের বার্তা লোড করা যায়নি",
+        "load_newer_failed": "পরের বার্তা লোড করা যায়নি",
         "retry": "আবার চেষ্টা করুন"
       },
       "sectionMarkerRow": {

@@ -1,12 +1,13 @@
 /**
- * A write to another session's row (running flips, a new last message) must
- * run the open chat's page body once, not twice. Two effects run after every
- * such write (the tab-set prune and the popout's closed-elsewhere notice). A
- * state update from either that keeps the value it already holds still costs a
- * second full ChatPage body that renders nothing new: React cannot drop a
- * same-value update made right after the component's own render.
+ * Another session at work writes its row with every event (running flips, a new
+ * last message). The open chat shows none of it, so the page's body must not run.
+ * A write the page does show, as another session's title is, runs it once, not
+ * twice. Two effects run after every such write (the tab-set prune and the popout's
+ * closed-elsewhere notice). A state update from either that keeps the value it
+ * already holds still costs a second full ChatPage body that renders nothing new:
+ * React cannot drop a same-value update made right after the component's own render.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, act, cleanup, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -14,7 +15,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
-import { sseSlotPatch } from '../store/dashboardSlice'
+import { sseSlotPatch, sseSlots } from '../store/dashboardSlice'
 
 vi.mock('../components/TypewriterText', async () => {
   const React = await import('react')
@@ -85,14 +86,14 @@ Object.defineProperty(window, 'matchMedia', {
 })
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve(''), json: () => Promise.resolve({}) }) as never
 
-import ChatPageImpl from '../pages/ChatPage'
+// The page's body calls this hook once per run, so its calls count the runs.
+const body = vi.hoisted(() => ({ runs: 0 }))
+vi.mock('../pages/chat/ViewHold', async importOriginal => {
+  const real = await importOriginal<typeof import('../pages/chat/ViewHold')>()
+  return { ...real, useViewHoldGate: (drawsOneChat: boolean) => { body.runs += 1; real.useViewHoldGate(drawsOneChat) } }
+})
 
-let bodies = 0
-// Counts each run of the real page body; the page's hooks run inside it.
-function CountedChatPage(props: { mode: string }) {
-  bodies += 1
-  return ChatPageImpl(props)
-}
+import ChatPage from '../pages/ChatPage'
 
 const T0 = Date.parse('2026-12-08T00:00:00Z')
 const SESSIONS = 20
@@ -104,10 +105,11 @@ const slots = Array.from({ length: SESSIONS }, (_, i) => ({
   last_turn_ts: new Date(T0 - 60_000 * (i + 1)).toISOString(),
 }))
 
-afterEach(() => { cleanup() })
+beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }) })
+afterEach(() => { vi.useRealTimers(); cleanup() })
 
-describe('ChatPage: one body per write to another session row', () => {
-  it('runs the open chat once per other-session row write', async () => {
+describe('ChatPage: the body runs for a write to another session row', () => {
+  it('runs never for its work, and once for what the page shows of it', async () => {
     apiMocks.chatSlots = vi.fn().mockResolvedValue(slots)
     apiMocks.chatSlotDetail = vi.fn().mockResolvedValue({ messages: [], has_more: false, total: 0 })
     const store = createTestStore({
@@ -121,22 +123,27 @@ describe('ChatPage: one body per write to another session row', () => {
     render(
       <QueryClientProvider client={qc}><Provider store={store}><ThemeProvider>
         <MemoryRouter initialEntries={['/chat/chat-0']}><Routes>
-          <Route path="/chat/:slug?" element={<CountedChatPage mode="" />} />
+          <Route path="/chat/:slug?" element={<ChatPage mode="" />} />
         </Routes></MemoryRouter>
       </ThemeProvider></Provider></QueryClientProvider>,
     )
-    // Let the open's own reads settle before counting.
-    await waitFor(() => expect(bodies).toBeGreaterThan(0))
-    await waitFor(() => expect(qc.isFetching()).toBe(0))
-    await act(async () => {})
-    await act(async () => {})
+    // The open goes on by itself for a while: that happens here. Then the clock stands still,
+    // so that a slow machine counts the same runs.
+    await waitFor(() => expect(body.runs).toBeGreaterThan(0))
+    await act(() => vi.dynamicImportSettled())
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    vi.setTimerTickMode('manual')
 
-    const before = bodies
-    for (let f = 0; f < WRITES; f++) {
-      await act(async () => {
-        store.dispatch(sseSlotPatch({ slots: [{ key: 'chat-1', running: f % 2 === 0, last_message: `m${f}` }] } as never))
-      })
+    const runsFor = async (write: (f: number) => void) => {
+      const before = body.runs
+      for (let f = 0; f < WRITES; f++) await act(async () => { write(f) })
+      return body.runs - before
     }
-    expect(bodies - before).toBe(WRITES)
+    const patch = (row: Record<string, unknown>) => store.dispatch(sseSlotPatch({ slots: [row] } as never))
+    expect(await runsFor(f => patch({ key: 'chat-1', running: f % 2 === 0, last_message: `m${f}` }))).toBe(0)
+    // A whole list about that one session, as every event brings.
+    expect(await runsFor(f => store.dispatch(sseSlots(slots.map((s, i) => (i === 1 ? { ...s, messages: 5 + f } : { ...s })) as never)))).toBe(0)
+    expect(await runsFor(f => patch({ key: 'chat-1', title: `Title ${f}` }))).toBe(WRITES)
+    expect(await runsFor(f => patch({ key: 'chat-0', last_message: `m${f}` }))).toBe(WRITES)
   }, 60_000)
 })

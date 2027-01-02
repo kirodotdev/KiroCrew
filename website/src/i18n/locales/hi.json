@@ -11355,6 +11355,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "पुराने संदेश लोड करें",
         "load_failed": "पुराने संदेश लोड नहीं हो सके",
+        "load_newer_failed": "बाद के संदेश लोड नहीं हो सके",
         "retry": "फिर कोशिश करें"
       },
       "sectionMarkerRow": {

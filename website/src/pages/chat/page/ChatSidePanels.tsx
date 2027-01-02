@@ -249,6 +249,7 @@ function ChatSidePanels({
           <motion.div
             key="side-panel-inline"
             data-testid="side-panel-inline"
+            data-chat-side-panel=""
             ref={isMobile ? sideOverlayPanelRef : undefined}
             initial={isMobile ? false : { width: 0 }}
             animate={isMobile ? undefined : { width: 'auto' }}

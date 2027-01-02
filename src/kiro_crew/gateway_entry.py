@@ -299,6 +299,12 @@ def start(args: argparse.Namespace, *, began: float | None = None) -> None:
     from kiro_crew.crew_log.read_budget import mark_gateway_process
 
     mark_gateway_process()
+    # A computing thread of this process gives the interpreter lock to a waiting one
+    # sooner, so a request does not stand behind it at every system call. Gateway-only:
+    # an interpreter that the gateway starts has CPython's own interval.
+    from kiro_crew.switch_interval import shorten
+
+    shorten()
     # An in-app restart reaches this image through os.execv, and execve
     # preserves ITIMER_REAL while resetting a caught SIGALRM to its default
     # disposition: the predecessor cancels its stall alarm before it execs,

@@ -134,6 +134,7 @@ function FolderBlockRig({
     filterHiddenFolders: new Set<string>(),
     folderNameMatchIds: null,
     foldersWithActiveSubtree: new Set<string>(),
+    foldersHoldingSessions: new Set<string>(),
     pinnedFolderSubtree: new Set<string>(),
     pinnedFolderAncestors: new Set<string>(),
 

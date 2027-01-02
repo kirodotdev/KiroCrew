@@ -739,6 +739,48 @@ class TestParallelStepGrouping:
 # ── Parallel Groups ──
 
 
+class TestPartialResult:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("size", [12, 100, 1000])
+    async def test_a_running_step_shows_its_text_whatever_its_pieces_are(
+        self, tmp_path: Path, size: int
+    ) -> None:
+        """A harness may send its text in large pieces, or have them joined (``acp.text_join``)."""
+        from kiro_crew.providers.base import LLMEvent
+
+        spec = tmp_path / "TASK.md"
+        spec.write_text("# Feature", encoding="utf-8")
+        sessions = _make_mock_sessions()
+        runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+        unshown: list[int] = []
+
+        async def _stream(msg: str):
+            yield LLMEvent(kind="text_chunk", text=json.dumps([{"title": "A", "description": "d"}]))
+            yield LLMEvent(kind="complete")
+
+        async def _step_stream(msg: str):
+            (run,) = runner._runs.values()
+            for said in range(size, 6001, size):
+                yield LLMEvent(kind="text_chunk", text="x" * size)
+                unshown.append(said - len(run.tasks[0].result))
+            yield LLMEvent(kind="complete")
+
+        async def _get_or_create(key: str, agent=None, cwd=None, **kwargs):
+            provider = MagicMock()
+            provider.stream = _stream if "decompose" in key else _step_stream
+            provider.approve_tool = AsyncMock()
+            provider.context_usage_pct = MagicMock(return_value=0.0)
+            return provider, True, False
+
+        sessions.get_or_create = _get_or_create
+        with patch("kiro_crew.task_executor.self_review", return_value=True):
+            result = await runner.run(spec)
+
+        assert result.status == "completed"
+        assert len(unshown) == 6000 // size
+        assert max(unshown) < 600
+
+
 class TestParallelGroups:
     @pytest.mark.asyncio
     async def test_parallel_group_runs_all_steps(self, tmp_path: Path) -> None:

@@ -248,3 +248,32 @@ export function uniqueRowKeys(
     return candidate
   })
 }
+
+/** Row keys for a list that takes pages at BOTH ends. One long turn can be all of
+ *  such a list, and then neither its lead nor its tail names it for good. So a row
+ *  keeps the key it was first drawn under while the message that led it then is in
+ *  it: its element stays mounted, and a fold the reader opened stays open. That also
+ *  goes before `preferredKey`, which a page can bring for a row on screen. `held` is
+ *  that memory, by leading message; the host keeps one per list. */
+export function heldRowKeys(
+  items: readonly DisplayItem[],
+  msgKey: (m: ChatMessage) => string,
+  held: Map<string, string>,
+  preferredKey?: (it: DisplayItem, index: number) => string | undefined,
+): string[] {
+  const heldKey = (it: DisplayItem): string | undefined => {
+    let key: string | undefined
+    rowDraws(it, (m) => (key = held.get(msgIdentityKey(m, msgKey))) !== undefined)
+    return key
+  }
+  const keys = uniqueRowKeys(items, msgKey, (it, i) => {
+    // Asked in every case: the host keeps a memory of its own behind it.
+    const preferred = preferredKey?.(it, i)
+    return heldKey(it) ?? preferred
+  })
+  items.forEach((it, i) => {
+    const lead = leadMessage(it)
+    if (lead) held.set(msgIdentityKey(lead, msgKey), keys[i])
+  })
+  return keys
+}

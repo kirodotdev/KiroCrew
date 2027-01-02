@@ -7,6 +7,9 @@ count and the checkpoints) lets a read resume from where the last scan stopped.
 In memory alone that base is lost on every restart, so this module keeps it in a
 sidecar file beside the transcript.
 
+A base is made again when the file has grown by :data:`PERSIST_BYTES` (:func:`due`), not
+for each row: its digest costs one read for every checkpoint.
+
 The base is identified by CONTENT, not by inode. A copy of the data home, a restore
 from backup, and every atomic rewrite give the transcript a new inode, while the
 dashboard's full save and the metadata writers rewrite the same rows behind a new
@@ -77,6 +80,18 @@ def _body_start(head_len: int, checkpoints: tuple[tuple[int, int], ...]) -> int:
     return head_len
 
 
+def _read_at(handle: IO[bytes], offset: int, size: int) -> bytes:
+    """*size* bytes of *handle* from *offset*, as one read of that many where there is one.
+
+    A seek and a read of the handle fetch a whole buffer for a window of 65 bytes.
+    """
+    pread = getattr(os, "pread", None)  # Windows has none
+    if pread is not None and len(data := pread(handle.fileno(), size, offset)) == size:
+        return data
+    handle.seek(offset)
+    return handle.read(size)
+
+
 def body_digest(
     handle: IO[bytes],
     head_len: int,
@@ -110,8 +125,7 @@ def body_digest(
     )
     digest = hashlib.blake2b(digest_size=16)
     for lo, hi in windows:
-        handle.seek(lo)
-        window = handle.read(hi - lo)
+        window = _read_at(handle, lo, hi - lo)
         if len(window) != hi - lo:
             return None
         digest.update(b"%d:%d:" % (lo - start, hi - lo))
@@ -126,6 +140,28 @@ def head_length(handle: IO[bytes]) -> int | None:
     if not head.endswith(b"\n") or len(head) > HEAD_MAX_BYTES:
         return None
     return len(head)
+
+
+def moved(base: _TranscriptIndexBase, shift: int) -> _TranscriptIndexBase:
+    """*base* for the same bytes behind a first line that is *shift* bytes longer.
+
+    The digest covers offsets from the body's start, so it stays. So does the clean
+    prefix: the line before it is no row, whatever it holds.
+    """
+    return _TranscriptIndexBase(
+        base.head_len + shift,
+        base.scanned_end + shift,
+        base.digest,
+        base.row_count,
+        tuple((row, offset + shift) for row, offset in base.checkpoints),
+        base.clean_end and base.clean_end + shift,
+    )
+
+
+def due(base: _TranscriptIndexBase, size: int) -> bool:
+    """Whether a file of *size* bytes has outgrown *base*: :func:`persist` would write a new one."""
+    kept = base.scanned_end if base.scanned_end >= PERSIST_BYTES else 0
+    return size - kept >= PERSIST_BYTES
 
 
 def relocate(handle: IO[bytes], base: _TranscriptIndexBase) -> _TranscriptIndexBase | None:
@@ -143,16 +179,14 @@ def relocate(handle: IO[bytes], base: _TranscriptIndexBase) -> _TranscriptIndexB
     shift = new_head - base.head_len
     if shift and _body_start(base.head_len, base.checkpoints) == 0:
         return None  # the first line is row 0, so a change to it changed the body
-    end = base.scanned_end + shift
-    if os.fstat(handle.fileno()).st_size < end:
+    # A moved head leaves the clean prefix unproven: whoever wrote it may have changed a row
+    # between two windows too. The next search covers the file again.
+    here = moved(base, shift)._replace(clean_end=0) if shift else base
+    if os.fstat(handle.fileno()).st_size < here.scanned_end:
         return None
-    checkpoints = tuple((row, offset + shift) for row, offset in base.checkpoints)
-    if body_digest(handle, new_head, end, checkpoints) != base.digest:
+    if body_digest(handle, new_head, here.scanned_end, here.checkpoints) != base.digest:
         return None
-    if not shift:
-        return base
-    # A moved head leaves the clean prefix unproven; the next search covers the file again.
-    return _TranscriptIndexBase(new_head, end, base.digest, base.row_count, checkpoints)
+    return here
 
 
 def load(path: Path) -> _TranscriptIndexBase | None:

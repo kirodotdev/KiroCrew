@@ -552,8 +552,11 @@ directory swapped for a link between two passes is refused by the next pass's fi
 check. A swap inside one pass (one call; a ledger record can wait up to its flush
 timeout inside it) is seen by the next one: the crew log and ledger roots are hidden
 from sandboxed processes, so only a writer that could already write the log can make
-it. A pass that ended is closed, so a context copied during it starts a fresh one. A
-warm read reads ONE file -- the newest unit, from
+it. A pass that ended is closed, so a context copied during it starts a fresh one. One
+build of `GET /api/members` is one such pass too, across its thread hops: the folders all
+crewmates share are resolved once, and a crewmate adds its binding file and its log folder.
+
+A warm read reads ONE file -- the newest unit, from
 its remembered position -- after checking each unit's `_UnitMark` fingerprint and
 proving the newest unit's already-folded prefix intact, which it needs because the store
 can rewrite a committed prefix on its recovery paths. The proof is the unit's CUT COUNT

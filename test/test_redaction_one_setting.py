@@ -403,8 +403,8 @@ class TestEveryGovernedPath:
         def built() -> dict | None:
             if build == "entry":
                 return chat_persistence._build_message_entry(dict(row), attachments=attachments)
-            entry, _line = chat_persistence._build_message_line(
-                dict(row), attachments=attachments, digest=row_digest(row)
+            [(entry, _line)] = chat_persistence._build_message_lines(
+                [dict(row)], attachments=attachments, digests=[row_digest(row)]
             )
             return entry
 

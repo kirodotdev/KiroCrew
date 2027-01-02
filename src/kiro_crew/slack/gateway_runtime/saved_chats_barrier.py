@@ -92,10 +92,11 @@ def _start_behind_saved_chats(self: GatewayOrchestrator) -> None:
     self._background_tasks.add(_share_task)
     _share_task.add_done_callback(self._background_tasks.discard)
     # The chats are in. Move the boot heap into the permanent generation so
-    # later full collections stop re-scanning it (~150k objects, a 50 ms
-    # stop-the-world pass on the event loop), then turn cyclic GC back on:
-    # `kirocrew gateway` imports with it off (kiro_crew._bootstrap.main).
-    # O(1), and deliberately no gc.collect() first: that is a blocking pass.
+    # later full collections stop re-scanning it (about 900,000 objects with 1,000
+    # saved chats, half a second with every thread stopped), then turn cyclic GC back
+    # on: `kirocrew gateway` imports with it off (kiro_crew._bootstrap.main).
+    # O(1), and deliberately no gc.collect() first: it would stop the loop for 0.4 s
+    # while the page opens, to free 1.5 MB.
     import gc
 
     gc.freeze()

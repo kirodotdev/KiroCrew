@@ -2,8 +2,10 @@
 
 The board answer is built from every item and event tail of one ledger, then redacted:
 pure Python, several seconds on a large board. Concurrent reads each repeated the whole
-build. Nothing is kept after a build: every answer is a build that began after the
-request arrived, so it is exactly what a fresh read on main would return.
+build. Nothing is kept here after a build: every answer is a build that began after the
+request arrived, so it is exactly what a fresh read would return. The board's route asks
+through ``dashboard.prepared_view``, whose build first asks whether its last answer still
+stands.
 
 The rule, per board:
 
@@ -24,7 +26,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import NamedTuple
+from typing import Any, NamedTuple, Protocol, TypeVar
+
+
+class Answer(Protocol):
+    """What a build makes: only a 200 is shared."""
+
+    @property
+    def status(self) -> int: ...
+
+
+_A = TypeVar("_A", bound=Answer)
 
 
 class BoardAnswer(NamedTuple):
@@ -34,15 +46,15 @@ class BoardAnswer(NamedTuple):
     items: int = 0
 
 
-Build = Callable[[], Awaitable[BoardAnswer]]
-
 #: Board key -> the build that has not started yet (requests join it).
-_waiting: dict[tuple[str, str], asyncio.Future[BoardAnswer]] = {}
+_waiting: dict[tuple[str, str], asyncio.Future[Any]] = {}
 #: Board key -> the build that is running (never joined).
 _running: dict[tuple[str, str], asyncio.Future[None]] = {}
 
 
-async def _run(ck: tuple[str, str], answer: asyncio.Future[BoardAnswer], build: Build) -> None:
+async def _run(
+    ck: tuple[str, str], answer: asyncio.Future[_A], build: Callable[[], Awaitable[_A]]
+) -> None:
     previous = _running.get(ck)
     if previous is not None:
         await asyncio.wait({previous})
@@ -61,7 +73,7 @@ async def _run(ck: tuple[str, str], answer: asyncio.Future[BoardAnswer], build: 
         done.set_result(None)
 
 
-async def shared_board(board: str, requested: str, build: Build) -> BoardAnswer:
+async def shared_board(board: str, requested: str, build: Callable[[], Awaitable[_A]]) -> _A:
     """The answer for (*board*, *requested*) from a build that starts after this call."""
     ck = (board, requested)
     joined = ck in _waiting

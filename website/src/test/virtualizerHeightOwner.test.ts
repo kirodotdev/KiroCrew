@@ -193,13 +193,19 @@ describe('HeightIndex read surface (behavioural)', () => {
     expect(idx.getHeight(1)).toBe(140) // running mean of the one measurement
   })
 
-  it('clamps a zero measurement to 1 so the row still registers with IO', () => {
-    const idx = makeIndex(`clamp-${Math.random()}`, ['a'])
+  it('prices a row that draws nothing at 0, and no other row by it', () => {
+    const idx = makeIndex(`nothing-${Math.random()}`, ['a', 'b', 'c'])
     idx.setMeasured(0, 0)
-    expect(idx.getHeight(0)).toBe(1)
-    // The measurement itself is reported unclamped -- callers comparing a fresh
-    // DOM reading against the stored one must see the stored value.
+    expect(idx.getHeight(0)).toBe(0)
     expect(idx.peekMeasured(0)).toBe(0)
+    // Measured first, it must not price the rows nobody has measured at 0 too.
+    expect(idx.getHeight(1)).toBe(ESTIMATE)
+    idx.setMeasured(1, 140)
+    expect(idx.getHeight(2)).toBe(140)
+    idx.sync(3)
+    expect([0, 1, 2, 3].map(i => idx.offsetOf(i))).toEqual([0, 0, 140, 280])
+    // The first row on screen at the top is the first one that draws.
+    expect(idx.indexAt(0)).toBe(1)
   })
 
   it('resolves an index addressing no row to the flat estimate', () => {

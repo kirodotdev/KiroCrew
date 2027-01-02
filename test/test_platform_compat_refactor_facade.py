@@ -211,7 +211,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
         process_alarm_available arm_process_alarm boottime_now awake_now process_start_boot_secs
         process_age_secs strftime raise_nofile_soft_limit nofile_soft_limit python_launcher_hops
-        deadline_now _DEADLINE_CLOCK_ID _deadline_clock_id
+        deadline_now _DEADLINE_CLOCK_ID _deadline_clock_id fine_timer_tick
         """.split()),
     "kiro_crew.platform_compat_links": tuple("""
         symlink_or_junction _ISJUNCTION _FILE_ATTRIBUTE_REPARSE_POINT
@@ -252,7 +252,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WINDOWS_RUNNABLE_HOOK_SUFFIXES is_executable_file is_readonly_filesystem
         ensure_owner_rwx_dirs _SYS_STATX_BY_MACHINE _AT_FDCWD _AT_EMPTY_PATH _STATX_INO
         _STATX_MNT_ID _STATX_SIZE _statx_mnt_id_unreported _statx_call mount_identity
-        _AT_SYMLINK_NOFOLLOW _STATX_BTIME birth_time
+        _AT_SYMLINK_NOFOLLOW _STATX_BTIME birth_time change_ns
         """.split()),
     "kiro_crew.platform_compat_trust": tuple("""
         _folded_env_allowlist env_key_allowed _TRUSTED_SYSTEM_BIN_DIRS _WINDOWS_BIN_SUFFIXES

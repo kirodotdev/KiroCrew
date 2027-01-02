@@ -28,11 +28,12 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from kiro_crew.skill_runtime import scoped_memo, shared_walk
+from kiro_crew.skill_runtime import scoped_memo, shared_walk, walked_origins
 
 if TYPE_CHECKING:
     from kiro_crew.skill_search_index import SkillSearchIndex
@@ -231,7 +232,12 @@ def _canonical_glob(pattern: str, project_dir: str | Path | None = None) -> str:
     return _glob_with_prefix(pattern, _canonical_prefix(pattern, project_dir))
 
 
-def _spelled_canonically(pattern: str, project_dir: str | Path | None) -> bool:
+def _spelled_canonically(
+    pattern: str,
+    project_dir: str | Path | None,
+    *,
+    realpath: Callable[[str], str] | None = None,
+) -> bool:
     """True when *pattern*'s literal prefix already resolves to itself (POSIX only).
 
     :func:`_canonical_glob` then returns *pattern* whether the sensitive-path gate
@@ -241,7 +247,8 @@ def _spelled_canonically(pattern: str, project_dir: str | Path | None) -> bool:
     prefix, always take the gate: ``realpath`` on a UNC prefix is the SMB probe the
     gate screens first. A project-local prefix is never resolved, as in
     :func:`_canonical_prefix`. Nothing is stored, so a prefix that later becomes
-    a link is caught on the next call.
+    a link is caught on the next call. A caller asking for many globs hands in its
+    own *realpath*, which reads each shared folder once.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
@@ -256,7 +263,8 @@ def _spelled_canonically(pattern: str, project_dir: str | Path | None) -> bool:
     try:
         if project_dir and sk._within_any(os.path.abspath(prefix), (os.path.abspath(project_dir),)):
             return False
-        return _glob_with_prefix(pattern, os.path.realpath(os.path.expanduser(prefix))) == pattern
+        real = (realpath or os.path.realpath)(os.path.expanduser(prefix))
+        return _glob_with_prefix(pattern, real) == pattern
     except (OSError, ValueError):
         return False
 
@@ -955,6 +963,7 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
         if shared is None:
             rows = loader._iter_uncached(project_key or None)
             fingerprints = loader._catalog_fingerprints_for(rows)
+            shipped = walked_origins.shipped_files(fingerprints)
             # PERSIST BEFORE PUBLISHING. The store is where a cross-process
             # invalidation is detected: `"stale"` means another process recorded a
             # mutation while this walk ran, so these rows must not be served either.
@@ -1005,8 +1014,9 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             # in the same index, in a store checked against the epoch this build
             # read (or it read no epoch either and stored nothing). Storing them
             # again would only date them later than the walk.
-            rows, fingerprints = shared
+            rows, fingerprints, shipped = shared
             shareable = False  # it is shared already
+        origins = walked_origins.walked_origins(loader, fingerprints, shipped)
         reused: tuple[float, list[tuple[str, Path, str | None]]] | None = None
         with loader._catalog_lock:
             if loader._closed or generation != loader._catalog_generation:
@@ -1034,8 +1044,9 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
                 _publish_locked(loader, project_key, list(rows), since=walk.started)
                 reused = loader._iter_cache[project_key]
             if shared is None and current and shareable:
-                walk.result = (rows, fingerprints)
+                walk.result = (rows, fingerprints, shipped)
             loader._catalog_fingerprints[project_key] = fingerprints
+            loader._walked_origins = origins
             # Exactly the paths THIS walk returned are vetted, replacing every
             # earlier walk's set and every path a check admitted: a row the newest
             # walk rejected, or a skill deleted since, is checked again if a reader
@@ -1426,18 +1437,30 @@ def _alias_candidates(
     return candidates
 
 
-def _alias_hit(path: Path, candidates: list[tuple[Path, list[str]]]) -> bool:
-    """True when ``<prefix>/<leaf>/SKILL.md`` matches and resolves to *path*'s target."""
+def _alias_hit(
+    path: Path,
+    candidates: list[tuple[Path, list[str]]],
+    *,
+    realpath: Callable[[str], str] | None = None,
+    lexists: Callable[[str], bool] | None = None,
+) -> bool:
+    """True when ``<prefix>/<leaf>/SKILL.md`` matches and resolves to *path*'s target.
+
+    A caller matching many paths hands in its own *realpath* and *lexists*, which read each
+    shared folder once.
+    """
+    realpath = realpath or os.path.realpath
+    lexists = lexists or os.path.lexists
     target: str | None = None
     for base, globs in candidates:
         alias = base / path.parent.name / "SKILL.md"
         if not any(fnmatch.fnmatch(str(alias), g) for g in globs):
             continue
-        if not os.path.lexists(alias):
+        if not lexists(str(alias)):
             continue
         if target is None:
-            target = os.path.normcase(os.path.realpath(path))
-        if os.path.normcase(os.path.realpath(alias)) == target:
+            target = os.path.normcase(realpath(str(path)))
+        if os.path.normcase(realpath(str(alias))) == target:
             return True
     return False
 
@@ -1789,6 +1812,7 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
         # Cleared here, with the generation, so a cold read that serves a
         # partial answer while the drop waits keeps its "still building" mark.
         loader._catalog_fingerprints = {}
+        loader._walked_origins = walked_origins.NOTHING_WALKED
         loader._catalog_incomplete.clear()
         listed = dict(loader._iter_cache)
     loader._fm_cache.clear()
@@ -1830,6 +1854,7 @@ def _retire_root_set(loader: SkillsLoader) -> None:
             loader._snapshot_clean_generation = loader._catalog_generation
         loader._read_vetted.clear()
         loader._catalog_fingerprints = {}
+        loader._walked_origins = walked_origins.NOTHING_WALKED
         loader._catalog_incomplete.clear()
         scopes = list(loader._iter_cache)
         loader._iter_cache.clear()

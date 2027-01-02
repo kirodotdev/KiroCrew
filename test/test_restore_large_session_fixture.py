@@ -316,22 +316,22 @@ def test_the_guard_searches_only_past_the_proven_clear_prefix(guarded_tab, monke
     from kiro_crew.dashboard import slot_window_tail
 
     sessions, log, key = guarded_tab
-    starts: list[int] = []
+    searched: list[int] = []
     real = slot_window_tail._TRANSIENT_ROLE
 
     class _Spy:
-        def search(self, view, pos=0):
-            starts.append(pos)
-            return real.search(view, pos)
+        def search(self, text):
+            searched.append(len(text))
+            return real.search(text)
 
     monkeypatch.setattr(slot_window_tail, "_TRANSIENT_ROLE", _Spy())
     assert slot_window_tail.read_window_tail(log, key, 50) is not None
+    assert sum(searched) >= log._path(key).stat().st_size
+    searched.clear()
     # A new ConversationLog stands for a restarted process: only the sidecar carries over.
     again = ConversationLog(sessions)
     assert slot_window_tail.read_window_tail(again, key, 50) is not None
-    assert starts[0] == 0
-    assert starts[1] >= log._path(key).stat().st_size - 1
-    assert starts[1] > 0
+    assert sum(searched) <= 1
 
 
 def test_a_transient_row_appended_past_the_clear_prefix_is_still_found(guarded_tab):

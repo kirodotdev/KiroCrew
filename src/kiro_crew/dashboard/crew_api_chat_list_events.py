@@ -11,8 +11,10 @@ never names a chat its list would not show it, and its numbers count only lines
 written to it.
 
 What they report is the row ``GET /v1/crew/chats`` would serve, built by
-:func:`crew_api_chat_rows.build` from the rows the sidebar is sent. The gateway keeps
-the last row it reported for each chat (the book) and compares each new list with it:
+:func:`crew_api_chat_rows.build` from the rows the sidebar is sent; a list builds only
+the rows of chats that changed since the last one (``crew_api_chat_row_memo``). The
+gateway keeps the last row it reported for each chat (the book) and compares each new
+list with it:
 
 * a chat id that is new to the book is ``chat.created``, with its ``status``; one
   missing from the new list is ``chat.closed``. A chat made temporary or incognito, or closed, leaves the list,
@@ -94,6 +96,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from kiro_crew.dashboard.crew_api_chat_row_memo import RowMemo, Scope
 from kiro_crew.dashboard.crew_api_instance_events import (
     CHAT_CLOSED,
     CHAT_CREATED,
@@ -151,6 +154,8 @@ class _Book:
     rows: dict[str, dict[str, Any]] | None = None
     #: Saved chats and chats missing from a partial list, reopened once when seen again.
     held: set[str] = field(default_factory=set)
+    #: The last list's rows with what each was built from.
+    memo: RowMemo = field(default_factory=lambda: RowMemo(_kept))
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
@@ -474,23 +479,21 @@ def _write_all(lines: list[tuple[str, dict[str, Any]]], keys: tuple[str, ...]) -
         log.announce_all(lines, None, keys)
 
 
-def _context(owner_id: str) -> tuple[bytes, frozenset[str], Any, bool, str]:
-    """The id key, the owner's model ids, the owner test, the Shared Crew flag and this
-    Kiro Crew's id: what :func:`crew_api_chat_rows.build` takes. Blocks."""
+def _context(owner_id: str) -> Scope:
+    """What :func:`crew_api_chat_rows.build` takes for the owner's whole list. Blocks."""
     from kiro_crew.dashboard import crew_api_chat_rows
-    from kiro_crew.dashboard.crew_api_chats import owner_test
     from kiro_crew.dashboard.crew_api_instance import _instance_id
     from kiro_crew.dashboard.crew_api_models import usable_models
     from kiro_crew.dashboard.token_secret import _get_secret
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
 
-    return (
-        crew_api_chat_rows.id_key(_get_secret()),
-        frozenset(row["id"] for row in usable_models()),
-        owner_test(owner_principal_ids(owner_id)),
-        preview_enabled(),
-        _instance_id(),
+    return Scope(
+        id_key=crew_api_chat_rows.id_key(_get_secret()),
+        models=frozenset(row["id"] for row in usable_models()),
+        owner_ids=owner_principal_ids(owner_id),
+        shared=preview_enabled(),
+        instance=_instance_id(),
     )
 
 
@@ -503,19 +506,31 @@ def _kept(row: Mapping[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _build(owner_id: str, rows: list[dict[str, Any]], slots: Mapping[str, Any]) -> dict[str, Any]:
-    from kiro_crew.dashboard import crew_api_chat_rows
+def _build(
+    owner_id: str,
+    rows: list[dict[str, Any]],
+    slots: Mapping[str, Any],
+    memo: RowMemo | None = None,
+) -> dict[str, Any]:
+    """The kept row of each listed chat of *rows* by id, oldest first. Blocks.
 
-    key, models, is_owner, shared, instance = _context(owner_id)
+    With *memo*, which watches one whole list, only the rows of chats that changed since
+    the list it saw last are made."""
+    from kiro_crew.dashboard import crew_api_chat_rows
+    from kiro_crew.dashboard.crew_api_chats import owner_test
+
+    scope = _context(owner_id)
+    if memo is not None:
+        return memo.build(rows, slots, scope)
     built = crew_api_chat_rows.build(
         rows,
         slots,
-        id_key_bytes=key,
-        instance=instance,
+        id_key_bytes=scope.id_key,
+        instance=scope.instance,
         titles=True,
-        models=models,
-        is_owner=is_owner,
-        shared=shared,
+        models=scope.models,
+        is_owner=owner_test(scope.owner_ids),
+        shared=scope.shared,
     )
     return {row["id"]: _kept(row) for row in built}
 
@@ -544,7 +559,7 @@ def _compare(
     A *partial* list closes nothing and holds chats it lacks. The first complete
     list after the restore closes saved chats that never returned, without a
     preceding chat.created, and clears the held set."""
-    built = _build(owner_id, rows, slots)
+    built = _build(owner_id, rows, slots, book.memo)
     if book.rows is None:
         book.rows = _load_book()
         if book.rows is None:
@@ -580,6 +595,8 @@ def _compare(
             if len(opened) >= _OPENED_TOGETHER:
                 readers = readers or _readers()
                 _write_opened(book, readers, opened)
+            continue
+        if old is row:
             continue
         changed = changed_fields(old, row)
         if not changed:

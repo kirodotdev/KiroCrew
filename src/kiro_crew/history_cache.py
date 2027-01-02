@@ -17,6 +17,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Container, Iterable
 from typing import TYPE_CHECKING, Generic, NamedTuple, TypeVar
 
+from kiro_crew import history_line_writes
+
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
 
@@ -111,24 +113,33 @@ _METADATA_CACHE_MAX_BYTES = 64 * 2**20
 _METADATA_ENTRY_OVERHEAD = 720
 
 
-def metadata_entry_weight(entry: tuple[object, int, dict]) -> int:
-    """The bytes one ``_meta_cache`` *entry* keeps, every nested key and value included."""
-    total = _METADATA_ENTRY_OVERHEAD
-    stack: list[object] = [entry[2]]
+def retained_bytes(*kept: object) -> int:
+    """The allocated size of *kept* and of everything in them, for a bound on what is kept.
+
+    It walks dicts and sequences; an object two of them share counts each time.
+    """
+    total = 0
+    stack: list[object] = list(kept)
     while stack:
         item = stack.pop()
         total += sys.getsizeof(item)
         if isinstance(item, dict):
             stack.extend(item)
             stack.extend(item.values())
-        elif isinstance(item, list):
+        elif isinstance(item, (list, tuple, set, frozenset)):
             stack.extend(item)
     return total
 
 
+def metadata_entry_weight(entry: tuple[object, int, dict]) -> int:
+    """The bytes one ``_meta_cache`` *entry* keeps, every nested key and value included."""
+    return _METADATA_ENTRY_OVERHEAD + retained_bytes(entry[2])
+
+
 #: ``(mtime_ns, ctime_ns, size, inode, device)`` identifying one file revision.
 #: ``ctime_ns`` cannot be set from user space, so a same-size in-place rewrite
-#: that restores ``mtime`` still changes the stamp.
+#: that restores ``mtime`` still changes the stamp. On Windows it is the creation
+#: time (``platform_compat.change_ns``), and such a rewrite leaves the stamp as it was.
 FileStamp = tuple[int, int, int, int, int]
 
 
@@ -170,6 +181,38 @@ class _TranscriptIndexBase(NamedTuple):
     #: Bytes ``[0, clean_end)`` hold no row with a transient role (a record boundary
     #: at or before ``scanned_end``); ``0`` when nothing is known.
     clean_end: int = 0
+
+
+class _KeptRowIndex(NamedTuple):
+    """The row index of bytes ``[0, scanned_end)`` of a transcript, kept across invalidation.
+
+    The next index goes on from it in one of two ways. While this process wrote everything
+    since ``mark``, it reads what follows ``scanned_end`` and nothing else
+    (:mod:`kiro_crew.history_line_writes`). Otherwise the file is checked against ``base``,
+    which ends at or before ``scanned_end``: its digest costs one read per checkpoint, so a
+    new base is made only once the file has grown for it.
+    """
+
+    base: _TranscriptIndexBase
+    #: None when the scan was not of the file whose stamp was taken before it.
+    mark: history_line_writes.Mark | None
+    scanned_end: int
+    row_count: int
+    checkpoints: tuple[tuple[int, int], ...]
+
+
+class _StrideFinds(NamedTuple):
+    """The newest line a reader looked for in each whole stride of a transcript's row index.
+
+    It holds while *chain* does (:mod:`kiro_crew.history_line_writes`): this process alone wrote
+    the file since, so a whole stride still holds the same rows. The places in the file are as
+    at the beginning of the chain, before its first-line writes moved them.
+    """
+
+    chain: int
+    stride_rows: int
+    #: First row of a stride -> ``(row, start, end)`` of the line, None when it holds none.
+    newest: dict[int, tuple[int, int, int] | None]
 
 
 _V = TypeVar("_V")
@@ -713,14 +756,16 @@ class HistoryCacheCoordinator:
         """Invalidate content caches and advance generations after a write.
 
         Sparse page indexes are revision-specific derived state, so they are
-        invalidated with content caches. A later bounded read rebuilds from byte
-        zero unless the exact file stamp and generation still match.
+        invalidated with content caches. What a later bounded read goes on from is
+        kept apart from them (``_KeptRowIndex``) and proves itself on each use.
         """
         idents = self._log._cache_key_identities(key)
         # Bump BEFORE dropping entries: a fill publishing between a pop and a
         # later bump would pass its re-check and resurrect the entry just
         # dropped. Bump-first makes every fill storing after a pop self-discard.
         self._log._bump_cache_gen(key, idents)
+        stems = dict.fromkeys(self._safe_key(ident) for ident in idents)
+        history_line_writes.invalidated(self._log._dir / f"{stem}.jsonl" for stem in stems)
         # Content-cache pops must be exactly as wide as the generation bump. The
         # writer and reader may use different logical, sanitized, canonical, or
         # legacy spellings for the same transcript; under-popping one spelling

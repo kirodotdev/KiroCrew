@@ -1,19 +1,16 @@
-"""Behavioural tests for the ``GET /api/skills`` single-flight join.
+"""Behavioural tests for how readers of ``GET /api/skills`` share the catalog's rows.
 
 Covers:
-- concurrent readers coalesce onto ONE assembly (the measured fix: 0% -> 87.5%
-  redundant-scan elimination at 8-way)
-- NOTHING is retained past the burst, so a later read always rescans and the
-  base's recorded "no result cache" default still holds
+- concurrent readers share ONE assembly
 - a different loader is a different catalog and never joins
-- readers of different projects serialize on the one global assembly lock
+- readers of different projects assemble side by side
 - a project the build does not read, such as a Bot's own folder, shares the
   projectless scan, and its rows are the projectless ones
-- no module owes the catalog an invalidation: no invalidator exists to call
 
-Every test stubs the two expensive collaborators (the edition capability manager
-and ``collect_skills_blocking``) and counts calls, so "shared one assembly" is
-asserted by the assembler NOT running rather than by a latency measurement.
+Most tests stub the two expensive collaborators (the edition capability manager
+and ``collect_skills_blocking``) and count calls, so "shared one assembly" is
+asserted by the assembler NOT running rather than by a latency measurement. What a
+kept answer notices is ``test_skills_list_prepared.py``'s subject.
 """
 
 from __future__ import annotations
@@ -37,7 +34,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from test_skill_browser import _make_app, _write_skill  # type: ignore[import-not-found]
 
 from kiro_crew import skill_trust
-from kiro_crew.dashboard.handlers import prompts
+from kiro_crew.dashboard.handlers import crew_board_flight, prompts
+from kiro_crew.dashboard.handlers._shared import listing_facts
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
@@ -49,26 +47,27 @@ _SHARING_PLATFORM = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(autouse=True)
-def clean_protocol_state():
-    """Each test starts and ends with no in-flight bookkeeping.
+@pytest.fixture
+def rows_arrivals(monkeypatch):
+    """The readers that reached the rows' rounds, by the key each of them asked for."""
+    arrived: list[str] = []
+    real = crew_board_flight.shared_board
 
-    This is module state, so a leaked handoff or waiter count from a neighbour
-    could serve one test from another's rows -- which would make a broken join
-    look correct.
-    """
-    prompts._catalog_handoff.clear()
-    prompts._catalog_waiters.clear()
-    prompts._catalog_assembly_locks.clear()
-    yield
-    prompts._catalog_handoff.clear()
-    prompts._catalog_waiters.clear()
-    prompts._catalog_assembly_locks.clear()
+    async def counting(name, key, build):
+        if name == "prepared.skills.rows":
+            arrived.append(key)
+        return await real(name, key, build)
+
+    monkeypatch.setattr(crew_board_flight, "shared_board", counting)
+    return arrived
 
 
 @pytest.fixture
 def stub_assembly(monkeypatch):
-    """Replace both expensive collaborators and count assembler invocations."""
+    """Replace both expensive collaborators and count assembler invocations.
+
+    The stub reads nothing, and says so as a real build does when it noted all it read.
+    """
     calls = {"n": 0}
 
     class _NoCapabilities:
@@ -77,6 +76,7 @@ def stub_assembly(monkeypatch):
 
     def _collect(skills, package_skills, project_dir):
         calls["n"] += 1
+        listing_facts().seal()
         # Echo BOTH inputs the catalog varies by, so a key that omits either
         # shows up as a wrong value rather than only as a wrong call count.
         return [
@@ -137,48 +137,35 @@ async def _drain(readers: asyncio.Future) -> None:
 
 
 class TestSkillsCatalogSingleFlight:
-    """Concurrent readers must share one assembly.
-
-    This is the whole fix. Measured against a counting assembler, 8 simultaneous
-    reads produced 8 assemblies -- a 0% elimination rate precisely under the
-    contention the slow samples came from.
-    """
+    """Concurrent readers must share one assembly, and a later one the rows it made."""
 
     @pytest.mark.asyncio
     async def test_concurrent_misses_coalesce_into_one_assembly(
-        self, stub_assembly, loader, monkeypatch, tmp_path, agents_dir
+        self, stub_assembly, loader, monkeypatch, tmp_path, agents_dir, rows_arrivals
     ):
         # The contract is "readers that arrive WHILE an assembly is in flight share
-        # it", so the assembly must still be in flight when they arrive. The
-        # counting stub returns instantly, and that turned this into a race the
-        # test did not control: the leader's executor job can finish before the
-        # loop reaches the ``await`` -- Python 3.13 sets the wrapped future's state
-        # synchronously when the pool thread is already done -- and awaiting a
-        # done future does not yield. The leader then completes with a waiter
-        # count of 1, offers nothing, and the second reader assembles again
-        # (observed once in five full runs under load: n == 2). Hold the assembly
-        # on a gate until every reader has queued behind the leader; that is the
-        # situation being asserted, established rather than hoped for.
+        # its rows", so the assembly must still be in flight when they arrive: it is
+        # held on a gate until every reader has reached the rows' rounds.
         gate = threading.Event()
         counting = prompts.collect_skills_blocking
 
         def _gated(skills, package_skills, project_dir):
-            gate.wait(10)
+            if not gate.wait(default_timeout()):
+                raise TimeoutError("the test never released the scan")
             return counting(skills, package_skills, project_dir)
 
         monkeypatch.setattr(prompts, "collect_skills_blocking", _gated)
         project = _project_with_skills(tmp_path, "a")
-        key = (loader, str(project))
 
         burst = asyncio.ensure_future(
             asyncio.gather(*[prompts._assemble_skills_catalog(loader, project) for _ in range(8)])
         )
         try:
             # Each reader settles its key on the key-check pool first, so count
-            # until all eight queue rather than for a number of loop turns.
+            # until all eight arrived rather than for a number of loop turns.
             await async_wait_until(
-                lambda: prompts._catalog_waiters.get(key) == 8,
-                describe=lambda: f"readers queued: {prompts._catalog_waiters.get(key)}",
+                lambda: len(rows_arrivals) == 8,
+                describe=lambda: f"readers arrived: {len(rows_arrivals)}",
             )
         finally:
             gate.set()
@@ -192,38 +179,20 @@ class TestSkillsCatalogSingleFlight:
         assert all(r is results[0] for r in results), "joined readers got different objects"
 
     @pytest.mark.asyncio
-    async def test_a_later_sequential_read_reassembles(self, stub_assembly, loader):
-        """Nothing survives the burst, so the recorded no-result-cache default holds.
-
-        This is the property that removes every invalidation obligation: a read
-        that is not part of a concurrent burst scans current on-disk state, so an
-        out-of-app edit can never be hidden and no mutator owes this code a call.
-        """
-        await prompts._assemble_skills_catalog(loader, Path("/proj/a"))
-        await prompts._assemble_skills_catalog(loader, Path("/proj/a"))
-        assert stub_assembly["n"] == 2, (
-            "a second, non-concurrent read was served from retained rows -- the join "
-            "is storing a result past its burst, which reintroduces staleness"
-        )
-        assert not prompts._catalog_handoff, "the handoff outlived its burst"
-        assert not prompts._catalog_waiters, "waiter bookkeeping leaked"
-
-    @pytest.mark.asyncio
     async def test_different_keys_assemble_in_parallel(
         self, monkeypatch, loader, tmp_path, agents_dir
     ):
-        """Two projects hold DIFFERENT assembly locks, so neither waits on the other.
+        """Two projects assemble side by side, so neither waits on the other.
 
         Coalescing is per key: it must not turn unrelated catalogs into a queue.
-        Assembly is not reliably sub-second, so a shared lock would give a
-        multi-project burst worse tail latency than the base's parallel scans. If a
-        single global lock is ever reintroduced, this fails. Each project has its
+        Assembly is not reliably sub-second, so one round for all keys would give a
+        multi-project burst a worse tail than parallel scans. Each project has its
         own skills folder, so their catalogs really differ.
         """
         overlap = {"now": 0, "max": 0}
         both_in = asyncio.Event()
 
-        async def _assemble(skills, project_dir):
+        async def _assemble(skills, project_dir, facts):
             overlap["now"] += 1
             overlap["max"] = max(overlap["max"], overlap["now"])
             if overlap["now"] == 2:
@@ -241,21 +210,8 @@ class TestSkillsCatalogSingleFlight:
             prompts._assemble_skills_catalog(loader, _project_with_skills(tmp_path, "b")),
         )
         assert overlap["max"] == 2, (
-            "two different projects did not assemble concurrently, so they are "
-            "serializing on a shared lock and one project's burst now delays another"
-        )
-
-    @pytest.mark.asyncio
-    async def test_a_key_lock_does_not_outlive_its_burst(self, stub_assembly, loader):
-        """The per-key lock registry is bounded by the waiter count, not unbounded.
-
-        A lock dict keyed on (loader, project) would otherwise retain an entry per
-        project ever browsed, holding the loader alive with it.
-        """
-        await prompts._assemble_skills_catalog(loader, Path("/proj/a"))
-        assert prompts._catalog_assembly_locks == {}, (
-            "a key's assembly lock survived the last reader leaving, so the registry "
-            "grows once per project visited"
+            "two different projects did not assemble concurrently, so one project's "
+            "burst delays another"
         )
 
     @pytest.mark.asyncio
@@ -291,7 +247,7 @@ class TestProjectsTheCatalogDoesNotReadShareOneScan:
     @_SHARING_PLATFORM
     @pytest.mark.asyncio
     async def test_bot_folders_opened_together_share_one_scan(
-        self, stub_assembly, loader, monkeypatch, tmp_path, agents_dir
+        self, stub_assembly, loader, monkeypatch, tmp_path, agents_dir, rows_arrivals
     ):
         gate = threading.Event()
         asked: list[object] = []
@@ -299,7 +255,7 @@ class TestProjectsTheCatalogDoesNotReadShareOneScan:
 
         def _gated(skills, package_skills, project_dir):
             asked.append(project_dir)
-            if not gate.wait(10):
+            if not gate.wait(default_timeout()):
                 raise TimeoutError("the test never released the scan")
             return counting(skills, package_skills, project_dir)
 
@@ -315,8 +271,8 @@ class TestProjectsTheCatalogDoesNotReadShareOneScan:
         try:
             # Every reader in, under whatever key it took, before the scan may end.
             await async_wait_until(
-                lambda: sum(prompts._catalog_waiters.values()) == len(folders),
-                describe=lambda: f"waiters {prompts._catalog_waiters}",
+                lambda: len(rows_arrivals) == len(folders),
+                describe=lambda: f"readers arrived: {rows_arrivals}",
             )
         finally:
             gate.set()
@@ -335,7 +291,7 @@ class TestProjectsTheCatalogDoesNotReadShareOneScan:
         self, stub_assembly, loader, tmp_path, agents_dir
     ):
         project = _project_with_skills(tmp_path, "repo")
-        rows = await prompts._assemble_skills_catalog(loader, project)
+        rows = (await prompts._assemble_skills_catalog(loader, project)).answer.rows
         assert rows[0]["key"] == f"skill-for-{project}", "a project's own skills were left out"
 
     @pytest.mark.asyncio
@@ -351,7 +307,7 @@ class TestProjectsTheCatalogDoesNotReadShareOneScan:
         project.mkdir()
         spec = {"name": "mapper", "resources": [resource.format(project=project)]}
         (agents_dir / "mapper.json").write_text(json.dumps(spec))
-        rows = await prompts._assemble_skills_catalog(loader, project)
+        rows = (await prompts._assemble_skills_catalog(loader, project)).answer.rows
         assert (
             rows[0]["key"] == f"skill-for-{project}"
         ), "an agent mapping that resolves inside the project was matched without it"

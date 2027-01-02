@@ -27,7 +27,7 @@
  */
 import React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, act } from '@testing-library/react'
+import { render, act, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -162,6 +162,7 @@ vi.mock('../pages/chat-sidebar/stale', async (orig) => {
 
 import ChatSidebar, { SIDEBAR_DISPLACEMENT_WINDOW } from '../pages/ChatSidebar'
 import { setSlotStatusDetail } from '../store/chatSlice'
+import { sseDisconnected } from '../store/dashboardSlice'
 
 const slot = (key: string, over: Record<string, unknown> = {}) => ({
   key, title: `Session ${key}`, running: false, ...over,
@@ -252,7 +253,7 @@ function renderSidebarParts() {
 /** Like renderSidebarParts, but the row set is the caller's and the returned
  *  element takes the CURRENT slot array, so a harness can insert a row below
  *  the providers (the production shape for a slots-frame arrival). */
-function renderSidebarWithSlots(slots: ReturnType<typeof slot>[]) {
+function renderSidebarWithSlots(slots: ReturnType<typeof slot>[], folders: { id: string; name: string; order: number }[] = []) {
   const store = createTestStore({
     dashboard: {
       status: {}, connected: true, slots, approvalMode: 'normal',
@@ -267,7 +268,8 @@ function renderSidebarWithSlots(slots: ReturnType<typeof slot>[]) {
     } as unknown as RootState['chat'],
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  qc.setQueryData(['chat-folders'], [])
+  qc.setQueryDefaults(['chat-folders'], { staleTime: Infinity })
+  qc.setQueryData(['chat-folders'], folders)
   const sidebarWithSlots = (rows: ReturnType<typeof slot>[]) => (
     <ChatSidebar
       slots={rows} activeSlot={null} unreadSlots={EMPTY_UNREAD}
@@ -283,7 +285,7 @@ function renderSidebarWithSlots(slots: ReturnType<typeof slot>[]) {
       </Provider>
     </QueryClientProvider>
   )
-  return { store, sidebarWithSlots, wrap }
+  return { store, qc, sidebarWithSlots, wrap }
 }
 
 beforeEach(() => {
@@ -686,3 +688,123 @@ describe('chat sidebar — open-session switch', () => {
     expect(marker()).toBeNull()
   })
 })
+
+/**
+ * Every event of every listed session ends in a slots frame: a new slots array in
+ * which one slot object is new. What the sidebar draws for it may not grow with
+ * the list, or many busy sessions keep the page's one thread drawing rows that
+ * did not change.
+ */
+describe('chat sidebar — a slots frame about one session', () => {
+  const FOLDERS = ['f-0', 'f-1', 'f-2'].map((id, order) => ({ id, name: `Folder ${id}`, order }))
+  type Fiber = { type: unknown; flags: number; child: Fiber | null; sibling: Fiber | null; alternate: Fiber | null }
+  const nameOf = (type: unknown): string => {
+    const t = type as { displayName?: string; name?: string; render?: unknown; type?: unknown } | null
+    return !t ? '' : t.displayName || t.name || nameOf(t.render ?? t.type)
+  }
+
+  /** The components one frame about the first row drew, by name. React marks a fiber
+   *  that worked with flag 1, and a subtree it did not visit still shares its child
+   *  with the tree before the commit. */
+  function drawnByFrame(rowCount: number): Record<string, number> {
+    const rows = Array.from({ length: rowCount }, (_, i) => slot(`s-${String(i).padStart(3, '0')}`, { folder_id: FOLDERS[i % 4]?.id }))
+    const drawn: Record<string, number> = {}
+    let push: ((v: typeof rows) => void) | undefined
+    const { sidebarWithSlots, wrap } = renderSidebarWithSlots(rows, FOLDERS)
+    function Harness() {
+      const [now, set] = React.useState(rows)
+      push = set
+      return <React.Profiler id="sidebar" onRender={() => visit(root())}>{sidebarWithSlots(now)}</React.Profiler>
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = (): Fiber => Object.entries(host).find(([k]) => k.startsWith('__reactContainer$'))![1].stateNode.current
+    const visit = (from: Fiber | null) => {
+      for (let f = from; f; f = f.sibling) {
+        const name = typeof f.type === 'string' ? '' : nameOf(f.type)
+        if (name && (!f.alternate || f.flags & 1)) drawn[name] = (drawn[name] ?? 0) + 1
+        if (f.alternate?.child !== f.child) visit(f.child)
+      }
+    }
+    const view = render(wrap(<Harness />), { container: host })
+    expect(view.container.querySelectorAll('[data-folder-row]')).toHaveLength(FOLDERS.length)
+    for (const k of Object.keys(drawn)) delete drawn[k]
+    act(() => { push!([{ ...rows[0], title: 'Renamed' }, ...rows.slice(1)]) })
+    expect(view.getByText('Renamed')).toBeTruthy()
+    view.unmount()
+    return drawn
+  }
+
+  it('draws the same components at any session count', () => {
+    const few = drawnByFrame(8)
+    expect(few.SessionRow).toBeGreaterThan(0)
+    expect(few.ContextMenuContent).toBe(1)
+    expect(drawnByFrame(32)).toEqual(few)
+  })
+
+  // A folder's header row and its two menus are drawn again only when a value they
+  // draw with changed. Each change below moves one of those values, and the headers
+  // and the menu of the sidebar that was kept must then equal those of a fresh one.
+  it('keeps a folder header and its menu equal to a fresh one', async () => {
+    let rows = [
+      slot('s-0', { folder_id: 'f-0', pinned: true }), slot('s-1', { folder_id: 'f-0' }), slot('s-2', { folder_id: 'f-1' }), slot('s-3'),
+    ]
+    let unread: string[] = []
+    const { store, qc, wrap } = renderSidebarWithSlots(rows, FOLDERS)
+    function mount() {
+      let redraw: () => void = () => {}
+      function Harness() {
+        const [, bump] = React.useReducer((n: number) => n + 1, 0)
+        redraw = bump
+        return (
+          <ChatSidebar slots={rows} activeSlot={null} unreadSlots={unread} history={EMPTY_HISTORY} historyHasMore={false}
+            defaultAgent="" installedAgents={EMPTY_AGENTS} onSelectSlot={NOOP_SELECT} />
+        )
+      }
+      const { container, unmount } = render(wrap(<Harness />))
+      // Radix counts its ids up per mount.
+      const headers = () => [...container.querySelectorAll('[data-folder-row]')].map(el => el.outerHTML.replace(/[\w-]*:r\w+:[\w-]*/g, 'id'))
+      /** What the first folder's menu holds when it opens. */
+      const menuItems = async () => {
+        fireEvent.contextMenu(container.querySelector('[data-folder-row="f-0"]')!)
+        const menu = document.querySelector('[data-testid="folder-context-menu-f-0"]')!
+        const items = [...menu.children].map(el => [el.textContent, el.getAttribute('title'), el.getAttribute('aria-disabled')])
+        fireEvent.keyDown(menu, { key: 'Escape' })
+        await waitFor(() => expect(menu.isConnected).toBe(false))
+        return items
+      }
+      return { redraw: () => redraw(), headers, menuItems, unmount }
+    }
+    const folder = (id: string, over: Record<string, unknown>) => () =>
+      qc.setQueryData(['chat-folders'], (old: typeof FOLDERS) => old.map(f => (f.id === id ? { ...f, ...over } : f)))
+    const row = (i: number, over: Record<string, unknown>) => () => { rows = rows.map((r, at) => (at === i ? { ...r, ...over } : r)) }
+    const changes: Record<string, () => void> = {
+      'the folder is renamed': folder('f-0', { name: 'Renamed' }),
+      'another folder is renamed, a place to move to': folder('f-2', { name: 'Target' }),
+      'a row is filed in': row(3, { folder_id: 'f-0' }),
+      'a folder is filed in': folder('f-2', { parent_id: 'f-0' }),
+      'the folder inside is pinned': folder('f-2', { pinned: true }),
+      'its rows resolve a conductor': row(1, { parent: { slot: 's-0', key: 's-0' } }),
+      'it is collapsed': folder('f-0', { collapsed: true }),
+      'a row in it is unread': () => { unread = ['s-1'] },
+      'it is pinned': folder('f-0', { pinned: true }),
+      'the gateway is gone': () => { store.dispatch(sseDisconnected()) },
+      'its rows leave': () => { rows = rows.map(r => ({ ...r, folder_id: undefined })); unread = [] },
+      'it has older sessions only': folder('f-0', { history_count: 2, pinned: false }),
+    }
+    const kept = mount()
+    for (const [name, change] of Object.entries(changes)) {
+      const before = kept.headers()
+      act(() => { change(); kept.redraw() })
+      await waitFor(() => expect(kept.headers(), name).not.toEqual(before))
+      const fresh = mount()
+      expect(kept.headers(), name).toEqual(fresh.headers())
+      const items = await fresh.menuItems()
+      fresh.unmount()
+      expect(await kept.menuItems(), name).toEqual(items)
+    }
+    kept.unmount()
+    // A closed menu hands the focus back in a later task.
+    await act(async () => { await new Promise(done => requestAnimationFrame(done)) })
+  })
+})
+const NOOP_SELECT = () => {}

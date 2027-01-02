@@ -1,10 +1,11 @@
 """``GET /api/agents/catalog`` and ``GET /api/members``: a burst costs one build, a read stays fresh.
 
-The dashboard re-reads both on every refresh frame, from every open tab, and each read is a
-multi-second build on a busy gateway. Concurrent reads share one build that started
-after each of them arrived (the crew-board rule, see ``crew_board_flight``), and the answer
-carries an ``ETag`` so an unchanged body is a 304. Nothing is kept between builds: a read
-after a change sees the change.
+The dashboard re-reads both on every refresh frame, from every open tab. Concurrent reads
+share one round that started after each of them arrived (the crew-board rule, see
+``crew_board_flight``), and the answer carries an ``ETag`` so an unchanged body is a 304. A
+read after a change sees the change. The config here is a stand-in the tests change in
+memory, which no kept answer can rest on (``view_facts.noted_config``), so each round builds;
+``test_agents_catalog_prepared.py`` covers the kept catalog.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from chat_test_helpers import _make_state
 from kiro_crew.agent_discovery import AgentInfo
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import KiroCrewAgentConfig
-from kiro_crew.dashboard.handlers import agent_catalog
+from kiro_crew.dashboard.handlers import agent_catalog, crew_board_flight
 from kiro_crew.dashboard.handlers import members as members_handlers
 from kiro_crew.dashboard.handlers import members_roster
 
@@ -82,17 +83,18 @@ def _count_builds(monkeypatch, module, name: str, gate: asyncio.Event | None = N
     return calls
 
 
-def _count_arrivals(monkeypatch, module, expected: int) -> asyncio.Event:
-    """An event set once *expected* reads have reached ``module.shared_board``."""
+def _count_arrivals(monkeypatch, module, flight: str, expected: int) -> asyncio.Event:
+    """An event set once *expected* reads of *flight* have reached ``module.shared_board``."""
     real = module.shared_board
     arrived = asyncio.Event()
     seen: list[int] = []
 
-    async def counted(*args, **kwargs):
-        seen.append(1)
+    async def counted(name, *args, **kwargs):
+        if name == flight:
+            seen.append(1)
         if len(seen) >= expected:
             arrived.set()
-        return await real(*args, **kwargs)
+        return await real(name, *args, **kwargs)
 
     monkeypatch.setattr(module, "shared_board", counted)
     return arrived
@@ -102,7 +104,7 @@ def _count_arrivals(monkeypatch, module, expected: int) -> asyncio.Event:
 async def test_a_burst_of_catalog_reads_shares_builds(catalog_app, monkeypatch):
     gate = asyncio.Event()
     calls = _count_builds(monkeypatch, agent_catalog, "_build_catalog", gate)
-    arrived = _count_arrivals(monkeypatch, agent_catalog, 8)
+    arrived = _count_arrivals(monkeypatch, crew_board_flight, "prepared.agents.catalog", 8)
     async with TestClient(TestServer(catalog_app.app)) as client:
         reads = [
             asyncio.ensure_future(
@@ -201,7 +203,7 @@ def _roster_config():
 async def test_a_burst_of_members_reads_shares_builds(tmp_path, monkeypatch):
     gate = asyncio.Event()
     calls = _count_builds(monkeypatch, members_roster, "_build_roster", gate)
-    arrived = _count_arrivals(monkeypatch, members_roster, 8)
+    arrived = _count_arrivals(monkeypatch, members_roster, "members.roster", 8)
     state = _roster_state(tmp_path)
     with patch.object(members_handlers.KiroCrewConfig, "load", return_value=_roster_config()):
         reads = [

@@ -4,14 +4,14 @@
  * opened from its root's Crew panel is the active chat in the main pane, so it
  * must stay listed or the page would drop it and pick another session.
  * `personChatPageSlots` leaves crew members out: it is what the collapsed-sidebar
- * flyout lists (`SessionsSidebarChrome` hands it to `SessionFlyout`) and what the
+ * flyout lists (`useListedRows` in `SessionsSidebarChrome`) and what the
  * unread count counts (`surfaceUnreadKeys`). Dropping `crewModeView` from
  * `personChatPageSlots` reddens the flyout and unread tests; filtering crew
  * members out of `chatPageSlots` reddens the main-pane test.
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatSlot } from '../../../types'
-import { chatPageSlots, personChatPageSlots, surfaceUnreadKeys } from './pageEnvironment'
+import { chatPageSlots, personChatPageSlots, samePageRows, surfaceUnreadKeys } from './pageEnvironment'
 
 const row = (key: string, extra: Partial<ChatSlot> = {}): ChatSlot => ({
   key, title: key, messages: 1, running: false, mode: '', ...extra,
@@ -49,5 +49,26 @@ describe('surfaceUnreadKeys -- the unread count', () => {
     const visible = personChatPageSlots(chatPageSlots(ROWS))
     expect(surfaceUnreadKeys(['member', 'plain', 'slack-1'], visible)).toEqual(['plain'])
     expect(surfaceUnreadKeys([], visible)).toEqual([])
+  })
+})
+
+describe('samePageRows -- which lists draw the page', () => {
+  const list = (at: number, extra: Partial<ChatSlot>) => ROWS.map((r, i) => (i === at ? { ...r, ...extra } : r))
+
+  it('leaves the page alone for the work of a session that is not open', () => {
+    expect(samePageRows(ROWS, list(0, { messages: 9, running: true, last_ts: '2', source_links: [] }), 'root')).toBe(true)
+  })
+
+  it.each([
+    ['the open session\'s own work', list(0, { running: true }), 'plain'],
+    ['another session\'s title', list(0, { title: 'renamed' }), 'root'],
+    ['another session waiting on the person', list(0, { pending_approval: true }), 'root'],
+    ['a field this rule does not know', list(0, { brand_new: 1 } as never), 'root'],
+    ['work while the gateway still restores its sessions', list(0, { running: true, restoring: true }), 'root'],
+    ['a new order', [...ROWS].reverse(), 'root'],
+    ['a session more', [...ROWS, row('new')], 'root'],
+    ['a session less', ROWS.slice(1), 'root'],
+  ])('draws the page for %s', (_what, next, open) => {
+    expect(samePageRows(ROWS, next, open)).toBe(false)
   })
 })

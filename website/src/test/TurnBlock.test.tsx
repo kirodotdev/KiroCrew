@@ -602,6 +602,49 @@ describe('TurnBlock — the collapse-all pill names the messages it folds', () =
   })
 })
 
+describe('TurnBlock — a turn that the foot of a window of old rows cuts', () => {
+  const renderItem = (it: TurnItem, i: number) => <div data-testid={`item-${i}`}>{it.kind === 'single' ? it.msg.content : 'group'}</div>
+  const steps: TurnItem[] = [
+    { kind: 'single', msg: { role: 'tool', content: '🔧 Running: read', ts: '1' }, idx: 0 },
+    { kind: 'single', msg: { role: 'assistant', content: 'Inspecting the config file before I patch it, one key at a time.', ts: '2' }, idx: 1 },
+    { kind: 'single', msg: { role: 'error', content: 'a spawn failed', ts: '3' }, idx: 2 },
+  ]
+  const answer: TurnItem = { kind: 'single', msg: { role: 'assistant', content: 'Patched the config and verified the build still passes cleanly.', ts: '4' }, idx: 3 }
+  const cut = (items: TurnItem[]) => ({ ...makeTurn(items), cut: true })
+  const folded = (root: ParentNode) => [...root.querySelectorAll('[data-fold-row]')].map((_, i) => isFoldedRow(root, i))
+
+  it('keeps no reply out of a collapse-all fold, since the answer may come below it', () => {
+    const { container } = render(<TurnBlock turn={cut(steps)} renderItem={renderItem} collapseAll={true} />)
+    expect(folded(container)).toEqual([true, true, false])
+  })
+
+  it('folds nothing more when the rest of the turn arrives, and shows its answer', () => {
+    const { container, rerender } = render(<TurnBlock turn={cut(steps)} renderItem={renderItem} collapseAll={true} />)
+    const before = folded(container)
+    rerender(<TurnBlock turn={makeTurn([...steps, answer])} renderItem={renderItem} collapseAll={true} />)
+    expect(folded(container)).toEqual([...before, false])
+  })
+
+  it('opens the answer at once when the page below shows that it was the last row, and eases at a click', () => {
+    const all = [...steps, answer]
+    const { container, rerender } = render(<TurnBlock turn={cut(all)} renderItem={renderItem} collapseAll={true} />)
+    expect(folded(container)).toEqual([true, true, false, true])
+    rerender(<TurnBlock turn={makeTurn(all)} renderItem={renderItem} collapseAll={true} />)
+    expect(folded(container)).toEqual([true, true, false, false])
+    const eased = () => container.querySelectorAll('[data-fold-row][class*="transition-"]').length
+    expect(eased()).toBe(0)
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(eased()).toBe(all.length)
+  })
+
+  it('is folded as any other turn when the reader keeps the steps open', () => {
+    const { container } = render(<TurnBlock turn={cut(steps)} renderItem={renderItem} />)
+    const before = folded(container)
+    const { container: whole } = render(<TurnBlock turn={makeTurn(steps)} renderItem={renderItem} />)
+    expect(before).toEqual(folded(whole))
+  })
+})
+
 /**
  * A tool-refusal recovery is queued after the turn's dispatch ends, so it can land
  * after an answer the user already read, and the reply to it continues the same

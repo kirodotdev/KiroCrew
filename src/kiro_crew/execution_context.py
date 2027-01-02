@@ -1685,7 +1685,7 @@ def bind_session_execution(
     (``read_session_execution``), so that search falls on the skip's read under the
     lock only when the mismatch arises between this bind's own read and the lock. Only
     a plain chat's turn, which binds on every admission, passes it; every other caller
-    keeps the merge's row checks.
+    keeps the merge, which checks the rows when it writes.
     """
     from kiro_crew.history import ConversationLog
 

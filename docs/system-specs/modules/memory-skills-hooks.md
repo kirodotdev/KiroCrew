@@ -647,6 +647,14 @@ signature, behind the file seam's root guard. The reuse and the warm are
 POSIX-only (`HISTORY_REUSE_SUPPORTED`): on Windows `DirEntry.stat` reports no
 inode or link count, and the reuse path runs no root guard.
 
+**Every other window read asks the hardened reader only for the days that moved**
+(`memory_history_parts.py`). A store keeps what each day file gave (text, summary or count
+line) while the file's row (with its device), the folder's real path and
+`gate_state.canonical_gate_state()` are equal; the root guard runs for each window read. A file
+changed less than 2 s before, or refused by the reader, is not kept, nor is a text that does
+not fit into the store's 4 MiB beside those of newer days. On the event loop, on
+Windows and for files not on the local disk every file is read. An append drops nothing.
+
 ### History Pruning
 
 For V1, `prune_history(keep_days)` deletes daily files older than `keep_days` (default 365). It runs once per day via heartbeat (`_PRUNE_TICKS = 1440`), parses `YYYY-MM-DD.md` filenames and skips non-date files. For V2 it returns zero without deleting anything, regardless of the age setting.
@@ -1659,19 +1667,25 @@ nothing reads either. New code for a member goes to the module that owns it. In
 
 | Module | Owns |
 |---|---|
-| `semantic` | Key and value validation and the reject audit, insert-if-absent, delete and review-proposal writes, facet stamping, the publication tail a committed `_write_semantic` runs (V1 audit event, write-time vector, supersession trigger), the V1 and V2 fact and preference readers, and the resident `_SemanticScoringSet` the V1 fact reader ranks from (patched in place by a single-fact write, rebuilt on a pooled reader outside `_db_lock` otherwise) |
+| `semantic` | Key and value validation and the reject audit, insert-if-absent, delete and review-proposal writes, facet stamping, the publication tail a committed `_write_semantic` runs (V1 audit event, write-time vector, supersession trigger), the V1 and V2 fact readers, and the resident `_SemanticScoringSet` the V1 fact reader ranks from (patched in place by a single-fact write, rebuilt on a pooled reader outside `_db_lock` otherwise) |
+| `facts_block` | The two blocks a prompt carries of the facts, `get_preferences_context` and `get_semantic_context`: the eligibility check of the rows read, the line format, the caps and the preference omission notice |
+| `fact_ranking` | The V1 order of a resident set of 512 or more facts for one question: the exact score of every fact in array operations, the filters decided before the cut, and the order of as many facts as are read |
+| `fact_vectors` | The stored vectors of such a set as one float32 matrix in place of each row's own blob: the exact cosines, and the slot rule that lets a write add a vector while another thread reads |
+| `fact_gate` | The relevance gate (`memory_relevance_rule.fact_admitted`) decided for every fact of such a set at once |
 | `episodic_search` | The episodic search ladder (V2 population scan, FAISS, stored-vector cosine over the resident `_EpisodicScoringSet`, keyword fallback), the relevance gate and decay, the debounced `last_accessed_at` touch and the episodic context block |
+| `episodic_ranking` | The rank step of a search over the resident `_EpisodicScoringSet`: the cosines, the tag and relevance masks, the decay score, and the pool whose rows are read only as far as the rerank looks |
 | `memory_usage` (beside the facade) | The V2 `memory_usage` side table: `record` (one batched upsert), `read`, `note_lessons` for the lesson renderers, and the per-caller collection (`collect`, `note`, `replay`, `keep`) that drops a private session's uses |
 | `faiss_index` | Building, persisting (stamped in `memory_meta`) and verifying the optional FAISS index, and the content invalidation (`invalidate_episode_content`) that drops resident populations after an episode changes |
 | `retirement` | Supersession retirement on both algorithms and the retired-episode listing |
 | `lessons` | The lesson value codec, `write_lesson`'s exact-rule pass, scope partition and tier rule, `delete_lesson`'s scope selection, and the lesson readers, ranking and tiered rendering |
 | `embedding` | Embedding inference (`_try_embed`), the paced bulk-row embed (`embed_bulk_row`), its provenance types and the stored-vector scorers |
 | `embedding_repair` | The recorded vector space, `reconcile_embedding_space` and the three NULL-vector sweeps |
-| `recall` | `recall`, its single-inference retry, and the bounded evidence payload |
+| `recall` | `recall`, its single-inference retry, and the bounded evidence payload, for which a large store's fact ranking is read only as far as the character budget reaches |
 | `migration` | Legacy `lessons.jsonl` parsing, Markdown parsing through the `MemoryFiles` the store resolves, the episode clustering promotion uses, and promotion's key inference (`infer_semantic_key`) |
+| `one_step_reads` | The readers `_fetch_all_locked(..., read=...)` takes for a read of hundreds of rows: the rows packed by SQLite into one JSON value and one joined BLOB per step, and the row by row path for a value they cannot carry |
 | `text_scoring` | Stemming, the row-token memo, keyword and hybrid scores, the semantic-row score the V1 fact reader and the consolidation scorer share (`_semantic_key_words`, `_semantic_row_score`), MMR, the dense-script keyword floor and the list-search predicate |
-| `term_index` | The resident set's compact row-term index: every row's key and value terms as ids into one vocabulary, and one query's matched terms per text |
-| `semantic_scoring_patch` | Patching the resident `_SemanticScoringSet` (rows, per-width row vectors, term index) for one written key under the new generation, and checking keys patched inside an unfinished transaction against the table so a rollback leaves nothing behind |
+| `term_index` | The compact row-term index of a resident set: the terms of each text as ids into one vocabulary, and for one query the terms a text matched or how many each text matched. One index holds the scoring terms of every row's key and value, a second one the gate's terms of every row (`fact_gate`) |
+| `semantic_scoring_patch` | Patching the resident `_SemanticScoringSet` (rows, vectors, term and gate index) for one written key under the new generation, and checking keys patched inside an unfinished transaction against the table so a rollback leaves nothing behind |
 | `write_outcomes` | What a write reports: `SemanticRejectCode`, `LessonWriteOutcome`, `EpisodicWriteOutcome` and `LessonWriteResult`, which keep `kiro_crew.vector_memory` as their `__module__` |
 | `lesson_candidates` | The resident index a lesson write reads instead of every lesson: per active lesson its lowercased rule text, keyword set and 256-bit vector sketch, and the candidate keys for one write (text containment, the 50% keyword rule, nearest sketches), kept current by `_invalidate_semantic_scoring` and dropped on a bulk change, on another process's commit, when a repeated `init()` replaces the connection and on `close()` |
 | `lesson_write` | `write_lesson` (refusal screens, the scope-local dedup scan over the candidate rows and its authority pre-pass, deferred supersede, the lesson vector), `embed_lesson` and `update_lesson_applies` (one lesson's tier, changed in place) |
@@ -1872,6 +1886,55 @@ repeated `init()` interrupt reads in flight, wait up to five seconds for their
 connections, and close every one before the shared connection and the
 store-use lock go. Reads the lock already scopes (the resident scoring-set
 builds, `_check_recall_query`, the FAISS search) stay under it.
+
+**A read of many rows takes a few steps**, because SQLite's driver gives the interpreter
+lock away at every row. The reads of a whole population that a new chat or a recall makes
+(`get_lessons`, `has_any_lesson`, `count_session_lessons`, `get_preferences_context`) and
+its episodes by id pass `_fetch_all_locked` a `read=` from `one_step_reads`: SQLite packs
+up to 2,000 rows into one JSON value and joins their vectors into one BLOB. The result is
+what `fetchall()` returns. A value one step cannot carry unchanged sends that read to the
+row by row path, and a read of more than one step runs in one transaction. A recall reads
+its lessons once: the lesson block leaves its total in the attempt's `eligibility_share`
+for `count_session_lessons`.
+
+The builds of the resident sets, the scan that answers each question of a store too large
+to hold, and the facts' identities take the same readers. A read of a whole table starts
+each step at a rowid (`PackedRows(..., by_rowid=True)`), 500 rows at a time: such a step
+does not walk the rows before it, and the C library gives its buffers back.
+`test/test_memory_one_step_reads.py` compares both paths and holds the budget of statements
+and rows for a new chat and a recall.
+
+**A large set of facts is scored in array operations.** From `fact_vectors.MIN_ROWS` (512)
+rows on, with numpy and vectors of one width, the vectors sit in one float32 matrix and the
+rows carry no `embedding` of their own. What **Work derived from the resident set lives on
+the set** says below of per-row blobs, their norms and the warm scan holds for a smaller set.
+For a large one `semantic.rank_facts` gives a `fact_ranking.FactRanking`, which orders rows
+as they are read.
+
+- Every row gets the score the full scan gives it, from the term index and one dot per row
+  (`fact_vectors`, **Exact cosines**). Only the head is sorted (`test_fact_ranking.py`).
+- Filters come before the cut: the facts block leaves the `pref.*` rows out and applies the
+  relevance gate to every row through `fact_gate.GateIndex`, which is built the first time a
+  question asks for the gate, and by `prebuild_startup_reads` while `memory.relevance_rule`
+  is not `off`.
+- Readers take rows in rank order and only as many as they need: the facts block until its
+  window is full, `memory_recall` until no remaining fact fits its character budget.
+  Eligibility and a recall's date filters are checked on each batch read, and a row they
+  refuse gives its place to the next one.
+- A single-fact write puts its vector into the next unused slot of the matrix and patches
+  both indexes. A set another thread is still ranking keeps its own slot table.
+- Without numpy, with vectors of more than one width, past the term index's bound or over
+  the memory budget, the row-by-row scan serves the store.
+
+**Episodes and lessons** are compared and read in the same few steps:
+
+- A search over the resident episodes (`episodic_ranking.rank_from_scoring_set`) reads its
+  pool's rows a slice at a time, best score first (`FIRST_READ` = 64 rows, then twice as
+  many), and the next slice only when its best row could still win or tie, so the answer is
+  that of the whole pool (`test_episodic_ranking.py` compares both). Eligibility is looked
+  up for each slice; a refused row gives its place in the pool to the next one.
+- The lesson fold compares a block of rules with the leaders before it, and with itself, in
+  one matrix product (`_pair_products`).
 
 `StoreDbLock` logs a warning, once per call site, when a blocking acquisition
 happens on a thread that is running an event loop; tests set
@@ -2964,7 +3027,7 @@ batch's writes at most; gone rows are removed in one transaction; a store that
 does not fade weighs every experience in one statement. Every set goes to SQLite as
 one JSON value and comes back as one aggregated value, because each row a statement
 returns is a step that gives up the interpreter lock, and taking it back can cost a
-5 ms switch interval per busy thread in the process. A pass stops at its next batch
+switch interval per busy thread in the process. A pass stops at its next batch
 on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), which
 joins its thread; no pass starts after it. While a pass runs, the overview carries
 `catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
@@ -8778,6 +8841,7 @@ calls the function owning the rule:
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
 | `shared_walk` | The process-wide record of the newest catalog walk per root set, which revalidations of loaders of the same roots share, and the process generation every invalidation moves |
+| `walked_origins` | Which rows Kiro Crew shipped, asked for a whole catalog walk or a whole index at once |
 
 A member whose body lives in a top-level `kiro_crew.skills_<role>` owner is bound instead:
 the owner's module function carries the member's name and takes `self`, left unannotated
@@ -9408,26 +9472,37 @@ a `bash` block followed by its `powershell` block. Untrusted text still reaches
 holds the skill to the shape: no line of a command block ends in a backslash
 continuation, and every `bash` block is followed by a `powershell` one.
 
-**`GET /api/skills` coalesces concurrent readers onto one scan, and stores nothing.**
-The catalog assembly is filesystem-heavy (`os.walk` plus per-file frontmatter reads, package
-path globs, per-skill resolve/read, agent annotation), so N simultaneous skill-menu opens
-must not each pay for their own scan. `_assemble_skills_catalog` in
-`dashboard/handlers/prompts_skill_catalog.py` applies single-flight coalescing: the first reader
-assembles, readers queued alongside it take those rows instead of scanning again. Measured
-against a counting assembler, eight concurrent opens cost one scan (87.5% of the
-scans are eliminated).
+**`GET /api/skills` sends a kept list while nothing it was made from has changed.** The
+catalog assembly is filesystem-heavy (`os.walk` plus per-file frontmatter reads, package path
+globs, per-skill resolve/read, agent annotation), and every composer focus asks for it.
+`dashboard/handlers/prompts_skill_catalog.py` keeps two prepared views
+([List answers kept while nothing changed](learn-cron-dashboard.md#list-answers-kept-while-nothing-changed-dashboardprepared_viewpy)):
+the rows, per loader and project (`_assemble_skills_catalog`), and the bytes that go out, per
+loader, project and agent (`_skills_body`). An unchanged list costs one pass of stats and no
+open, and its ETag answers a repeated request with a 304. Concurrent readers share the check
+and the build.
 
-**There is no stored result and no TTL, and that is what makes the invariant cheap.** The
-leader's rows are offered only while another reader for the same key is still inside
-`_assemble_skills_catalog`; when the last one leaves, they are dropped. So a read that is not
-part of a concurrent burst always scans current on-disk state, the base's recorded default
-("No result cache: the endpoint always reflects current on-disk state, so freshly
-created/installed skills appear immediately") is preserved, and **no mutation path anywhere
-owes the catalog an invalidation**.
+**A change shows in the next read, and no mutation path owes the page an invalidation.** One
+exception is the second row. The other is Windows: no stamp there shows a rewrite that restores
+size and time, so a list is read again after a minute (`read_facts.UNSEEN_REWRITE_AGE_S`).
+What finds a change:
 
-**The mechanism is one assembly lock per key** (`LoopBoundLock` values in a registry) — fast path, lock, re-check under it, where the re-check is the join. Per key
-rather than global, so readers of different projects still scan in parallel as the base did; the
-registry entry is dropped with the waiter count, and a test pins the parallelism.
+| Changed | Found by |
+|---|---|
+| a crew skill, by any writer of this process | the loader's catalog generation (`skill_listing_version.writes_seen`), moved before the writer answers |
+| a crew skill, by hand or by another process | the loader's own walk, as for every other reader of the loader: the first read after its TTL starts the walk, the read after that shows the change |
+| a skill in `~/.kiro/skills`, in a project, in an edition root or in the Kiro cloud replica | the stamps of its folder, its file and each link on the way |
+| an agent's `skill://` mapping | the parsed-spec snapshot, which stats the agents folders |
+| project trust, `skills.project_skills_enabled` | a count each write moves, and the files' stamps |
+| a credential folder, an app's mask row | `security/gate_state.canonical_gate_state`, which every path verdict of the build rests on |
+| a delivery count | the usage ledger; the rows stay, only the bytes are written again |
+
+Every request waits for this check. A partial list of a first walk still under way is never
+kept.
+
+The resolve view of a listing (`one_listing_view`, described under **Dashboard endpoints**
+below) lives in `handlers/_shared_skill_view.py` and lasts one build; no containment check
+uses it.
 
 **A project the build does not read takes the projectless key.** Every Bot works in its own
 folder (`workspace-member-<slug>`), so a person clicking down their Bots asks for one catalog
@@ -9457,13 +9532,14 @@ discovery worker the agent catalog and the agent folder checks need. The scale-b
 enough builds to fill the skill list pool, and a discovery read and a new reader's key check
 still get through. They also hold more key checks than the discovery pool has workers, and a
 discovery read still gets through.
-`_assemble_skills_catalog`'s docstring is authoritative for the contract — which readers can be
-served older rows, and the bound — so it stays next to the code it constrains and is spelled once.
+`_assemble_skills_catalog`'s docstring is authoritative for the contract — what a read shows, and
+its limits — so it stays next to the code it constrains and is spelled once.
 
-**The `?agent=` filter is deliberately NOT part of the key.** It is applied downstream as a
-comprehension over the assembled rows, and an end-to-end test drives two agents through the
-real endpoint in both orders to keep that true rather than merely currently-true — a join that
-ever shared the FILTERED result would fail whichever agent asked second.
+**The `?agent=` filter is deliberately NOT part of the rows' key.** It is applied downstream as a
+comprehension over the assembled rows, and only the written bytes are kept per agent. An
+end-to-end test drives two agents through the real endpoint in both orders to keep that true: a
+join that ever shared the FILTERED result would fail whichever agent asked second. An agent that
+maps no skill gets the bytes of the unfiltered list, held once for all of them.
 
 The `kirocrew-dev` family is repository-maintainer guidance, not user-project
 advice: isolated implementation, test authoring, PR delivery and monitoring belong
@@ -9545,12 +9621,21 @@ has no fingerprint and is not covered. `_is_user_authored` counts a packaged key
 the builtin sync's provenance marker, an app skill resolving into a provider
 root, and an edition root as shipped; everything else — user-created,
 `skills.extra_paths`, trusted project, mapped — is the user's. Every build asks
-this for every row, so the loader keeps the two path tests (edition root, a
+this for every row, so no build asks the disk row by row
+(`skill_runtime/walked_origins.py`). A catalog walk asks for all the rows it
+listed, each shared folder once, and its loader keeps the answers until its next
+walk or invalidation. Rows no walk of this process listed (the stored list a
+restart serves, a mapped file) are asked together by the first build that ranks
+them and kept as long. An answer counts for its path at the fingerprint it was
+asked with, and a marker written by hand shows at the next walk, like a skill
+added by hand; until then the row keeps its index position, its Context Budget tag
+and its place in the list of own skills a remote crew is told. For a
+row outside an index build the loader keeps the two path tests (edition root, a
 `realpath` into a provider root) per `(path, fingerprint)` in
 `_shipped_root_memo`, bounded by `_SHIPPED_ROOT_MEMO_MAX` and emptied by every
 catalog invalidation: the fingerprint is a stat of the resolved file, so a
 replaced file or a link pointed at another file resolves again, while the
-provenance-marker check runs on every call. A directory moved across a link with
+provenance-marker check runs on every such call. A directory moved across a link with
 its files untouched keeps its fingerprint and so its old index position until
 the file changes or the catalog is invalidated. A `skill://` mapping
 restricts availability, not eager body delivery. Directory, search, paginated
@@ -11306,9 +11391,9 @@ is. `origin` is `"user"` when the loader's `_is_user_authored` says so, `"app"`
 when the rest resolves into `<data home>/apps` (an installed app registered it),
 and `"builtin"` otherwise; the row shows it as a Yours / App / Built-in tag. The
 handler gives both path tests the row's stat fingerprint (the spelling of
-`list_skills()` rows): `_is_user_authored` answers from the loader's
-`(path, fingerprint)` memo and the apps test from `_budget_realpath_memo` beside
-it (both emptied on every catalog invalidation), so a repeat request resolves no
+`list_skills()` rows): `_is_user_authored` answers from the catalog walk or the
+loader's `(path, fingerprint)` memo, and the apps test from `_budget_realpath_memo`
+(all emptied on every catalog invalidation), so a repeat request resolves no
 unchanged skill's path, and `<data home>/apps` is resolved once per request, not
 once per row. A row whose stat fails is resolved every time.
 `deliveries` is `null` when untracked (no ledger entry),

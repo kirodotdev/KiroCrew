@@ -5,7 +5,7 @@ regex battery and serializes the result. On a multi-MB session, doing that on
 the event loop blocks it past the loop-stall watchdog's exit budget, which
 hard-exits the gateway. These tests pin the properties that prevent that:
 
-- ``_prepare_messages`` executes on a worker thread, never the loop thread.
+- The rows are rendered on a worker thread, never the loop thread.
 - Concurrent requests for the same slot serialize on the per-slot render lock
   (single-flight) instead of redacting the same corpus in parallel threads.
 - The offloaded response keeps the shape and content type the frontend reads.
@@ -22,7 +22,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import wire_render
 from kiro_crew.dashboard.state import _ChatSlot
 
 
@@ -44,29 +44,27 @@ def _slot_with_messages(state: Any, name: str, count: int) -> Any:
 
 class TestRenderRunsOffTheEventLoop:
     @pytest.mark.asyncio
-    async def test_prepare_messages_runs_on_a_worker_thread(
+    async def test_rows_are_rendered_on_a_worker_thread(
         self, state: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The redaction pass must not execute on the loop thread."""
         _slot_with_messages(state, "chat-1", 6)
         loop_thread = threading.get_ident()
         seen: list[int] = []
-        real = chat_handlers._prepare_messages
+        real = wire_render.prepare_message_rows
 
-        def _spy(
-            messages: list[dict], running: bool, *, live_child: str, workspace: str = ""
-        ) -> list[dict]:
+        def _spy(*args: Any, **kwargs: Any) -> Any:
             seen.append(threading.get_ident())
-            return real(messages, running, live_child=live_child, workspace=workspace)
+            return real(*args, **kwargs)
 
-        monkeypatch.setattr(chat_handlers, "_prepare_messages", _spy)
+        monkeypatch.setattr(wire_render, "prepare_message_rows", _spy)
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/chat-1")
             assert resp.status == 200
             body = await resp.json()
 
         assert body["total"] == 6
-        assert seen, "render never invoked _prepare_messages"
+        assert seen, "no row was rendered"
         assert all(t != loop_thread for t in seen)
 
     @pytest.mark.asyncio
@@ -75,14 +73,12 @@ class TestRenderRunsOffTheEventLoop:
     ) -> None:
         """The per-slot lock keeps at most ONE render in flight at a time."""
         _slot_with_messages(state, "chat-1", 4)
-        real = chat_handlers._prepare_messages
+        real = wire_render.prepare_message_rows
         gauge_lock = threading.Lock()
         active = 0
         max_active = 0
 
-        def _slow(
-            messages: list[dict], running: bool, *, live_child: str, workspace: str = ""
-        ) -> list[dict]:
+        def _slow(*args: Any, **kwargs: Any) -> Any:
             nonlocal active, max_active
             with gauge_lock:
                 active += 1
@@ -92,9 +88,9 @@ class TestRenderRunsOffTheEventLoop:
             time.sleep(0.05)
             with gauge_lock:
                 active -= 1
-            return real(messages, running, live_child=live_child, workspace=workspace)
+            return real(*args, **kwargs)
 
-        monkeypatch.setattr(chat_handlers, "_prepare_messages", _slow)
+        monkeypatch.setattr(wire_render, "prepare_message_rows", _slow)
         async with TestClient(TestServer(_make_app(state))) as client:
             resps = await asyncio.gather(*[client.get("/api/chat/slots/chat-1") for _ in range(3)])
             assert [r.status for r in resps] == [200, 200, 200]

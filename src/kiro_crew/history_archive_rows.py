@@ -21,7 +21,9 @@ import mmap
 import os
 import threading
 from array import array
+from bisect import bisect_right
 from pathlib import Path
+from typing import NamedTuple
 
 from kiro_crew import history_late_results as late
 from kiro_crew.history_archive_text import (
@@ -153,6 +155,51 @@ def warm_newest_offsets(base_dir: Path, stem: str) -> None:
     worker.start()
 
 
+class Segment(NamedTuple):
+    """A ``rotate`` segment with archived rows, as the chat's record counts them."""
+
+    path: Path
+    #: How many of the chat's archived rows come before this segment's.
+    first: int
+    rows: int
+
+
+def recorded_segments(base_dir: Path, live: Path) -> list[Segment] | None:
+    """The segments that hold the rows archived from the transcript *live*, oldest first.
+
+    ``None`` when the record does not vouch for the archive as it is on disk. BLOCKING.
+    Raises ``OSError`` when the archive directory cannot be listed.
+    """
+    stem = live.stem
+    if rotated_row_count(base_dir, stem, live) is None:
+        return None
+    _head, known = _load_record(_record_file(base_dir, stem))
+    segments: list[Segment] = []
+    first = 0
+    for path in rotated_segment_paths(base_dir, stem):
+        entry = known.get(path.name)
+        if not isinstance(entry, list) or len(entry) not in _ENTRY_LENGTHS:
+            return None
+        if entry[2]:
+            segments.append(Segment(path, first, entry[2]))
+            first += entry[2]
+    return segments
+
+
+def row_at(segment: Segment, place: int) -> tuple[int, int, int] | None:
+    """The row of *segment* whose line holds byte *place*: its number there, its start, its end.
+
+    ``None`` when no row does. Raises ``OSError`` when the segment cannot be read, or has
+    other rows than its record says.
+    """
+    offsets = _row_offsets(segment.path)
+    if offsets is None or len(offsets[0]) != segment.rows:
+        raise OSError(f"{segment.path.name} has other rows than its record says")
+    starts, ends = offsets
+    row = bisect_right(starts, place) - 1
+    return (row, starts[row], ends[row]) if row >= 0 and place < ends[row] else None
+
+
 def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list[dict] | None:
     """Rows ``[start, end)`` of the rows size rotation archived from the transcript *live*.
 
@@ -161,19 +208,15 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
     for the archive as it is on disk, or a row does not read back. BLOCKING.
     Raises ``OSError`` when the archive directory cannot be listed.
     """
-    stem = live.stem
-    if start >= end or rotated_row_count(base_dir, stem, live) is None:
+    segments = None if start >= end else recorded_segments(base_dir, live)
+    if segments is None:
         return None
-    _head, known = _load_record(_record_file(base_dir, stem))
     rows: list[dict] = []
     after: list[tuple[Path, int]] = []  # the files that hold the rows after these
-    first = 0
-    for path in rotated_segment_paths(base_dir, stem):
-        entry = known.get(path.name)
-        if not isinstance(entry, list) or len(entry) not in _ENTRY_LENGTHS:
-            return None
-        count = entry[2]
-        if count and first < end and start < first + count:
+    total = 0
+    for path, first, count in segments:
+        total = first + count
+        if first < end and start < total:
             offsets = _row_offsets(path)
             if offsets is None or len(offsets[0]) != count:
                 return None
@@ -189,10 +232,9 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
             except (OSError, ValueError, RecursionError):
                 return None
             after = [(path, ends[min(end - first, count) - 1])]
-        elif count and first >= end:
+        elif first >= end:
             after.append((path, 0))
-        first += count
-    if len(rows) != min(end, first) - start:
+    if len(rows) != min(end, total) - start:
         return None
     try:
         # An earlier release archived rows without the results that later rows carry for them.
@@ -201,4 +243,11 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
         return None
 
 
-__all__ = ["read_rotated_range", "warm_newest_offsets", "warm_row_offsets"]
+__all__ = [
+    "Segment",
+    "read_rotated_range",
+    "recorded_segments",
+    "row_at",
+    "warm_newest_offsets",
+    "warm_row_offsets",
+]

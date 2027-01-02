@@ -2,8 +2,8 @@
  *
  *  Set by a surface that opens a chat from outside the chat page (Search all
  *  chats), and taken by the chat page's transcript jumps once the named slot is
- *  active and its window belongs to it. The page then pages back to the message
- *  with the same jump the pins and `?msg=` deep links use, and highlights it.
+ *  active and its window belongs to it. The page then goes to the message with
+ *  the same jump the pins and `?msg=` deep links use, and highlights it.
  *  In memory only: a reload drops a jump that was never taken. */
 import { useSyncExternalStore } from 'react'
 import { registerModuleStateReset } from './moduleStateReset'

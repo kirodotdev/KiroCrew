@@ -14,6 +14,9 @@ Inside a pass a swap goes unseen until the pass ends. A pass lasts one call (a l
 record can wait up to its flush timeout inside it). The crew log and ledger roots are
 hidden from sandboxed processes, so only a writer that could already write the record
 itself could make such a swap.
+
+A coroutine's pass covers the worker threads it awaits in turn: ``asyncio.to_thread``
+copies the context. The member records are hidden from sandboxed processes as well.
 """
 
 from __future__ import annotations
@@ -46,6 +49,9 @@ class _Pass:
 #: The running pass on this context, or ``None`` outside one.
 _current: "ContextVar[_Pass | None]" = ContextVar("kiro_crew_resolved_pass", default=None)
 
+#: Told apart from a held ``None``.
+_NOT_HELD = object()
+
 
 def _live() -> "_Pass | None":
     found = _current.get()
@@ -77,8 +83,10 @@ def once_per_pass(key: "tuple[str, ...]", compute: "Callable[[], _T]") -> _T:
     running = _live()
     if running is None:
         return compute()
-    if key in running.values:
-        return running.values[key]  # type: ignore[return-value]
+    # One step: the pass may end on another thread, which empties the values.
+    found = running.values.get(key, _NOT_HELD)
+    if found is not _NOT_HELD:
+        return found  # type: ignore[return-value]
     value = compute()
     running.values[key] = value
     return value

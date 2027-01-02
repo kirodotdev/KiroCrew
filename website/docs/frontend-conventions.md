@@ -1092,6 +1092,8 @@ be answered, and it would take the connection of a chat the person opens. Mark o
 screen is wrong without it. A `withDeadline` around a read that is kept back starts when the read
 goes out.
 A layer nobody can use before then mounts inside `AfterFirstScreen`.
+To run something after the paint of what is committed now, use `runAfterPaint`
+(`src/lib/pageDrawn.ts`).
 
 A request about a chat that a starting gateway has not brought back yet is answered
 `409 session_loading`. The transport asks again for up to a minute, a read by itself and the

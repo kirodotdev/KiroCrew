@@ -587,7 +587,7 @@ export function usePinning<T>(ctx: {
   getH: HeightGetter
   setWindowRange: SetWindowRange
   follow: FollowState
-  reading: Pick<ReadingPositionEntry, 'settleGateRef' | 'restoreOwnsPosition'>
+  reading: Pick<ReadingPositionEntry, 'settleGateRef' | 'restoreOwnsPosition' | 'dropOwedRestore'>
 }): Pinning {
   const { followOutput, overscan, scrollerRef, itemsRef, runActiveRef, getH, setWindowRange } = ctx
   // Live prices for scrollToBottom without making it depend on `getH`.
@@ -617,7 +617,7 @@ export function usePinning<T>(ctx: {
     scrollIntentLeft,
     writeScrollTop,
   } = ctx.follow
-  const { settleGateRef, restoreOwnsPosition } = ctx.reading
+  const { settleGateRef, restoreOwnsPosition, dropOwedRestore } = ctx.reading
 
   // A pin HELD for in-flight scroll intent (see pinAuto) is not a pin skipped:
   // if the intent never scrolls -- the reader clicked the scrollbar thumb
@@ -1177,6 +1177,7 @@ export function usePinning<T>(ctx: {
       if (count === 0) return
       // Explicit navigation owns the position from here (utils/panelSlide).
       releaseReadingPosition(el)
+      dropOwedRestore()
       const t = Math.max(0, Math.min(count - 1, Math.floor(index)))
       setWindowRange(computeJumpWindow(t, count, overscan))
       requestAnimationFrame(() => {
@@ -1193,7 +1194,7 @@ export function usePinning<T>(ctx: {
         writeScrollTop(el, scrollTop, behavior, 'release', 'toIndex')
       })
     },
-    [overscan, getH, scrollerRef, writeScrollTop, itemsRef, setWindowRange, stickRef],
+    [overscan, getH, scrollerRef, writeScrollTop, itemsRef, setWindowRange, stickRef, dropOwedRestore],
   )
 
   const scrollToBottom = useCallback(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from '../../pages/chat/types'
-import { anchorAltIdFor, leadMessage, msgIdentityKey, rowOfMessage, stableAnchorIdFor, turnLeadKey, uniqueRowKeys, virtualKeyFor } from './rowKeys'
+import { anchorAltIdFor, heldRowKeys, leadMessage, msgIdentityKey, rowOfMessage, stableAnchorIdFor, turnLeadKey, uniqueRowKeys, virtualKeyFor } from './rowKeys'
 
 const msg = (ts: string, role = 'assistant', mid?: string): ChatMessage =>
   ({ role, content: ts, ts, ...(mid ? { meta: { mid } } : {}) }) as ChatMessage
@@ -82,5 +82,61 @@ describe('rowKeys', () => {
     const rows: DisplayItem[] = [single(older), single(newer)]
     expect(rowOfMessage(rows, newer, key)).toBe(1)
     expect(rowOfMessage(rows, { ...newer }, key)).toBe(0)
+  })
+})
+
+describe('heldRowKeys', () => {
+  /** A list that is all one turn: the steps `from` to `to` of it, and its prompt if loaded. */
+  const steps = (from: number, to: number, prompt = false): DisplayItem[] => [turn([
+    ...(prompt ? [single(msg('u', 'user'))] : []),
+    ...Array.from({ length: to - from }, (_, i) => single(msg(`a${from + i}`))),
+  ])]
+  const keyer = () => {
+    const held = new Map<string, string>()
+    return (items: DisplayItem[], preferred?: (it: DisplayItem) => string | undefined) => heldRowKeys(items, key, held, preferred)
+  }
+
+  it('keeps the key of one long turn while pages land at both of its ends', () => {
+    const keys = keyer()
+    const first = keys(steps(10, 20))
+    expect(keys(steps(10, 30))).toEqual(first)
+    expect(keys(steps(0, 30))).toEqual(first)
+    expect(keys(steps(0, 40, true))).toEqual(first)
+    // The plain key names such a turn by its first message, and a page above changes that.
+    expect(uniqueRowKeys(steps(0, 30), key)).not.toEqual(first)
+  })
+
+  it('keeps it when both ends grow at once, and when the next turn arrives below it', () => {
+    const keys = keyer()
+    const first = keys(steps(10, 20))
+    const next = single(msg('u2', 'user'))
+    expect(keys([...steps(5, 25), next])).toEqual([first[0], 'row-u2'])
+  })
+
+  it('gives every other row the key it has in any list', () => {
+    const rows: DisplayItem[] = [single(msg('u1', 'user')), turn([single(msg('u2', 'user')), single(msg('a2'))]), group([msg('g1'), msg('g2')])]
+    expect(keyer()(rows)).toEqual(uniqueRowKeys(rows, key))
+  })
+
+  it('takes the key a host prefers, and holds on to it', () => {
+    const keys = keyer()
+    expect(keys(steps(10, 20), () => 'app-turn')).toEqual(['app-turn'])
+    expect(keys(steps(5, 20))).toEqual(['app-turn'])
+  })
+
+  it('keeps the key a row has when a page makes the host prefer another, and still asks the host', () => {
+    const keys = keyer()
+    const first = keys(steps(10, 20))
+    const asked: DisplayItem[] = []
+    const rows = steps(10, 30)
+    expect(keys(rows, (it) => { asked.push(it); return 'app-turn' })).toEqual(first)
+    expect(asked).toEqual(rows)
+  })
+
+  it('never gives two rows one key when a turn falls apart', () => {
+    const keys = keyer()
+    keys(steps(0, 4))
+    const apart: DisplayItem[] = [turn([single(msg('a0')), single(msg('a1'))]), turn([single(msg('a2')), single(msg('a3'))])]
+    expect(new Set(keys(apart)).size).toBe(2)
   })
 })

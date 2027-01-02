@@ -10,6 +10,7 @@ lift/strip/no-clobber/type-guard contract directly, independent of any caller.
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 from sidecar_fault_helpers import fail_one_sidecar_read
@@ -402,3 +403,23 @@ def test_begin_without_current_only_sets_pending():
     agent_state.begin_managed_write(name, "firstbytes")
     assert agent_state.managed_digest_matches(name, "firstbytes") is True
     assert agent_state.get_managed_digest(name) is None  # finalized still unset
+
+
+def test_every_write_that_may_have_changed_the_file_is_counted(monkeypatch):
+    """A kept answer that read the sidecar ends with the count."""
+    agent_state.set_model_managed("kirocrew", False)
+    before = agent_state.state_writes()
+    agent_state.set_model_managed("kirocrew", False)
+    # Windows cannot tell that the file already holds this, so it writes again.
+    assert agent_state.state_writes() == before + (sys.platform == "win32")
+    before = agent_state.state_writes()
+    agent_state.set_fork_info("writer", "reviewer", "shared")
+    assert agent_state.state_writes() == before + 1
+
+    def fails(*_args, **_kwargs):
+        raise OSError("after the rename")
+
+    monkeypatch.setattr(agent_state, "atomic_write", fails)
+    with pytest.raises(OSError, match="after the rename"):
+        agent_state.clear_fork_info("writer")
+    assert agent_state.state_writes() == before + 2

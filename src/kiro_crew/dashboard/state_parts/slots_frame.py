@@ -33,7 +33,8 @@ from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slack_session_list import slack_row_stamper
 from kiro_crew.dashboard.slot_read_state import read_state_of
-from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
+from kiro_crew.dashboard.slot_row_memo import MISSING, ROW_MEMO, pass_memo, recall, remember
+from kiro_crew.dashboard.slot_row_memo import row_memo_context as _row_memo_context
 from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
@@ -775,7 +776,7 @@ def _slot_link_projection(
     Inside a ``serialize_slots`` pass the result is memoized per slot (see
     ``slot_row_memo``). Everything it reads is in the key: the session map's
     mutation counter (every link, pause flag and nonce lives there), the
-    registered transports (``live``), the redaction stamp (``target``), and the
+    registered transports (``live``), what masks a ``target``, and the
     slot's session key and legacy Slack fields. The counter is read when the
     pass starts, before any row is built, so a mutation landing mid-pass
     costs one recompute on the next pass and is never hidden.
@@ -786,7 +787,7 @@ def _slot_link_projection(
     import kiro_crew.dashboard.chat_utils as _cu
 
     session_key = _cu.effective_session_key(slot)
-    ctx = ROW_MEMO.get()
+    ctx = pass_memo()
     key: tuple[object, ...] | None = None
     if ctx is not None and ctx.links is not None:
         key = (
@@ -796,16 +797,16 @@ def _slot_link_projection(
             getattr(slot, "_slack_thread_ts", None),
             getattr(slot, "_slack_channel", None),
         )
-        memo = slot._slot_links_memo
-        if memo is not None and memo[0] == key:
+        held = recall(slot._slot_links_memo, key)
+        if held is not MISSING:
             ctx.counts["links_hit"] += 1
-            return memo[1]
+            return held
         ctx.counts["links_miss"] += 1
     result = _build_slot_links(self, slot, session_key)
     if key is not None:
         # Stored and returned as is: the row embeds the list and nothing
         # downstream writes into it.
-        slot._slot_links_memo = (key, result)
+        slot._slot_links_memo = remember(slot._slot_links_memo, key, result)
     return result
 
 
@@ -1098,46 +1099,6 @@ def _resume_waiting(state: DashboardState, key: str) -> bool:
     if getattr(state, "_boot_resume_settled", False):
         return False
     return key in (getattr(state, "_boot_resume_held", None) or ())
-
-
-def _row_memo_context(state: "DashboardState") -> RowMemoContext | None:
-    """The global halves of the per-slot row memo keys, or ``None`` to memo nothing.
-
-    ``None`` inside a scope that changes the display battery's answer. The link
-    part is ``None`` (links unmemoized) unless the session manager reports a
-    real ``(map id, counter)`` generation: a test double answers with a mock.
-    """
-    # circular import: chat_utils_display imports dashboard.state at module scope.
-    from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
-
-    redaction = display_redaction_stamp()
-    if redaction is None:
-        return None
-    sessions = getattr(state, "sessions", None)
-    reader = getattr(sessions, "session_map_generation", None)
-    generation = reader() if callable(reader) else None
-    links: tuple[object, ...] | None = None
-    if type(generation) is tuple:
-        transports = getattr(state, "channel_transports", None) or {}
-        links = (
-            id(sessions),
-            generation,
-            tuple(
-                (
-                    channel_type,
-                    id(transport),
-                    bool(
-                        getattr(
-                            getattr(transport, "capabilities", None),
-                            "supports_proactive_send",
-                            False,
-                        )
-                    ),
-                )
-                for channel_type, transport in list(transports.items())
-            ),
-        )
-    return RowMemoContext(redaction=redaction, links=links)
 
 
 def serialize_slots(

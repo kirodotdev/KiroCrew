@@ -98,6 +98,7 @@ import ChatTranscriptView from './chat/page/ChatTranscriptView'
 import { cardMaySend } from './chat/page/composerSend'
 import { requestSlotReveal } from '../store/chatSlice'
 import { transcriptShownFor } from '../hooks/useAckCronNotesInView'
+import { createTestStore, renderWithProviders } from '../test/helpers'
 
 // Placeholder Slack thread timestamps (the link builder needs ``\d{10}.\d{6}``);
 // expected permalinks are built from them, never written out.
@@ -164,7 +165,7 @@ describe('SessionsSidebarChrome', () => {
     const expandSidebar = vi.fn()
     const close = vi.fn()
     const focus = vi.fn()
-    render(<SessionsSidebarChrome {...props<SidebarProps>({
+    renderWithProviders(<SessionsSidebarChrome {...props<SidebarProps>({
       embedMode: 'chat', isMobile: false, filteredSlots: [], effectiveSidebarWidth: 280, containerH: 600,
       flyoutEligible: true, expandSidebar, flyoutTriggerRef: { current: { focus } as unknown as HTMLButtonElement },
       flyoutSurfaceRef: { current: null },
@@ -181,17 +182,14 @@ describe('SessionsSidebarChrome', () => {
   it('hands the flyout the person\'s rows, not the page\'s list that keeps a crew member', () => {
     const root = { key: 'root', title: 'Crew chat', messages: 1, running: false, crew_mode_root: true }
     const member = { key: 'member', title: 'A crew member', messages: 1, running: false, crew_root: 'root' }
-    render(<SessionsSidebarChrome {...props<SidebarProps>({
-      embedMode: 'chat', isMobile: false,
-      // The page keeps the crew member (its active slot must stay listed)...
-      filteredSlots: [root, member] as never,
-      // ...and the flyout gets the person's rows, which `pageEnvironment` derives with `crewModeView`.
-      personSlots: [root] as never,
-      effectiveSidebarWidth: 280, containerH: 600,
+    // The flyout reads the store's rows and leaves the crew member out, which the page's own list keeps.
+    const store = createTestStore({ dashboard: { ...createTestStore().getState().dashboard, slots: [root, member] as never } })
+    renderWithProviders(<SessionsSidebarChrome {...props<SidebarProps>({
+      embedMode: 'chat', isMobile: false, filteredSlots: [root, member] as never, effectiveSidebarWidth: 280, containerH: 600,
       flyoutEligible: true, expandSidebar: vi.fn(), flyoutTriggerRef: { current: null },
       flyoutSurfaceRef: { current: null },
       flyout: { open: true, openedBy: 'pointer', close: vi.fn(), surfaceProps: {} } as never,
-    })} />)
+    })} />, { store })
     expect(seen.flyout!.slots.map(s => s.key)).toEqual(['root'])
   })
 })

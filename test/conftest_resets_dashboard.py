@@ -478,7 +478,7 @@ def _forget_followed_crew_boards():
     """
     mod = sys.modules.get("kiro_crew.dashboard.crew_work")
     # ``getattr``: prove.py runs these tests against the base's module too.
-    for name in ("_asks", "_asks_only"):
+    for name in ("_asks", "_asks_only", "_moved_at"):
         if held := getattr(mod, name, None):
             held.clear()
 

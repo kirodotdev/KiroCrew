@@ -349,6 +349,8 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
     is read quote-blind: a backtick there may be live once the inner reader sees it
     again, and skipping it would hide a self-restart.
     """
+    if not any(opener in text for opener in _SUBSTITUTION_OPENERS):
+        return []  # every body starts at an opener
     if raw_source and not any(m in text for m in ("#", "<<", "$", "\\")):
         if not any(ch < " " for ch in text) and _only_single_quoted_openers(text):
             if _is_message_flag_command(text):

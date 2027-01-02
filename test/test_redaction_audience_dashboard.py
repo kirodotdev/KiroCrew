@@ -432,38 +432,30 @@ def test_a_frame_past_the_memo_bound_is_redacted_and_not_kept(monkeypatch):
 # ── caches an owner's read must not fill for everyone ──
 
 
-async def _read_history(state, user: str) -> str:
+async def _read_history(state, user: str, query: str = "") -> str:
     app = _make_app(state)
     app.middlewares.insert(0, _as_caller(user))
     app.middlewares.insert(2, redaction_audience.redaction_audience_middleware)
     async with TestClient(TestServer(app)) as client:
-        response = await client.get(f"/api/chat/slots/{_SLOT}")
+        response = await client.get(f"/api/chat/slots/{_SLOT}{query}")
         assert response.status == 200
         return await response.text()
 
 
 @pytest.mark.asyncio
 async def test_an_owners_history_read_does_not_fill_a_non_owners(state, monkeypatch):
-    """The row render memo is keyed by what the rows' own CHAT seam answers, so the
-    owner's read with redaction off, and the memo fill it starts, leave nothing a
-    teammate's read can hit."""
+    """The row render memo is keyed by what the rows' own CHAT seam answers, so the rows
+    the owner's read keeps with redaction off are nothing a teammate's read can hit."""
     from kiro_crew.dashboard import wire_render
 
-    monkeypatch.setattr(wire_render, "FILL_DELAY_S", 0)
-    # This test's own fill table, so fills other tests left running cannot refuse it.
-    monkeypatch.setattr(wire_render, "_fills", set())
-    monkeypatch.setattr(wire_render, "_scopes", type(wire_render._scopes)())
     monkeypatch.setattr(redaction_seams, "_redaction_off", True)
     state.get_slot(_SLOT).append("assistant", _produced(_TEXT))
-    assert _CREDENTIAL in await _read_history(state, "local-app")
-    await async_wait_until(
-        lambda: any(kind == wire_render._FILLED for kind, _n in wire_render._scopes.values()),
-        timeout=FALLBACK_TIMEOUT_SECS,
-        describe=lambda: dict(wire_render._scopes),
-    )
-    shown = await _read_history(state, "teammate-7")
+    assert _CREDENTIAL in await _read_history(state, "local-app", "?limit=10")
+    assert wire_render.render_memo_info()[0] > 0
+    shown = await _read_history(state, "teammate-7", "?limit=10")
     assert _CREDENTIAL not in shown
     assert "the token is " in shown
+    assert _CREDENTIAL in await _read_history(state, "local-app", "?limit=10")
 
 
 def test_an_owners_preview_does_not_fill_a_non_owners(monkeypatch):
@@ -473,16 +465,17 @@ def test_an_owners_preview_does_not_fill_a_non_owners(monkeypatch):
     monkeypatch.setattr(redaction_seams, "_redaction_off", True)
     text = f"{_TEXT} (preview {id(object())})"
     assert _CREDENTIAL in chat_utils._redacted_preview(text, 200)
+    as_written = chat_utils.display_redaction_stamp()
     with always_scan():
         assert _CREDENTIAL not in chat_utils._redacted_preview(text, 200)
-        assert chat_utils.display_redaction_stamp() is not None
-    assert chat_utils.display_redaction_stamp() is None
+        assert chat_utils.display_redaction_stamp() != as_written
+    assert chat_utils.display_redaction_stamp() == as_written
 
 
 def test_an_owners_slot_list_does_not_fill_the_row_memo_a_teammate_reads(state, monkeypatch):
-    """The sidebar row memos are keyed by ``display_redaction_stamp``, which names no
-    pass that stands down: the owner's list with redaction off leaves nothing a
-    teammate's list can hit."""
+    """The sidebar row memos are keyed by ``display_redaction_stamp``, which says when a
+    pass stands down: the owner's list with redaction off leaves nothing a teammate's
+    list can hit."""
     from kiro_crew.security.redaction_switch import always_scan
 
     monkeypatch.setattr(redaction_seams, "_redaction_off", True)

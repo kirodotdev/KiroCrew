@@ -14,15 +14,25 @@ Each memo here is keyed on the inputs of the value it stands for:
   give an equal answer even after an in-place edit that bumped nothing. A
   scan that read more than ``MAX_MEMO_TAIL`` rows stores nothing, so a slot
   mid tool-heavy turn or mid stream is recomputed every pass, as before;
-- redacted strings on the text plus ``display_redaction_stamp()``, the same
-  material the display caches fold into their own keys;
+- redacted strings on the text plus ``display_redaction_stamp()``, which names
+  every rule the display battery reads, or that the battery hands this pass's
+  text back as written;
 - the channel-link rows on the session map's mutation counter, the slot's
-  own legacy Slack fields and the registered transports. The counter is the
-  one key a writer must move; a source guard checks that every map writer does;
+  own legacy Slack fields, the registered transports and what masks a link
+  target. The counter is the one key a writer must move; a source guard checks
+  that every map writer does;
 - the bare audience's source-link chips (``slot_transcript.to_dict``) on the
   identity of the extracted link list, which extraction rebuilds on every
   rerun. The owner and dashboard-user chips read the check-status and
   public-repo caches and audit, so they are rebuilt every pass.
+
+The owner reads the rows as written while redaction is off and every other
+reader reads them masked, so passes for the two differ in their stamp alone. A
+memo keeps the answers of the last :data:`MEMO_ANSWERS` stamps, and neither
+reader is ever given the other's: an answer is found only under its own stamp.
+The stamp names how often the setting changed, so no answer outlives a change,
+and a pass the setting changes under computes the rows it has left
+(:func:`pass_memo`).
 
 The summary and title memos are not stored when what they would keep counts
 more than ``MAX_MEMO_TEXT``, so a very long reply or title is recomputed each
@@ -45,6 +55,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
 
+from kiro_crew import redaction_seams
 from kiro_crew.clear_command import CONVERSATION_RESET_KIND, CONVERSATION_RESET_ROLE
 from kiro_crew.constants import (
     _TRAILING_CONTROL_LINES_RE,
@@ -71,21 +82,109 @@ from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.preview_text import hidden_invisible_assistant_row
 
 
+def published_setting() -> tuple[bool, int]:
+    """The owner's redaction setting as last published here, and how often it changed."""
+    return redaction_seams.published_off(), redaction_seams.generation()
+
+
 @dataclass(frozen=True)
 class RowMemoContext:
     """The per-pass halves of the memo keys, read once by ``serialize_slots``."""
 
-    #: ``display_redaction_stamp()``; a pass inside a battery-changing scope
-    #: sets no context at all.
+    #: ``display_redaction_stamp()``.
     redaction: tuple[object, ...]
-    #: Session-map generation plus registered transports, or ``None`` when the
-    #: session manager offers no generation (a test double): links unmemoized.
+    #: Session-map generation, registered transports and what masks a link target,
+    #: or ``None`` when the session manager offers no generation (a test double):
+    #: links unmemoized.
     links: tuple[object, ...] | None
     #: Hits and misses per memo in this pass, logged at debug level when it ends.
     counts: Counter[str] = field(default_factory=Counter, compare=False)
+    #: :func:`published_setting` from before the other fields were read.
+    published: tuple[bool, int] = field(default_factory=published_setting, compare=False)
 
 
 ROW_MEMO: ContextVar[RowMemoContext | None] = ContextVar("slot_row_memo", default=None)
+
+
+def pass_memo() -> RowMemoContext | None:
+    """The running pass's memo context, or ``None`` when a redacted value must be computed.
+
+    ``None`` outside a pass, and for the rest of a pass the owner's redaction setting
+    changed under: a yielding pass lets a request change it between two rows, and
+    every row built from then on reads the new setting.
+    """
+    ctx = ROW_MEMO.get()
+    if ctx is None or ctx.published != published_setting():
+        return None
+    return ctx
+
+
+def row_memo_context(state: Any) -> RowMemoContext:
+    """The global halves of the per-slot memo keys for a pass over *state*'s slots.
+
+    The link part is ``None`` (links unmemoized) unless the session manager reports a
+    real ``(map id, counter)`` generation: a test double answers with a mock. It names
+    what ``slots_frame._redacted_link_target`` reads besides the target: that pass runs
+    in this context, not in the chat seam the redaction stamp stands for.
+    """
+    # circular import: chat_utils_display imports dashboard.state, which imports this module.
+    from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
+    from kiro_crew.security import redaction
+    from kiro_crew.security.redaction_switch import credential_pass_bypassed
+
+    # Read first: a setting that changes after this line ends the memo (``pass_memo``).
+    published = published_setting()
+    stamp = display_redaction_stamp()
+    sessions = getattr(state, "sessions", None)
+    reader = getattr(sessions, "session_map_generation", None)
+    generation = reader() if callable(reader) else None
+    links: tuple[object, ...] | None = None
+    if type(generation) is tuple:
+        transports = getattr(state, "channel_transports", None) or {}
+        links = (
+            id(sessions),
+            generation,
+            credential_pass_bypassed(),
+            redaction._token_param_exempt_prefixes(),
+            tuple(
+                (
+                    channel_type,
+                    id(transport),
+                    bool(
+                        getattr(
+                            getattr(transport, "capabilities", None),
+                            "supports_proactive_send",
+                            False,
+                        )
+                    ),
+                )
+                for channel_type, transport in list(transports.items())
+            ),
+        )
+    return RowMemoContext(redaction=stamp, links=links, published=published)
+
+
+#: How many stamps a memo keeps an answer for: the owner's and everybody else's.
+MEMO_ANSWERS = 2
+
+#: A memo's answers, newest first, each under the key it was computed for.
+Answers = tuple[tuple[object, Any], ...]
+
+#: What :func:`recall` returns when no answer is held under the key.
+MISSING = object()
+
+
+def recall(answers: Answers | None, key: object) -> Any:
+    """The value *answers* hold under *key*, or :data:`MISSING`."""
+    for held, value in answers or ():
+        if held == key:
+            return value
+    return MISSING
+
+
+def remember(answers: Answers | None, key: object, value: Any) -> Answers:
+    """*value* under *key* and the newest other answers, :data:`MEMO_ANSWERS` in all."""
+    return ((key, value), *(answers or ())[: MEMO_ANSWERS - 1])
 
 
 class RowsProbe(Sequence[Any]):
@@ -621,14 +720,17 @@ def memo_row_summary(
     slot: Any, rows: Sequence[Any], compute: Callable[[Sequence[Any]], RowSummary]
 ) -> RowSummary:
     """``compute(rows)``, reused while the rows it read are unchanged."""
-    ctx = ROW_MEMO.get()
+    ctx = pass_memo()
     if ctx is None:
         return compute(rows)
     size = len(rows)
     memo = slot._row_summary_memo
-    if memo is not None:
-        stamp, memo_size, tail, summary = memo
-        if memo_size == size and stamp == ctx.redaction and tail == list(rows[size - len(tail) :]):
+    tail: list[Any] = []
+    answers: Answers = ()
+    if memo is not None and memo[0] == size and memo[1] == list(rows[size - len(memo[1]) :]):
+        _, tail, answers = memo
+        summary = recall(answers, ctx.redaction)
+        if summary is not MISSING:
             ctx.counts["summary_hit"] += 1
             return summary
     ctx.counts["summary_miss"] += 1
@@ -637,14 +739,16 @@ def memo_row_summary(
     if size - probe.low > MAX_MEMO_TAIL:
         slot._row_summary_memo = None
         return summary
-    # Each row and its ``meta`` are copied, so an in-place edit of either (a
-    # streamed chunk's content, ``meta["done"]`` on a finished stream) shows as
-    # a difference at the next compare. No writer edits anything deeper.
-    tail = [_copy_row(row) for row in rows[probe.low :]]
-    if not _within_budget((tail, summary), MAX_MEMO_TEXT):
-        slot._row_summary_memo = None
-        return summary
-    slot._row_summary_memo = (ctx.redaction, size, tail, summary)
+    if size - probe.low > len(tail):
+        # Each row and its ``meta`` are copied, so an in-place edit of either (a
+        # streamed chunk's content, ``meta["done"]`` on a finished stream) shows as
+        # a difference at the next compare. No writer edits anything deeper. The
+        # longest tail a scan read stands for every answer kept beside it.
+        tail = [_copy_row(row) for row in rows[probe.low :]]
+    answers = remember(answers, ctx.redaction, summary)
+    while answers and not _within_budget((tail, answers), MAX_MEMO_TEXT):
+        answers = answers[:-1]
+    slot._row_summary_memo = (size, tail, answers) if answers else None
     return summary
 
 
@@ -652,17 +756,19 @@ def memo_redacted(
     slot: Any, texts: tuple[str, ...], redact: Callable[[str], str]
 ) -> tuple[str, ...]:
     """``redact`` of each of *texts* (the row's title fields), memoized per slot."""
-    ctx = ROW_MEMO.get()
+    ctx = pass_memo()
     if ctx is None:
         return tuple(redact(text) for text in texts)
     memo = slot._row_redacted_memo
-    if memo is not None and memo[0] == ctx.redaction and memo[1] == texts:
+    answers: Answers = memo[1] if memo is not None and memo[0] == texts else ()
+    out = recall(answers, ctx.redaction)
+    if out is not MISSING:
         ctx.counts["redacted_hit"] += 1
-        return memo[2]
+        return out
     ctx.counts["redacted_miss"] += 1
     out = tuple(redact(text) for text in texts)
-    if not _within_budget((texts, out), MAX_MEMO_TEXT):
-        slot._row_redacted_memo = None
-        return out
-    slot._row_redacted_memo = (ctx.redaction, texts, out)
+    answers = remember(answers, ctx.redaction, out)
+    while answers and not _within_budget((texts, answers), MAX_MEMO_TEXT):
+        answers = answers[:-1]
+    slot._row_redacted_memo = (texts, answers) if answers else None
     return out

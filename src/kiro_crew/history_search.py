@@ -199,6 +199,7 @@ if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
     from kiro_crew.history_vectors import SessionVectorStore
     from kiro_crew.history_vectors_search import Routed, VectorLeg
+    from kiro_crew.platform_compat_dirs import DirectoryEntry
 
 
 SEARCH_MIN_CHARS = 2  # shortest query string that triggers backend search
@@ -473,7 +474,7 @@ class SessionCatalogProjection:
         newest = heapq.nlargest(max_entries, _stats())
         return [(stem, mtime) for mtime, stem in newest], counted > max_entries
 
-    def _listing_row(self, path: str, key: str, entry: "os.DirEntry[str] | None") -> ListingRow:
+    def _listing_row(self, path: str, key: str, entry: "DirectoryEntry | None") -> ListingRow:
         """The one place a catalog row is read: the scan and the listing index share it."""
         return listing_row(
             self._log, path, key, entry, self._scan_head_title, self._scan_head_lines
@@ -1426,39 +1427,22 @@ class SessionCatalogProjection:
         index = self.search_index
         if not index.available:
             return (None, {}, None)
-        stats: dict[str, os.stat_result] = {}
-        for meta in window:
-            try:
-                stats[meta["key"]] = self._stat_key(meta["key"])
-            except OSError:
-                continue
         # One snapshot for both answers: read separately, a row dropped by the
         # backfill between them leaves its session vouched-for AND out of every
         # candidate set, which silently loses a hit the scan path would return.
-        rowids, per_needle = index.shortlist(stats, needles)
-        # Then re-stamp. The stats above were taken BEFORE the snapshot, so on their
-        # own they can vouch for a row whose file has since grown -- not as a race,
-        # but as an ordering error: the vouch would rest on an observation older than
-        # the index read it certifies, and the session's superseded text would decide
-        # whether it matches. Re-stating after the snapshot makes a vouch mean "as of
-        # a moment no earlier than this read", which is the guarantee the scan path
-        # gives by stat'ing and then folding. A key that moved is dropped here and
-        # picked up by ``unvouched`` below, so it is scanned rather than skipped.
-        for key in list(rowids):
-            before = stats.get(key)
+        rows, per_needle = index.shortlist({meta["key"] for meta in window}, needles)
+        # A vouch is one stat, taken AFTER the snapshot, so it means "as of a moment no
+        # earlier than this read": the guarantee the scan path gives by stat'ing and then
+        # folding. Taken before it, the stat could vouch for a row whose file has since
+        # grown, and the session's superseded text would decide whether it matches. A key
+        # whose file moved is left to ``unvouched`` below: it is scanned, not skipped.
+        rowids: dict[str, IndexRow] = {}
+        for key, row in rows.items():
             try:
-                after = self._stat_key(key)
+                if row.describes(self._stat_key(key)):
+                    rowids[key] = row
             except OSError:
-                del rowids[key]
                 continue
-            if (
-                before is None
-                or after.st_mtime_ns != before.st_mtime_ns
-                or after.st_size != before.st_size
-                or after.st_dev != before.st_dev
-                or after.st_ino != before.st_ino
-            ):
-                del rowids[key]
         if per_needle is None:
             return (None, rowids, None)
         unvouched = {meta["key"] for meta in window} - set(rowids)

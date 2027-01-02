@@ -21,7 +21,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from aiohttp import web
 
-from kiro_crew import history_cache, history_listing_index, history_listing_memo
+from kiro_crew import (
+    history_cache,
+    history_listing_index,
+    history_listing_memo,
+    platform_compat_dirs,
+)
 from kiro_crew.dashboard.handlers import api_sessions
 from kiro_crew.dashboard.handlers.sessions_parts.history_reads import _is_user_listed_row
 from kiro_crew.history import ConversationLog
@@ -384,19 +389,18 @@ def test_the_build_fills_has_messages_for_untitled_rows(tmp_path, monkeypatch) -
     assert not [k for k in listed if k.startswith(("cron_", "dashboard_m-"))]
 
 
-def _fail_scandir_once(monkeypatch: pytest.MonkeyPatch, directory) -> list[str]:
-    """Make the next ``os.scandir`` of *directory* raise ``EMFILE``; returns the record."""
+def _fail_read_once(monkeypatch: pytest.MonkeyPatch, directory) -> list[str]:
+    """Make the next read of *directory*'s names raise ``EMFILE``; returns the record."""
     failed: list[str] = []
-    real_scandir = os.scandir
+    real = platform_compat_dirs.read_directory
 
-    def _scandir(path="."):
-        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == str(directory):
-            if not failed:
-                failed.append(os.fspath(path))
-                raise OSError(errno.EMFILE, "Too many open files")
-        return real_scandir(path)
+    def _read(path, *asked):
+        if path == str(directory) and not failed:
+            failed.append(path)
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(path, *asked)
 
-    monkeypatch.setattr(os, "scandir", _scandir)
+    monkeypatch.setattr(platform_compat_dirs, "read_directory", _read)
     return failed
 
 
@@ -409,7 +413,7 @@ def test_a_scan_error_in_the_reconcile_keeps_the_previous_listing(indexed, monke
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps({"role": "user", "content": "from the CLI"}) + "\n")
     os.utime(path, ns=(_stamp(30), _stamp(30)))
-    failed = _fail_scandir_once(monkeypatch, d)
+    failed = _fail_read_once(monkeypatch, d)
     indexed.clock.now += RECONCILE_SECS
     assert log.list_sessions_indexed() == before
     assert indexed.jobs.run() == 1
@@ -431,7 +435,7 @@ def test_a_scan_error_in_a_names_pass_keeps_the_rows_and_retries(indexed, monkey
     log, d = indexed.log, indexed.dir
     before = log.list_sessions_indexed()
     log.append("dashboard:chat-8-8", "user", "a new chat")
-    failed = _fail_scandir_once(monkeypatch, d)
+    failed = _fail_read_once(monkeypatch, d)
     assert log.list_sessions_indexed() == before
     assert failed
     _assert_same(log)
@@ -443,7 +447,7 @@ def test_the_status_listing_is_incomplete_until_a_failed_names_pass_succeeds(
     log, d = indexed.log, indexed.dir
     assert log.list_sessions_status() == (ConversationLog(base_dir=d).list_sessions(), True)
     log.append("dashboard:chat-8-8", "user", "a new chat")
-    failed = _fail_scandir_once(monkeypatch, d)
+    failed = _fail_read_once(monkeypatch, d)
     assert log.list_sessions_status() == ([], False)
     assert failed
     assert log.list_sessions_status() == (ConversationLog(base_dir=d).list_sessions(), True)

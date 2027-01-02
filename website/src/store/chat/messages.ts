@@ -19,6 +19,7 @@ import { evictMcpApps } from './mcpApps'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
+import { adoptWindow, closeWindow, patchWindowRows } from './historyWindow'
 
 export const messageReducers = {
   appendMessage(state: ChatState, action: PayloadAction<ChatMessage>) {
@@ -472,6 +473,7 @@ export const messageReducers = {
     }
   },
   clearMessages(state: ChatState) {
+    closeWindow(state)
     state.messages = []; setPagingCursor(state, false, 0); state.voiceAudio = null; state.voicePlaying = false
     // An idle /clear discards the closed turn and any chunk the hook buffered
     // for it, so the next seq is not a gap; the floor kept past `_done` would
@@ -511,7 +513,9 @@ export const messageReducers = {
     evictMcpApps(state, slot)
   },
   truncateAfterIndex(state: ChatState, action: PayloadAction<number>) {
-    const removed = state.messages.slice(action.payload)
+    // The index counts the rows on screen, which a history window can hold.
+    const below = adoptWindow(state)
+    const removed = [...state.messages.slice(action.payload), ...below]
     state.messages = state.messages.slice(0, action.payload)
     // An edit-and-resend or regenerate removed these prompts on purpose; ↑
     // must not offer them back as lost sends. Every record older than the
@@ -677,6 +681,7 @@ export const messageReducers = {
         }
       }
       if (slot === state.activeSlot) updateByTcid(state.messages)
+      patchWindowRows(state, slot, m => m.role === 'tool' && m.meta?.tool_call_id === tcid, updateByTcid)
       const cached = state.slotMessages[slot]
       if (cached) updateByTcid(cached)
     } else if (ts) {
@@ -688,6 +693,7 @@ export const messageReducers = {
         if (content !== undefined) target.content = content
       }
       if (slot === state.activeSlot) apply(state.messages)
+      patchWindowRows(state, slot, m => m.ts === ts, apply)
       const cached = state.slotMessages[slot]
       if (cached) apply(cached)
     }
@@ -735,6 +741,7 @@ export const messageReducers = {
       }
     }
     if (slot === state.activeSlot) apply(state.messages)
+    patchWindowRows(state, slot, m => (mid ? m.meta?.mid === mid : m.ts === ts), apply)
     const cached = state.slotMessages[slot]
     if (cached) apply(cached)
   },

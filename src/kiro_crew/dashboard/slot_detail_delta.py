@@ -19,9 +19,10 @@ for what may have changed:
 The last row is never inside the span: the folded streaming row changes on every
 chunk, so it is always re-sent. The digest is built from each row's render-memo
 identity (``wire_render.prepare_message_rows``): a keyed digest of the whole
-stored row plus the redaction context, which is exactly what the render memo
-trusts to mean "renders the same". A row with no identity (a streaming chunk, an
-OAuth row, anything in an owner-view scope) issues no cursor over it. The digest
+stored row plus the render context, which is exactly what the render memo
+trusts to mean "renders the same". The context names the reader's redaction, so
+rows taken as written vouch for nothing once redaction is turned on. A row with no
+identity (a streaming chunk, an OAuth row) issues no cursor over it. The digest
 is never a hash of display text, and it is an integrity check, not a secret: a
 reader that forges one only corrupts its own copy, and every row it is served is
 rendered and redacted as on a full read.

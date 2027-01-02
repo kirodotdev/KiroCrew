@@ -16,7 +16,8 @@
  *
  * Both caps evict least recently USED, and a read counts as a use: every record
  * notifies the readers, each reader looks its entry up again, and so an entry a
- * mounted host shows is never the oldest when the next record evicts.
+ * mounted host shows is never the oldest when the next record evicts. The newest
+ * page of a slot is never evicted.
  */
 import { useSyncExternalStore } from 'react'
 import type { ChatMessage } from '../types'
@@ -85,7 +86,12 @@ export function notePromptAbove(slot: string, page: { next_before?: unknown; pro
   touch(bySlot, slot, pages)
   if (bySlot.size > SLOTS_MAX) bySlot.delete(bySlot.keys().next().value as string)
   touch(pages, start, { seq, entry })
-  if (pages.size > PAGES_PER_SLOT) pages.delete(pages.keys().next().value as number)
+  if (pages.size > PAGES_PER_SLOT) {
+    // The newest page keeps its answer: a reader who climbed far comes back to it
+    // without a read.
+    const newest = Math.max(...pages.keys())
+    for (const held of pages.keys()) if (held !== newest) { pages.delete(held); break }
+  }
   emit()
 }
 

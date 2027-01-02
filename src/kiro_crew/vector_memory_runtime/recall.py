@@ -18,7 +18,10 @@ from kiro_crew import memory_usage, memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, enter_work_phase
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
+from kiro_crew.vector_memory_runtime import fact_ranking as _fact_ranking
+from kiro_crew.vector_memory_runtime import fact_vectors as _fact_vectors
 from kiro_crew.vector_memory_runtime import lessons as _lessons
+from kiro_crew.vector_memory_runtime import semantic as _semantic
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery, _RecallSpaceChanged
 
 if TYPE_CHECKING:
@@ -29,6 +32,14 @@ if TYPE_CHECKING:
 
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
+
+#: Fewest characters of a record's text worth showing when its line is cut to the room left.
+_MIN_SNIPPET_CHARS = 32
+#: Facts first read from a large store's ranking; each further read takes twice as many.
+_FIRST_FACTS = 16
+#: The most characters one character of a shown value takes in its stored JSON text: a
+#: pair of ``\uXXXX`` escapes.
+_MAX_STORED_CHARS = 12
 
 
 def _kept_episodes(
@@ -96,6 +107,73 @@ def get_context_preview(store: VectorMemoryStore, query_text: str = "") -> dict:
         "episodic_preview": episodic[:500],
         "lessons_count": len(store.get_lessons()),
     }
+
+
+def _v1_facts(
+    store: VectorMemoryStore, query_text: str, query: _RecallQuery
+) -> _fact_ranking.FactRanking | list[dict]:
+    """The facts of a V1 store that match, best first: a list, or a large store's ranking."""
+    scoring = store._semantic_scoring_set()
+    if scoring is None or len(scoring.rows) < _fact_vectors.MIN_ROWS:
+        return store._semantic_candidates_v1(query_text, recall_query=query)
+    question = _semantic.v1_question(store, query_text, query)
+    return _semantic.rank_facts(store, question, scoring, query)
+
+
+def _in_one_read(rows: list[dict]) -> Callable[[int], list[dict]]:
+    """*rows* as ``fit`` reads them: all at once, whatever room it has."""
+    reads = iter([rows])
+    return lambda room: next(reads, [])
+
+
+class _RankedFacts:
+    """A large store's ranking as ``fit`` reads it, no further than its room reaches.
+
+    Room only shrinks, so a fact that cannot be shown in the room left is left out for
+    good. ``fit`` shows a fact whole, or cut to at least ``_MIN_SNIPPET_CHARS`` of its
+    text; :meth:`shortest` is never above the shorter of those two lines.
+    """
+
+    def __init__(
+        self,
+        store: VectorMemoryStore,
+        ranked: _fact_ranking.FactRanking,
+        filters: RecallFilters | None,
+    ) -> None:
+        from kiro_crew.memory_recall import context_line
+
+        self._store = store
+        self._ranked = ranked
+        self._filters = filters
+        self._size = _FIRST_FACTS
+        #: The characters of a fact's line that are neither its key nor its value.
+        self._frame = len(context_line({"id": "key:", "snippet": ": "}, episodic=False))
+
+    def shortest(self, row: dict) -> int:
+        """A lower bound of the characters *row* takes: its key is shown as id and as label."""
+        key, stored = len(str(row["key"])), str(row["value_json"])
+        whole = self._frame + 2 * key
+        if len(stored) > 1 and stored[0] == stored[-1] == '"':
+            whole += 2 + (len(stored) - 2) // _MAX_STORED_CHARS
+        return min(whole, self._frame + key - len(": ") + _MIN_SNIPPET_CHARS)
+
+    def __call__(self, room: int) -> list[dict]:
+        """The next facts, best first, of those that can still be shown; none at the end."""
+        if room < self._frame:
+            return []
+        if room < self._frame + _semantic._MAX_KEY_LEN + _MIN_SNIPPET_CHARS:
+            self._ranked.keep_unread(lambda row: self.shortest(row) <= room)
+        while rows := self._ranked.read(self._size):
+            self._size *= 2
+            with recall_filters.as_of_scope(self._filters):
+                rows = _semantic.without_ineligible(self._store, rows)
+            if self._filters is not None:
+                rows = recall_filters.narrow(self._store, rows, "fact", self._filters)
+            if rows:
+                for row in rows:
+                    row["id"] = f"key:{row['key']}"
+                return rows
+        return []
 
 
 def check_recall_query(store: VectorMemoryStore, query: _RecallQuery | None) -> None:
@@ -269,6 +347,7 @@ def recall_once(
     spelled_text = " ".join(
         [*sorted(split_terms), *sorted(word for words in spellings.values() for word in words)]
     )
+    facts: list[dict] | _fact_ranking.FactRanking
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):
             facts = []
@@ -280,7 +359,7 @@ def recall_once(
                 # fact: keep only the ones its evidence admits.
                 facts = [fact for fact in facts if fact["retrieval"]["admitted"]]
         else:
-            facts = store._semantic_candidates_v1(spelled_text, recall_query=query)
+            facts = _v1_facts(store, spelled_text, query)
         # A date filter narrows a ranked list, so look further down it first.
         episodic_limit = store._episodic_limit * (4 if filters is not None and filters.timed else 1)
         episodes = (
@@ -297,15 +376,21 @@ def recall_once(
                 recency_boost=recency_boost,
             )
         )
+    read_facts: Callable[[int], list[dict]]
+    if isinstance(facts, _fact_ranking.FactRanking):
+        read_facts = _RankedFacts(store, facts, filters)
+    else:
+        if filters is not None:
+            facts = recall_filters.narrow(store, facts, "fact", filters)
+        for fact in facts:
+            fact.setdefault("id", f"key:{fact['key']}")
+            fact.pop("embedding", None)
+            fact.setdefault("retrieval", {"reason": "v1_hybrid_match"})
+        read_facts = _in_one_read(facts)
     if filters is not None and filters.timed:
-        facts = recall_filters.narrow(store, facts, "fact", filters)
         episodes = recall_filters.narrow(store, episodes, "episode", filters)[
             : store._episodic_limit
         ]
-    for fact in facts:
-        fact.setdefault("id", f"key:{fact['key']}")
-        fact.pop("embedding", None)
-        fact.setdefault("retrieval", {"reason": "v1_hybrid_match"})
     for episode in episodes:
         episode.pop("embedding", None)
         episode.setdefault(
@@ -322,8 +407,13 @@ def recall_once(
 
     secret = memory_verdicts.key(store)
 
-    def fit(rows: list[dict], budget: int, *, episodic: bool) -> tuple[int, list[dict]]:
+    def fit(
+        read: Callable[[int], list[dict]], budget: int, *, episodic: bool
+    ) -> tuple[int, list[dict]]:
         """Select evidence that fits *budget* chars of ``[memory:id] body`` lines.
+
+        *read* hands out the candidates, best first, a batch at a time; it is told the room
+        left and answers with no rows at the end.
 
         Returns the characters those lines consume and the selected evidence.
         ``bound_recall_payload`` renders the model-facing context from the
@@ -333,31 +423,34 @@ def recall_once(
         chosen = []
         remaining = budget
         marker = "… [truncated]"
-        for row in rows:
-            if episodic:
-                body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
-            else:
-                body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            evidence = _versioned(recall_evidence(row, body, episodic=episodic), row, secret)
-            line = memory_recall.context_line(evidence, episodic=episodic)
-            if len(line) > remaining:
-                # V2 admitted this evidence already. Preserve one bounded,
-                # locatable snippet when its full text alone exceeds this
-                # section's share rather than silently dropping the row.
-                framing = len(context_line_head(evidence, episodic=episodic)) + 1
-                available = remaining - framing
-                if available < 32 or available <= len(marker):
-                    continue
-                if not episodic:
-                    label = store._fact_label(row)[: min(96, max(8, available // 3))]
-                    value = memory_v2.visible_json(row["value_json"])
-                    body = f"{label}: {value}"
-                body = body[: available - len(marker)] + marker
+        while rows := read(remaining):
+            for row in rows:
+                if episodic:
+                    body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
+                else:
+                    body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
                 evidence = _versioned(recall_evidence(row, body, episodic=episodic), row, secret)
-                evidence["text_truncated" if episodic else "snippet_truncated"] = True
                 line = memory_recall.context_line(evidence, episodic=episodic)
-            chosen.append(evidence)
-            remaining -= len(line)
+                if len(line) > remaining:
+                    # V2 admitted this evidence already. Preserve one bounded,
+                    # locatable snippet when its full text alone exceeds this
+                    # section's share rather than silently dropping the row.
+                    framing = len(context_line_head(evidence, episodic=episodic)) + 1
+                    available = remaining - framing
+                    if available < _MIN_SNIPPET_CHARS or available <= len(marker):
+                        continue
+                    if not episodic:
+                        label = store._fact_label(row)[: min(96, max(8, available // 3))]
+                        value = memory_v2.visible_json(row["value_json"])
+                        body = f"{label}: {value}"
+                    body = body[: available - len(marker)] + marker
+                    evidence = _versioned(
+                        recall_evidence(row, body, episodic=episodic), row, secret
+                    )
+                    evidence["text_truncated" if episodic else "snippet_truncated"] = True
+                    line = memory_recall.context_line(evidence, episodic=episodic)
+                chosen.append(evidence)
+                remaining -= len(line)
         return budget - remaining, chosen
 
     # Reserve the rules budget first; context never exceeds the requested
@@ -388,10 +481,14 @@ def recall_once(
         lessons = _lessons.truncate_explicit_lessons(lessons, lessons_share)
     remainder = cap - len(lessons)
     wrapper_size = memory_recall.CONTEXT_WRAPPER_CHARS
-    semantic_chars, facts = fit(facts, max(0, remainder // 2 - wrapper_size), episodic=False)
+    semantic_chars, shown_facts = fit(
+        read_facts, max(0, remainder // 2 - wrapper_size), episodic=False
+    )
     if semantic_chars:
         semantic_chars += wrapper_size
-    _, episodes = fit(episodes, max(0, remainder - semantic_chars - wrapper_size), episodic=True)
+    _, episodes = fit(
+        _in_one_read(episodes), max(0, remainder - semantic_chars - wrapper_size), episodic=True
+    )
     # The decision seam, AFTER `fit` and before the payload is rendered. The
     # ordering is the rule: `fit` is the char budget, so it decides which ranked
     # episodes this recall would return. A hook shown the pre-budget list could drop
@@ -409,7 +506,7 @@ def recall_once(
             "algorithm_version": store.algorithm_version,
             "policy_revision": store.policy_revision,
             "lessons_context": lessons,
-            "retrieval": retrieval(facts, episodes),
+            "retrieval": retrieval(shown_facts, episodes),
             # The total the lesson block's counts line uses, not every stored row.
             "lessons_count": _lessons.count_session_lessons(store, project_dir),
         },

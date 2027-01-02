@@ -80,6 +80,19 @@ describe('HeightIndex content model', () => {
     expect(idx.getHeight(0)).toBeGreaterThan(before + 200)
   })
 
+  it('learns nothing from a row that draws nothing', () => {
+    // A hidden 30-line row: its 0 px says nothing of what a line takes.
+    const feats = [code(30), code(30), SHORT]
+    const idx = build(feats, true)
+    idx.setMeasured(2, 100)
+    idx.sync(3)
+    const before = idx.getHeight(0)
+    idx.setMeasured(1, 0)
+    idx.sync(3)
+    expect(idx.getHeight(1)).toBe(0)
+    expect(idx.getHeight(0)).toBe(before)
+  })
+
   it('keeps an estimate inside bounds for an odd feature vector', () => {
     const feats = [[1, -1000], [1, 1e6]]
     const idx = build(feats, true)

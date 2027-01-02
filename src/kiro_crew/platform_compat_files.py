@@ -306,6 +306,25 @@ def birth_time(
     return sec + nsec / 1e9
 
 
+def change_ns(info: os.stat_result) -> int:
+    """When the file of *info* last changed, in ns; on Windows, when it was created.
+
+    For a caller that holds a look at a path against a look at an open handle.
+    ``st_ctime_ns`` cannot be compared so on Windows: from Python 3.12 on ``os.stat``
+    of a path puts the creation time there and ``os.fstat`` the time of the last
+    change, and the two differ for every file that changed after it was made. The
+    creation time is what both looks have (``st_birthtime_ns``; earlier versions put
+    it in ``st_ctime_ns`` in both).
+
+    So on Windows this does not show a change, and what is compared along with it
+    (the size, the mtime, the content) has to. On POSIX every write moves it, and no
+    program can put it back.
+    """
+    if IS_WINDOWS:
+        return int(getattr(info, "st_birthtime_ns", info.st_ctime_ns))
+    return info.st_ctime_ns
+
+
 # ── macOS TCC-protected home subdirectories ──
 # macOS gates these home subdirectories behind TCC (Transparency, Consent and
 # Control). The FIRST read of any one of them by a given app triggers a modal

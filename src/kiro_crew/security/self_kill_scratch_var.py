@@ -45,6 +45,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from .argv_floor_ssh_gate import _QUOTED_SEP_SENTINELS
+from .deny_audit_rows import note_outside_read
 from .shell_normalizer import _MASK_SEPARATORS
 
 _SCRATCH_READ_RE = re.compile(r"\$(?:KIROCREW_SCRATCH(?![A-Za-z0-9_])|\{KIROCREW_SCRATCH\})")
@@ -104,6 +105,7 @@ def bound_scratch(value: "str | None") -> Iterator[None]:
 
 def _trusted_scratch_path() -> "str | None":
     """The bound value, only when it is a plain path below the managed scratch root."""
+    note_outside_read("the session's scratch folder")
     value = _SCRATCH_BINDING.get()
     if not value or not _SAFE_PATH_RE.fullmatch(value) or os.path.normpath(value) != value:
         return None

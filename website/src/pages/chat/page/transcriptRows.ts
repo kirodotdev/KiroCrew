@@ -5,11 +5,12 @@ import { useLiveWakeTurn } from '../backgroundTasks/backgroundTasksData'
 import { useSlotDeferredValue } from '../../../hooks/useSlotDeferredValue'
 import { getCrewItemsPreviewGeneration, mcpAppKey } from '../../../store/chatSlice'
 import type { RootState } from '../../../store'
+import { heldRowKeys } from '../../../chat-core/transcript/rowKeys'
 import type { ChatMessage } from '../../../types'
 import { anchorAltIdFor, stableAnchorIdFor, uniqueRowKeys, virtualKeyFor } from '../ChatPageMessageContent'
 import type { DrivingRun } from '../../../types/drivingRun'
 import { useTurnLive } from '../turnLiveCards'
-import { applyRunningState, createTurnGrouper, isTurnEnd, opensDisplayTurn, opensRunTurn } from '../groupDisplayItems'
+import { applyRunningState, applyWindowFoot, createTurnGrouper, isTurnEnd, opensDisplayTurn, opensRunTurn } from '../groupDisplayItems'
 import type { DisplayItem, TurnItem } from '../types'
 import { useBubbleVanishProbe } from '../useBubbleVanishProbe'
 import type { useScrollManager } from '../useScrollManager'
@@ -92,6 +93,11 @@ interface TranscriptRowsOptions {
   appToolCallIds: ReadonlySet<string>
   /** This slot's sub-agents that drove a window (`useDrivingRuns`). */
   drivingRuns?: readonly DrivingRun[]
+  /** `messages` are a window of old rows (`useDrawnTranscript`): its last turn is
+   *  not the turn that runs. */
+  inHistory?: boolean
+  /** Changes when another list replaces the drawn one: its rows are drawn at once. */
+  listEntry?: number
   /** Kept on the rendered rows for the pinned-prompt recompute. */
   displayItemsRef: MutableRefObject<DisplayItem[]>
   scrollerRef: ReturnType<typeof useScrollManager>['scrollerRef']
@@ -103,7 +109,9 @@ interface TranscriptRowsOptions {
  * typing responsive while a landed page renders, and the promotion that keeps an
  * MCP App iframe in one stable turn.
  */
-export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay, appToolCallIds, drivingRuns = NO_DRIVING_RUNS, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
+export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay, appToolCallIds, drivingRuns = NO_DRIVING_RUNS, inHistory = false, listEntry = 0, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
+  // The live run is in the live list: no row of a window of old ones is part of it.
+  const running = !!slotRunning && !inHistory
   // Grouping depends ONLY on `messages`; `slotRunning` decides one boolean on the
   // trailing turn. Bundling both in one memo re-ran the whole O(N) grouping pass on
   // every turn start/stop just to flip that flag, and the new identity cascaded into
@@ -119,7 +127,7 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // `chat_done` must not move an idle chat's rows. A new grouper twice per
   // wake turn (start, end) costs one regroup each.
   const announcedWake = useLiveWakeTurn(activeSlot)
-  const liveWake = slotRunning ? announcedWake : null
+  const liveWake = running ? announcedWake : null
   const groupTurns = useMemo(() => createTurnGrouper({ backgroundTasks: true, liveWake }), [liveWake])
   const groupedTurns = useMemo(() => groupTurns(messages), [groupTurns, messages])
 
@@ -127,10 +135,10 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // it: the flap it absorbs is one session's own broadcast, and a latch carried
   // across a switch paints the incoming transcript's steps unfolded for the
   // whole window. See useLatchedRunning.
-  const runningLatched = useLatchedRunning(activeSlot, !!slotRunning)
+  const runningLatched = useLatchedRunning(inHistory ? null : activeSlot, running)
   const displayItems = useMemo<DisplayItem[]>(
-    () => applyRunningState(groupedTurns, runningLatched),
-    [groupedTurns, runningLatched],
+    () => (inHistory ? applyWindowFoot(groupedTurns) : applyRunningState(groupedTurns, runningLatched)),
+    [groupedTurns, runningLatched, inHistory],
   )
   // The transcript render is the page's heaviest tree (a landed page regroups
   // 1500+ messages and remounts a window of rich rows), and rendering it at
@@ -156,10 +164,12 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // `loaded` rides along so the first turn of an empty chat (a send) is told
   // apart from the first rows of a chat still loading (its page): the first
   // turn is drawn at once, see isFirstTurnOfEmptyChat.
-  const liveTranscript = useMemo(() => ({ messages, displayItems, loaded: transcriptLoaded, crewItemsOverlay }), [messages, displayItems, transcriptLoaded, crewItemsOverlay])
+  const liveTranscript = useMemo(() => ({ messages, displayItems, loaded: transcriptLoaded, crewItemsOverlay, inHistory }), [messages, displayItems, transcriptLoaded, crewItemsOverlay, inHistory])
   // A preview toggle must discard old frames, even if React batches off and on.
   const itemsGeneration = crewItemsPreview ? getCrewItemsPreviewGeneration() : null
-  const renderedTranscript = useSlotDeferredValue(JSON.stringify([activeSlot, !!crewItemsPreview, itemsGeneration]), liveTranscript, grewOnlyAtTail, isFirstTurnOfEmptyChat)
+  const renderedTranscript = useSlotDeferredValue(JSON.stringify([activeSlot, !!crewItemsPreview, itemsGeneration, listEntry]), liveTranscript, grewOnlyAtTail, isFirstTurnOfEmptyChat)
+  // The rows on screen can trail the switch between the two lists by a commit.
+  const drawnRunning = runningLatched && !renderedTranscript.inHistory
   // MCP App payloads live outside the message list, so promote after the
   // transcript defer: the FIRST render that can draw an iframe must already use
   // the same TurnBlock subtree that later grouping will keep. Short turns are
@@ -181,7 +191,7 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
     const flushLooseTurn = () => {
       if (looseItems.length === 0) return
       if (looseHasApp) {
-        next.push({ kind: 'turn', items: looseItems, complete: !runningLatched })
+        next.push({ kind: 'turn', items: looseItems, complete: !drawnRunning })
         promoted = true
       } else {
         next.push(...looseItems)
@@ -214,7 +224,7 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
     }
     flushLooseTurn()
     return promoted ? next : items
-  }, [renderedTranscript.displayItems, appToolCallIds, runningLatched])
+  }, [renderedTranscript.displayItems, appToolCallIds, drawnRunning])
 
   // Keep the ref in sync so handleRangeChanged / updatePinnedPrompt
   // read the latest displayItems. useLayoutEffect (not useEffect): the DOM's
@@ -238,7 +248,7 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   )
   useBubbleVanishProbe(scrollerRef, bubbleProbeCounts, activeSlot)
   // The live cards that outlive their own rows' turn, or that a sub-agent's window has.
-  const turnLive = useTurnLive(renderedDisplayItems, runningLatched, drivingRuns)
+  const turnLive = useTurnLive(renderedDisplayItems, drawnRunning, drivingRuns)
   return { renderedTranscript, renderedDisplayItems, turnLive }
 }
 
@@ -247,10 +257,14 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
  * keys, the anchors that survive a landing's key reshuffle, the prefetch index,
  * and the app-bearing turn's latched key.
  */
-export function useStableRowKeys({ renderedDisplayItems, appToolCallIds, activeSlot }: {
+export function useStableRowKeys({ renderedDisplayItems, appToolCallIds, activeSlot, listId, inHistory = false }: {
   renderedDisplayItems: DisplayItem[]
   appToolCallIds: ReadonlySet<string>
   activeSlot: string | null
+  /** Names the list on screen (`drawnListId`), which a jump can replace. */
+  listId?: string
+  /** That list is a window of old rows, which takes pages at both ends. */
+  inHistory?: boolean
 }) {
   // Per-message identity used to derive BOTH the inner bubble key (ChatPage's
   // renderMessage) AND the virtualizer/HeightCache key (virtualKey, below). Keeping
@@ -317,16 +331,22 @@ export function useStableRowKeys({ renderedDisplayItems, appToolCallIds, activeS
   // Rebuilding the map from the rendered turns drops a latch as soon as its
   // turn disappears.
   const appAnchorByTurnId = useRef(new Map<string, string>())
+  // The keys a window's rows hold on to (`heldRowKeys`). They outlive the window: its
+  // rows stay on screen when the live list takes over, until another list is entered.
+  const heldKeys = useRef<{ listId: string | undefined; byLead: Map<string, string> } | null>(null)
   const rowKeys = useMemo(() => {
+    if (heldKeys.current?.listId !== listId) heldKeys.current = inHistory ? { listId, byLead: new Map() } : null
+    const held = heldKeys.current?.byLead
+    const keysOf = (preferredKey?: (it: DisplayItem) => string | undefined) => held
+      ? heldRowKeys(renderedDisplayItems, stableMsgKey, held, preferredKey)
+      : uniqueRowKeys(renderedDisplayItems, stableMsgKey, preferredKey)
     // Preserve the ordinary transcript's original O(display rows) path. The
     // deeper turn-item scan is needed only while selecting or retaining an app
     // anchor.
-    if (appAnchorByTurnId.current.size === 0 && appToolCallIds.size === 0) {
-      return uniqueRowKeys(renderedDisplayItems, stableMsgKey)
-    }
+    if (appAnchorByTurnId.current.size === 0 && appToolCallIds.size === 0) return keysOf()
     const previousAnchors = appAnchorByTurnId.current
     const retainedAnchors = new Map<string, string>()
-    const keys = uniqueRowKeys(renderedDisplayItems, stableMsgKey, (it) => {
+    const keys = keysOf((it) => {
       if (it.kind !== 'turn' || !activeSlot) return undefined
 
       // Retention can remove the payload that selected this anchor. Find the
@@ -359,7 +379,7 @@ export function useStableRowKeys({ renderedDisplayItems, appToolCallIds, activeS
     })
     appAnchorByTurnId.current = retainedAnchors
     return keys
-  }, [renderedDisplayItems, stableMsgKey, appToolCallIds, activeSlot])
+  }, [renderedDisplayItems, stableMsgKey, appToolCallIds, activeSlot, listId, inHistory])
   // Index lookup into the deduped list, so this getKey prices an item
   // correctly ONLY against the displayItems of its own render. Live consumers
   // pair getKeyRef with itemsRef from the same tick; the one stale-ITEMS

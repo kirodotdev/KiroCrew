@@ -23,7 +23,11 @@ import { type RefObject } from 'react'
 
 import { useVirtualChat } from '../hooks/virtualizer/useVirtualChat'
 
-interface Item { id: string }
+interface Item {
+  id: string
+  /** The row's last message, for a turn that holds more than one. */
+  tail?: string
+}
 const getKey = (it: Item) => it.id
 const mkItems = (n: number, prefix = 'm'): Item[] =>
   Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}` }))
@@ -60,13 +64,14 @@ function rect(top: number, height: number): DOMRect {
   } as DOMRect
 }
 
-function Harness({ items, scrollerRef, estimatedHeight }: {
+function Harness({ items, scrollerRef, estimatedHeight, getStableId }: {
   items: Item[]
   scrollerRef: RefObject<HTMLDivElement | null>
   estimatedHeight?: number
+  getStableId?: (it: Item) => string
 }) {
   const v = useVirtualChat<Item>({
-    items, sessionId: 'prepend', getKey, overscan: 2, externalScrollerRef: scrollerRef, estimatedHeight,
+    items, sessionId: 'prepend', getKey, getStableId, overscan: 2, externalScrollerRef: scrollerRef, estimatedHeight,
   })
   return (
     <div ref={scrollerRef as RefObject<HTMLDivElement>} data-scroller>
@@ -80,6 +85,10 @@ function Harness({ items, scrollerRef, estimatedHeight }: {
     </div>
   )
 }
+
+/** Same transcript, with a stable id beside the key, as the chat page and the panes
+ *  give their rows: a turn's key is its first message, its stable id the last. */
+const StableIdHarness: typeof Harness = (props) => <Harness {...props} getStableId={(it) => `a-${it.tail ?? it.id}`} />
 
 /** Same transcript, but getKey is INDEX-ADDRESSED the way ChatPage's is: a
  *  per-render key LIST looked up by position (ChatPage builds a deduped
@@ -1151,6 +1160,28 @@ describe('useVirtualChat: prepend compensation (load older history)', () => {
     expect(after[0].key).toBe(`r${at}`)
     expect(Math.abs(after[0].top - before[0].top)).toBeLessThanOrEqual(1)
     expect(readScrollTop()).toBeGreaterThan(beforeTop)
+  })
+
+  // The correction finds the reader's row by its stable id wherever the rows have
+  // one, so every trigger must name the row by it.
+  it.each<[string, (base: Item[], at: number) => Item[], string?]>([
+    ['APPENDED at the tail', (base) => [...base, ...mkItems(10, 'z')]],
+    ['SPLICED IN above the reader', (base, at) => [...base.slice(0, at), { id: 'ghost' }, ...base.slice(at)]],
+    ["SPLICED IN while the reader's turn grows at its tail", (base, at) => [...base.slice(0, at), { id: 'ghost' }, { ...base[at], tail: 'step' }, ...base.slice(at + 1)]],
+    ['REMOVED above the reader', (base, at) => base.filter((_, i) => i !== at - 1)],
+    ['SWAPPED at equal count above the reader', (base, at) => base.map((it, i) => (i === at - 1 ? { id: 'out0' } : it))],
+    ['SPLICED IN while every visible key is retired', (base, at) => [...base.slice(0, at - 1), { id: 'ghost' }, base[at - 1], ...base.slice(at).map((_, i) => ({ id: `r${at + i}` }))], 'r'],
+  ])('holds the reading position when rows with a stable id of their own are %s', (_shape, change, renamed = 'm') => {
+    const base = mkItems(30)
+    const { el, view, scrollerRef } = mountScrolledUp(base, StableIdHarness)
+    const before = topVisible(el)!
+    rowHeightByKey = { out0: REAL_H * 3 }
+
+    act(() => { view.rerender(<StableIdHarness items={change(base, before.idx)} scrollerRef={scrollerRef} />) })
+
+    const after = screenTopOf(el, `${renamed}${before.idx}`)
+    expect(after).not.toBeNull()
+    expect(Math.abs(after! - before.top)).toBeLessThanOrEqual(1)
   })
 
   it('does not anchor the inserted row when the splice lands exactly at the viewport top', () => {

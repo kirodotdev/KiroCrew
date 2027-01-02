@@ -158,6 +158,7 @@ from kiro_crew.history import (  # noqa: F401
     transcript_sort_key,
     update_metadata_off_loop,
 )
+from kiro_crew.history_cache import retained_bytes
 from kiro_crew.memory_stores import UnknownMemoryStore, named_store_or_empty  # noqa: F401
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -476,8 +477,8 @@ def _coerce_requested_mode(raw: Any) -> Any:
 # the byte ceiling are configurable
 # (``dashboard.chat_entry_cache_max_entries`` / ``chat_entry_cache_max_bytes``).
 #
-# The flush site skips the cache for a window longer than the entry bound, which
-# closes that cliff for ONE oversized window and nothing more. Several slots
+# The flush site sends only the newest rows that fit the bounds through the cache,
+# which closes that cliff for ONE oversized window and nothing more. Several slots
 # whose COMBINED windows exceed the bound each stay under it individually, so
 # they take the cached path and hit the same zero-hit cliff unguarded. Detecting
 # that needs a live view across slots, which no single save has; the mitigation
@@ -492,13 +493,10 @@ def _coerce_requested_mode(raw: Any) -> Any:
 # freed while the cache keeps its content alive. Hence two further bounds: a
 # per-entry ceiling above which an entry is computed but never stored (so one
 # huge message cannot evict the whole cache), and a total-byte ceiling evicted
-# alongside the entry count. Worst-case retention is the lesser of
-# ``max_entries x _ENTRY_MAX_CACHEABLE_BYTES`` and the configured byte ceiling.
+# alongside the entry count. Worst-case retention is the configured byte ceiling.
 #
-# Size is measured as the length of the key payload, which the front door has
-# already built for hashing, so it costs nothing extra. It measures the input
-# rather than the built entry, but the entry is derived from it and the two track
-# each other within a small factor -- accurate enough for a memory ceiling.
+# An entry is charged what it keeps: its key, the built entry and, for a save, its
+# written line, which holds the text a second time.
 #
 # Two properties work in our favour: entries are content-keyed, so two slots
 # holding identical message content share one entry; and a cached ``None`` (a
@@ -663,50 +661,70 @@ def _build_message_entry(m: dict, *, attachments: tuple[Path, str] | None = None
     # Resolve the configured bounds BEFORE taking the cache lock: the first call
     # in the process reads config from disk, and that read must not run under a
     # lock the flush path contends on.
-    _entry_cache_store(key, (entry, size, None))
+    _entry_cache_store([(key, entry, None)])
     return entry
 
 
-def _entry_cache_store(key: str, value: tuple[dict | None, int, str | None]) -> None:
-    """File *value* under *key* as the newest entry, then evict to the configured bounds."""
+def _entry_cache_store(items: list[tuple[str, dict | None, str | None]]) -> None:
+    """File *items*, ``(key, entry, line)`` each, as the newest; evict to the configured bounds."""
     global _entry_cache_bytes
     max_entries, max_bytes = _entry_cache_bounds()
+    weighed = [(key, (entry, retained_bytes(key, entry, line), line)) for key, entry, line in items]
     with _entry_cache_lock:
-        previous = _entry_cache.pop(key, None)
-        if previous is not None:
-            _entry_cache_bytes -= previous[1]
-        _entry_cache[key] = value
-        _entry_cache_bytes += value[1]
-        while _entry_cache and (len(_entry_cache) > max_entries or _entry_cache_bytes > max_bytes):
-            _entry_cache_bytes -= _entry_cache.popitem(last=False)[1][1]
+        for key, value in weighed:
+            if value[1] > max_bytes:
+                continue  # it would drive every other row out, and then itself
+            previous = _entry_cache.pop(key, None)
+            if previous is not None:
+                _entry_cache_bytes -= previous[1]
+            _entry_cache[key] = value
+            _entry_cache_bytes += value[1]
+            while _entry_cache and (
+                len(_entry_cache) > max_entries or _entry_cache_bytes > max_bytes
+            ):
+                _entry_cache_bytes -= _entry_cache.popitem(last=False)[1][1]
 
 
-def _build_message_line(
-    m: dict, *, attachments: tuple[Path, str], digest: bytes
-) -> tuple[dict | None, str]:
-    """``(entry, line)`` for a slot save, from the entry cache keyed by the row's *digest*.
+def _build_message_lines(
+    rows: list[dict], *, attachments: tuple[Path, str], digests: list[bytes]
+) -> list[tuple[dict | None, str]]:
+    """``(entry, line)`` of each of *rows* for a slot save, from the entry cache by *digests*.
 
-    *digest* is the save's own raw-message digest (``row_digests.row_digests``),
-    so a hit costs no serialization of *m*. The value also holds the entry's
+    *digests* are the save's own raw-message digests (``row_digests.row_digests``),
+    so a hit costs no serialization of its row. The value also holds the entry's
     written line, ``json.dumps(entry) + "\\n"`` (``""`` for a row that builds no
     entry), so a hit writes the bytes a rebuild would. Same guards as
     :func:`_build_message_entry`: one huge row is not cached, and a row whose
     digest changed during the build is not filed under the old one.
+
+    The lock is taken once to look all rows up and once to file the new ones. Saves of
+    several chats run at the same time, each with hundreds of rows. When every row takes
+    the lock, a save that is switched out while it has it lets the others run into it, and
+    from then on they pass it on row by row, each pass a turn of the interpreter lock.
     """
     generation = redaction_seams.generation()
     raw = bypassed_in(redaction_seams.TRANSCRIPT)
-    key = f"{attachments}\x00{redaction_seams.published_off()}\x00{raw}\x00{digest.hex()}"
+    head = f"{attachments}\x00{redaction_seams.published_off()}\x00{raw}\x00"
+    keys = [head + digest.hex() for digest in digests]
     with _entry_cache_lock:
-        hit = _entry_cache.get(key)
+        hits = [_entry_cache.get(key) for key in keys]
+        for key, hit in zip(keys, hits):
+            if hit is not None:
+                _entry_cache.move_to_end(key)
+    built: list[tuple[dict | None, str]] = []
+    new: list[tuple[str, dict | None, str | None]] = []
+    for m, digest, key, hit in zip(rows, digests, keys, hits):
         if hit is not None and hit[2] is not None:
-            _entry_cache.move_to_end(key)
-            return hit[0], hit[2]
-    entry = _build_message_entry_uncached(m, attachments=attachments)
-    line = "" if entry is None else json.dumps(entry) + "\n"
-    stable = redaction_seams.generation() == generation
-    if stable and len(line) <= _ENTRY_MAX_CACHEABLE_BYTES and row_digest(m) == digest:
-        _entry_cache_store(key, (entry, len(line), line))
-    return entry, line
+            built.append((hit[0], hit[2]))
+            continue
+        entry = _build_message_entry_uncached(m, attachments=attachments)
+        line = "" if entry is None else json.dumps(entry) + "\n"
+        if digest and len(line) <= _ENTRY_MAX_CACHEABLE_BYTES and row_digest(m) == digest:
+            new.append((key, entry, line))
+        built.append((entry, line))
+    if new and redaction_seams.generation() == generation:
+        _entry_cache_store(new)
+    return built
 
 
 def _build_history_prefix(

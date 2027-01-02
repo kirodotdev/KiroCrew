@@ -29,6 +29,7 @@ from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
+from kiro_crew.vector_memory_runtime import one_step_reads as _one_step_reads
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
@@ -68,6 +69,22 @@ _EPISODIC_SCORING_SELECT = (
     "SELECT id, tags, importance, created_at, "
     "COALESCE(LENGTH(text), 0) AS text_len, embedding "
     "FROM episodic_memories WHERE is_deleted = 0 AND embedding IS NOT NULL"
+)
+_EPISODIC_SCORING_ROWS = _one_step_reads.PackedRows(
+    *("id", "tags", "importance", "created_at", "text_len", "embedding"),
+    real="importance",
+    vector="embedding",
+    by_rowid=True,
+)
+
+# The columns of an episode as a candidate, and the embedding it is scored by, which a
+# search reads for every episode of a store too large to hold.
+_EPISODE_COLUMNS = (
+    *("id", "conversation_id", "text", "tags", "importance", "created_at"),
+    *("last_accessed_at", "embedding"),
+)
+_EPISODE_ROWS = _one_step_reads.PackedRows(
+    *_EPISODE_COLUMNS, real="importance", vector="embedding", by_rowid=True
 )
 
 
@@ -578,10 +595,10 @@ def sqlite_vector_search(
     # value for a column the WHERE clause excludes). Only the fetch is
     # locked: the scoring loop below works on materialized rows.
     rows = store._fetch_all_locked(
-        "SELECT id, conversation_id, text, tags, importance, created_at, "
-        "last_accessed_at, embedding FROM episodic_memories "
+        f"SELECT {', '.join(_EPISODE_COLUMNS)} FROM episodic_memories "
         "WHERE is_deleted = 0 AND embedding IS NOT NULL",
         scan="episodic",
+        read=_EPISODE_ROWS,
     )
 
     logger.debug(
@@ -703,7 +720,7 @@ def build_episodic_scoring_set(
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     with store._db_lock:
-        rows = store.db.execute(_EPISODIC_SCORING_SELECT).fetchall()
+        rows = _EPISODIC_SCORING_ROWS(store.db, _EPISODIC_SCORING_SELECT, ())
         # This is the population read the resident set exists to pay ONCE per
         # invalidation instead of once per search, so it is credited like the
         # per-call scan it replaces — a store on this tier shows
@@ -867,122 +884,6 @@ def _patched_scoring_set(
         generation=generation,
         data_version=resident.data_version,
     )
-
-
-def rank_from_scoring_set(
-    store: VectorMemoryStore,
-    scoring: _EpisodicScoringSet,
-    q: list[float],
-    limit: int,
-    mmr: bool,
-    tag_filter: list[str] | None,
-    relevance_filter: bool,
-    now: datetime,
-    *,
-    instructed: bool = False,
-    above_cosine: float | None = None,
-) -> list[dict]:
-    """Score, filter and rank from the resident set; resolve winner bodies.
-
-    The filters run across the FULL population before ``limit``, exactly as
-    the per-call path does, which is why ``tags``, ``importance``,
-    ``created_at`` and the text length are in the set: a tag matching few
-    rows, a relevance gate admitting few, or an ``above_cosine`` line few
-    rows clear, must still return those rows rather than whatever happened to
-    fall inside a top-k window.
-
-    Bodies are then resolved for the ranked pool only. The pool is the
-    candidate set the reranker would see, not ``limit``, because MMR reads
-    each candidate's TEXT to compute diversity and truncates the pool to
-    ``_MMR_MAX_POOL`` itself -- so shrinking it here would change recall.
-    """
-    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
-
-    sims = vm.np.asarray(
-        scoring.matrix @ vm.np.asarray(q, dtype=vm.np.float32), dtype=vm.np.float64
-    )
-    # The relevance gate and the emitted candidate both read the ROUNDED
-    # cosine, so round once and use that value for both.
-    sims_rounded = vm.np.round(sims, 4)
-
-    keep = vm.np.ones(len(scoring.ids), dtype=bool)
-    if tag_filter:
-        wanted = {t.lower() for t in tag_filter}
-        keep &= vm.np.fromiter(
-            (bool(ts & wanted) for ts in scoring.tag_sets),
-            dtype=bool,
-            count=len(scoring.ids),
-        )
-    if relevance_filter:
-        thresholds = vm.np.where(
-            scoring.text_lens > _EPISODIC_LONG_TEXT_CHARS,
-            (
-                _EPISODIC_INSTRUCTED_LONG_TEXT_THRESHOLD
-                if instructed
-                else _EPISODIC_LONG_TEXT_THRESHOLD
-            ),
-            (
-                _EPISODIC_INSTRUCTED_RELEVANCE_THRESHOLD
-                if instructed
-                else _EPISODIC_RELEVANCE_THRESHOLD
-            ),
-        )
-        keep &= sims_rounded >= thresholds
-    if above_cosine is not None:
-        keep &= sims_rounded > above_cosine
-
-    surviving = vm.np.flatnonzero(keep)
-    if surviving.size == 0:
-        return []
-    # Eligibility only matters for the rows the masks kept, so look it up by
-    # their record ids (the record_id PRIMARY KEY) rather than scanning all of
-    # memory_record_meta, a table that grows with every revision and forget.
-    # A row with no identity has no metadata to block it and stays ranked.
-    surviving_ids = [
-        record_meta.record_identity_or_none("episode", scoring.ids[int(i)]) for i in surviving
-    ]
-    written = None
-    if recall_filters.timed_filters() is not None:  # the set dates every row it ranks
-        held = zip(surviving_ids, scoring.created_ts[surviving].tolist())
-        written = {r: vm.datetime.fromtimestamp(t, timezone.utc) for r, t in held if r is not None}
-    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None], written)
-    if blocked:
-        surviving = surviving[
-            vm.np.fromiter(
-                (rid is None or rid not in blocked for rid in surviving_ids),
-                dtype=bool,
-                count=len(surviving_ids),
-            )
-        ]
-        if surviving.size == 0:
-            return []
-
-    # max(0, timedelta.days): a whole-day floor, and never negative for a row
-    # stamped in the future.
-    days_old = vm.np.maximum(0.0, vm.np.floor((now.timestamp() - scoring.created_ts) / 86400.0))
-    scores = vm.np.round(
-        recall_score(sims, scoring.importance, scoring.decay_rates, days_old, exp=vm.np.exp),
-        4,
-    )
-
-    # Stable descending sort matches list.sort(key=score, reverse=True), which
-    # leaves rows of equal score in population order.
-    ranked = surviving[vm.np.argsort(-scores[surviving], kind="stable")]
-    pool = ranked[: min(ranked.size, _text_scoring._MMR_MAX_POOL if mmr else limit)]
-
-    bodies = store._get_episodic_batch([scoring.ids[int(i)] for i in pool])
-    candidates: list[dict] = []
-    for i in pool:
-        # Absent from the mapping == the row was tombstoned or removed since
-        # the set was built; same treatment as the FAISS path's resolve.
-        body = bodies.get(scoring.ids[int(i)])
-        if body is None:
-            continue
-        candidates.append({**body, "score": float(scores[i]), "cosine_sim": float(sims_rounded[i])})
-
-    result = _text_scoring._mmr_rerank(candidates, limit=limit) if mmr else candidates[:limit]
-    store._touch_last_accessed([c["id"] for c in result])
-    return result
 
 
 def episodic_candidate(
@@ -1183,6 +1084,8 @@ def get_episodic_batch(store: VectorMemoryStore, mem_ids: list[str]) -> dict[str
 
     if not mem_ids:
         return {}
+    columns = store._EPISODIC_SEARCH_COLUMNS
+    read = _one_step_reads.PackedRows(*columns.split(", "), real="importance")
     out: dict[str, dict] = {}
     for start in range(0, len(mem_ids), vm._MAX_SQL_PARAMS):
         chunk = mem_ids[start : start + vm._MAX_SQL_PARAMS]
@@ -1190,10 +1093,15 @@ def get_episodic_batch(store: VectorMemoryStore, mem_ids: list[str]) -> dict[str
         # The FAISS search path calls this while already holding _db_lock;
         # the helper's re-acquire is safe (RLock) and keeps the site covered
         # when reached from any future unlocked caller.
+        # ``+`` keeps ``is_deleted`` and the crew lineage's kind guard off an index:
+        # SQLite takes each of them for a handful of rows, and would walk every live
+        # episode instead of looking up the ids.
         rows = store._fetch_all_locked(
-            f"SELECT {store._EPISODIC_SEARCH_COLUMNS} FROM episodic_memories "
-            f"WHERE id IN ({placeholders}) AND is_deleted = 0",
+            f"SELECT {columns} FROM {store._epi_rel} "
+            f"WHERE +is_deleted = 0{store._epi_guard.replace(' kind ', ' +kind ')} "
+            f"AND id IN ({placeholders})",
             tuple(chunk),
+            read=read,
         )
         out.update({row["id"]: dict(row) for row in rows})
     return out

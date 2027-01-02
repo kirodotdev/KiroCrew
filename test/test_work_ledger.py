@@ -1663,6 +1663,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # instead of importing the store: the slot there is the crewmate's own
         # goal binding, never a supplied key.
         "dashboard/handlers/work_ledger_board.py",
+        # The inputs of that same projection, noted so an unchanged board is sent again
+        # without a build. The caller and the key are the ones the module above has
+        # admitted; it asks for files' paths and stamps, and returns no record.
+        "dashboard/handlers/crew_board_facts.py",
         # The worker guidance owner. It resolves no caller and reads no header:
         # the prompt sections read the binding of the session whose context is
         # being built, and its item's guidance record. It writes nothing to the

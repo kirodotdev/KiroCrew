@@ -95,7 +95,8 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
 #   ``argv_floor_git_grammar`` -- the git grammar the git/tar floor reads a git argv with
 #   ``argv_floor_git_tar_programs`` -- the program words the git/tar floor reads as git or tar,
-#   and whether a line could run git, tar or ssh beyond a git command that opens no transport
+#   whether a line could run git, tar or ssh beyond a git command that opens no transport, and
+#   the cut of one frame's words into commands
 #   ``argv_floor_git_tar_carried`` -- the git/tar floor's reads of a command git or tar carries
 #   ``argv_floor_git_tar_local_forms`` -- the fixed local file-operation forms a whole line
 #   is recognised by, for the git/tar floor's refusal of a line its two readings split on
@@ -203,7 +204,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FRAME_ESCAPE_RE,
         _FRAME_EXPANSION_RE,
         _GIT_TAR_REPLAY_WORK_CAP,
-        _GLUE_SPLIT,
         _command_value_dials_self,
         _config_parameters_dial_self,
         _frame_cannot_run_git_tar,
@@ -216,8 +216,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _git_tar_readings,
         _git_tokens_target_self,
         _is_git_tar_to_self,
-        _is_parallel,
         _observe_words,
+        _read_at_both_splits,
         _script_commands,
         _shell_read_views,
         _sshcommand_config_dials_self,
@@ -257,6 +257,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PLACEHOLDER_RE,
         _SEPARATORS,
         _git_lead_without_paths,
+        _is_parallel,
         _parallel_replacements,
         _parallel_runs,
         _rewrites_any,
@@ -265,6 +266,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_git_tar_programs import (  # noqa: F401
         _CASED_C_OPERAND_RE,
         _FRAME_VERB_WORD_RE,
+        _GLUE_MET,
+        _GLUE_SPLIT,
         _LOCAL_GIT_READ,
         _PLAIN_STEP_RE,
         _SCRIPT_RUN,
@@ -274,6 +277,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _git_tar_verbs,
         _runnable_frames,
         _runs_git_tar_unseen,
+        _split_frame,
     )
     from kiro_crew.security.argv_floor_hosts import (  # noqa: F401
         _CLIENT_ROUTE,
@@ -379,7 +383,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_stored_script,
         _kill_prefix_keeps_anchor,
         _lines_read_as_typed,
-        _matches_self_subcommand,
         _powershell_assignment,
         _powershell_tokens,
         _python_stdin_program,
@@ -457,6 +460,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_self_subcommand import (  # noqa: F401
         _SELF_CLOUD_DESTRUCTIVE_VERBS,
         _SELF_GRANTS_OWNER_VERBS,
+        _cli_reading,
         _grants_words_reach_owner_verb,
         _is_self_cloud_destructive,
         _is_self_cron_remove,
@@ -467,6 +471,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_self_skills_authority_retire,
         _is_self_stop,
         _is_self_update,
+        _matches_self_subcommand,
+        _self_cli_calls,
     )
     from kiro_crew.security.argv_floor_ssh import (  # noqa: F401
         _ARITH_OPERAND_RE,
@@ -579,6 +585,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rsync_rsh_assignment,
     )
     from kiro_crew.security.argv_floor_ssh_words import (  # noqa: F401
+        _SENTINEL_RE,
         _decode_scp_host,
         _decode_url_authority,
         _dequoted,
@@ -624,9 +631,17 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security import inline_payload as _inline_payload  # noqa: F401
     from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
-    from kiro_crew.security.call_views import once_per_call, substitution_budget  # noqa: F401
+    from kiro_crew.security.call_views import (  # noqa: F401
+        once_per_call,
+        substitution_budget,
+        substitution_budget_spent,
+    )
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
+    )
+    from kiro_crew.security.deny_audit_rows import (  # noqa: F401
+        note_outside_read,
+        unread,
     )
     from kiro_crew.security.host_addresses import (  # noqa: F401
         _darwin_interface_addresses,

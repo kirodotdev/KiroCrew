@@ -129,19 +129,29 @@ def _item(row: dict, value: object, space: Hashable | None, dim: int) -> Item | 
 
 
 #: Rules per block of the visit order; a block's rules of one scope and tier are
-#: scored against that group's kept leaders in one matrix product.
+#: scored against that group's kept leaders, and against each other, in one product.
 _BLOCK = 256
+
+
+def _pair_products(rows: Any, others: Any) -> Any:
+    """The dot product of every row of *rows* with every row of *others*.
+
+    One matrix product, which differs from the dot
+    :func:`kiro_crew.memory_item_identity.cosine` takes by rounding at most, and costs a
+    quarter of one dot per pair on the one BLAS thread the gateway has
+    (:mod:`kiro_crew.numpy_blas_pool`).
+    """
+    return rows @ others.T
 
 
 class _Leaders:
     """The leaders kept so far in one scope and tier, with their vectors stacked.
 
     :meth:`first` answers what ``leader_of`` answers over the leaders it accepts. :meth:`score`
-    compares a block of rules with every leader kept before it in one matrix
-    product, so each leader's vector is read once per block rather than once per
-    rule; a leader kept inside the block is compared with one small product per
-    rule. The products only nominate: :func:`same_item` still decides each
-    candidate, in leader order. A rule whose vector cannot be compared can only
+    compares a block of rules with every leader kept before it, and with every rule
+    of the block itself, in one product, so deciding a rule reads answers and
+    multiplies nothing. The products only nominate: :func:`same_item` still decides
+    each candidate, in leader order. A rule whose vector cannot be compared can only
     match a leader's text, so that leader is looked up rather than scanned for.
     """
 
@@ -151,9 +161,12 @@ class _Leaders:
         self._texts: dict[str, list[int]] = {}
         # Vectors of an unrecorded space never compare (memory_item_identity.cosine).
         stacked = _np is not None and dim > 0 and space is not None
+        # A leader per rule at most, so a block's rules always fit after the leaders.
         self._matrix: Any = _np.zeros((size, dim)) if stacked else None
         self._sims: Any = None
         self._before = 0
+        # A scored block's row -> the leader it became.
+        self._added: dict[int, int] = {}
 
     def _usable(self, vector: Any) -> bool:
         return (
@@ -163,15 +176,20 @@ class _Leaders:
         )
 
     def score(self, block: Sequence[Item]) -> None:
-        """Compare *block*'s vectors with the leaders kept so far."""
+        """Compare *block*'s vectors with the leaders kept so far and with each other."""
         self._before = len(self._items)
+        self._added = {}
         if self._matrix is None:
             return
-        rows = _np.zeros((len(block), self._dim))
+        # The block's vectors sit after the leaders' for the product only: a rule that
+        # becomes a leader is written to its own place by :meth:`add`.
+        stop = self._before + len(block)
+        staged = self._matrix[self._before : stop]
+        staged[:] = 0.0
         for row, item in enumerate(block):
             if self._usable(item.vector):
-                rows[row] = item.vector
-        self._sims = rows @ self._matrix[: self._before].T
+                staged[row] = item.vector
+        self._sims = _pair_products(staged, self._matrix[:stop])
 
     def first(self, item: Item, row: int, accepts: Callable[[Item], bool]) -> Item | None:
         """The leader of *item*, the *row*-th rule of the last :meth:`score` block.
@@ -187,24 +205,26 @@ class _Leaders:
         if not self._usable(item.vector):
             return next((self._items[i] for i in texts if accepts(self._items[i])), None)
         candidates = set(texts)
-        # The margin keeps a pair the matrix product rounds just under the bar;
-        # same_item below is what decides it.
-        bar = SAME_ITEM_COSINE - 1e-6
-        candidates.update(int(i) for i in _np.nonzero(self._sims[row] >= bar)[0])
-        if len(self._items) > self._before:
-            later = self._matrix[self._before : len(self._items)] @ item.vector
-            candidates.update(self._before + int(i) for i in _np.nonzero(later >= bar)[0])
+        # same_item below decides each pair; the margin only widens what it is asked.
+        for near in _np.nonzero(self._sims[row] >= SAME_ITEM_COSINE - 1e-6)[0]:
+            column = int(near)
+            if column < self._before:
+                candidates.add(column)
+            elif column - self._before in self._added:
+                candidates.add(self._added[column - self._before])
         for index in sorted(candidates):
             if same_item(item, self._items[index]) and accepts(self._items[index]):
                 return self._items[index]
         return None
 
-    def add(self, item: Item) -> None:
+    def add(self, item: Item, row: int) -> None:
+        """Keep *item*, the *row*-th rule of the last :meth:`score` block, as a leader."""
         index = len(self._items)
         self._items.append(item)
         self._texts.setdefault(item.normalized, []).append(index)
-        if self._usable(item.vector):
-            self._matrix[index] = item.vector
+        self._added[row] = index
+        if self._matrix is not None:
+            self._matrix[index] = item.vector if self._usable(item.vector) else 0.0
 
 
 def fold_pairs(
@@ -264,7 +284,7 @@ def fold_pairs(
             # over for a later one that has it.
             leader = kept.first(item, slot, lambda lead: clause in ("", clauses[lead.key]))
             if leader is None:
-                kept.add(item)
+                kept.add(item, slot)
                 clauses[item.key] = clause
                 continue
             pairs.append((leader.key, item.key))

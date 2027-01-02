@@ -16,7 +16,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import chatReducer, { switchSlot } from '../store/chatSlice'
+import chatReducer, { appendMessage, drawnMessages, openHistoryWindow, replaceMessages, switchSlot } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -361,5 +361,52 @@ describe('a refused Edit & resend gives the edit back', () => {
     await waitFor(() => expect(store.getState().chat.messages.map(m => m.content)).toEqual(['edited question']))
     expect(composerText()).toBe('')
     expect(loadDrafts()['slot-a']).toBeUndefined()
+  })
+})
+
+describe('the rows that an Edit & resend cuts', () => {
+  const old: Msg[] = [
+    { role: 'user', content: 'old question', ts: '2026-05-20T16:00:00Z' },
+    { role: 'assistant', content: 'old answer', ts: '2026-05-20T16:00:01Z' },
+  ]
+  const drawn = (store: ReturnType<typeof makeStore>) => drawnMessages(store.getState().chat).map(m => m.content)
+
+  async function renderOldRows() {
+    const store = await renderPage()
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    act(() => {
+      store.dispatch(openHistoryWindow.fulfilled(
+        { kind: 'page', slot: 'slot-a', target: { ts: old[0].ts }, rows: old as never, firstIndex: 0, endIndex: 2, hasOlder: false },
+        'jump-1', { slot: 'slot-a', target: { ts: old[0].ts } },
+      ))
+    })
+    expect(drawn(store)).toEqual(['old question', 'old answer'])
+    return store
+  }
+
+  it.each([
+    ['old rows', renderOldRows, [], []],
+    ['live rows, and an older page', renderPage, [], old],
+    ['a chat opened again meanwhile', renderPage, ['slot-b', 'slot-a'], []],
+  ])('are back after a refusal, above a message that came in since: %s', async (_which, open, opened, older) => {
+    let reject: (e: unknown) => void = () => {}
+    rewind.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
+    const store = await open()
+    const said = () => store.getState().chat.messages.map(m => m.content)
+    // Of `older`, the last row is above the edited one before the edit. The first lands after it.
+    const land = (rows: Msg[]) => store.dispatch(replaceMessages([...rows, ...store.getState().chat.messages] as never))
+    act(() => { land(older.slice(1)) })
+    const [shown, live] = [drawn(store), said()]
+    editAndResend('edited question')
+    expect(drawn(store)).toEqual([...shown.slice(0, -2), 'edited question'])
+    await act(async () => {
+      for (const slot of opened) await store.dispatch(switchSlot(slot))
+      land(older.slice(0, 1))
+      store.dispatch(appendMessage({ role: 'user', content: 'from another tab', cls: '' }))
+      reject(new ApiError(409, 'slot is running'))
+    })
+    await screen.findByTestId('refused-press-error', {}, NOTICE_READY)
+    expect(said()).toEqual([...older.slice(0, 1).map(m => m.content), ...live, 'from another tab'])
+    expect(drawn(store)).toEqual(open === renderOldRows ? shown : said())
   })
 })

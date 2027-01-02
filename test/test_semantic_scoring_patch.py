@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from kiro_crew.vector_memory import VectorMemoryStore
-from kiro_crew.vector_memory_runtime import semantic, term_index
+from kiro_crew.vector_memory_runtime import fact_vectors, semantic, term_index
 
 _DIM = 16
 _QUERIES = ["tokyo deploy", "rust recall memory", "brand new gateway", "python note", "zzz nothing"]
@@ -52,10 +52,10 @@ def _count_scans(store: VectorMemoryStore) -> dict[str, int]:
     counts = {"n": 0}
     original = store._fetch_all_locked
 
-    def counting(sql, params=(), *, scan=None):
+    def counting(sql, params=(), *, scan=None, **how):
         if scan == "semantic":
             counts["n"] += 1
-        return original(sql, params, scan=scan)
+        return original(sql, params, scan=scan, **how)
 
     store._fetch_all_locked = counting  # type: ignore[method-assign]
     return counts
@@ -177,6 +177,24 @@ def test_a_row_without_a_vector_or_of_another_width_patches_like_the_rebuild(pai
     assert scans["n"] == 0
 
 
+def test_the_write_that_makes_a_set_large_moves_its_vectors_into_a_matrix(
+    pair, monkeypatch
+) -> None:
+    store, reference = pair
+    monkeypatch.setattr(fact_vectors, "MIN_ROWS", 61)
+    _warm(store)
+    assert store._semantic_scoring.vectors is None
+    scans = _count_scans(store)
+    value = "tokyo deploy gateway"
+    assert store.set_semantic("project.item_60.fact", value, 1.0, "user_explicit") is None
+    patched = store._semantic_scoring
+    assert patched is not None and patched.vectors is not None
+    assert len(patched.rows) == 61 and not any("embedding" in row for row in patched.rows)
+    for query in _QUERIES:
+        assert store._semantic_candidates_v1(query) == reference._semantic_candidates_v1(query)
+    assert scans["n"] == 0, "the write cost a read of the whole table"
+
+
 def test_a_lesson_write_keeps_the_set_and_moves_the_generation(pair) -> None:
     store, reference = pair
     _warm(store)
@@ -235,8 +253,8 @@ def test_a_rebuild_does_not_hold_the_db_lock(pair) -> None:
     original = store._fetch_all_locked
     acquired: list[bool] = []
 
-    def watching(sql, params=(), *, scan=None):
-        rows = original(sql, params, scan=scan)
+    def watching(sql, params=(), *, scan=None, **how):
+        rows = original(sql, params, scan=scan, **how)
         if scan == "semantic":
 
             def probe() -> None:
@@ -263,8 +281,8 @@ def test_a_write_during_a_rebuild_keeps_the_stale_read_from_being_installed(pair
     original = store._fetch_all_locked
     fired: list[bool] = []
 
-    def writing(sql, params=(), *, scan=None):
-        rows = original(sql, params, scan=scan)
+    def writing(sql, params=(), *, scan=None, **how):
+        rows = original(sql, params, scan=scan, **how)
         if scan == "semantic" and not fired:
             fired.append(True)
             store.set_semantic(

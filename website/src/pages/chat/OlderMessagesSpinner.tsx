@@ -11,10 +11,10 @@ import { i18nT } from '../../i18n/t'
  * moving the transcript. It is a sign, not a control: a deliberate scroll is
  * what ends a waiting jump (`useEndJumpOnScroll`).
  */
-export default function OlderMessagesSpinner() {
-  const loading = i18nT('pages.chatPage.loading_earlier_messages')
+export default function OlderMessagesSpinner({ newer = false }: { /** It stands below old rows, for the page after them (`NewerMessagesBar`). */ newer?: boolean }) {
+  const loading = newer ? i18nT('pages.chatPage.loading') : i18nT('pages.chatPage.loading_earlier_messages')
   return (
-    <span role="status" aria-label={loading} data-testid="older-messages-loading" className="shrink-0 inline-flex items-center justify-center h-5 text-muted" style={{ overflowAnchor: 'none' }}>
+    <span role="status" aria-label={loading} data-testid={newer ? 'newer-messages-loading' : 'older-messages-loading'} className="shrink-0 inline-flex items-center justify-center h-5 text-muted" style={{ overflowAnchor: 'none' }}>
       <Loader size={14} className="animate-spin" aria-hidden />
     </span>
   )

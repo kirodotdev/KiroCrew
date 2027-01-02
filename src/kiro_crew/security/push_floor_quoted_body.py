@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from types import ModuleType
 
+from .deny_audit_rows import unread
 from .shell_commands import _double_quoted_substitution_spans
 
 # Outside its double-quoted ``$( )`` bodies, a line the floor re-reads holds none of
@@ -92,5 +93,5 @@ def _reread_floor_tags(
                 if argv._is_git_publish(source)
             )
         )
-    except Exception:  # keep the refusal read before
-        return floor_tags
+    except Exception as exc:  # keep the refusal read before
+        return unread(exc, floor_tags)

@@ -393,6 +393,8 @@ class MemoryStore:
         # reused while no entry of the history directory moved (see
         # ``_history_signature``). Value: (signature, day_iso, read_at, result).
         self._history_reuse: dict[int, tuple[tuple, str, float, str]] = {}
+        # What each day file gave (``memory_history_parts``); its row tells an append or a prune.
+        self._day_parts: tuple[tuple, dict[tuple[str, str], tuple[int, tuple, str]]] = ((), {})
         self._files_cache: "MemoryFiles | None" = None
 
     @property
@@ -850,6 +852,8 @@ class MemoryStore:
         does not run, so the reuse is off there (:data:`HISTORY_REUSE_SUPPORTED`).
         """
         from kiro_crew.memory_files import LocalMemoryFiles
+        from kiro_crew.memory_history_parts import file_row
+        from kiro_crew.platform_compat_dirs import read_directory
 
         if not isinstance(self._files, LocalMemoryFiles):
             return None
@@ -860,23 +864,10 @@ class MemoryStore:
                 return ("absent",)  # no history yet: unchanged until one is written
             if not _stat.S_ISDIR(folder.st_mode):
                 return None
-            rows: list[tuple[str, int, int, int, int, int, int]] = []
-            with os.scandir(self._history_dir) as entries:
-                for entry in entries:
-                    if len(rows) >= _HISTORY_SIGNATURE_MAX_ENTRIES:
-                        return None
-                    st = entry.stat(follow_symlinks=False)
-                    rows.append(
-                        (
-                            entry.name,
-                            st.st_mode,
-                            st.st_ino,
-                            st.st_size,
-                            st.st_mtime_ns,
-                            st.st_ctime_ns,
-                            st.st_nlink,
-                        )
-                    )
+            listed = read_directory(str(self._history_dir), "", _HISTORY_SIGNATURE_MAX_ENTRIES + 1)
+            if len(listed) > _HISTORY_SIGNATURE_MAX_ENTRIES:
+                return None
+            rows = [file_row(entry.path) for entry in listed]
         except OSError:
             return None
         return (folder.st_ino, folder.st_mtime_ns, folder.st_ctime_ns, tuple(sorted(rows)))
@@ -898,10 +889,18 @@ class MemoryStore:
                 for entry in reversed(self.read_history_entries())
                 if entry["content"].strip()
             )
+        from kiro_crew.memory_history_parts import WindowRead
+
         parts: list[str] = []
+        window = WindowRead(self, f"{today}.md")
         for i in range(lookback_days):
             day = today - timedelta(days=i)
             path = self._history_dir / f"{day.strftime('%Y-%m-%d')}.md"
+            tier = "text" if i < days else "summary" if i < 61 else "count"
+            given = window.given(path.name, tier)
+            if given is not None:
+                parts.append(given)
+                continue
             content = _normalize_newlines(self._guarded_entry(path)["content"]).strip()
             if not content:
                 continue
@@ -913,7 +912,8 @@ class MemoryStore:
             else:
                 n = len(_entry_starts(content))
                 parts.append(f"# {day.strftime('%Y-%m-%d')}\n_{n} conversation(s)_")
-        return "\n\n".join(parts)
+            window.keep(path.name, tier, parts[-1])
+        return "\n\n".join(filter(None, parts))
 
     @staticmethod
     def _summarize_day(content: str) -> str:

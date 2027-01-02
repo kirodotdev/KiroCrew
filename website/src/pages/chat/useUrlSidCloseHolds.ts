@@ -4,7 +4,7 @@
  * history entry may now be rewritten away from.
  */
 import { useCallback, useEffect, useRef } from 'react'
-import { useAppSelector } from '../../store'
+import { useAppSelector, useAppStore } from '../../store'
 import type { ChatSlot } from '../../types'
 
 /** Read a URL-derived key from the close-hold record without traversing its prototype. */
@@ -38,7 +38,13 @@ export function useUrlSidCloseHolds(searchParams: URLSearchParams, slots: ChatSl
   const allHoldKeys = useAppSelector(s => Object.keys(s.dashboard.closingSlots ?? {})
     .sort()
     .join('\u0000'))
-  const slotsGeneration = useAppSelector(s => s.dashboard.slotsGeneration)
+  // A closed key's entry may be rewritten from the first list after its hold retired.
+  // Every event of every session brings a list, so the count is followed no further
+  // than that one: each comparison below answers the same, and later lists do not
+  // render the page.
+  const store = useAppStore()
+  const lastRetiredRef = useRef(-1)
+  const slotsGeneration = useAppSelector(s => Math.min(s.dashboard.slotsGeneration ?? 0, lastRetiredRef.current + 1))
   const confirmedClosedRef = useRef<Map<string, { retiredAtGen: number | null }>>(new Map())
   useEffect(() => {
     const held = new Set(allHoldKeys ? allHoldKeys.split('\u0000') : [])
@@ -51,10 +57,10 @@ export function useUrlSidCloseHolds(searchParams: URLSearchParams, slots: ChatSl
       if (held.has(key)) {
         close.retiredAtGen = null
       } else if (close.retiredAtGen === null) {
-        close.retiredAtGen = slotsGeneration
+        close.retiredAtGen = lastRetiredRef.current = store.getState().dashboard.slotsGeneration ?? 0
       }
     }
-  }, [confirmedCloseKeys, allHoldKeys, slotsGeneration])
+  }, [confirmedCloseKeys, allHoldKeys, slotsGeneration, store])
   // A resume or fork under a closed key makes it live again: forget it, so a
   // later list that omits the live session cannot get its entry rewritten.
   useEffect(() => {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -987,6 +988,84 @@ def test_an_unchanged_tab_is_not_looked_at_again(tmp_path, monkeypatch):
     clock.advance(DUE_S)
     short_list.save(state)
     assert set(looked) == {slot_transcript_key("chat-1-a"), slot_transcript_key("chat-2-b")}
+
+
+def test_a_save_reads_the_lines_of_the_transcripts_that_changed(tmp_path, monkeypatch):
+    """A turn of any chat moves the directory, so it seldom stands from one save to the next."""
+    clock = ManualClock()
+    clock.install(monkeypatch, short_list)
+    state = _live_home(tmp_path, monkeypatch, *NAMES)
+    log = state.conversation_log
+    changed = slot_transcript_key("chat-2-b")
+    log.update_metadata(changed, {"folder_id": "f1"})
+    asked = _count_line_reads(state, monkeypatch)
+    clock.advance(DUE_S)
+    short_list.save(state)
+    assert asked == [changed]
+    now = {name: log.file_identity(slot_transcript_key(name)) for name in NAMES}
+    assert {name: entry.stamp for name, entry in _saved(state).items()} == now
+    # The last save looks at every file, and finds each one to be the one it knows.
+    asked.clear()
+    short_list.save(state, force=True)
+    assert asked == []
+
+
+def test_a_slot_list_is_cut_down_for_a_save_that_is_due(tmp_path, monkeypatch):
+    clock = ManualClock()
+    clock.install(monkeypatch, short_list)
+    state = _live_home(tmp_path, monkeypatch, *NAMES)
+    real, picked = short_list_store.pick, []
+    monkeypatch.setattr(short_list_store, "pick", lambda row: picked.append(row) or real(row))
+    for _ in range(3):
+        state._do_slots_broadcast()
+        short_list.save(state)
+    assert picked == []
+    clock.advance(DUE_S)
+    short_list.save(state)
+    # Once for its row in the newest list, and once for what its slot says now.
+    assert len(picked) == 2 * len(NAMES)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_save_keeps_what_a_save_from_nothing_would(tmp_path, monkeypatch, seed):
+    rng = random.Random(seed)
+    clock = ManualClock()
+    clock.install(monkeypatch, short_list)
+    state = _live_home(tmp_path, monkeypatch, *[f"chat-{n}-x" for n in range(6)])
+    log = state.conversation_log
+    short_list_store.make_room(_file(state))
+
+    def change(name: str, step: int) -> None:
+        slot, key = state._slots[name], slot_transcript_key(name)
+        what = rng.randrange(8)
+        if what == 0:
+            slot.append(rng.choice(["user", "assistant"]), f"said {step}", "msg")
+            state._flush_dirty_slots()
+        elif what == 1:
+            slot.title = f"title {step}"
+        elif what == 2:
+            slot.pinned = not slot.pinned
+        elif what == 3:
+            log.update_metadata(key, {"closed": rng.random() < 0.5})
+        elif what == 4:
+            log.update_metadata(key, {"memory_mode": rng.choice(["persistent", "incognito"])})
+        elif what == 5:
+            log._path(key).unlink(missing_ok=True)
+        elif what == 6:
+            (log._dir / history_turn_state.TURN_STATE_DIR).mkdir(exist_ok=True)
+            history_turn_state.state_file(log._dir, log._path(key).stem).write_text("{}")
+        else:
+            state._do_slots_broadcast()
+
+    for step in range(40):
+        for name in rng.sample(list(state._slots), rng.randint(0, 2)):
+            change(name, step)
+        clock.advance(DUE_S)
+        short_list.save(state, force=rng.random() < 0.2)
+        book, fresh = short_list._book_of(state), short_list._Book()
+        fresh.rows, fresh.clean = dict(book.rows), book.clean
+        wanted, _directory = short_list._collect(state, log, fresh, last=False)
+        assert _saved(state) == {name: entry.saved for name, entry in wanted.items()}, step
 
 
 def _fail_the_next_write(monkeypatch) -> None:

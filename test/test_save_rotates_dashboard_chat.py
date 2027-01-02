@@ -1609,8 +1609,14 @@ async def test_a_page_reaching_the_live_rows_keeps_its_reader(
     await asyncio.to_thread(_append, state.conversation_log, 0, 600)
     archived = _archived(rotating)
     _resident_slot(state)
-    query = f"?limit=20&before={archived + 5}"
-    assert await _get(state, query) == await _full_reader_answer(state, query, monkeypatch)
+    full_reads = _full_reads(state, monkeypatch)
+    ends = [f"20&before={archived + n}" for n in (-archived, 1, 5, 19, 20)]
+    for page in ("200", *ends):
+        query = f"?limit={page}&page_bytes=1&prompt_above=1"
+        full_reads.clear()
+        data = await _get(state, query)
+        assert full_reads == [], page
+        assert data == await _full_reader_answer(state, query, monkeypatch), page
 
 
 @pytest.mark.asyncio

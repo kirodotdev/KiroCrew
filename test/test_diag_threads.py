@@ -120,6 +120,26 @@ def test_the_probe_produces_a_distribution_with_the_documented_keys(probe) -> No
     assert 0.0 <= stats["frac_over_5ms"] <= 1.0
 
 
+def test_the_fine_timer_gets_every_reading_and_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    got: list[float | None] = []
+
+    class Timer(dt.switch_interval.FineTimer):
+        def waited(self, ms: float) -> None:
+            got.append(ms)
+
+        def close(self) -> None:
+            got.append(None)
+
+    monkeypatch.setattr(dt.switch_interval, "fine_timer", Timer)
+    probe = dt._Probe()
+    probe.start()
+    try:
+        wait_until(lambda: len(got) >= 3, describe=lambda: f"got={got}")
+    finally:
+        probe.stop(timeout=FALLBACK_TIMEOUT_SECS)
+    assert got == [*(ms for _at, ms in probe._readings), None]
+
+
 def test_consecutive_windows_are_disjoint(probe) -> None:
     """A window must cover only what happened since the last one was read.
 

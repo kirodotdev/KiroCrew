@@ -22,8 +22,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import type { RefObject } from 'react'
 import { useVirtualChat, type UseVirtualChatOptions } from '../hooks/virtualizer/useVirtualChat'
-import { HeightCache } from '../hooks/virtualizer/HeightCache'
+import { HEIGHT_SCHEMA_VERSION, HeightCache, SCHEMA_VERSION_KEY } from '../hooks/virtualizer/HeightCache'
 import { HeightIndex } from '../hooks/virtualizer/HeightIndex'
+import { saveScrollAnchor } from '../hooks/virtualizer/ScrollAnchorCache'
 
 interface Geom { scrollTop: number; scrollHeight: number; clientHeight: number }
 
@@ -816,6 +817,111 @@ describe('useVirtualChat: above-fold compensation during a width transition', ()
     // The scroll's frame callback: the window recompute.
     act(() => { vi.advanceTimersByTime(16) })
     expect(mounted()).toContain(20)
+  })
+
+  describe('a restore whose scroll event finds the column at another width', () => {
+    // A chat opens at its saved row while its side panel slides in. That width is
+    // one no fire has classified, so the scroll event of the restore's own write
+    // keeps the record: the write has to record where it left the rows.
+    const SAVED = 'width-transition-saved'
+    let scroller: HTMLDivElement | undefined
+    afterEach(() => { scroller?.remove() })
+
+    /** From a chat parked at its end into one saved at row 40, its top 30px above
+     *  the fold. Every row is priced at 100px; row 40 really starts at `offset`.
+     *  `late`: the saved row is not in the list yet, `arrive` brings it. */
+    function enter(offset = 4000, late = false) {
+      const frames: FrameRequestCallback[] = []
+      globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => frames.push(cb)) as typeof requestAnimationFrame
+      const items = mkItems(50)
+      localStorage.setItem(`vc_heights_${SAVED}`, JSON.stringify({
+        [SCHEMA_VERSION_KEY]: HEIGHT_SCHEMA_VERSION, ...Object.fromEntries(items.map((it) => [it.id, 100])),
+      }))
+      saveScrollAnchor(SAVED, { key: 'm40', top: -30 })
+      const { el, state, setWidth } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+      scroller = document.body.appendChild(el)
+      const gate = { open: true }
+      const props: UseVirtualChatOptions<Item> = {
+        items, sessionId: 'width-transition-left', canMeasure: () => gate.open,
+        getKey, externalScrollerRef: { current: el }, followOutput: true,
+      }
+      const view = renderHook((p: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(p), { initialProps: props })
+      const frame = () => act(() => { for (const cb of frames.splice(0)) cb(0) })
+      const scrollEvent = () => act(() => { el.dispatchEvent(new Event('scroll')) })
+      const mountRow = (index: number, at: number, h: number) => {
+        const box = { top: at - state.scrollTop, h }
+        const row = makeRow(box)
+        act(() => { view.result.current.measureRef(index)(row) })
+        return { box, row }
+      }
+      frame()
+      const reader = mountRow(40, offset, 100).box
+      const below = mountRow(42, offset + 200, 100)
+      // In view at the end of the chat left behind, far below the saved row.
+      const tail = mountRow(46, offset + 600, 100).box
+      const withoutSaved = items.slice(0, 49).map((it, i) => (i === 40 ? { id: 'not-loaded' } : it))
+      const arrive = () => act(() => { view.rerender({ ...props, sessionId: SAVED }) })
+      if (late) act(() => { view.rerender({ ...props, sessionId: SAVED, items: withoutSaved }) })
+      else arrive()
+      /** A row mounts above the reader `by` px taller than it was priced. */
+      const mountTallerAbove = (by: number) => {
+        mountRow(38, offset - 200, 100 + by)
+        for (const box of [reader, below.box, tail]) box.top += by
+        state.scrollHeight += by
+      }
+      const narrow = () => { gate.open = false; setWidth(300) }
+      const growBelow = (by: number) => {
+        below.box.h += by
+        tail.top += by
+        state.scrollHeight += by
+        act(() => { fire?.([{ target: below.row }]) })
+      }
+      return { reader, arrive, frame, scrollEvent, narrow, mountTallerAbove, growBelow }
+    }
+
+    it('does not take back what the settle corrected when a row below the reader grows', () => {
+      const { reader, frame, scrollEvent, narrow, growBelow } = enter(4065)
+      expect(reader.top).toBe(35)
+      scrollEvent()
+      frame()
+      expect(reader.top).toBe(-30)
+      narrow()
+      scrollEvent()
+      frame()
+      growBelow(21)
+      expect(reader.top).toBe(-30)
+    })
+
+    it('records the rows afresh after a correction, not the old record moved by it', () => {
+      // The push came after the record was made, so the correction brings the
+      // reader back to where the record already has them.
+      const { reader, frame, scrollEvent, narrow, mountTallerAbove, growBelow } = enter()
+      scrollEvent()
+      frame()
+      mountTallerAbove(46)
+      expect(reader.top).toBe(16)
+      frame()
+      expect(reader.top).toBe(-30)
+      narrow()
+      scrollEvent()
+      frame()
+      growBelow(21)
+      expect(reader.top).toBe(-30)
+    })
+
+    it('does not take back a restore written after the column moved on', () => {
+      // The saved row comes with a later page of rows, while the panel slides in.
+      const { reader, arrive, frame, scrollEvent, narrow, growBelow } = enter(4000, true)
+      frame()
+      narrow()
+      arrive()
+      expect(reader.top).toBe(-30)
+      scrollEvent()
+      frame()
+      frame()
+      growBelow(21)
+      expect(reader.top).toBe(-30)
+    })
   })
 })
 

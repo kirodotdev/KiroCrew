@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers.members_app import app_bot_list
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.external_text import redact_external_text
 from kiro_crew.members import MemberSlugError
+from kiro_crew.resolved_pass import resolved_pass
 from kiro_crew.shared_crew.participants import dropped as participants_dropped
 from kiro_crew.shared_crew.participants import ordered as ordered_participants
 
@@ -368,10 +369,21 @@ async def api_members(request: web.Request) -> web.Response:
     # so a read still sees every change made before it, `running` included. Every caller that
     # reaches here is an owner and gets the same rows. The owner gate and the audit
     # line above run once per request, shared build or not.
-    answer = await shared_board("members.roster", repr(id(state)), lambda: _build_roster(state))
+    answer = await shared_board("members.roster", repr(id(state)), lambda: _one_pass(state))
     if answer.status != 200:
         return web.Response(body=answer.body, status=answer.status, content_type="application/json")
     return await conditional_json_response(request, answer.body)
+
+
+async def _one_pass(state: DashboardState | None) -> BoardAnswer:
+    """:func:`_build_roster`, with the path checks of all its reads shared.
+
+    Every row reads a binding, a goal record and a member log, and each of those checks
+    the same few folders again, one ``lstat`` per path component. The pass ends with the
+    build (:mod:`kiro_crew.resolved_pass`), so nothing is kept for the next request.
+    """
+    with resolved_pass():
+        return await _build_roster(state)
 
 
 def _live_fields(state: DashboardState | None, slot_key: str) -> dict[str, Any]:

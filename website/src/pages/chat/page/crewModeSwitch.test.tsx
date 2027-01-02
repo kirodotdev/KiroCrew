@@ -19,6 +19,10 @@ vi.mock('../../../hooks/useIsMobile', () => ({ useIsMobile: () => mobile.value }
 const askAppConfirm = vi.hoisted(() => vi.fn<(opts: { title: string; body?: unknown; confirmLabel: string; primary?: boolean }) => Promise<boolean>>())
 vi.mock('../../../lib/appConfirm', () => ({ askAppConfirm }))
 vi.mock('../../../hooks/usePanelTabs', async importOriginal => ({ ...await importOriginal<object>(), dropPanelViews: vi.fn() }))
+/** `key`: the clicked chat that is being read while the page still shows the one before it. */
+const opening = vi.hoisted(() => ({ key: null as string | null, held(): string | null { return this.key } }))
+vi.mock('../ViewHold', () => ({ useViewHold: () => opening }))
+afterEach(() => { opening.key = null })
 
 const plain = (key: string, agent = 'default'): ChatSlot => ({ key, agent, agent_kind: 'template', memory_mode: 'persistent', origin: 'user' } as unknown as ChatSlot)
 
@@ -129,6 +133,14 @@ describe('useCrewModeSwitch turning conductor mode off', () => {
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
+  it('leaves the panel to a clicked chat that is still being read', async () => {
+    const { hook, pending, store } = await turnedOn()
+    act(() => { hook.result.current.turnOffCrewMode?.() })
+    opening.key = 'b'
+    await act(async () => { pending[1].resolve(true) })
+    expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
   it('leaves the panel open when the page unmounted before the switch landed', async () => {
     const { hook, pending, store } = await turnedOn()
     act(() => { hook.result.current.turnOffCrewMode?.() })
@@ -188,6 +200,14 @@ describe('useCrewModeSwitch turning conductor mode on fails', () => {
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
+  it('leaves the panel to a clicked chat that is still being read', async () => {
+    const { hook, pending, store } = setup()
+    act(() => { hook.result.current.turnOnCrewMode() })
+    opening.key = 'b'
+    await act(async () => { pending[0].resolve(false) })
+    expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
   it('touches nothing when the switch lands', async () => {
     const { hook, pending, store } = setup()
     act(() => { hook.result.current.turnOnCrewMode() })
@@ -242,6 +262,13 @@ describe('useCrewModeSwitch entering a conductor mode root', () => {
     expect(store.getState().chat.activityOpen).toBe(false)
     expect(openView).not.toHaveBeenCalled()
     expect(hook.result.current.openTaskBoard).toBeUndefined()
+  })
+
+  it('leaves the panel to a clicked chat that is still being read', () => {
+    opening.key = 'b'
+    const { store, openView } = enter(true)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
   })
 
   it('leaves a phone on the chat', () => {

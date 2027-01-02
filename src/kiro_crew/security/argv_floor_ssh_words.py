@@ -16,19 +16,26 @@ so every caller keeps importing them from there.
 
 from __future__ import annotations
 
+import re
 import shlex
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from .argv_floor_ssh_gate import _QUOTED_SEP_SENTINELS
+from .deny_audit_rows import unread
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
 
+_SENTINEL_RE = re.compile("[" + re.escape("".join(_QUOTED_SEP_SENTINELS.values())) + "]")
+
+
 def _unmask_separators(text: str) -> str:
     """Reverse :func:`_mask_quoted_separators` -- restore the boundary chars."""
+    if _SENTINEL_RE.search(text) is None:
+        return text
     for sep, sentinel in _QUOTED_SEP_SENTINELS.items():
         text = text.replace(sentinel, sep)
     return text
@@ -78,8 +85,8 @@ def _glob_word_spellings(source: str) -> "tuple[frozenset[str], str]":
 
     try:
         commands = read_commands(_unmask_separators(source), nested=False)
-    except Exception:
-        return frozenset(), ""
+    except Exception as exc:
+        return unread(exc, (frozenset(), ""))
     words: "set[str]" = set()
     active: "list[str]" = []
     for word in (word for command in commands for word in command.words):

@@ -11,6 +11,11 @@
  * moved down by the whole page, the "load earlier" bar was on screen again, and
  * the walk fetched one more page.
  *
+ * A row can also grow at its TAIL: a turn that the foot of a window of old rows cuts takes
+ * the messages of the next page, and a running turn its next step. What the row already drew
+ * stays where it is, so the reader must not be moved, though the row crosses the top
+ * edge of the screen and grows as if its text had wrapped anew.
+ *
  * Driven through the real hook and its ResizeObserver, like
  * `useVirtualChat.midStreamReader`, so the test fails if the measurement stops
  * telling a head growth from a growth at the bottom.
@@ -55,7 +60,7 @@ const getKey = (it: Row) => it.key
 const getStableId = (it: Row) => `a-${it.tail}`
 const getAltId = (it: Row) => `l-${it.lead}`
 
-describe('useVirtualChat: an older page that grows the top row at its head holds the reader', () => {
+describe('useVirtualChat: a page that grows a row holds the reader', () => {
   let origRaf: typeof requestAnimationFrame
   let origRO: typeof ResizeObserver | undefined
   let fire: ((entries: { target: Element }[]) => void) | undefined
@@ -82,9 +87,10 @@ describe('useVirtualChat: an older page that grows the top row at its head holds
     fire = undefined
   })
 
-  /** Two rows at the very top, the first one's top under a 40px bar. */
-  function setup() {
-    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 1000, clientHeight: 600 })
+  /** Two rows at the very top, the first one's top under a 40px bar; or, with the
+   *  reader at `at`, as far up as that takes them. */
+  function setup(at = 0, height = 300) {
+    const { el, state } = makeScroller({ scrollTop: at, scrollHeight: 700 + height, clientHeight: 600 })
     const ref: RefObject<HTMLDivElement | null> = { current: el }
     const items: Row[] = [
       { key: 'hlt-r3', lead: 'r2', tail: 'r3' },
@@ -100,12 +106,12 @@ describe('useVirtualChat: an older page that grows the top row at its head holds
     )
     // The reader climbed to the top: follow is released.
     act(() => {
-      state.scrollTop = 0
+      state.scrollTop = at
       el.dispatchEvent(new Event('scroll'))
     })
-    const top = { top: 40, h: 300 }
+    const top = { top: 40 - at, h: height }
     const topRow = makeRow(top)
-    const next = makeRow({ top: 340, h: 400 })
+    const next = makeRow({ top: 40 - at + height, h: 400 })
     act(() => {
       view.result.current.measureRef(0)(topRow)
       view.result.current.measureRef(1)(next)
@@ -203,5 +209,30 @@ describe('useVirtualChat: an older page that grows the top row at its head holds
     state.scrollHeight += 252
     act(() => { fire?.([{ target: topRow }]) })
     expect(state.scrollTop).toBe(0)
+  })
+
+  // The reader is 500px into a row of 900px. `ends` are the messages that changed at the
+  // ends of the row, and `later` is one more change: after how long, and by how much.
+  it.each<[string, Partial<Row>, number, [number, number] | null, number]>([
+    ['moves nothing when the messages of the next page land in the row', { tail: 'r9' }, 252, null, 500],
+    ['moves nothing while those messages take their final height', { tail: 'r9' }, 252, [100, 60], 500],
+    ['holds the reader against a later change, which can be anywhere in the row', { tail: 'r9' }, 252, [1000, 60], 560],
+    ['holds the reader when the row folds its earlier steps at that moment', { tail: 'r9' }, -120, null, 380],
+    ['holds the reader when a page landed at each end: how much of it is above is not known', { lead: 'r0', tail: 'r9' }, 252, null, 752],
+    ['DISCRIMINATOR: the same growth with both ends unchanged is a reprice, and is paid', {}, 252, null, 752],
+  ])('at its tail: %s', (_name, ends, grows, later, scrollTop) => {
+    const { state, rerender, items, top, topRow } = setup(500, 900)
+    const resize = (by: number) => {
+      top.h += by
+      state.scrollHeight += by
+      act(() => { fire?.([{ target: topRow }]) })
+    }
+    rerender([{ ...items[0], ...ends }, items[1]])
+    resize(grows)
+    if (later) {
+      act(() => { vi.advanceTimersByTime(later[0]) })
+      resize(later[1])
+    }
+    expect(state.scrollTop).toBe(scrollTop)
   })
 })

@@ -1134,6 +1134,7 @@ def _register_agents(
         agents_dir.mkdir(parents=True, exist_ok=True)
         policy = _agent_mcp_policy(app_name)
         own_servers = _own_mcp_servers(app_name)
+        from kiro_crew.agent_discovery import clear_list_agents_cache
         from kiro_crew.apps.execution import is_builtin_app_name
         from kiro_crew.apps.registration_batch import rebuild_once
         from kiro_crew.unchanged_file import already_written
@@ -1394,14 +1395,14 @@ def _register_agents(
             # would be answered by the wrong agent.
             publish_materialized_agents(dispatchable, written=written)
         # Reconcile the whole directory UNCONDITIONALLY, even when this call wrote
-        # nothing: a re-registration whose manifest does not declare an agent (or
-        # that follows a prune) leaves the removed name in the snapshot, and only a
-        # rescan drops it. A name that is dispatchable in memory but gone from disk is
-        # an invisible mismatch — kiro-cli cannot load it and falls back to its own
-        # default. `_register_agents` runs ON the loop for the dashboard enable/update
-        # handlers (see the prune note in `register_app`), so the scan goes to an
-        # executor rather than walking every agent file inline. A pass that registers
-        # many apps scans once, at its end.
+        # nothing: a re-registration whose manifest does not declare an agent (or that
+        # follows a prune) leaves the removed name in the snapshot, and only a rescan
+        # drops it. A name dispatchable in memory but gone from disk is an invisible
+        # mismatch: kiro-cli cannot load it and falls back to its own default. This runs ON
+        # the loop for the dashboard enable/update handlers, so the scan goes to an
+        # executor. A pass that registers many apps scans once, at its end. Agent lists
+        # read before this write end with it.
+        clear_list_agents_cache()
         rebuild_once(schedule_materialized_agents_refresh)
 
         return registered
@@ -1441,6 +1442,7 @@ def _deregister_agents(app_name: str, *, copy_edits: bool = False) -> int:
     agents_dir = _kiro_agents_dir()
     # The launch copies the app's palette sessions ran under (apps.agent_launch)
     # describe the specs removed here, so they go with them.
+    from kiro_crew.agent_discovery import clear_list_agents_cache
     from kiro_crew.apps.agent_launch import (
         app_agent_launch_copy_predicate,
         remove_app_agent_launches,
@@ -1483,13 +1485,11 @@ def _deregister_agents(app_name: str, *, copy_edits: bool = False) -> int:
         removed += remove_app_agent_launches(app_name)
     if removed:
         logger.info("Deregistered %d agent(s) for app %s", removed, app_name)
-        # Drop the removed names from the resolver's snapshot. Without this a
-        # disabled app's agent stays dispatchable in memory: a slot still bound to
-        # it would hand kiro-cli a name whose config is gone, and the turn fails
-        # instead of falling back. Mirrors the refresh in `_register_agents`, and
-        # goes through the scheduler for the same reason — deregistration runs ON
-        # the loop for the dashboard disable/update handlers, so the directory scan
-        # belongs on an executor.
+        # Drop the removed names from the agent lists and the resolver's snapshot. Without
+        # this a disabled app's agent stays dispatchable in memory: a slot still bound to
+        # it would hand kiro-cli a name whose config is gone, and the turn fails instead of
+        # falling back. Through the scheduler, as in `_register_agents`.
+        clear_list_agents_cache()
         rebuild_once(schedule_materialized_agents_refresh)
     return removed
 

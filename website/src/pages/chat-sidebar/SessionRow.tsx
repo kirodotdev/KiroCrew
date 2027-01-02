@@ -8,14 +8,15 @@ import { motion } from 'framer-motion'
 import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon, Clock } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
-import { useAppDispatch, useAppSelector, type RootState } from '../../store'
+import { useAppSelector, type RootState } from '../../store'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from '../../components/ui/dropdown-menu'
 import { ContextMenuStableTrigger, ContextMenuContent } from '../../components/ui/context-menu'
 import { offlineProps } from '../../utils/offline'
 import { sessionRefBlockReason } from '../../utils/sessionRefs'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import { crewOf } from '../../hooks/useInstanceSessions'
-import { switchSlot, selectSidebarWorkflowActive, selectAutomationForSlot, selectSlotStreamState } from '../../store/chatSlice'
+import { selectSidebarWorkflowActive, selectAutomationForSlot, selectSlotStreamState } from '../../store/chatSlice'
+import { useOpenRow } from './openRow'
 import { api } from '../../api/client'
 import { recencyTintShadow } from '../../utils/recencyTint'
 import { resolveSessionColor } from '../../utils/sessionColors'
@@ -352,7 +353,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   // memo() skips the provider repaint, so the row follows catalog loads and the keyboard layout itself.
   const langGen = useLanguageGeneration()
   useKeyboardLayout()
-  const dispatch = useAppDispatch()
+  const openRow = useOpenRow(onSelectSlot)
   const ime = useImeGuard()
   const simplifiedToolNames = useSimplifiedToolNames()
   const uiLang = useLanguage().resolved
@@ -1440,8 +1441,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             if (!opens) return
             if (peerId) { onOpenPeerSession?.(peerId, s.key); return }
             if (onOpenElsewhere) { onOpenElsewhere(); return }
-            dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true }))
-            onSelectSlot?.(s.key)
+            openRow(s.key)
           }}
           onDragStart={!dndRow ? (e => { e.dataTransfer.setData('text/plain', s.key); e.dataTransfer.effectAllowed = 'move'; nativeDragInFlight.current = true; onNativeDragStart?.(s.key) }) : undefined}
           // Reaches the row only while it is still attached; the detached case is
@@ -1508,8 +1508,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               onOpenSlotInNewTab(s.key, { background: true })
               return
             }
-            dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true }))
-            onSelectSlot?.(s.key)
+            openRow(s.key)
           }}
           onDoubleClick={e => {
             if ((e.target as HTMLElement).closest?.('[data-session-title]')) reclickDoubleClick(); if (foreignRow) return
@@ -1932,7 +1931,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 : <SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />}
               // A session whose chips are turned off shows no linked-items count and no chips.
               slotKey={s.key} links={s.source_links_off ? undefined : s.source_links} total={s.source_links_total} defaultOpen={expandLinkedItems} connected={connected} isActive={isActive} onOpenSource={onOpenSource}
-              onActivateSlot={() => { dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })); onSelectSlot?.(s.key) }} />}
+              onActivateSlot={() => { openRow(s.key) }} />}
             {/* No tag chips here: every tag renders in the meta line above as
              *  tinted `· name` text. A chip row would print each tag twice. */}
           </div>

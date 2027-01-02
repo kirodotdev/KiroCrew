@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 
+from .deny_audit_rows import unread
 from .shell_normalizer import _WIN_PROGRAM_SUFFIXES, _strip_win_program_suffix
 
 logger = logging.getLogger("kiro_crew.security")
@@ -85,9 +86,9 @@ def _unsuffixed_whole_views(lower: str) -> list[str]:
             view = parts[0]
             for part in parts[1:]:
                 view += (word if part[:1].isalnum() or part[:1] == "_" else bare) + part
-    except Exception:
+    except Exception as exc:
         logger.debug("unsuffixed view failed; raw text only", exc_info=True)
-        return []
+        return unread(exc, [])
     return [view] if view != lower else []
 
 

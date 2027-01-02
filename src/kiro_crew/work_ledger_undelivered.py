@@ -61,6 +61,7 @@ from kiro_crew.work_ledger_records import SCHEMA_VERSION, logger
 from kiro_crew.work_ledger_store import (
     _ITEM_ID_RE,
     _read_json_record,
+    _tell_unread,
     _write_record,
     binding_lock,
     read_work_item,
@@ -243,6 +244,7 @@ def _read_record(conductor_slot_key: str, item: Any) -> dict[str, Any]:
     try:
         raw = _read_json_record(undelivered_path(worker))
     except Exception:  # noqa: BLE001 - an unreadable record is no record
+        _tell_unread()
         return {}
     item_id = raw.get("item_id") if isinstance(raw, dict) else None
     if (

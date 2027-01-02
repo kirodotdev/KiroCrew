@@ -9,7 +9,9 @@ every skill root walked, every agent mapping matched. These tests seed a catalog
 * the builds a burst of every Bot's open costs, pinned at 1;
 * whether the builds can hold the discovery pool, whose short reads (the agent
   catalog, the agent folder checks) the same opens wait on. They must not;
-* whether held builds keep a new reader from settling its key. They must not.
+* whether held builds keep a new reader from settling its key. They must not;
+* what a second request asks of the disk: no file opened, no folder listed, and a few
+  stats per skill.
 """
 
 from __future__ import annotations
@@ -17,14 +19,23 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from disk_calls_helpers import DiskCalls
+from skill_browser_helpers import _make_app
+from skills_home_helpers import read_agents_from
 
 from kiro_crew import skill_trust
-from kiro_crew.dashboard.handlers import prompts
+from kiro_crew.dashboard import read_facts
+from kiro_crew.dashboard.handlers import crew_board_flight, prompts
 from kiro_crew.executors import _MAX_DISCOVERY_WORKERS, discovery_executor
+from kiro_crew.security import paths_targets
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 from .conftest import harness_fail
@@ -50,29 +61,20 @@ async def _drain(readers: asyncio.Future) -> None:
         )
 
 
-@pytest.fixture(autouse=True)
-def _no_burst_state():
-    prompts._catalog_handoff.clear()
-    prompts._catalog_waiters.clear()
-    prompts._catalog_assembly_locks.clear()
-    yield
-    prompts._catalog_handoff.clear()
-    prompts._catalog_waiters.clear()
-    prompts._catalog_assembly_locks.clear()
-
-
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A real loader over seeded skills and agent specs, with each build counted and gated."""
-    from kiro_crew.config import paths
     from kiro_crew.skills import SkillsLoader
 
+    # The seeded files are as young as the test, and a build that read a file changed a
+    # moment ago is not kept. An installed catalog is older than that.
+    monkeypatch.setattr(read_facts, "SETTLE_NS", 0)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("KIROCREW_HOME", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     agents = tmp_path / "kiro" / "agents"
     agents.mkdir(parents=True)
-    monkeypatch.setattr(paths, "_agents_dir_override", lambda: agents)
+    read_agents_from(monkeypatch, agents)
     crew = tmp_path / ".kiro" / "crew" / "skills"
     for i in range(SKILLS):
         folder = crew / f"group-{i % 4}" / f"skill-{i}"
@@ -113,21 +115,29 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     not skill_trust.project_skill_traversal_supported(),
     reason="no-follow project traversal is unsupported on this platform",
 )
-async def test_every_bot_opened_at_once_costs_one_skill_list_build(catalog) -> None:
+async def test_every_bot_opened_at_once_costs_one_skill_list_build(catalog, monkeypatch) -> None:
     loader, folders, gate, builds = catalog
+    arrived: list[str] = []
+    real = crew_board_flight.shared_board
+
+    async def counting(name, key, build):
+        arrived.append(key)
+        return await real(name, key, build)
+
+    monkeypatch.setattr(crew_board_flight, "shared_board", counting)
     burst = asyncio.ensure_future(
         asyncio.gather(*(prompts._assemble_skills_catalog(loader, f) for f in folders))
     )
     try:
         await async_wait_until(
-            lambda: sum(prompts._catalog_waiters.values()) == len(folders),
-            describe=lambda: f"readers in: {prompts._catalog_waiters}",
+            lambda: len(arrived) == len(folders),
+            describe=lambda: f"readers in: {len(arrived)}",
         )
     finally:
         gate.set()
         await _drain(burst)
     lists = await await_until(burst, what="the released Bot skill list readers")
-    if not lists[0]:
+    if not lists[0].answer.rows:
         harness_fail("the seeded catalog listed no skill, so the count measured nothing")
     assert len(builds) <= 1, (
         f"opening {len(folders)} Bots at once ran {len(builds)} whole skill list builds "
@@ -242,3 +252,58 @@ async def test_a_key_check_does_not_wait_behind_held_builds(catalog, monkeypatch
     await await_until(
         asyncio.gather(*readers), what="the released project skill list readers and the new reader"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="Windows asks each path's resolution again")
+@pytest.mark.parametrize(
+    ("chat", "agent", "rows", "opens", "listings"),
+    [
+        # The agents folder is listed to see whether a spec came or went.
+        ("", "", SKILLS, 0, 1),
+        # And again for the agent's own mapping, once per scope and once for the project,
+        # whose ``.kiro`` is opened without following links.
+        ("bot", "agent-0", 1, 1, 6),
+    ],
+)
+async def test_a_second_request_reads_no_file_and_stats_each_skill_a_few_times(
+    catalog, monkeypatch, tmp_path, chat, agent, rows, opens, listings
+) -> None:
+    loader, folders, gate, builds = catalog
+    gate.set()
+    # The path gate resolves its own targets again after a time that follows their cost.
+    ManualClock().install(monkeypatch, paths_targets)
+    state = SimpleNamespace(
+        _slots={"bot": SimpleNamespace(project=str(folders[0]), _app="")},
+        context_builder=None,
+        _standalone_skills=loader,
+    )
+    disk = DiskCalls(monkeypatch, tmp_path)
+    async with TestClient(TestServer(_make_app(state))) as client:
+
+        async def ask() -> list[dict]:
+            answer = await client.get(
+                "/api/skills",
+                params={"agent": agent} if agent else {},
+                headers={"X-Session-Key": chat} if chat else {},
+            )
+            assert answer.status == 200
+            body = await answer.json()
+            return body["skills"] if agent else body
+
+        first = await ask()
+        if len(first) != rows:
+            harness_fail(f"{len(first)} skills listed for {agent!r}, seeded {rows}")
+        built = len(builds)
+        with disk.counted() as calls:
+            assert await ask() == first
+    if not calls:
+        harness_fail("the counter saw no call, so the count measured nothing")
+    assert len(builds) == built, "nothing changed, yet the list was built again"
+    assert calls["opens"] <= opens and calls["listings"] <= listings, (
+        f"{dict(calls)}, budget {opens} opens and {listings} listings: "
+        f"{[path for path in disk.paths if not path.startswith('stats')]}"
+    )
+    assert (
+        calls["stats"] <= 3 * SKILLS
+    ), f"a second request for {SKILLS} skills took {calls['stats']} stats (budget {3 * SKILLS})"

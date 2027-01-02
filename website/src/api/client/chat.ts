@@ -265,16 +265,19 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
   // A bounded page also asks for the newest prompt above it (`prompt_above=1`)
   // and records the answer for the pinned-prompt banner (api/promptAbove). The
   // whole-history read has nothing above it, so it does not ask.
-  const plainSlotDetail = async (slot: string, limit?: number, before?: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
+  const readSlotPage = async (slot: string, p: URLSearchParams, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
+    const seq = nextPromptAboveRead()
+    const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
+    notePromptAbove(slot, page, seq)
+    return page
+  }
+  const plainSlotDetail = (slot: string, limit?: number, before?: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
     const p = new URLSearchParams()
     if (limit) p.set('limit', String(limit))
     if (before !== undefined) p.set('before', String(before))
     if (limit) p.set('prompt_above', '1')
     if (identity) p.set('identity', identity)
-    const seq = nextPromptAboveRead()
-    const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
-    notePromptAbove(slot, page, seq)
-    return page
+    return readSlotPage(slot, p, signal)
   }
   const newestSlotDetail = async (slot: string, limit: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
     const seq = nextPromptAboveRead()
@@ -522,6 +525,15 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // The first screen of a load does not wait for a chat that cannot be read.
       page.catch(() => { if (opening && !signal?.aborted) noteFirstChatSettled() })
       return page
+    },
+    /** The rows around one message: a page like `chatSlotDetail`'s with that row in the
+     *  middle and its position in the chat as `around_index`. `mid` names the row; `ts`
+     *  names a row written before rows had ids. A chat without the row answers 404
+     *  `message_not_found`. A gateway that does not know `around` answers the newest page,
+     *  without `around_index`. */
+    chatSlotAround: async (slot: string, row: { mid?: string; ts?: string }, limit: number, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
+      if (isLookPreviewFrame()) return { key: slot, ...lookPreviewSlotDetail() }
+      return readSlotPage(slot, new URLSearchParams({ around: row.mid ?? '', around_ts: row.ts ?? '', limit: String(limit), prompt_above: '1' }), signal)
     },
     /** Whether the newest page of *slot* says anything else by now than the one this page
      *  holds of it. A page it holds nothing of counts as another. */

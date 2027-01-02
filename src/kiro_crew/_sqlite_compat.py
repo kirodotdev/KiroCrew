@@ -16,10 +16,12 @@ instead.
 
 from __future__ import annotations
 
+import json
 import shlex
+from collections.abc import Sequence
 from functools import lru_cache
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 # The CJK script helpers live in ``cjk_script`` (no SQLite driver); served here
 # for the callers and tests that read them from this module.
@@ -251,3 +253,22 @@ def rollback_if_open(conn: sqlite3.Connection) -> None:
     """
     if conn.in_transaction:
         conn.execute("ROLLBACK")
+
+
+def rows_in_one_step(
+    conn: sqlite3.Connection, columns: str, source: str, params: Sequence[object] = ()
+) -> list[list[Any]]:
+    """Every row of ``SELECT <columns> FROM <source>``, handed over as one value.
+
+    The driver gives the interpreter lock away for every row it steps to. While another
+    thread computes, each row then waits one switch interval to get the lock back: 2,000
+    small rows take seconds, against a few milliseconds as one value. For a read that
+    returns hundreds of rows while a person waits.
+
+    *columns* and *source* are the caller's own SQL; values go through *params*. A column
+    is an integer, text or NULL. JSON has no bytes, so read a BLOB through ``hex()``.
+    """
+    packed = conn.execute(
+        f"SELECT json_group_array(json_array({columns})) FROM {source}", tuple(params)
+    ).fetchone()
+    return json.loads(packed[0])

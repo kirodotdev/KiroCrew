@@ -15,7 +15,6 @@ from kiro_crew.dashboard.handlers import work_ledger_board as board
 
 CONDUCTOR = "chat-1-conductor"
 OTHER = "chat-9-other-conductor"
-WORKER = "chat-2-worker"
 OWNER = "owner-subject"
 
 #: Longest any signal or task in these tests may take before the test fails instead of hanging.
@@ -61,16 +60,14 @@ def _item(conductor: str, title: str) -> str:
     return made["item"].item_id
 
 
-def _state(slots: dict | None = None):
-    table = {} if slots is None else slots
-    return SimpleNamespace(_slots=table, get_slot=lambda key: table.get(key), owner_id=OWNER)
+def _state():
+    return SimpleNamespace(_slots={}, get_slot=lambda key: None, owner_id=OWNER)
 
 
-async def _get(conductor: str, *, user: str = OWNER, headers: dict | None = None, state=None):
+async def _get(conductor: str, *, user: str = OWNER, state=None):
     request = make_mocked_request(
         "GET",
         f"/api/crew-board?conductor={conductor}",
-        headers=headers or {},
         app={"state": state if state is not None else _state()},
     )
     request["user"] = user
@@ -78,12 +75,8 @@ async def _get(conductor: str, *, user: str = OWNER, headers: dict | None = None
     return await board.api_work_ledger_board(request)
 
 
-def _rows(response) -> list[dict]:
-    return json.loads(response.body.decode())["items"]
-
-
 def _titles(response) -> list[str]:
-    return [row["title"] for row in _rows(response)]
+    return [row["title"] for row in json.loads(response.body.decode())["items"]]
 
 
 @pytest.fixture
@@ -92,9 +85,9 @@ def builds(monkeypatch):
     calls: list[str] = []
     real = wl.list_work_items
 
-    def counting(key):
+    def counting(key, **how):
         calls.append(key)
-        return real(key)
+        return real(key, **how)
 
     monkeypatch.setattr(wl, "list_work_items", counting)
     return calls
@@ -104,31 +97,23 @@ def builds(monkeypatch):
 async def test_concurrent_requests_share_one_build_and_one_body(builds):
     _item(CONDUCTOR, "port the gate")
     builds.clear()
-    responses = await asyncio.gather(*(_get(CONDUCTOR) for _ in range(10)))
+    state = _state()
+    responses = await asyncio.gather(*(_get(CONDUCTOR, state=state) for _ in range(10)))
     assert len(builds) == 1
     assert {r.status for r in responses} == {200}
     assert len({r.body for r in responses}) == 1
 
 
 @pytest.mark.asyncio
-async def test_nothing_is_kept_after_a_build(builds):
-    _item(CONDUCTOR, "port the gate")
-    builds.clear()
-    await _get(CONDUCTOR)
-    await _get(CONDUCTOR)
-    assert len(builds) == 2
+async def test_nothing_is_kept_after_a_build():
+    built: list[int] = []
 
+    async def build():
+        built.append(1)
+        return flight.BoardAnswer(200, b"%d" % len(built))
 
-@pytest.mark.asyncio
-async def test_a_stop_then_a_re_read_shows_the_new_state():
-    """The board's own re-read after a Stop sees the worker gone at once (no window)."""
-    item_id = _item(CONDUCTOR, "busy")
-    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key=WORKER)
-    table = {WORKER: SimpleNamespace(running=True)}
-    state = _state(table)
-    assert _rows(await _get(CONDUCTOR, state=state))[0]["alive"] == "running"
-    table.clear()  # the stop took the worker's turn and its slot away; no ledger write
-    assert _rows(await _get(CONDUCTOR, state=state))[0]["alive"] == "closed"
+    bodies = [(await flight.shared_board("b", "b", build)).body for _ in range(2)]
+    assert bodies == [b"1", b"2"]
 
 
 @pytest.mark.asyncio
@@ -267,15 +252,6 @@ async def test_the_first_caller_going_away_does_not_cancel_the_shared_build():
         gate.set()
         first.cancel()
         second.cancel()
-
-
-@pytest.mark.asyncio
-async def test_an_unchanged_answer_is_a_304_for_a_client_that_holds_it():
-    _item(CONDUCTOR, "port the gate")
-    first = await _get(CONDUCTOR)
-    again = await _get(CONDUCTOR, headers={"If-None-Match": first.headers["ETag"]})
-    assert again.status == 304
-    assert not again.body
 
 
 @pytest.mark.asyncio

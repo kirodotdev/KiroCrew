@@ -7161,6 +7161,7 @@
       },
       "earlierMessagesBar": {
         "load_failed": "Couldn't load earlier messages",
+        "load_newer_failed": "Couldn't load newer messages",
         "retry": "Retry"
       },
       "pins": {

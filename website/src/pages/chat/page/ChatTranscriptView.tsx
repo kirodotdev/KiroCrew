@@ -12,6 +12,7 @@ import CollapsibleToolGroup from '../CollapsibleToolGroup'
 import { MeasureFarm } from '../../../hooks/virtualizer/MeasureFarm'
 import { msgIdentityKey } from '../ChatPageMessageContent'
 import type { useActiveSlotState } from './activeSlotState'
+import NewerMessagesBar from './NewerMessagesBar'
 import { DOCK_CLEARANCE_PX } from '../composerDockMetrics'
 import EarlierMessagesBar from '../EarlierMessagesBar'
 import TranscriptScrollShell from '../TranscriptScrollShell'
@@ -21,6 +22,7 @@ import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
 import { useFirstChatShown } from '../../../lib/firstScreen'
 import { ChatProjectDirCtx, ChatRunsHereCtx } from '../../../components/markdown/contexts'
 import { useChatRunsHere } from '../../../components/sessionEnvironmentHooks'
+import { useViewHold } from '../ViewHold'
 import CrewModeWelcome from '../../../components/CrewModeWelcome'
 import SessionPulseSurveyCard from '../../../components/SessionPulseSurveyCard'
 import WhereYouLeftOffRow from '../WhereYouLeftOffRow'
@@ -123,11 +125,16 @@ interface ChatTranscriptViewProps {
   liveFoot?: ReactNode
   toggleAct: () => void
   renderedDisplayItems: DisplayItem[]
+  /** The rows are a window of old ones (`useDrawnTranscript`): what belongs to the
+   *  live end, below the rows, is not shown. */
+  inHistory?: boolean
   /** What a turn draws beyond its rows (`useTurnLive`). */
   turnLive: (item: DisplayItem) => TurnLive | undefined
   stableMsgKey: (m: ChatMessage) => string
   virtualKey: (it: DisplayItem, i: number) => string
   handleLoadEarlier: () => void
+  /** Asks for the rows below a window of old ones at once. */
+  retryNewer: () => void
   /** The page's older-messages spinner while it lives in the earlier-messages bar (no pinned card shown). */
   barSpinner?: ReactNode
   virt: UseVirtualChatReturn<DisplayItem>
@@ -148,18 +155,20 @@ interface ChatTranscriptViewProps {
 export default function ChatTranscriptView({
   embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, headerClearedAbove = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
   slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, sendCard, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
-  onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, tipTurnId, liveFoot, toggleAct, renderedDisplayItems, turnLive, stableMsgKey, virtualKey, handleLoadEarlier,
+  onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, tipTurnId, liveFoot, toggleAct, renderedDisplayItems, inHistory = false, turnLive, stableMsgKey, virtualKey, handleLoadEarlier, retryNewer,
   barSpinner, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
 }: ChatTranscriptViewProps) {
   // This pane shows the chat's transcript once it has loaded rows; a bell note
   // for a cron run is read against that (#23564). Not while the restore gate
   // hides the rows behind the skeleton: loaded is not yet visible.
-  // The scroller is what the on-screen backstop probes.
+  // The scroller is what the on-screen backstop probes. None while a clicked chat is read: a
+  // row that arrives for the chat the person has left is not drawn before the page changes.
+  const pageHold = useViewHold()
   const chatRunsHere = useChatRunsHere(currentSlot)
   // The chats the start screen's "Show more ideas" is open in. Held here, above
   // the choice of start screen, Crew Mode page or transcript, so it outlives each.
   const [moreIdeasOpenIn, setMoreIdeasOpenIn] = useState<readonly string[]>([])
-  useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
+  useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => (pageHold.held() ? null : scrollerRef.current))
   // An empty chat counts: its welcome is what the person was waiting for.
   useFirstChatShown(!!activeSlot && !slotLoading && !virt.restoreGate)
   // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
@@ -238,9 +247,9 @@ export default function ChatTranscriptView({
         items={chatNav.sections}
         scrollerRef={scrollerRef}
         onNavigate={navigateToTurn}
-        // The rail maps loaded turns only; while the server holds older
-        // rows its labels say "of N loaded" (#8221's disclosure).
-        windowed={slotHasMore && cursorIsForActiveSlot}
+        // The rail maps loaded turns only; while the server holds rows that
+        // are not loaded its labels say "of N loaded" (#8221's disclosure).
+        windowed={inHistory || (slotHasMore && cursorIsForActiveSlot)}
         side={chatConfig.minimapSide}
       />
       <TranscriptScrollShell
@@ -301,6 +310,11 @@ export default function ChatTranscriptView({
           renderItem={renderFarmItem}
           scrollerEl={() => scrollerRef.current}
         />
+        {inHistory && <NewerMessagesBar onLoad={retryNewer} onFocusRelease={() => scrollerRef.current?.focus()} />}
+        {/* The live end of the chat. Under a window of old rows it is hidden, not
+            unmounted: the survey card and the "where you left off" row compare the
+            chat with how it was when they first mounted. */}
+        <div className={inHistory ? 'hidden' : 'contents'} data-testid="transcript-live-end">
         {liveFoot}
         {/* Footer */}
         {thinkingTipController}
@@ -342,6 +356,7 @@ export default function ChatTranscriptView({
             />
           </div>
         )}
+        </div>
         {/* Tail spacer, in px rather than vh. It plus the scroller's own
             bottom padding is the clearance between the last line of the
             transcript and the top of the floating composer dock, so
@@ -361,12 +376,14 @@ export default function ChatTranscriptView({
           const displayIdx = vi.index
           // A hidden invisible-only assistant row grouped as a loose
           // single (short quiet-cycle batches never wrap into a turn)
-          // draws nothing in renderMessage; skip its measured py-1
-          // wrapper too, or each quiet cycle leaves an empty spacer row. One that a
-          // sub-agent was started from keeps its row, with no padding, for that card.
+          // draws nothing in renderMessage; skip its py-1 wrapper too, or
+          // each quiet cycle leaves an empty spacer row. Its bare box stays, so
+          // that the virtualizer can measure the row: older pages wait until
+          // every row near the reader is measured. One that a sub-agent was
+          // started from keeps its wrapper, with no padding, for that card.
           const live = turnLive(item)
           const hiddenReply = item.kind === 'single' && isHiddenInvisibleAssistantRow(item.msg)
-          if (hiddenReply && !live?.runs.length) return null
+          if (hiddenReply && !live?.runs.length) return <div key={vi.key} ref={virt.measureRef(vi.index)} />
           // `data-image-turn` on both wrappers below: the image viewer pages a
           // turn's markdown images and file cards as one set (dispatchLightbox).
           if (item.kind === 'turn') {
@@ -389,7 +406,7 @@ export default function ChatTranscriptView({
           const pinnedStandin = !!(pinned && pinned.idx !== PROMPT_ABOVE_IDX && (pinned.ts != null
             ? (item.kind === 'single' && item.msg.ts === pinned.ts)
             : pinned.idx === displayIdx))
-          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full ${hiddenReply ? '' : 'py-1'} empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? (pinned?.markCovered ? 'strip' : 'folding') : '') : undefined} style={{
+          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full ${hiddenReply ? '' : 'py-1'} empty:py-0`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? (pinned?.markCovered ? 'strip' : 'folding') : '') : undefined} style={{
             maxWidth: 'var(--mc-content-width, 900px)',
             // The pinned banner is styled as this row's own bubble and sits
             // at the exact position and width the bubble had when its top
@@ -425,7 +442,7 @@ export default function ChatTranscriptView({
             count={item.msgs.filter(m => m.role !== 'permission').length}
             disclosureKey={`ctg-${vi.key}`}
             hasPermission={false}
-            isRunning={slotRunning && displayIdx === renderedDisplayItems.length - 1}
+            isRunning={slotRunning && !inHistory && displayIdx === renderedDisplayItems.length - 1}
             permissionMeta={unresolvedGroupPerms.at(-1)?.meta as Record<string, unknown> | undefined}
             pendingPermCount={unresolvedGroupPerms.length}
             onApprove={(() => {

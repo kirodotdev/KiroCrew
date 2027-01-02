@@ -11099,6 +11099,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "이전 메시지 불러오기",
         "load_failed": "이전 메시지를 불러올 수 없습니다",
+        "load_newer_failed": "이후 메시지를 불러올 수 없습니다",
         "retry": "다시 시도"
       },
       "sectionMarkerRow": {

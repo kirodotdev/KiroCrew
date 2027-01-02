@@ -540,6 +540,7 @@ def _flags_outside_the_key(sources: list[str]) -> dict[str, set[str]]:
             uses[node.name] = uses.get(node.name, set()) | _free_names(node, renamed)
 
     uses.pop("read_cut_short", None)  # it only says that an answer is not to be kept
+    uses.pop("note_row", None)  # and it that a verdict is not
 
     def reached(name: str) -> set[str]:
         met, left = {name}, [name]
@@ -564,6 +565,7 @@ def test_every_context_flag_a_kept_reader_can_read_is_in_its_key():
         "_git_push_name_may_run": {"_CALL_VIEWS"},  # the submitted line, fixed for the call
         "_frame_payloads": {"_CALL_VIEWS"},  # an answer kept there under the same words
         "_self_tokens": {"_CALL_VIEWS"},  # the substitution budget: once spent, a refusal
+        "_masked_script": {"_CALL_VIEWS"},  # heredoc spans, kept there under the same text
     }
 
 

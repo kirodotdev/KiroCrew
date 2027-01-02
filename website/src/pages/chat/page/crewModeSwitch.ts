@@ -24,6 +24,7 @@ import { BOARD_VIEWS, conductorDefaultPicker, crewModeAgent, crewModeRoot, gatew
 import { isRootSession } from '../command-center/model'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { confirmCrewModeMidChat } from './crewModeMidChatConfirm'
+import { useViewHold } from '../ViewHold'
 import { searchScopeIsLimited } from '../pagination'
 
 const EMPTY: ReadonlySet<string> = new Set()
@@ -52,6 +53,9 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   autoOpenBoard: boolean | undefined
 }) {
   const dispatch = useAppDispatch()
+  // While a clicked chat is read, the page still shows the chat before it and the side panel's
+  // open or closed state is the clicked chat's: this chat leaves the panel alone then.
+  const pageHold = useViewHold()
   // Offered on a plain local, non-app, Persistent chat that runs on the default
   // template (a plain session is never a crewmate) or already on the conductor.
   // Incognito and Temporary chats are left out: such a session may not open
@@ -114,7 +118,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   const rootKey = openView && crewModeOn && boardRoot ? currentSlot!.key : null
   useEffect(() => {
     if (!rootKey || enteredKey.current === rootKey) { if (!rootKey) enteredKey.current = null; return }
-    if (autoOpenBoard === undefined) return
+    if (autoOpenBoard === undefined || pageHold.held()) return
     enteredKey.current = rootKey
     if (!autoOpenBoard || isMobile || hasSavedActivityOpen(rootKey)) return
     // A chat created already in conductor mode (`dashboard.new_chat_crew_mode`) is
@@ -123,7 +127,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     if (!activityOpen) panelWasClosed.current.add(rootKey)
     dispatch(openActivityPanel())
     openView?.('workers')
-  }, [rootKey, dispatch, openView, isMobile, activityOpen, autoOpenBoard])
+  }, [rootKey, dispatch, openView, isMobile, activityOpen, autoOpenBoard, pageHold])
   // The chats whose switch back to the default agent is in flight: their chips
   // come back the moment the mark is pressed, the same way they leave on turning on.
   const [turningOff, setTurningOff] = useState<ReadonlySet<string>>(EMPTY)
@@ -142,7 +146,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     const added = before ? BOARD_VIEWS.filter(kind => !before.ids.includes(kind)) : []
     void switchAgent(crewModeAgent(), 'template').then(ok => {
       if (ok || !before) return
-      if (panelWasClosed.current.delete(key) && shownKey.current === key) dispatch(closeActivityPanel())
+      if (panelWasClosed.current.delete(key) && shownKey.current === key && !pageHold.held()) dispatch(closeActivityPanel())
       // Crew is the tab the press put in front: the tab that was in front before
       // comes back unless the person picked another one meanwhile.
       dropPanelViews(key, added, { focus: before.activeId, over: ['workers'] })
@@ -158,7 +162,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
       dispatch(openActivityPanel())
       openView?.('workers')
     }
-  }, [crewModeOn, currentSlot, switchAgent, taskBoardOffered, dispatch, openView, activityOpen, isMobile])
+  }, [crewModeOn, currentSlot, switchAgent, taskBoardOffered, dispatch, openView, activityOpen, isMobile, pageHold])
   // Once the chat has a user message the gateway locks it on the conductor
   // (`crew_mode_locked`), so turning it on then cannot be undone: ask first.
   // Before the first message it can still be turned off, so it switches at once.
@@ -203,11 +207,11 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     // screen, since the panel is shared by every chat.
     return switchAgent(agentName, 'template').then(ok => {
       if (!ok) return ok
-      if (panelWasClosed.current.delete(key) && shownKey.current === key) dispatch(closeActivityPanel())
+      if (panelWasClosed.current.delete(key) && shownKey.current === key && !pageHold.held()) dispatch(closeActivityPanel())
       dropPanelViews(key, BOARD_VIEWS)
       return ok
     }).finally(() => setTurningOff(set => withoutKey(set, key)))
-  }, [currentSlot, switchAgent, dispatch])
+  }, [currentSlot, switchAgent, dispatch, pageHold])
   const turnOffCrewMode = useCallback(() => {
     if (crewModeCancellable) void leaveCrewMode(defaultAgent || 'kirocrew')
   }, [crewModeCancellable, leaveCrewMode, defaultAgent])

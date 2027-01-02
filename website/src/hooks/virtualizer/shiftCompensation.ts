@@ -326,7 +326,27 @@ export function useShiftCapture<T>(ctx: {
   }>({
     session: sessionId, heightScopeKey, count: itemCount, firstKey: null, items, getKey,
   })
+  // A capture is for the commit of the render that makes it. One that is here when a
+  // render starts was made by a render that React threw away (a deferred list that a
+  // newer update overtook). A later commit would pay it with all that the reader has
+  // scrolled since, or move the window by a page that did not land.
+  shiftAnchorRef.current = null
+  shiftStageRef.current = null
+  prependCountRef.current = 0
+  prependNetRef.current = 0
+  prependFirstShiftRef.current = -1
+  prependPreScrollTopRef.current = -1
+  rebasedInRenderRef.current = false
   const prependPrev = prependPrevRef.current
+  // The one name a capture below may store: part 2 looks the reader's row up
+  // through `anchorIdOf`, the host's stable id where it has one, and a row
+  // stored under any other name is never found, so nothing is corrected.
+  // `idOfPrev` names a row of the previous list (without a stable id, through
+  // the getKey captured WITH it, see prependPrevRef), `idOfNew` a row of this
+  // render's list.
+  const stableFn = getStableIdRef.current
+  const idOfPrev = (it: T, i: number) => (stableFn ? stableFn(it, i) : prependPrev.getKey(it, i))
+  const idOfNew = (it: T, i: number) => (stableFn ? stableFn(it, i) : getKey(it, i))
   /** The previous render's lead id for the row at `idx` (see leadIdAt). */
   const prevLeadAt = (idx: number): string | undefined => {
     const it = prependPrev.items[idx]
@@ -356,11 +376,7 @@ export function useShiftCapture<T>(ctx: {
     // surviving key to fall forward to (field counters: wLost=2 on a real
     // phone, each a full-page lurch). getStableId -- the row's TAIL message --
     // survives the regroup by construction, so the SAME giant row anchors
-    // across the landing. Previous items resolve through the getKey captured
-    // WITH them when no stable id is provided -- see prependPrevRef's doc.
-    const stableFn = getStableIdRef.current
-    const idOfPrev = (it: T, i: number) => (stableFn ? stableFn(it, i) : prependPrev.getKey(it, i))
-    const idOfNew = (it: T, i: number) => (stableFn ? stableFn(it, i) : getKey(it, i))
+    // across the landing.
     // Current id -> current index. Membership says the ROW survived; the index
     // says where it went. That DISPLACEMENT -- not the net count growth, which
     // equals it only for a pure front insert -- is what the re-base and the
@@ -549,15 +565,18 @@ export function useShiftCapture<T>(ctx: {
     // Retirement has neither dependency, which is why it sits outside.
     if ((midListInserted || rowsRemoved || rowSwapped) && !anchorCapturedThisRender && !stickRef.current) {
       const spliceEl = scrollerRef.current
+      const newIndexByKey = new Map<string, number>()
+      for (let i = 0; i < items.length; i++) newIndexByKey.set(getKey(items[i], i), i)
       let spliceAnchor = spliceEl
         ? captureTopAnchorFrom(spliceEl, elIndexRef.current.entries(), (idx) => {
             // PREVIOUS items at the node's PREVIOUS index, filtered to rows that
             // survive this commit — trigger 1's resolution, for the same reason:
             // it is the only mapping that names the row the node actually shows.
+            // Survival is by KEY (a turn that grew at its tail in this commit
+            // has a new stable id), and the name stored is the NEW row's.
             const it = prependPrev.items[idx]
-            if (!it) return null
-            const k = prependPrev.getKey(it, idx)
-            return survivingKeys.has(k) ? k : null
+            const j = it === undefined ? undefined : newIndexByKey.get(prependPrev.getKey(it, idx))
+            return j === undefined ? null : idOfNew(items[j], j)
           })
         : null
       if (!spliceAnchor && spliceEl) {
@@ -573,19 +592,16 @@ export function useShiftCapture<T>(ctx: {
         // change boundary: survivors above it did not move, and borrowing their
         // zero displacement would anchor a splice landing exactly at the
         // viewport top on the inserted row itself.
-        const newIndexByKey = new Map<string, number>()
-        for (let i = 0; i < items.length; i++) newIndexByKey.set(getKey(items[i], i), i)
         const shiftAt = nearestSurvivorShiftFrom(
           prependPrev.items, prependPrev.getKey, newIndexByKey,
           itemCount - prependPrev.count, Math.max(movedIndex, 0),
         )
-        // The positional anchor names a row of the NEW list, so it is priced by
-        // the CURRENT render's getKey paired with the current items — the same
-        // pairing contract as TRIGGER 1's fallback.
+        // The positional anchor names a row of the NEW list, as TRIGGER 1's
+        // fallback does.
         spliceAnchor = captureTopAnchorFrom(spliceEl, elIndexRef.current.entries(), (idx) => {
           const j = idx + shiftAt(idx)
           const it = items[j]
-          return it ? getKey(it, j) : null
+          return it ? idOfNew(it, j) : null
         })
       }
       if (spliceAnchor) {
@@ -612,7 +628,7 @@ export function useShiftCapture<T>(ctx: {
       items,
       getKey,
       survivingKeys,
-      getStableId: getStableIdRef.current,
+      getStableId: stableFn,
       pagingConsumer: onTopReached !== undefined,
       countFell: itemCount < prependPrev.count,
     })
@@ -630,18 +646,14 @@ export function useShiftCapture<T>(ctx: {
   // keeps and corrected in the commit that lays it out, as for a splice.
   if (sameSessionCount && !frontKeyHeld && itemCount === prependPrev.count
     && !anchorCapturedThisRender && !stickRef.current && scrollerRef.current) {
-    const stableFn = getStableIdRef.current
     const nowIds = new Set<string>()
-    for (let i = 0; i < items.length; i++) nowIds.add(stableFn ? stableFn(items[i], i) : getKey(items[i], i))
-    const prevId = (idx: number) => {
-      const it = prependPrev.items[idx]
-      return it === undefined ? null : stableFn ? stableFn(it, idx) : prependPrev.getKey(it, idx)
-    }
+    for (let i = 0; i < items.length; i++) nowIds.add(idOfNew(items[i], i))
     // A row the commit keeps; the old first row only when nothing below it on
     // screen survives.
     const kept = (skipFirst: boolean) => (idx: number) => {
       if (skipFirst && idx === 0) return null
-      const id = prevId(idx)
+      const it = prependPrev.items[idx]
+      const id = it === undefined ? null : idOfPrev(it, idx)
       return id !== null && nowIds.has(id) ? id : null
     }
     const el = scrollerRef.current
@@ -706,7 +718,7 @@ export function useShiftCapture<T>(ctx: {
     const shiftAnchor = shiftEl
       ? captureTopAnchorFrom(shiftEl, elIndexRef.current.entries(), (idx) => {
           const it = items[idx]
-          return it ? (getStableIdRef.current ? getStableIdRef.current(it, idx) : getKey(it, idx)) : null
+          return it ? idOfNew(it, idx) : null
         })
       : null
     if (shiftAnchor) {
@@ -731,7 +743,7 @@ export function useShiftCapture<T>(ctx: {
     const appendAnchor = appendEl
       ? captureTopAnchorFrom(appendEl, elIndexRef.current.entries(), (idx) => {
           const it = items[idx]
-          return it ? getKey(it, idx) : null
+          return it ? idOfNew(it, idx) : null
         })
       : null
     if (appendAnchor) {
@@ -914,7 +926,7 @@ export function useShiftCompensation<T>(ctx: {
   } = ctx
   const {
     shiftAnchorRef, shiftStageRef, prependCountRef, shiftInsertedRef, prependPreScrollTopRef, prependNetRef,
-    prependFirstShiftRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands, rebasedInRenderRef, leadIdAt,
+    prependFirstShiftRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands, captureHeightSyncAnchor, rebasedInRenderRef, leadIdAt,
   } = ctx.shift
   const { stickRef, writeScrollTop, lastWriteTopRef, lastHardInputAtRef, lastGrabInputAtRef, smoothPinActiveRef } = ctx.follow
   const { prePaintRepin } = ctx.pinning
@@ -1245,7 +1257,17 @@ export function useShiftCompensation<T>(ctx: {
     }
     const pending = heightAnchorPendingRef.current
     heightAnchorPendingRef.current = null
-    if (!pending) return
+    if (pending) payHeightSync(pending)
+    // A row that mounted in this very commit can have announced again while `pending`
+    // still held the slot. That commit comes next and moves the reader's row from
+    // the frame this one leaves, so it is captured here.
+    if (offsetIndex.getVersion() !== heightCommit) captureHeightSyncAnchor()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- heightCommit and the owner's identity are the triggers; geometry is read live
+  }, [heightCommit, offsetIndex, scrollerRef, writeScrollTop])
+
+  /** Hold the reader where they were when `pending` was captured, in the commit that
+   *  it was captured for. */
+  function payHeightSync(pending: HeightAnchor): void {
     const el = scrollerRef.current
     if (!el || typeof el.getBoundingClientRect !== 'function') return
     if (stickRef.current) {
@@ -1314,8 +1336,7 @@ export function useShiftCompensation<T>(ctx: {
     }
     if (newTop === null) return
     correctBy(el, newTop - capturedTop, 'growth')
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- heightCommit and the owner's identity are the triggers; geometry is read live
-  }, [heightCommit, offsetIndex, scrollerRef, writeScrollTop])
+  }
 
   return { compensateAboveFold }
 }

@@ -11867,6 +11867,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "Загрузить предыдущие сообщения",
         "load_failed": "Не удалось загрузить предыдущие сообщения",
+        "load_newer_failed": "Не удалось загрузить более новые сообщения",
         "retry": "Повторить"
       },
       "sectionMarkerRow": {

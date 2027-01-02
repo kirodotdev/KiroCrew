@@ -31,10 +31,12 @@ from collections.abc import Mapping
 from aiohttp import web
 
 __all__ = [
+    "JsonForms",
     "bare_etag_value",
     "conditional_response",
     "conditional_json_response",
     "is_not_modified",
+    "prepare_json_forms",
     "strong_content_etag",
     "weak_content_etag",
 ]
@@ -180,7 +182,19 @@ def gzip_bytes(body: bytes) -> bytes:
     return comp.compress(body) + comp.flush()
 
 
-async def conditional_json_response(request: web.Request, body: bytes) -> web.Response:
+class JsonForms:
+    """The tag and the gzip form of one body that is sent more than once, each made once."""
+
+    __slots__ = ("etag", "packed")
+
+    def __init__(self) -> None:
+        self.etag = ""
+        self.packed = b""
+
+
+async def conditional_json_response(
+    request: web.Request, body: bytes, forms: JsonForms | None = None
+) -> web.Response:
     """A JSON answer with a content ``ETag``, a 304 when unchanged, gzip when large.
 
     The tag is a digest of the uncompressed body, so any change to any field the
@@ -188,16 +202,37 @@ async def conditional_json_response(request: web.Request, body: bytes) -> web.Re
     because the 200 may be gzip or identity. ``Cache-Control: private, no-cache``
     lets only the one browser keep it, and only after revalidating. Every answer,
     304 included, carries ``Vary: Accept-Encoding``. The caller checks access
-    BEFORE calling this, so a 304 is never an access shortcut.
+    BEFORE calling this, so a 304 is never an access shortcut. A caller that keeps *body*
+    (``prepared_view``) keeps its *forms* too, so a repeat send makes neither again.
     """
+    forms = forms if forms is not None else JsonForms()
+    forms.etag = forms.etag or weak_content_etag(body)
     headers = {
-        "ETag": weak_content_etag(body),
+        "ETag": forms.etag,
         "Cache-Control": "private, no-cache",
         "Vary": "Accept-Encoding",
     }
     if is_not_modified(request, headers["ETag"]):
         return web.Response(status=304, headers=headers)
     if len(body) >= GZIP_MIN_BYTES and _accepts_gzip(request):
-        body = await asyncio.to_thread(gzip_bytes, body)
+        forms.packed = forms.packed or await asyncio.to_thread(gzip_bytes, body)
+        body = forms.packed
         headers["Content-Encoding"] = "gzip"
     return web.Response(body=body, content_type="application/json", headers=headers)
+
+
+def prepare_json_forms(request: web.Request, body: bytes) -> JsonForms:
+    """*body*'s tag, and its gzip form when the answer to *request* sends one. BLOCKING.
+
+    For a caller that makes *body* in a worker thread: with these made there too,
+    :func:`conditional_json_response` needs no hop of its own.
+    """
+    forms = JsonForms()
+    forms.etag = weak_content_etag(body)
+    if (
+        len(body) >= GZIP_MIN_BYTES
+        and _accepts_gzip(request)
+        and not is_not_modified(request, forms.etag)
+    ):
+        forms.packed = gzip_bytes(body)
+    return forms

@@ -11611,6 +11611,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "Charger les messages précédents",
         "load_failed": "Impossible de charger les messages précédents",
+        "load_newer_failed": "Impossible de charger les messages suivants",
         "retry": "Réessayer"
       },
       "sectionMarkerRow": {

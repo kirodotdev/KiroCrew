@@ -21,6 +21,7 @@ from kiro_crew import _facade_mirror
 #   ``_shared_member_scope`` -- the member scope and the private-memory session check
 #   ``_shared_route_guards`` -- shared route refusals and the owner-surface guard
 #   ``_shared_workspace`` -- the caller's memory, lessons, skills and active project
+#   ``_shared_skill_view`` -- one skills-list build's reads of the disk, each asked once
 #   ``_shared_skill_roots`` -- the trusted skill roots and skill-path containment
 #   ``_shared_skill_catalog`` -- the skill catalog, agent skill mappings, skill files
 #   ``_shared_skill_listing`` -- the installed-skills list and the agents loading each
@@ -35,6 +36,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers._shared_member_scope",
     "kiro_crew.dashboard.handlers._shared_route_guards",
     "kiro_crew.dashboard.handlers._shared_workspace",
+    "kiro_crew.dashboard.handlers._shared_skill_view",
     "kiro_crew.dashboard.handlers._shared_skill_roots",
     "kiro_crew.dashboard.handlers._shared_skill_catalog",
     "kiro_crew.dashboard.handlers._shared_skill_listing",
@@ -207,7 +209,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         walk_skill_catalog,
     )
     from kiro_crew.dashboard.handlers._shared_skill_listing import (  # noqa: F401
+        _DELIVERY_FIELDS,
         _KIRO_SKILL_FRONTMATTER_BYTES,
+        _SKILL_HEADS,
+        SkillRows,
         _agent_dirs,
         _agent_loads_skill,
         _AgentMatch,
@@ -216,7 +221,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _agents_loading_skill_indexed,
         _alias_leaves,
         _build_agent_match_index,
-        _collect_skills_in_view,
+        _canonical_globs,
+        _canonical_spelling_noted,
         _expand_agent_globs,
         _expand_resource_uri,
         _fold_leaf,
@@ -224,23 +230,31 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _index_selects,
         _kiro_skill_roots,
         _load_parsed_agents,
+        _merged_rows,
+        _note_loader_rows,
         _one_row_per_skill_file,
         _parse_skill_description,
+        _project_rows,
+        _project_rows_seen,
         _qualify_colliding_package_rows,
+        _read_skill_head,
         _resolve_loaded_by_agents,
         _row_is_editable,
         _row_rank,
         _skill_file_identity,
         _skill_root_is_sensitive,
+        _Survey,
+        _survey_skills,
         _warn_skills_outside_roots,
+        _without_counts,
         annotate_skills_with_agents,
         collect_skills_blocking,
+        current_skill_rows,
         list_kiro_skills,
         project_adds_no_skills,
         skill_rows_for_globs,
     )
     from kiro_crew.dashboard.handlers._shared_skill_roots import (  # noqa: F401
-        _LISTING_VIEW,
         LEAF_SYMLINK_PREFIX,
         _canonical_skill_roots,
         _declared_app_skill_dirs,
@@ -253,15 +267,33 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _path_identity,
         _resolve_package_skill_path,
         _resolve_skill_root,
-        _resolve_whole,
         _resolved_set,
-        _ResolveView,
         _unc_share,
         fold_package_keys,
-        listing_resolve,
-        one_listing_view,
         package_root_qualifier,
         resolved_skill_file,
+    )
+    from kiro_crew.dashboard.handlers._shared_skill_view import (  # noqa: F401
+        _LISTING_VIEW,
+        _T,
+        _failure,
+        _is_kind,
+        _is_plain,
+        _NotFollowed,
+        _Outcome,
+        _resolve_outcome,
+        _resolve_whole,
+        _ResolveView,
+        listing_facts,
+        listing_is_dir,
+        listing_is_file,
+        listing_lexists,
+        listing_realpath,
+        listing_resolve,
+        listing_stat,
+        listing_value,
+        listing_verdict,
+        one_listing_view,
     )
     from kiro_crew.dashboard.handlers._shared_workspace import (  # noqa: F401
         _SUBAGENT_PARENT_DEPTH,
@@ -288,14 +320,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import extras  # noqa: F401
     from kiro_crew import platform_compat  # noqa: F401
+    from kiro_crew import skill_listing_version  # noqa: F401
     from kiro_crew.agent_discovery import SKILL_URI_PREFIX  # noqa: F401
     from kiro_crew.agent_discovery import expand_skill_uri  # noqa: F401
     from kiro_crew.agent_discovery import parsed_agent_specs  # noqa: F401
     from kiro_crew.agent_discovery import skill_resource_uris  # noqa: F401
     from kiro_crew.agent_discovery import skill_uri_for_path  # noqa: F401
+    from kiro_crew.agent_discovery import spec_cache_generation  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.loader import config_dir  # noqa: F401
     from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
+    from kiro_crew.dashboard.parsed_files import ParsedFiles  # noqa: F401
+    from kiro_crew.dashboard.read_facts import ReadFacts  # noqa: F401
     from kiro_crew.dashboard.state import VALID_MEMORY_MODES  # noqa: F401
     from kiro_crew.dashboard.state import DashboardState  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
@@ -306,9 +342,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.token_auth import required_peer_key_unverified  # noqa: F401
     from kiro_crew.dashboard.token_auth import token_lineage  # noqa: F401
     from kiro_crew.dashboard.upstream_read import read_capped_response  # noqa: F401
+    from kiro_crew.dashboard.view_facts import note_config_writes  # noqa: F401
     from kiro_crew.external_text import scrub_untrusted_text  # noqa: F401
     from kiro_crew.frontmatter import SKILL_LOADER  # noqa: F401
     from kiro_crew.frontmatter import parse_frontmatter  # noqa: F401
+    from kiro_crew.gate_walk import one_walk  # noqa: F401
     from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES  # noqa: F401
     from kiro_crew.history import memory_mode_from_header_line  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError  # noqa: F401
@@ -325,10 +363,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.security.gate_state import canonical_gate_state  # noqa: F401
+    from kiro_crew.security.gate_state import gate_state_decides  # noqa: F401
     from kiro_crew.skill_package_key import _HEX  # noqa: F401
     from kiro_crew.skill_package_key import _PACKAGE_QUALIFIER_BYTES  # noqa: F401
     from kiro_crew.skill_package_key import split_package_key  # noqa: F401
     from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted  # noqa: F401
+    from kiro_crew.skill_trust import trust_writes  # noqa: F401
     from kiro_crew.skills import _trusted_skill_roots  # noqa: F401
     from kiro_crew.skills import _with_canonical_globs  # noqa: F401
     from kiro_crew.skills import skills_dir  # noqa: F401

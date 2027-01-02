@@ -12,6 +12,7 @@ import type { ErrorReport } from '../../utils/errorReport'
 import type { AgentSwitchNotice } from '../../utils/agentSwitchFeedback'
 import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import type { ParkedThinking } from './thinking'
+import type { HistoryEntry, HistoryWindow } from './historyWindow'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
@@ -710,6 +711,11 @@ export interface ChatState {
    *  only when that count came from a warm carrying one, so an absent entry
    *  means the ordering is unknown and the merge must not act on it. */
   slotServerTotalSeq: Record<string, number>
+  /** The rows drawn in place of `messages` while the reader is far from the live
+   *  end, and how often the drawn list was replaced. Both belong to the active slot
+   *  (`historyWindow.ts`). */
+  historyWindow?: HistoryWindow | null
+  historyEntry?: HistoryEntry | null
   /** Reasoning blocks whose anchoring row is above the loaded window, per slot.
    *  Client-only, so this is their only copy until the anchor pages back in. */
   thinkingOrphans: Record<string, Array<ParkedThinking<ChatMessage>>>

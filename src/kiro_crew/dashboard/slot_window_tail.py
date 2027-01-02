@@ -16,12 +16,12 @@ read.
 
 from __future__ import annotations
 
-import mmap
 import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from kiro_crew.dashboard import restored_rows
+from kiro_crew import history_settled
+from kiro_crew.dashboard import restored_rows, slot_kept_rows
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
 from kiro_crew.history import TabFiles
 
@@ -29,15 +29,26 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from kiro_crew.history import ConversationLog
+    from kiro_crew.history_projection import ChainRevision
 
 #: Any row whose role is transient. A match inside another row's payload only
 #: sends the read down the full path, so a false hit costs time, never a row.
+#: So does a match of eight blanks beside the colon, more than any writer leaves. It is
+#: there to give a match a longest length (:data:`_OVERLAP`).
 _TRANSIENT_ROLE = re.compile(
-    rb'"role"\s*:\s*"(?:'
+    rb'"role"(?:\s{8}|\s*:\s{8}|\s*:\s*"(?:'
     + b"|".join(re.escape(r.encode()) for r in sorted(_TRANSIENT_ROLES))
-    + rb')"'
+    + rb')")'
 )
+#: What two pieces of a file have in common, so that no match is lost between them: one
+#: byte less than the longest.
+_OVERLAP = len(b'"role":""') + 2 * 7 + max(map(len, _TRANSIENT_ROLES)) - 1
 
+#: The bytes that one read takes, and about what one call searches. A call keeps the
+#: interpreter lock until it returns, and every other thread of the gateway waits for it. So
+#: the file is read and not mapped: where a mapped file is not in memory, the disk is read
+#: inside the call.
+_SEARCH_BYTES = 256 * 1024
 
 #: A fully read tab whose transcript chain is larger than this loads only its newest window.
 TAIL_WINDOW_THRESHOLD_BYTES = 16 * 1024 * 1024
@@ -87,22 +98,37 @@ def may_hold_transient_role(path: Path) -> bool:
 def _transient_free_size(path: Path, start: int) -> int | None:
     """*path*'s size when no byte from *start* on names a transient role, else ``None``."""
     try:
-        with open(path, "rb") as handle:
+        with open(path, "rb", buffering=0) as handle:
             size = handle.seek(0, 2)
-            if size == 0:
-                return 0
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
-                hit = _TRANSIENT_ROLE.search(view, start)  # type: ignore[call-overload]
-                return size if hit is None else None
+            handle.seek(start)
+            text = b""
+            while start < size:
+                piece = handle.read(_SEARCH_BYTES)
+                text = text[-_OVERLAP:] + piece
+                # No piece: the file got shorter meanwhile.
+                if not piece or _TRANSIENT_ROLE.search(text):
+                    return None
+                start += len(piece)
+            return size
     except FileNotFoundError:
         raise
-    except (OSError, ValueError):
+    except OSError:
         return None
+
+
+class RowPage(NamedTuple):
+    """*rows* of a transcript of *total* rows at *revision*, the first at position *start*."""
+
+    rows: list[dict]
+    total: int
+    has_more: bool
+    start: int
+    revision: ChainRevision
 
 
 def read_row_page(
     conv_log: ConversationLog, key: str, *, limit: int, before: int | None
-) -> tuple[list[dict], int, bool, int] | None:
+) -> RowPage | None:
     """One display page of a sidebar row whose window has not loaded, or ``None``. BLOCKING.
 
     Such a row holds no rows in memory, so its transcript on disk is the whole
@@ -111,24 +137,30 @@ def read_row_page(
     search as :func:`read_window_tail` guards it, because a raw disk row then
     equals its display row (no ``chunk`` run to fold, no ``done`` to drop).
     ``None`` sends the caller down its usual path, which loads the window.
+
+    The newest page is kept, so the next one of a file that stayed as it was reads no row
+    and searches nothing (``slot_kept_rows``).
     """
     try:
-        keys = conv_log.chained_keys(key) or [key]
-        if any(_may_hold_transient_rows(conv_log, k) for k in keys):
-            return None
         probe = conv_log.read_messages_chained_page(key, limit=0)
         end = probe.total if before is None else max(0, min(before, probe.total))
         start = max(0, end - limit)
-        rows = (
-            conv_log.read_messages_chained_page(
+        rows = slot_kept_rows.display_rows(conv_log, key, probe, start, end)
+        if rows is None:
+            began = history_settled.now_ns()
+            keys = conv_log.chained_keys(key) or [key]
+            if any(_may_hold_transient_rows(conv_log, k) for k in keys):
+                return None
+            # Pinned also when it reads no row: the search is then of the probe's revision.
+            page = conv_log.read_messages_chained_page(
                 key, limit=end - start, before=end, expected_revision=probe.revision
-            ).messages
-            if end > start
-            else []
-        )
+            )
+            rows = page.messages
+            if end == probe.total:
+                slot_kept_rows.keep_display_rows(conv_log, key, page, start, began)
     except Exception:  # noqa: BLE001 -- the usual path is the authority; let it answer
         return None
-    return rows, probe.total, start > 0, start
+    return RowPage(rows, probe.total, start > 0, start, probe.revision)
 
 
 def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> WindowTail | None:

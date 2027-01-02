@@ -26,6 +26,7 @@ from kiro_crew.deploy import _SKILLS_DIR as _DEPLOY_SKILLS_DIR
 from kiro_crew.frontmatter import user_only
 from kiro_crew.project_scope import project_scope_satisfied
 from kiro_crew.sel import sel
+from kiro_crew.skill_runtime.walked_origins import told_shipped
 from kiro_crew.skills_builtin_provenance import _PROVENANCE_MARKER
 from kiro_crew.skills_discovery import (
     _BUILTIN_SKILLS_DIR,
@@ -349,11 +350,15 @@ def _is_user_authored(self, s: dict) -> bool:
     path would reintroduce the link probe the confined walker exists to
     prevent, and a project skill is never shipped anyway.
 
-    The startup index asks this for every row on every build, so the two path
-    tests (an edition root, a ``realpath`` into a provider root) are kept per
-    ``(path, fingerprint)``: together they cost about a quarter of a
-    millisecond a row with the GIL held, most of a 1,000-skill build, and
-    overlapping session starts queue behind each other on them. The fingerprint
+    The startup index asks this for every row on every build, so it asks for
+    its rows together: a catalog walk, or the build itself, has told which of
+    them are shipped (``skill_runtime.walked_origins``, which says how each
+    change is seen), and such a row costs no file call here.
+
+    Any other caller's row asks the disk. The two path tests (an edition root, a
+    ``realpath`` into a provider root) are kept per ``(path, fingerprint)``:
+    together they cost about a quarter of a millisecond a row with the GIL
+    held, and overlapping callers queue behind each other on them. The fingerprint
     is a stat of the file the path resolves to (device and inode included), so
     a replaced file, or a link pointed at another file, is resolved again, and
     every catalog invalidation empties the memo. The marker check stays live:
@@ -369,10 +374,12 @@ def _is_user_authored(self, s: dict) -> bool:
         return True
     if str(s["key"]) in _packaged_skill_names():
         return False
-    path = str(s["path"])
+    path, fingerprint = str(s["path"]), str(s.get("fingerprint") or "")
+    told = told_shipped(self, path, fingerprint)
+    if told is not None:
+        return not told
     if os.path.lexists(os.path.join(os.path.dirname(path), _PROVENANCE_MARKER)):
         return False
-    fingerprint = str(s.get("fingerprint") or "")
     token = (path, fingerprint)
     shipped = self._shipped_root_memo.get(token) if fingerprint else None
     if shipped is None:

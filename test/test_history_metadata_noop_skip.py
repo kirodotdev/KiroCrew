@@ -3,9 +3,9 @@
 Opening a Bot chat and admitting a turn both merge fields into line 0 that are
 usually there already. A rewrite copies the whole transcript under the session
 lock, which on a long Bot transcript takes seconds while every other writer of
-the session waits. A merge whose result equals the line on disk writes nothing
-and still reports the update as done; a real change, a durable write and a
-value JSON tells apart from the stored one rewrite.
+the session waits. A merge whose result equals the line on disk reads no row,
+writes nothing and still reports the update as done; a real change, a durable
+write and a value JSON tells apart from the stored one rewrite.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import os
 import threading
 
 import pytest
+from transcript_ops_helpers import Reads
 
 from kiro_crew.history import ConversationLog
 
@@ -67,6 +68,16 @@ def test_a_merge_that_changes_nothing_writes_nothing(log):
     assert after == listing
     # The line on disk carries the fields, so the commit witness still runs.
     assert committed == [True]
+
+
+def test_a_merge_that_changes_nothing_reads_line_0_alone(log, monkeypatch):
+    path = _transcript(log, {"memory_mode": "persistent"}, rows=20_000)
+    assert log.get_metadata(KEY)["memory_mode"] == "persistent"
+
+    with Reads().counted(monkeypatch) as meter:
+        assert log.update_metadata_if(KEY, {"memory_mode": "persistent"}, lambda meta: True)
+        # Line 0 and the end of the file, a few times each, of about 800 KB.
+        assert meter.by_name[path.name] <= 64 * 1024
 
 
 def test_a_real_change_still_rewrites_the_line(log):
@@ -130,14 +141,18 @@ def test_appends_racing_unchanged_merges_all_survive(log):
     assert [c for c in contents if c.startswith("reply")] == [f"reply {i}" for i in range(50)]
 
 
-def test_an_unchanged_merge_over_a_damaged_row_keeps_the_row_as_a_rewrite_does(log):
-    # The streaming copy refuses a row that is not UTF-8, so the merge takes the
-    # whole-file path, which carries that row through byte for byte.
+@pytest.mark.parametrize(
+    "row",
+    [b'{"role": "user", "content": "\xff"}\n', b'{"role": "user"}\r{"role": "user"}\n'],
+    ids=["not UTF-8", "a lone CR"],
+)
+def test_an_unchanged_merge_leaves_a_row_that_a_copy_would_refuse(log, row):
+    """Such a row takes a write of line 0 to the whole-file path. Here there is no write."""
     path = _transcript(log, {"memory_mode": "persistent"})
     with path.open("ab") as fh:
-        fh.write(b'{"role": "user", "content": "\xff"}\n')
-    rows_before = path.read_bytes().split(b"\n", 1)[1]
+        fh.write(row)
+    before = _identity(path)
 
     assert log.update_metadata_if(KEY, {"memory_mode": "persistent"}, lambda meta: True)
 
-    assert path.read_bytes().split(b"\n", 1)[1] == rows_before
+    assert _identity(path) == before

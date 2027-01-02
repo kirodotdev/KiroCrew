@@ -9,7 +9,6 @@ carries the traceback.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from typing import Any
@@ -18,7 +17,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import wire_render
 from kiro_crew.dashboard.state import _ChatSlot
 
 _LOGGER = "kiro_crew.dashboard.chat_handlers"
@@ -54,10 +53,10 @@ async def _get(state: Any) -> tuple[int, Any]:
 async def test_a_render_failure_answers_503_and_logs_the_traceback(
     state: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def _boom(*_a: Any, **_k: Any) -> list[dict]:
+    def _boom(m: dict, running: bool, live_child: str) -> str | None:
         raise RuntimeError("render broke")
 
-    monkeypatch.setattr(chat_handlers, "_prepare_messages", _boom)
+    monkeypatch.setattr(wire_render, "_render_row", _boom)
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         status, body = await _get(state)
 
@@ -73,14 +72,7 @@ async def test_an_encode_failure_answers_503_and_logs_the_traceback(
     state: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A lone surrogate in the rendered string makes ``str.encode`` raise."""
-    real_to_thread = asyncio.to_thread
-
-    async def _surrogate_render(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
-        out = await real_to_thread(fn, *args, **kwargs)
-        # Only the slot-detail render gets the unencodable tail.
-        return out + "\udc80" if getattr(fn, "__name__", "") == "_render" else out
-
-    monkeypatch.setattr(asyncio, "to_thread", _surrogate_render)
+    monkeypatch.setattr(wire_render, "prepare_messages_json", lambda *_a, **_k: '["\udc80"]')
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         status, body = await _get(state)
 

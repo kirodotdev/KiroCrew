@@ -197,7 +197,8 @@ export class HeightIndex {
    * the O(N) free functions take it as a callback. Exposing both would leave two
    * names for one read -- the shape this class exists to remove.
    *
-   * `Math.max(h, 1)` so a zero-height row still registers with IntersectionObserver.
+   * A row that draws nothing is priced at its 0, as the DOM lays it out: any
+   * other price would put the rows after it off by that much.
    * The unmeasured fallback is the running MEAN rather than the configured flat
    * estimate: measured in a real browser on a bimodal transcript, holding the
    * flat guess until the sample grew made the peak scrollHeight correction far
@@ -207,7 +208,7 @@ export class HeightIndex {
     const key = this.keyAt(index)
     if (key === null) return this.estimate
     const cached = this.cache.peek(key)
-    if (cached !== undefined) return Math.max(cached, 1)
+    if (cached !== undefined) return cached
     // A content-aware estimate beats the running mean where rows differ: a
     // row with a code block or a table is several times the mean, and the
     // gap between estimate and real height lands as a jump when the row
@@ -258,8 +259,10 @@ export class HeightIndex {
       for (let j = 0; j < k; j++) sq[j] += f[j] * f[j]
       const key = this.keyAt(i)
       if (key === null) continue
+      // Not from a row that draws nothing either: it would teach the fit that the
+      // text it holds takes no room.
       const h = this.cache.peek(key)
-      if (h === undefined) continue
+      if (!h) continue
       for (let r = 0; r < k; r++) {
         const fr = f[r]
         if (fr === 0) continue
@@ -362,6 +365,15 @@ export class HeightIndex {
     this.reviveLiveRows(itemCount)
     this.fitModel(itemCount)
     this.tree.sync(itemCount, this.getHeight)
+  }
+
+  /** Gives the tree what rows [from, to) measured, with no walk over the other rows.
+   *  For inside render, like `sync`. */
+  settleRows(from: number, to: number): void {
+    for (let i = from; i < Math.min(to, this.tree.rowCount()); i++) {
+      const measured = this.peekMeasured(i)
+      if (measured !== undefined) this.tree.setRow(i, measured)
+    }
   }
 
   /**

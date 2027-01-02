@@ -94,8 +94,9 @@ def test_repeat_request_resolves_no_unchanged_skill(seeded, monkeypatch):
     assert origins.pop("app-helper") == "app"
     assert set(origins.values()) == {"user"} and len(origins) == _USER_SKILLS
 
-    # The first request resolves every row: the spy sees the callers it filters on.
-    assert len(asked) >= len(first["rows"])
+    # The catalog walk told who wrote each row, so only the shipped ones are resolved, to ask
+    # whether an app registered them.
+    assert {Path(path).parent.name for path in asked} == {"synced", "app-helper"}
     asked.clear()
 
     second = skill_budget._compute_budget(loader)

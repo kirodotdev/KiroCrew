@@ -125,6 +125,11 @@ describe('anchorGeometry', () => {
     expect(captureTopAnchorFrom(scroller(), entries, (i) => (i === 1 ? null : `k${i}`))).toEqual({ key: 'k2', top: 30, bottom: 90, index: 2 })
   })
 
+  it('captures no row that draws nothing, though its box is on screen', () => {
+    const entries: [Element, number][] = [[node(-30, 20), 0], [node(0, 0), 1], [node(10, 0), 2], [node(10, 50), 3]]
+    expect(captureTopAnchorFrom(scroller(), entries, (i) => `k${i}`)?.key).toBe('k3')
+  })
+
   it('locates a mounted row by key, or reports it unmounted', () => {
     const entries: [Element, number][] = [[node(10, 50), 4], [node(60, 50), 5]]
     expect(rowTopFrom(scroller(), entries, (i) => `k${i}`, 'k5')).toBe(60)

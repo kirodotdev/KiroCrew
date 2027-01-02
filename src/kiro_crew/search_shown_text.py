@@ -181,6 +181,10 @@ def shown_text(text: str) -> str:
     global _memo_epoch, _changed_chars
     key = _digest(text)
     epoch = redaction_epoch()
+    # Without the lock, which searches at the same time would hand on text by text. A digest is
+    # added only while its epoch is the current one.
+    if _memo_epoch == epoch and key in _clean._new:
+        return text
     with _lock:
         if epoch != _memo_epoch:
             _clean.clear()

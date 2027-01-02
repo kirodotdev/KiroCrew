@@ -4,7 +4,6 @@ import { openingHidesSessionList } from '../../../lib/crewMode'
 import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
-import { useStore } from 'react-redux'
 import type { AppDispatch, RootState } from '../../../store'
 import type { ChatSlot, ChatFolder } from '../../../types'
 import { type SourceLinkKind, parseSourceLinkUrl, commitRevealedSource, type RevealedSources } from '../../../utils/pullRequestLinks'
@@ -16,7 +15,7 @@ import { openClosedSession, noLaterPick, lookupClosedSession } from '../../../li
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
-import { useAppSelector } from '../../../store'
+import { useAppSelector, useAppStore } from '../../../store'
 import { slotRowByKey } from '../../../store/slotIndex'
 import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
@@ -272,7 +271,7 @@ export function useSessionsDrawer({
   // A link to a CLOSED session: probe that one key (`GET /api/sessions/{key}/meta`),
   // and resume it the way the sidebar's Older-sessions row does (#9915). Only
   // consulted while the open roster is wired, so offline it is off as well.
-  const pickStore = useStore<RootState>()
+  const pickStore = useAppStore()
   const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
     lookup: lookupClosedSession,
@@ -382,7 +381,7 @@ export function useSessionsDrawer({
   //
   // Nullish is one value here: closing the last session sets `activeSlot` to
   // null and the slot-state reset that follows leaves it undefined.
-  const reduxStore = useStore<RootState>()
+  const reduxStore = useAppStore()
   const prevActiveSlotRef = useRef(activeSlot ?? null)
   // A create, fork or resume the user clicked opens in `activeSlotRequestMoves`,
   // and that is their pick too.

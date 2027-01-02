@@ -732,20 +732,19 @@ class JsonRpcMessage:
     #: ``sessionId`` and so was fanned out to MORE THAN ONE registered session.
     #: Such a frame names no owner: at most one of the recipients produced it and
     #: nothing says which, so a consumer must not read it as its own activity.
-    #: False for a routed frame, and False for a fanout to a lone session (which
-    #: IS the sole owner). Not part of the wire format -- ``from_dict`` never
-    #: sets it.
+    #: False for a routed frame, and False for a fanout to a lone session (which IS the
+    #: sole owner). Not part of the wire format -- ``from_dict`` never sets it.
     fanout_no_owner: bool = False
-    #: ``time.monotonic()`` when the frame was built, which for a parsed frame is
-    #: when it arrived: a frame held until its session is known keeps its arrival
-    #: time. Not part of the wire format.
+    #: ``time.monotonic()`` when the frame was built, which for a parsed frame is when it
+    #: arrived: a frame held until its session is known keeps its arrival time. Not wire.
     received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
     #: The number of the turn this frame starts, when the engine or the agent starts one by
-    #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
-    #: of the wire format.
+    #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not wire.
     live_turn: int | None = field(default=None, compare=False, repr=False)
     #: Set on the stand-in for a tool result the reader dropped as oversize. Not wire.
     output_dropped: bool = field(default=False, compare=False, repr=False)
+    #: How many frames of the wire this one stands for (``acp.text_join``). Not wire.
+    pieces: int = field(default=1, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":

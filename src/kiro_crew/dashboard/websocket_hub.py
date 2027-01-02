@@ -642,8 +642,12 @@ class WebSocketHub:
             items = []
         return json.dumps({"type": msg_type, "data": {key: items}})
 
-    def _send_ws_all(self, msg_type: str, data: object, msg: str) -> None:
-        """Send one typed frame through the per-client authorization chokepoint."""
+    def _send_ws_all(self, msg_type: str, data: object, msg: str | None) -> None:
+        """Send one typed frame through the per-client authorization chokepoint.
+
+        *msg* is the frame's text, or ``None`` for one that is encoded when the first
+        socket takes it whole.
+        """
         dead: list[web.WebSocketResponse] = []
         skip_owners = msg_type == "slots"
         # A legacy-only slots frame repeats a change every patch-capable socket
@@ -700,6 +704,8 @@ class WebSocketHub:
                 except Exception:
                     dead.append(ws)
                 continue
+            if msg is None:
+                msg = json.dumps({"type": msg_type, "data": data})
             try:
                 payload = serialize(ws, msg_type, data, msg)
             except Exception:
@@ -773,10 +779,15 @@ class WebSocketHub:
         return sent
 
     def broadcast_ws(self, msg_type: str, data: WsPayload) -> None:
-        """Send a typed message to every authorized WS client."""
+        """Send a typed message to every authorized WS client.
+
+        Most chats that run are on no screen, so a stream frame is encoded once a
+        socket that watches its slot is found.
+        """
         if not self._owner._ws_clients:
             return
-        msg = json.dumps({"type": msg_type, "data": data})
+        scoped = chunk_scope.frame_slot(msg_type, data) is not None
+        msg = None if scoped else json.dumps({"type": msg_type, "data": data})
         send_all = self._owner_method("_send_ws_all", self._send_ws_all)
         send_all(msg_type, data, msg)
 

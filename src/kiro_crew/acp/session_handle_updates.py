@@ -645,11 +645,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         filtered_events.append(ev)
         if ev.kind == EVENT_TEXT_CHUNK:
             batch_guard.note_text(getattr(self, "_batch_window", None), ev.text)
-            self.last_prompt_stats.text_chunks += 1
+            self.last_prompt_stats.text_chunks += msg.pieces
             self._stale_eligible = self._no_tool_in_flight()
             self._prompt_or_tool_seen = True
         elif ev.kind == EVENT_THINKING_CHUNK and not msg.fanout_no_owner:
-            self.last_prompt_stats.thinking_chunks += 1
+            self.last_prompt_stats.thinking_chunks += msg.pieces
         elif ev.kind == EVENT_TOOL_CALL:
             self._stale_eligible = False
             self._tool_dispatched = True

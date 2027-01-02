@@ -18,11 +18,12 @@ import { useMoveSlotToFolder } from '../../../hooks/useMoveSlotToFolder'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
 import { perMessage } from '../../../utils/perMessage'
 import type { ChatMessage, ChatSlot } from '../../../types'
-import { crewModeView } from '../../../lib/crewMode'
+import { crewModeView, mateThreadsHidingSessions } from '../../../lib/crewMode'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { selectMateThreadsHidingSessions } from '../../../store/dashboardSlice'
 import { useConnectionsUiEnabled } from '../../../hooks/useConnectionsUi'
 import { isChatPageSurface } from '../../../utils/channelOrigin'
+import { jsonEqual } from '../../../utils/structuralEqual'
 import { useGuidePredicate, useGuideSelection } from '../../../guide/guidePredicates'
 import { fetchDashboardConfig } from '../../../api/dashboardConfigQuery'
 
@@ -64,6 +65,43 @@ export function surfaceUnreadKeys(unread: string[], visible: readonly { key: str
   if (unread.length === 0) return []
   const visibleKeys = new Set(visible.map(s => s.key))
   return unread.filter(k => visibleKeys.has(k))
+}
+
+/** What a session's own work moves in its row, event after event. Of these the page
+ *  reads only the open chat's; the lists that show them for every session read the
+ *  store themselves (`useListedRows`). */
+const WORK_FIELDS: ReadonlySet<string> = new Set<keyof ChatSlot>([
+  'messages', 'running', 'last_ts', 'last_turn_ts', 'last_message', 'last_activity_ts', 'last_agent_ts', 'prompt_preview',
+  'todo', 'source_links', 'source_links_total', 'queue_depth', 'process', 'preparing', 'preparing_text', 'wait_state',
+  'subagents_running', 'subagents_running_routed', 'subagents_queued', 'crew_work', 'work_aggregate', 'unread_ts',
+  'chat_yolo_remaining_secs',
+])
+const withoutWork = (row: ChatSlot) => Object.fromEntries(Object.entries(row).filter(([field]) => !WORK_FIELDS.has(field)))
+
+/** Whether the page draws the same from both session lists: the same sessions in the
+ *  same order, the *open* one's row untouched, and no other row moved outside
+ *  `WORK_FIELDS`. A field not named there counts, so a new one costs a render and can
+ *  never show an old value. While the gateway restores its sessions every list counts,
+ *  because the page's first pick then goes by when each was last active. */
+export function samePageRows(a: readonly ChatSlot[], b: readonly ChatSlot[], open: string | null): boolean {
+  return a === b || (a.length === b.length && !b.some(row => row.restoring) && b.every((row, i) => row === a[i]
+    || (row.key === a[i].key && row.key !== open && jsonEqual(withoutWork(row), withoutWork(a[i])))))
+}
+
+/** The sessions this surface lists as the store has them now, for a list that shows
+ *  every session's work: each event renders that list, and not the page. */
+export function useListedRows(bound: string | null) {
+  const activeSlot = useAppSelector(s => s.chat.activeSlot)
+  const all = useAppSelector(s => s.dashboard.slots)
+  const unread = useAppSelector(s => s.dashboard.unreadSlots)
+  const mateThreads = useAppSelector(selectMateThreadsHidingSessions)
+  const crewMode = useCrewMode()
+  const slots = useMemo(() => chatPageSlots(all, bound), [all, bound])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
+  const personSlots = useMemo(() => personChatPageSlots(slots, mateThreads, activeSlot), [slots, crewMode, mateThreads, activeSlot])
+  // Unified view: unread keys for all chat-like slots.
+  const unreadSlots = useMemo(() => surfaceUnreadKeys(unread, personSlots), [unread, personSlots])
+  return { activeSlot, slots, personSlots, unreadSlots }
 }
 
 /** Stable empty set so the mcpApps-derived selector returns a referentially
@@ -137,14 +175,14 @@ export function useChatPageEnvironment({
   const titleInTopbar = topbarSlot !== null
   // The page's memoized composer props hold i18nT labels; their memo re-keys on a catalog load.
   const langGen = useLanguageGeneration()
-  const slots = useAppSelector(s => s.dashboard.slots)
-  // A user-facing switch gesture hit a session the server no longer has
-  // (#6372); rendered through the pane ErrorNotice in ChatPage (errors-use-error-notice).
-  const switchSlotGone = useAppSelector(s => s.chat.switchSlotGone)
   // Unified chat view: show default and crew slots together, crew members included
   // (`chatPageSlots`), so a crew member opened in the main pane stays the active
   // slot. App-owned worker slots (s.app) are excluded by the sidebar itself.
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
+  const slots = useAppSelector(s => s.dashboard.slots, (a, b) => samePageRows(a, b, activeSlot))
+  // A user-facing switch gesture hit a session the server no longer has
+  // (#6372); rendered through the pane ErrorNotice in ChatPage (errors-use-error-notice).
+  const switchSlotGone = useAppSelector(s => s.chat.switchSlotGone)
   // An app's embedded chat (`ChatPanel`) is bound to its one slot, and a pop-out
   // window to the chat its `?sid=` names. Either may be a chat an app keeps out of
   // the session lists (`permissions.hiddenSessions`), so that slot stays listed
@@ -157,7 +195,7 @@ export function useChatPageEnvironment({
   // crew members are left out. The mate threads come from the full store, since
   // `chatPageSlots` leaves them out.
   const crewMode = useCrewMode()
-  const mateThreads = useAppSelector(selectMateThreadsHidingSessions)
+  const mateThreads = useMemo(() => mateThreadsHidingSessions(slots), [slots])
   // The open session keeps its row even when the Slack list setting leaves its
   // conversation out (`crewModeView`), so the flyout always lists what is open.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
@@ -169,9 +207,6 @@ export function useChatPageEnvironment({
   // instead of pointing when either is unmet.
   useGuidePredicate('has_open_sessions', filteredSlots.length > 0)
   useGuidePredicate('full_dashboard', embedMode !== 'chat' && embedMode !== 'sessions')
-  const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
-  // Unified view: unread keys for all chat-like slots.
-  const surfaceUnreadSlots = useMemo(() => surfaceUnreadKeys(unreadSlots, personSlots), [unreadSlots, personSlots])
   const catalogRefreshTrigger = useAppSelector(s => s.dashboard.catalogRefreshTrigger)
   const connected = useConnected()
   // Create-in-flight, so the flyout's New button can go inert exactly like the
@@ -261,7 +296,7 @@ export function useChatPageEnvironment({
     : undefined
   return {
     dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, address, isMobile, topbarSlot, topbarTrailSlot,
-    mobileNavRail, titleInTopbar, langGen, slots, switchSlotGone, filteredSlots, filteredSlotsRef, personSlots, surfaceUnreadSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
+    mobileNavRail, titleInTopbar, langGen, slots, switchSlotGone, bound, filteredSlots, filteredSlotsRef, personSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
     foregroundCreateIdRef, lastCreatedActivationRef, unresumableResume, undeletableHistory, activeSlot, boundStore, voiceRecoverySlot, setVoiceRecoverySlot, appToolCallIds, mcpAppPanel,
     autoOpenGitPanel, autoOpenGitPanelKnown, sidePanelAlwaysOpen, sidePanelAlwaysOpenKnown, sidePanelPinSummary, autoOpenConductorBoard,
   }

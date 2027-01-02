@@ -2,8 +2,9 @@
 
 Sixty capable tabs and one tab without the capability; twenty slots each stream a
 turn. The counts are exact, so a change that sends a stream frame to a tab that
-does not watch its slot, or encodes a coarse frame once per socket instead of once
-per fan-out, fails here rather than on a load bed.
+does not watch its slot, encodes a coarse frame once per socket instead of once
+per fan-out, or encodes a stream frame no tab takes whole, fails here rather than
+on a load bed.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew.dashboard import websocket_hub
 from kiro_crew.dashboard import ws_chunk_scope as scope
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
@@ -57,18 +59,53 @@ def _turn(state: DashboardState, slot: str) -> None:
     state.broadcast_ws("chat_done", {"slot": slot})
 
 
-@pytest.mark.asyncio
-async def test_sixty_tabs_twenty_slots_frame_and_encode_budget(tmp_path, monkeypatch):
+def _state(tmp_path) -> DashboardState:
     sessions = MagicMock(count=0)
     sessions.get_pid = MagicMock(return_value=None)
     sessions.remove = AsyncMock()
-    state = DashboardState(
+    return DashboardState(
         sessions=sessions,
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
         lessons=MagicMock(load_all=MagicMock(return_value=[])),
         start_time=0.0,
         conversation_log=ConversationLog(base_dir=tmp_path / "convo"),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tabs_a_slot", [0, 1, 3])
+async def test_a_stream_frame_is_encoded_once_if_a_tab_takes_it_whole(
+    tmp_path, monkeypatch, tabs_a_slot
+):
+    """Slot ``on`` is on *tabs_a_slot* screens, slot ``off`` on none."""
+    state = _state(tmp_path)
+    for shown in [["on"]] * tabs_a_slot + [[]] * 3:
+        ws = _WS()
+        state.register_ws(ws, owner=True)
+        state.set_chunk_scope_capable(ws, True)
+        state.set_chunk_watch(ws, shown)
+    encoded: list[tuple[str, str]] = []
+
+    def dumps(frame, *args, **kwargs):
+        encoded.append((frame["data"].get("slot"), frame["type"]))
+        return json.dumps(frame, *args, **kwargs)
+
+    monkeypatch.setattr(websocket_hub, "json", SimpleNamespace(dumps=dumps, loads=json.loads))
+    for slot in ("on", "off"):
+        _turn(state, slot)
+    await asyncio.gather(*[t for t in list(state._background_tasks) if not t.done()])
+
+    stream = ["chat_thinking"] * THINKING + ["tool_call", "tool_result"] + ["chat_chunk"] * CHUNKS
+    assert [kind for slot, kind in encoded if slot == "on"] == [
+        *(stream if tabs_a_slot else []),
+        "chat_done",
+    ]
+    assert [kind for slot, kind in encoded if slot == "off"] == ["chat_done"]
+
+
+@pytest.mark.asyncio
+async def test_sixty_tabs_twenty_slots_frame_and_encode_budget(tmp_path, monkeypatch):
+    state = _state(tmp_path)
     encodes = 0
     real_dumps = scope.json.dumps
 

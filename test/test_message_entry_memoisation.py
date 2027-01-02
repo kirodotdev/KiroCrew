@@ -36,6 +36,8 @@ from kiro_crew.dashboard.chat_persistence import (
     _build_message_entry_uncached,
     _entry_cache,
 )
+from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.row_digests import row_digest
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN, github_classic
 
 # Shapes verified against the live detector rather than assumed: each of these
@@ -292,6 +294,18 @@ def test_total_byte_ceiling_evicts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert chat_persistence._entry_cache_bytes <= 4000
 
 
+def test_a_saved_row_is_charged_for_its_text_in_both_forms(tmp_path) -> None:
+    """A save keeps the built entry and its written line."""
+    rows = [{"role": "assistant", "content": f"{i}" * 10_000, "ts": f"t{i}"} for i in range(3)]
+    chat_persistence._build_message_lines(
+        rows, attachments=(tmp_path, "s1"), digests=[row_digest(row) for row in rows]
+    )
+    kept = list(_entry_cache.values())
+    assert [line is not None for _entry, _size, line in kept] == [True] * 3
+    assert all(20_000 < size < 23_000 for _entry, size, _line in kept)
+    assert chat_persistence._entry_cache_bytes == sum(size for _entry, size, _line in kept)
+
+
 def test_an_oversized_entry_is_returned_but_not_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -305,6 +319,26 @@ def test_an_oversized_entry_is_returned_but_not_cached(
     entry = _build_message_entry(huge)
     assert entry == _build_message_entry_uncached(dict(huge))
     assert len(_entry_cache) == 1  # the small one survives; the huge one is absent
+
+
+def test_an_entry_heavier_than_the_whole_cache_drives_no_other_row_out(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-entry cap reads the written line, and many small values in a row's meta
+    weigh several times their line."""
+    monkeypatch.setattr(chat_persistence, "_entry_cache_bounds_cached", (100, 50_000))
+    _build_message_entry({"role": "assistant", "content": "small", "ts": "t1"})
+    values = {f"n{i}": [i, i] for i in range(500)}
+    row = {"role": "assistant", "content": "many", "ts": "t2", "meta": {"values": values}}
+
+    [(entry, line)] = chat_persistence._build_message_lines(
+        [row], attachments=(tmp_path, "s1"), digests=[row_digest(row)]
+    )
+
+    assert entry is not None and entry["meta"]["values"] == values
+    assert len(line) < 50_000
+    assert [kept[0]["content"] for kept in _entry_cache.values()] == ["small"]
+    assert chat_persistence._entry_cache_bytes == sum(v[1] for v in _entry_cache.values())
 
 
 def test_an_oversized_entry_is_still_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -360,6 +394,44 @@ def test_a_window_within_the_bound_still_uses_the_cache(
     _save_slot_to_history(state, slot, closed=True)
 
     assert len(_entry_cache) > 0
+
+
+def test_a_save_takes_the_lock_once_for_all_its_rows(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold per row makes the saves of several chats pass the lock on row by row."""
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(chat_persistence, "_entry_cache_bounds_cached", (100, 10**9))
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(20):
+        slot.append("assistant", f"message {i}")
+    slot.drain()
+    real, holds = chat_persistence._entry_cache_lock, []
+
+    class CountedLock:
+        def __enter__(self) -> None:
+            holds.append(1)
+            real.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            real.release()
+
+    monkeypatch.setattr(chat_persistence, "_entry_cache_lock", CountedLock())
+    _entry_cache.clear()
+    _save_slot_to_history(state, slot, force=True)
+    path = state.conversation_log._path(slot_history_key(slot))
+    written = path.read_text(encoding="utf-8").splitlines()[1:]
+    assert [json.loads(line)["content"] for line in written] == [f"message {i}" for i in range(20)]
+    assert len(holds) == 2  # once to look the rows up, once to file them
+
+    holds.clear()
+    slot.pinned = True  # the first line changes, so the whole file is written again
+    _save_slot_to_history(state, slot, force=True)
+    assert len(holds) == 1
+    assert path.read_text(encoding="utf-8").splitlines()[1:] == written
 
 
 # ── a mutation racing the build must not be cached ────────────────────────────
@@ -448,20 +520,22 @@ def test_a_window_past_the_byte_ceiling_caches_only_the_rows_that_fit(
 
     The message count stays under the entry bound and each message stays
     under the per-entry cap, so only the byte ceiling can limit the cache here:
-    1000 bytes hold one 501-byte row, not two.
+    half of 12,000 bytes is room for the text of one row of 4,001, not of two.
     """
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    monkeypatch.setattr(chat_persistence, "_entry_cache_bounds_cached", (100, 1000))
+    monkeypatch.setattr(chat_persistence, "_entry_cache_bounds_cached", (100, 12_000))
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("s1")
     for i in range(5):
-        slot.append("assistant", f"{i}" + "z" * 500)
+        slot.append("assistant", f"{i}" + "z" * 4_000)
     slot.drain()
     _entry_cache.clear()
 
-    _save_slot_to_history(state, slot, closed=True)
+    for pinned in (False, True):  # the first line changes, so each save builds every row
+        slot.pinned = pinned
+        _save_slot_to_history(state, slot, closed=True)
 
     assert len(slot.messages) <= 100
     assert all(
@@ -469,6 +543,30 @@ def test_a_window_past_the_byte_ceiling_caches_only_the_rows_that_fit(
         for m in slot.messages
     )
     assert [v[0]["content"][0] for v in _entry_cache.values()] == ["4"]
+
+
+def test_a_row_too_large_to_keep_takes_no_room_from_the_older_rows(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is built at each save, so the bytes the older rows may fill are all theirs."""
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(chat_persistence, "_entry_cache_bounds_cached", (100, 40_000))
+    monkeypatch.setattr(chat_persistence, "_ENTRY_MAX_CACHEABLE_BYTES", 10_000)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for text in ("one", "two", "h" * 30_000, "three"):
+        slot.append("assistant", text)
+    slot.drain()
+    _entry_cache.clear()
+
+    _save_slot_to_history(state, slot, closed=True)
+
+    assert [v[0]["content"] for v in _entry_cache.values()] == ["one", "two", "three"]
+    path = state.conversation_log._path(slot_history_key(slot))
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()[1:]]
+    assert [len(row["content"]) for row in rows] == [3, 3, 30_000, 5]
 
 
 # ── configurable bounds: the config values are what actually govern ───────────

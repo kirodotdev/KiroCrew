@@ -34,6 +34,12 @@ export type DisplayItem =
       items: TurnItem[]
       complete: boolean
       /**
+       * The foot of a window of old rows may cut this turn: rows of it may still
+       * come below (`applyWindowFoot`). Which reply answers the prompt is not known
+       * yet, so a collapse-all fold keeps none of them out.
+       */
+      cut?: boolean
+      /**
        * This turn is the INTERIM work of a sub-agent fan-out: everything the
        * agent emitted between the user's prompt and the synthesis turn that
        * restates it. Set by `groupDisplayItems` when it sees the synthesis

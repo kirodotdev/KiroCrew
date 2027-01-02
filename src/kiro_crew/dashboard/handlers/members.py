@@ -116,6 +116,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _live_slot_has_rows,
         _logged_slugs,
         _member_is_created,
+        _one_pass,
         _recency_for_row,
         _roster_only,
         _slot_flush_generation,
@@ -222,5 +223,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.members import (  # noqa: F401
         MemberSlugError,
     )
+    from kiro_crew.resolved_pass import resolved_pass  # noqa: F401
     from kiro_crew.shared_crew.participants import dropped as participants_dropped  # noqa: F401
     from kiro_crew.shared_crew.participants import ordered as ordered_participants  # noqa: F401
