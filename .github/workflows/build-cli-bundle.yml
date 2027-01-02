@@ -1,0 +1,97 @@
+name: Build CLI Bundle
+
+# Build the CLI bundle (a pinned Python and every dependency wheel) for each
+# Linux CPU type, and install Crew from it with the network off. Holds no secret,
+# no cloud role and no write scope: publish-cli-bundle.yml calls it and is the
+# only thing that signs or uploads.
+#
+# Both jobs work on a nightly that is already published, read from the public
+# CDN, so a pull request proves the real build and gate on both CPU types without
+# building or publishing a release.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/build-cli-bundle.yml"
+      - ".github/workflows/publish-cli-bundle.yml"
+      - "packaging/build-cli-bundle.sh"
+      - "packaging/cli-bundle-image.sh"
+      - "packaging/verify-cli-bundle.sh"
+      - "packaging/pins/python-standalone.env"
+      - "packaging/python_notices.py"
+      - "packaging/python-licenses/**"
+      - "packaging/signing/cli-bundle-manifest.py"
+      - "packaging/signing/cli-manifest.py"
+  workflow_call:
+    inputs:
+      version:
+        description: "Published nightly wheel version to build for (empty: the one the feed serves)"
+        required: false
+        default: ""
+        type: string
+    outputs:
+      sha256_x86_64:
+        description: "sha256 of the x86_64 bundle that passed its install gate"
+        value: ${{ jobs.build.outputs.sha256_x86_64 }}
+      sha256_aarch64:
+        description: "sha256 of the aarch64 bundle that passed its install gate"
+        value: ${{ jobs.build.outputs.sha256_aarch64 }}
+
+permissions:
+  contents: read
+
+# A called run has no pull request number and gets a group of its own, so only a
+# pull request's superseded revision is ever cancelled.
+concurrency:
+  group: build-cli-bundle-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and gate CLI bundle (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    # One output per leg: each leg sets only its own name.
+    outputs:
+      sha256_x86_64: ${{ steps.sum.outputs.sha256_x86_64 }}
+      sha256_aarch64: ${{ steps.sum.outputs.sha256_aarch64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the bundle
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash packaging/build-cli-bundle.sh bundle-dist "$VERSION"
+
+      - name: Gate - install from the bundle with the network off
+        run: bash packaging/verify-cli-bundle.sh bundle-dist
+
+      - name: Record the sha256 of the gated bundle
+        id: sum
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          SHA="$(sha256sum bundle-dist/kirocrew-bundle-*.tar.gz | awk '{print $1}')"
+          echo "sha256_${ARCH}=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "- ${ARCH}: \`$(basename bundle-dist/kirocrew-bundle-*.tar.gz)\` $(wc -c < bundle-dist/kirocrew-bundle-*.tar.gz) bytes, sha256 \`${SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bundle artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-bundle-${{ matrix.arch }}
+          path: bundle-dist/kirocrew-bundle-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

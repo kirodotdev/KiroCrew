@@ -481,6 +481,9 @@ Out-of-band lanes that never gate a PR:
   (`workflow_dispatch` only) builds the pure and platform wheels the way the
   nightly does and runs `publish-cli.yml` with `verify_only: true`: the platform
   wheel gate runs, the publish job is skipped, and no secret is passed.
+  `build-cli-bundle.yml` builds the CLI bundle for the served nightly on both Linux
+  CPU types and installs from it with the network off, on a pull request that
+  changes the bundle's build (`publish-cli-bundle.yml` calls it to publish).
 - **The ratchet verdict `main` otherwise never gets:** `main-ratchet-audit.yml`
   re-runs only the cheap ratchet, ceiling and baseline gates (the file line cap
   among them, on the whole tree) on every push to `main` and on every merge group, where it is one of the runs the queue's
