@@ -1489,7 +1489,7 @@ def _repair_moved(cfg: KiroCrewConfig | None) -> None:
 
     restore_withheld_mounts(cfg)
     restore_dropped_policy(cfg)
-    rescope_held_limits()
+    rescope_held_limits(cfg)
 
 
 def _migrate(cfg: KiroCrewConfig | None) -> MigrationReport:

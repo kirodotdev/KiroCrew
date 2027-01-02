@@ -30,9 +30,16 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY, backfill_one, unrun_base_entries
 from kiro_crew.mate_config import MateConfigError, mate_config_path, write_mate_spec
 from kiro_crew.mate_ledger_lock import ledger_lock
-from kiro_crew.mate_restriction_carry import _hold, carried_policy, carried_rows, recorded_names
+from kiro_crew.mate_restriction_carry import (
+    _hold,
+    carried_policy,
+    carried_rows,
+    recorded_names,
+    worker_backend,
+)
 from kiro_crew.mate_spec_policy import SpecPolicyUncarried, hook_names
 from kiro_crew.mate_worker import merge_worker_spec, worker_additions
 
@@ -163,8 +170,14 @@ def _strings(value: Any) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
-def _kept(base: dict[str, Any], old: dict[str, Any], mate_file: dict[str, Any]) -> list[str]:
-    """What *old* restricts that the worker merged from *mate_file* does not keep."""
+def _kept(
+    base: dict[str, Any], old: dict[str, Any], mate_file: dict[str, Any], backend: str | None
+) -> list[str]:
+    """What *old* restricts that the worker on *backend* merged from *mate_file* does not keep.
+
+    A limit *old* repeats from *base* counts as kept only where *backend* runs it
+    (``mate_base_held_backfill.unrun_base_entries``).
+    """
     from kiro_crew.mate_config_migration import dropped_restrictions
     from kiro_crew.mate_spec_policy import fold_shell_settings
 
@@ -176,7 +189,8 @@ def _kept(base: dict[str, Any], old: dict[str, Any], mate_file: dict[str, Any]) 
         # Carried the way the move carries it (``carried_policy``), so a `shell`
         # entry folded into `execute_bash` is not read as a limit still missing.
         old = {**old, "toolsSettings": fold_shell_settings(old["toolsSettings"])}
-    return dropped_restrictions(base, old, merged)
+    unrun = dropped_restrictions({}, unrun_base_entries(base, old, backend), {})
+    return dropped_restrictions(base, old, merged) + unrun
 
 
 def _as_named(mate_file: dict[str, Any], listed: frozenset[CarriedIdentity]) -> dict[str, Any]:
@@ -213,7 +227,7 @@ def mark_checked(name: str) -> None:
 
     with ledger_lock():
         data = _read_ledger()
-        for key in (CHECKED_KEY, RESPLIT_KEY, ASKS_KEY, HOOKS_KEY):
+        for key in (CHECKED_KEY, RESPLIT_KEY, ASKS_KEY, HOOKS_KEY, BASE_HELD_KEY):
             data[key] = sorted(set(_strings(data.get(key))) | {name})
         _write_ledger(data)
 
@@ -236,7 +250,7 @@ def _repair_one(
     """
     from kiro_crew.agent import agents_spec_lock
     from kiro_crew.mate_held_rules import asks_for, held_sentence
-    from kiro_crew.mate_upgrade_notice import mark_policy_owed
+    from kiro_crew.mate_upgrade_notice import owe_another_policy_notice
 
     try:
         with agents_spec_lock(paths_mod.mate_agents_dir()):
@@ -253,7 +267,7 @@ def _repair_one(
         from kiro_crew.mate_restriction_carry import worker_on_kiro_cli
 
         parts.append(held_sentence(held, kiro_cli=worker_on_kiro_cli(cfg, name)))
-    mark_policy_owed(name, "; and ".join(parts), held=asks_for(held))
+    owe_another_policy_notice(name, "; and ".join(parts), held=asks_for(held))
     logger.warning(
         "crewmate policy repair: %s keeps %d limit(s) again, %d held for a person",
         name,
@@ -286,14 +300,14 @@ def _rewrite(
     if not isinstance(mate_file, dict) or old is None:
         return None
     listed = recorded_names(member_id)
-    missing = _kept(base, old, _as_named(mate_file, listed))
+    missing = _kept(base, old, _as_named(mate_file, listed), worker_backend(cfg, name))
     if recheck and not (
         _bundle_beside_rules(old.get("permissions")) or isinstance(old.get("hooks"), list)
     ):
         # The every-call hold is for a limit that really cannot be carried: it stays.
-        return _kept_names(name, member_id, base, old, source, mate_file, listed)
+        return _kept_names(cfg, name, member_id, base, old, source, mate_file, listed)
     if not missing and not recheck:
-        return _kept_names(name, member_id, base, old, source, mate_file, listed)
+        return _kept_names(cfg, name, member_id, base, old, source, mate_file, listed)
     # On a recheck the hold is derived again from the old agent, never assumed
     # empty: a limit beside the bundle that cannot be carried is still held.
     # The asks that hold wrote are dropped too, and the carry writes back each one
@@ -331,6 +345,7 @@ def _rewrite(
 
 
 def _kept_names(
+    cfg: KiroCrewConfig,
     name: str,
     member_id: str,
     base: dict[str, Any],
@@ -350,7 +365,7 @@ def _kept_names(
 
     if not listed:
         return False
-    hooks = carried_policy(base, old).get("hooks")
+    hooks = carried_policy(base, old, worker_backend(cfg, name)).get("hooks")
     key = itemgetter(*CARRIED_ROW_FIELDS)
     keep = [
         r for r in carried_rows(hooks, hook_names(source, hooks), mate_file) if key(r) in listed
@@ -399,16 +414,20 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
         # Only such a Bot: the asks of one never held on every call are its owner's.
         asks_due = {n for n in (rechecked - asks_done) & done if _file_carries_hold_asks(n)}
         recheck = ((_every_call_held(data) - (rechecked & hooks_done)) | asks_due) & done
-        owed = {
+        moved = {
             name: entry["from"]
             for name, entry in (threads.items() if isinstance(threads, dict) else ())
-            if (name not in done or name in recheck)
-            and isinstance(entry, dict)
+            if isinstance(entry, dict)
             and isinstance(entry.get("from"), str)
             and entry["from"]
             and not is_mate_service_agent(name)
         }
-        if not owed:
+        owed = {name: src for name, src in moved.items() if name not in done or name in recheck}
+        base_done = set(_strings(data.get(BASE_HELD_KEY)))
+        # A Bot an earlier release checked is read once more, after any recheck below,
+        # for the base-held limits its backend never runs (``mate_base_held_backfill``).
+        backfill = (done - base_done) & set(moved)
+        if not owed and not backfill:
             return repaired
         cfg = cfg or KiroCrewConfig.load()
         base = _worker_base()
@@ -431,16 +450,37 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
             continue
         if outcome:
             repaired.append(name)
+        if name not in done:
+            # Its first repair counted those limits missing (``_kept``).
+            base_done.add(name)
         done.add(name)
         if name in recheck:
             rechecked.add(name)
             asks_done.add(name)
             hooks_done.add(name)
+    for name in sorted(backfill):
+        binding = cfg.agents.get(name)
+        member_id = str(getattr(binding, "member_id", "") or "")
+        if binding is None or binding.kiro_agent != name:
+            continue
+        if not _already_moved(data, name, member_id):
+            continue
+        try:
+            outcome = backfill_one(cfg, base, name, moved[name], member_id)
+        except Exception:  # noqa: BLE001 - one Bot never stops the others
+            logger.warning("held Bot rules: %s not read for base-held limits", name, exc_info=True)
+            continue
+        if outcome is None:
+            continue
+        if outcome and name not in repaired:
+            repaired.append(name)
+        base_done.add(name)
     if (
         not done - set(_strings(data.get(CHECKED_KEY)))
         and not rechecked - set(_strings(data.get(RESPLIT_KEY)))
         and not asks_done - set(_strings(data.get(ASKS_KEY)))
         and not hooks_done - set(_strings(data.get(HOOKS_KEY)))
+        and not base_done - set(_strings(data.get(BASE_HELD_KEY)))
     ):
         return repaired
     try:
@@ -450,6 +490,7 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
             data[RESPLIT_KEY] = sorted(rechecked | set(_strings(data.get(RESPLIT_KEY))))
             data[ASKS_KEY] = sorted(asks_done | set(_strings(data.get(ASKS_KEY))))
             data[HOOKS_KEY] = sorted(hooks_done | set(_strings(data.get(HOOKS_KEY))))
+            data[BASE_HELD_KEY] = sorted(base_done | set(_strings(data.get(BASE_HELD_KEY))))
             _write_ledger(data)
     except Exception:  # noqa: BLE001 - a repaired file keeps its rules; a re-check is a no-op
         logger.warning("crewmate policy repair: not recorded in the ledger", exc_info=True)

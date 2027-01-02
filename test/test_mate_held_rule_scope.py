@@ -407,6 +407,31 @@ def test_a_wide_record_is_narrowed_to_what_each_limit_names(wide_record):
     assert rescope_held_limits() == []
 
 
+@pytest.mark.parametrize("backend, narrows", [("claude", True), ("codex", True), ("kas", False)])
+def test_a_limit_the_base_holds_is_narrowed_where_the_backend_never_runs_it(
+    wide_record, monkeypatch, backend, narrows
+):
+    """Off KAS the base's ``preToolUse`` check and deny rules never run, so the old
+    agent's copies of them are its own limits and are narrowed like any other."""
+    from kiro_crew import mate_config_migration, mate_worker
+    from kiro_crew.mate_held_rescope import rescope_held_limits
+
+    base = {**BASE, "hooks": _OLD_AGENT["hooks"], "permissions": _OLD_AGENT["permissions"]}
+    monkeypatch.setattr(mate_config_migration, "_worker_base", lambda: dict(base))
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda cfg, name=None: backend)
+    wide = _recorded(wide_record)
+
+    assert rescope_held_limits(object()) == (["zxc"] if narrows else [])
+    assert _recorded(wide_record)[:2] == (
+        [
+            {"text": _HOOK_TEXT, "capability": "tool:use_aws"},
+            {"text": _DENY_TEXT, "capability": "fs_read", "paths": [_CREDS]},
+        ]
+        if narrows
+        else wide[:2]
+    )
+
+
 def test_a_moved_bots_read_and_write_path_settings_narrow_to_their_paths(
     wide_record, monkeypatch, home, tmp_path
 ):

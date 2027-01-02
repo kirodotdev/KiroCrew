@@ -717,16 +717,18 @@ def _carry_policy(member: str, new_spec: dict[str, Any], source: dict[str, Any])
         backend_refusal,
         layer_policy,
         policy_of,
-        without_held,
+        unheld_policy,
     )
     from kiro_crew.mate_worker import merge_worker_spec, worker_additions
 
     base = _worker_base_or_none()
     carried = policy_of(source)
-    if base is not None:
-        # What the worker base already holds (Crew's own hooks, the user's) reaches
-        # the worker without the file: only what the template adds is carried.
-        carried = without_held(carried, base)
+    if base is not None and carried:
+        # What the worker base already holds (Crew's own hooks, the user's) and the
+        # backend the Bot runs on now fires reaches the worker without the file. The
+        # rest is carried, and the backend is judged again below from what the file
+        # then holds: a Bot that follows the Settings harness moves to KAS for it.
+        carried = unheld_policy(source, base, _crewmate_backend(member, {}))
     if not carried:
         return
     try:

@@ -20,7 +20,7 @@ import pytest
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.slack.gateway  # noqa: F401  (binds sel before any patch; see deny_notice)
 from kiro_crew import mate_held_rules, mate_worker
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.cron_service.fields import auto_job_approver
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
@@ -553,11 +553,15 @@ def test_a_bot_off_kas_whose_old_agent_only_granted_tools_gets_no_hold():
     }
     source = {**_FILE, "toolsSettings": grants}
 
-    _, held = mate_held_rules.split_policy(False, BASE, carried_policy(BASE, source), _FILE)
+    _, held = mate_held_rules.split_policy(
+        False, BASE, carried_policy(BASE, source, ACP_BACKEND_CLAUDE), _FILE
+    )
     assert held == []
 
     source["toolsSettings"]["fs_write"]["deniedPaths"] = ["/etc/**"]
-    _, held = mate_held_rules.split_policy(False, BASE, carried_policy(BASE, source), _FILE)
+    _, held = mate_held_rules.split_policy(
+        False, BASE, carried_policy(BASE, source, ACP_BACKEND_CLAUDE), _FILE
+    )
     assert [h["capability"] for h in held] == ["fs_write"]
 
 
@@ -569,9 +573,11 @@ def test_a_bot_whose_old_agent_only_granted_aws_services_gets_no_hold():
     aws = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
     source = {**_FILE, "toolsSettings": aws}
 
-    assert "toolsSettings" not in carried_policy(BASE, source)
+    assert "toolsSettings" not in carried_policy(BASE, source, ACP_BACKEND_KAS)
     assert _restrictions(source) == set()
-    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    _, held = mate_held_rules.split_policy(
+        True, BASE, carried_policy(BASE, source, ACP_BACKEND_KAS), _FILE
+    )
     assert held == []
 
 
@@ -581,8 +587,10 @@ def test_an_aws_entry_that_also_denies_services_is_still_held():
     entry = {"allowedServices": ["s3"], "deniedServices": ["iam"]}
     source = {**_FILE, "toolsSettings": {"use_aws": entry}}
 
-    assert carried_policy(BASE, source)["toolsSettings"] == {"use_aws": entry}
-    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert carried_policy(BASE, source, ACP_BACKEND_KAS)["toolsSettings"] == {"use_aws": entry}
+    _, held = mate_held_rules.split_policy(
+        True, BASE, carried_policy(BASE, source, ACP_BACKEND_KAS), _FILE
+    )
     assert len(held) == 1
 
 
@@ -594,7 +602,7 @@ def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     shell = {"denyByDefault": True, "allowedCommands": ["git status"], "autoAllowReadonly": True}
     source = {**_FILE, "toolsSettings": {"execute_bash": shell}}
 
-    assert carried_policy(BASE, source)["toolsSettings"] == {"execute_bash": shell}
+    assert carried_policy(BASE, source, ACP_BACKEND_KAS)["toolsSettings"] == {"execute_bash": shell}
 
 
 @pytest.mark.parametrize(
@@ -892,6 +900,36 @@ def test_a_worker_backend_that_cannot_be_told_applies_no_restriction(monkeypatch
     )
     assert "permissions" not in out and [h["capability"] for h in held] == ["web_fetch"]
     assert rows == []
+
+
+_BASE_HELD_OFF_KAS = [
+    {"text": "its preToolUse hook on execute_bash", "capability": "shell"},
+    {"text": "its permissions rule to deny web_fetch", "capability": "web_fetch"},
+]
+
+
+@pytest.mark.parametrize(
+    "backend, held",
+    [(ACP_BACKEND_CLAUDE, _BASE_HELD_OFF_KAS), ("codex", _BASE_HELD_OFF_KAS), ("kas", [])],
+)
+def test_a_limit_the_base_holds_is_held_where_the_backend_never_runs_it(monkeypatch, backend, held):
+    """Off KAS the base's ``preToolUse`` check and permission rules never run, so the
+    old agent's copies are held, each named; its ``postToolUse`` copy, which Crew
+    fires there, is not."""
+    from kiro_crew import mate_restriction_carry
+
+    check = {"matcher": "execute_bash", "command": "crew-check.sh"}
+    audit = {"matcher": "fs_write", "command": "crew-audit.sh"}
+    policy = {
+        "hooks": {"preToolUse": [check], "postToolUse": [audit]},
+        "permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}]},
+    }
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda cfg, name=None: backend)
+
+    _, got, _ = mate_restriction_carry.carry_restrictions(
+        object(), {**BASE, **policy}, "zxc", {**_FILE, **policy}, _FILE, "old"
+    )
+    assert got == held
 
 
 def test_a_held_capability_in_a_full_policy_keeps_no_allow_and_still_asks():

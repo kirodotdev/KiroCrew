@@ -21,6 +21,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiro_crew.config.loader import KiroCrewConfig
+
 logger = logging.getLogger(__name__)
 
 #: The ``migrated.json`` key listing every Bot whose held limits were narrowed.
@@ -65,13 +67,13 @@ def narrowed(rule: Any, scopes: dict[str, dict[str, Any] | None]) -> Any:
     return rule
 
 
-def rescope_held_limits() -> list[str]:
+def rescope_held_limits(cfg: KiroCrewConfig | None = None) -> list[str]:
     """Narrow every held Bot's recorded limits not narrowed yet; the Bots changed."""
     from kiro_crew.mate_config_migration import _read_ledger, _worker_base, _write_ledger
     from kiro_crew.mate_held_rules import HELD_KEY, held_scopes
     from kiro_crew.mate_ledger_lock import ledger_lock
     from kiro_crew.mate_mount_repair import _old_agent
-    from kiro_crew.mate_restriction_carry import carried_policy
+    from kiro_crew.mate_restriction_carry import carried_policy, worker_backend
 
     changed: list[str] = []
     try:
@@ -91,6 +93,7 @@ def rescope_held_limits() -> list[str]:
         if not sources:
             return changed
         base = _worker_base()
+        cfg = cfg or KiroCrewConfig.load()
     except Exception:  # noqa: BLE001 - best effort; the next start tries again
         logger.warning("held Bot rules: not narrowed (ledger or worker base)", exc_info=True)
         return changed
@@ -99,7 +102,8 @@ def rescope_held_limits() -> list[str]:
         try:
             old = _old_agent(source)
             if old is not None:
-                scopes[name] = held_scopes(base, carried_policy(base, old))
+                backend = worker_backend(cfg, name)
+                scopes[name] = held_scopes(carried_policy(base, old, backend))
         except Exception:  # noqa: BLE001 - one Bot never stops the others
             logger.warning("held Bot rules: %s's old agent not read", name, exc_info=True)
     if not scopes:
