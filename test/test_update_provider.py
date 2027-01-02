@@ -1278,11 +1278,21 @@ class TestNonManagedPipUpgradeCommand:
         """When the signed manifest resolves, the command installs the exact
         pinned wheel by URL+sha256 — no `-U kirocrew`, no `--extra-index-url`,
         so pip never resolves the name across public PyPI."""
+        import importlib.util
         import sys
 
         from kiro_crew.platform import update_layout
 
+        real_find_spec = importlib.util.find_spec
+
+        def _has_pip(name, *args, **kwargs):
+            # This interpreter has pip, whatever the test runner's venv holds.
+            if name == "pip":
+                return object()
+            return real_find_spec(name, *args, **kwargs)
+
         with (
+            patch.object(importlib.util, "find_spec", _has_pip),
             patch(
                 "kiro_crew.platform.update_layout.cdn_bases",
                 return_value=("https://updates.crew.kiro.dev", "https://download.crew.kiro.dev"),

@@ -7,6 +7,7 @@ duplicating layout heuristics.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shlex
@@ -125,8 +126,45 @@ def _running_interpreter_pip_prefix() -> str:
     return f"{shlex.quote(sys.executable)} -m pip"
 
 
-def _pinned_wheel_upgrade_command(channel: str, pip: str) -> str | None:
-    """``pip install "<signed wheel url>#sha256=<sha>"`` for the channel, or None.
+def _running_interpreter_install_prefix() -> str:
+    """The install step for this install's environment, up to the requirement.
+
+    ``<this python> -m pip install`` when the running interpreter has pip.
+    A venv made by ``uv venv`` (and a ``uv tool install``) has no ``pip``
+    module, so that command exits "No module named pip". There the step is
+    ``<uv> pip install --python <this python>``: it installs into the same
+    environment, and uv checks the ``#sha256=`` fragment of a direct URL the
+    same way pip does, refusing bytes that do not match. The pip check is the
+    one :func:`kiro_crew.extras.pip_install_channel_available` uses.
+
+    ``uv`` is spelled as the absolute path :func:`kiro_crew.env.resolve_uv`
+    finds (the ``uv`` wheel in this venv first, then ``PATH``), since a shell
+    that reached ``kirocrew`` by full path may have no ``uv`` on its ``PATH``.
+    shortcut: when neither finds one, the command names a bare ``uv``, the tool
+    that made this venv; upgrade to a no-command report if hosts without uv
+    show up.
+
+    Touches the filesystem (``find_spec``, the uv lookup), so it runs where the
+    hint fetch runs: the CLI and the gateway's ``to_thread`` dispatch.
+    """
+    if importlib.util.find_spec("pip") is not None:
+        return f"{_running_interpreter_pip_prefix()} install"
+    from kiro_crew.env import resolve_uv
+
+    uv = resolve_uv()
+    if os.name == "nt":
+        exe = f"& {powershell_single_quoted(uv)}" if uv else "uv"
+        return f"{exe} pip install --python {powershell_single_quoted(sys.executable)}"
+    exe = shlex.quote(uv) if uv else "uv"
+    return f"{exe} pip install --python {shlex.quote(sys.executable)}"
+
+
+def _pinned_wheel_upgrade_command(channel: str, install: str) -> str | None:
+    """``<install> "<signed wheel url>#sha256=<sha>"`` for the channel, or None.
+
+    *install* is the step up to the requirement, from
+    :func:`_running_interpreter_install_prefix`: pip, or uv where the venv has
+    no pip. Both verify the hash fragment.
 
     Resolves the exact wheel the channel's SIGNED manifest names and pins it by
     hash, so the emitted command installs that one artifact by direct URL and
@@ -183,7 +221,7 @@ def _pinned_wheel_upgrade_command(channel: str, pip: str) -> str | None:
     # shell metacharacters, so the fragment-pinned URL carries none. Quote it
     # anyway: a URL belongs in quotes on the command line, and the fragment is a
     # shell comment char unquoted.
-    return f'{pip} install "{wheel_url}#sha256={sha256}"'
+    return f'{install} "{wheel_url}#sha256={sha256}"'
 
 
 def non_managed_pip_upgrade_command(channel: str | None = None) -> PipUpgradeHint:
@@ -197,7 +235,9 @@ def non_managed_pip_upgrade_command(channel: str | None = None) -> PipUpgradeHin
     is keyed to the RUNNING interpreter (``<sys.executable> -m pip``), not a
     bare ``pip`` — a bare ``pip`` trusts the invoking shell's PATH, which may
     name a different environment than the out-of-date one this install runs
-    from, so the upgrade would land in the wrong place.
+    from, so the upgrade would land in the wrong place. An environment with no
+    pip (a ``uv venv``) gets ``<uv> pip install --python <sys.executable>``
+    instead, with the same pinned URL (:func:`_running_interpreter_install_prefix`).
 
     When the signed wheel cannot be fetched or verified (offline, a CDN failure,
     a missing ``openssl``), the hint's ``command`` is ``None`` and ``note``
@@ -218,8 +258,8 @@ def non_managed_pip_upgrade_command(channel: str | None = None) -> PipUpgradeHin
     """
     if channel is None:
         channel = release_channel()
-    pip = _running_interpreter_pip_prefix()
-    pinned = _pinned_wheel_upgrade_command(channel, pip)
+    install = _running_interpreter_install_prefix()
+    pinned = _pinned_wheel_upgrade_command(channel, install)
     if pinned is not None:
         return PipUpgradeHint(command=pinned, note="")
     _feed_base, artifact_base = cdn_bases()
