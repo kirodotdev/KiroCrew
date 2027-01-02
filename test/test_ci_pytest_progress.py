@@ -131,6 +131,12 @@ class TestCIProgress(unittest.TestCase):
         self.assertEqual(len(phases), 6)
         self.assertEqual({r["phase"] for r in phases}, {"setup", "call", "teardown"})
         self.assertTrue(any(r["outcome"] == "failed" for r in phases))
+        # Each test's end names the worker's footprint at that point.
+        ends = [r for r in rows if r["event"] == "test_end"]
+        self.assertEqual(len(ends), 2)
+        self.assertTrue(all(r["py_threads"] >= 1 for r in ends))
+        # Memory is recorded only where it could be read (/proc or K32GetProcessMemoryInfo).
+        self.assertTrue(all(r["rss_mb"] > 0 for r in ends if "rss_mb" in r))
         for records in logs.values():
             self.assertEqual(records[1]["event"], "collection_start")
             self.assertEqual(
@@ -380,6 +386,23 @@ class TestCIProgress(unittest.TestCase):
         stat.write_text("", encoding="ascii")
         self.assertIsNone(PLUGIN._cpu_times(stat))
         self.assertIsNone(PLUGIN._cpu_times(self.root / "missing"))
+
+    def test_footprint_names_threads_and_memory_and_skips_what_it_cannot_read(self):
+        here = PLUGIN._footprint()
+        self.assertGreaterEqual(here["py_threads"], 1)
+        # A memory field is present only where it could be read; a live one is at least a MiB.
+        for key in ("rss_mb", "commit_mb"):
+            if key in here:
+                self.assertGreater(here[key], 0)
+        if sys.platform == "win32":
+            return
+        statm = self.root / "statm"
+        statm.write_text("9000 2560 300 1 0 800 0\n", encoding="ascii")
+        footprint = PLUGIN._footprint(statm)
+        self.assertEqual(footprint["rss_mb"], (2560 * os.sysconf("SC_PAGE_SIZE")) >> 20)
+        statm.write_text("9000\n", encoding="ascii")
+        self.assertNotIn("rss_mb", PLUGIN._footprint(statm))
+        self.assertEqual(set(PLUGIN._footprint(self.root / "missing")), {"py_threads"})
 
     @unittest.skipIf(sys.platform == "win32", "Windows names its CPU from the registry")
     def test_cpu_model_is_the_first_model_name_in_printable_ascii(self):

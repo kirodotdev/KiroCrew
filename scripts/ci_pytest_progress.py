@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -36,6 +37,73 @@ def _cpu_times(path="/proc/stat"):
     except (OSError, ValueError):
         return None
     return ticks[7], sum(ticks)
+
+
+_WINDOWS_MEMORY = None
+
+
+def _windows_memory_reader():
+    """``(counters, read)`` for this process's memory on Windows, bound once per process.
+
+    ``read()`` fills ``counters`` (a ``PROCESS_MEMORY_COUNTERS``) and answers whether
+    ``K32GetProcessMemoryInfo`` succeeded. Built once, so a worker near its commit limit
+    allocates nothing new per test to measure itself.
+    """
+    global _WINDOWS_MEMORY
+    if _WINDOWS_MEMORY is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t)
+                for name in (
+                    "peak_working_set",
+                    "working_set",
+                    "peak_paged",
+                    "paged",
+                    "peak_nonpaged",
+                    "nonpaged",
+                    "commit",
+                    "peak_commit",
+                )
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        query = kernel32.K32GetProcessMemoryInfo
+        query.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Counters), wintypes.DWORD]
+        query.restype = wintypes.BOOL
+        counters = _Counters(cb=ctypes.sizeof(_Counters))
+        process = kernel32.GetCurrentProcess()
+        pointer = ctypes.byref(counters)
+        _WINDOWS_MEMORY = (counters, lambda: bool(query(process, pointer, counters.cb)))
+    return _WINDOWS_MEMORY
+
+
+def _footprint(statm="/proc/self/statm"):
+    """This process's Python threads and resident memory in MiB, for a ``test_end`` record.
+
+    A worker that dies near a shard's end leaves no name for what grew; these say
+    which test it grew under. ``py_threads`` counts the threads Python knows of, not
+    native ones a C extension starts. Linux reads ``statm``; Windows asks
+    ``K32GetProcessMemoryInfo`` for the working set and the commit charge, which a
+    thread's stack draws on. Anything unreadable is left out rather than failing.
+    """
+    fields = {"py_threads": threading.active_count()}
+    try:
+        if sys.platform == "win32":
+            counters, read = _windows_memory_reader()
+            if read():
+                fields["rss_mb"] = counters.working_set >> 20
+                fields["commit_mb"] = counters.commit >> 20
+        else:
+            with open(statm, encoding="ascii") as handle:
+                pages = int(handle.read().split()[1])
+            fields["rss_mb"] = (pages * os.sysconf("SC_PAGE_SIZE")) >> 20
+    except (OSError, ValueError, IndexError, AttributeError, MemoryError):
+        pass
+    return fields
 
 
 def _cpu_model(cpuinfo="/proc/cpuinfo"):
@@ -255,7 +323,8 @@ class Progress:
 
     def pytest_runtest_logfinish(self, nodeid, location):
         if not self.controller:
-            self.emit("test_end", **self.identities.get(nodeid, {"test": "dynamic"}))
+            identity = self.identities.get(nodeid, {"test": "dynamic"})
+            self.emit("test_end", **identity, **_footprint())
 
     @staticmethod
     def worker_label(node):
