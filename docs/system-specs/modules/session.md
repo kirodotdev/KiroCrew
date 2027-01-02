@@ -8444,6 +8444,10 @@ a trust root on its own; publication therefore also writes a
   each pass is capped at `_LEGACY_PID_BINDING_PRUNE_BUDGET` (2000) so a
   six-figure backlog drains over passes instead of monopolising one maintenance
   task.
+- **Computer-use screenshots** (`computer_use.spool_sweep.sweep`): a captured frame older
+  than 24 hours is removed. It runs at the loop's start beside the sandbox-artifact
+  reclaim, and on every tick, on the maintenance executor. A failed pass is logged and the
+  loop goes on. What counts as a frame is in [computer-use.md](computer-use.md).
 - **Transcript staging temps** (`SessionCleanup._sweep_session_staging_temps` →
   `session_staging_sweep.sweep_session_staging_temps`): transcript writers stage
   new content beside its target and rename it into place, and two staging names
