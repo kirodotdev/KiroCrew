@@ -638,6 +638,10 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     if paths is not None:
         monkeypatch.setattr(paths, "_resolved_home", None, raising=False)
         monkeypatch.setattr(paths, "_override_home_pin", None, raising=False)
+        owner = sys.modules.get("kiro_crew.data_home_owner")
+        if owner is not None:
+            monkeypatch.setattr(owner, "_skip_data_home_create", False, raising=False)
+            monkeypatch.setattr(owner, "_skipped_data_home", None, raising=False)
         monkeypatch.setattr(paths, "_scratch_root_override_pin", paths._UNSET, raising=False)
         monkeypatch.setattr(
             paths,

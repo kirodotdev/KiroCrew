@@ -334,26 +334,35 @@ def main() -> None:
     # (copytree under a file lock) and would stall the loop if a lazy first
     # config_dir() ran it there. Process-cached, so later calls are cheap. A home
     # that cannot be created (``HOME=/`` for a non-root user) ends in one line.
-    try:
-        ensure_data_home()
-    except OSError as exc:
-        from kiro_crew import cli_gateway_boot
+    # A root ``stop`` or ``service`` whose home is still missing skips this
+    # and the file log: both create the home, and that run must leave it absent.
+    from kiro_crew.data_home_owner import data_home_create_skipped
 
-        cli_gateway_boot._refuse_uncreatable_data_home(exc)
-    # Registry discovery reads installed app files and distribution metadata.
-    # Prime it before the first config load. (Gateway startup keeps this growing
-    # work off its socket-readiness path and refreshes apps on the dashboard
-    # executor plus plugins from companion admission.)
-    from kiro_crew.config.validation import prime_extension_config_keys
+    if not data_home_create_skipped():
+        try:
+            ensure_data_home()
+        except OSError as exc:
+            from kiro_crew import cli_gateway_boot
 
-    prime_extension_config_keys()
-    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
-        # Where the auto-adopting superseded defaults are answered by name: no load
-        # before ``--keep`` or the listing may adopt one, or restamp the file
-        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
-        # so its boot load adopts every row first, as any other command's does.
-        hold_auto_adoption()
-    _setup_cli_logging(args.command, args.verbose)
+            cli_gateway_boot._refuse_uncreatable_data_home(exc)
+        # Registry discovery reads installed app files and distribution metadata.
+        # Prime it before the first config load. (Gateway startup keeps this growing
+        # work off its socket-readiness path and refreshes apps on the dashboard
+        # executor plus plugins from companion admission.)
+        from kiro_crew.config.validation import prime_extension_config_keys
+
+        prime_extension_config_keys()
+        if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+            # Where the auto-adopting superseded defaults are answered by name: no load
+            # before ``--keep`` or the listing may adopt one, or restamp the file
+            # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+            # so its boot load adopts every row first, as any other command's does.
+            hold_auto_adoption()
+        _setup_cli_logging(args.command, args.verbose)
+    else:
+        # The file log would create or append inside the data home. Console
+        # verbosity still follows ``-v``; config is not loaded for it.
+        _setup_cli_console_logging(args.verbose)
 
     # No subcommand: show banner + help. Later ``args.command.startswith`` calls
     # would raise on None.
@@ -885,6 +894,7 @@ from kiro_crew.cli_desktop import desktop_cmd, register_desktop_parser  # noqa: 
 from kiro_crew.cli_gateway_arguments import add_gateway_arguments  # noqa: E402
 from kiro_crew.cli_jail import _JAILED_COMMANDS, _jail_reexec_gate  # noqa: E402
 from kiro_crew.cli_logging import (  # noqa: E402
+    _setup_cli_console_logging,
     _setup_cli_logging,
     print_cloud_held_back_line,
     print_doctor_held_back_line,

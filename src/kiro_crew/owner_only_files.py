@@ -279,6 +279,10 @@ def mkdirs_owner_only(path: str | os.PathLike[str]) -> None:
     if not platform_compat.IS_POSIX:
         Path(path).mkdir(parents=True, exist_ok=True)
         return
+    from kiro_crew.data_home_owner import missing_data_home_blocks_mkdir
+
+    if missing_data_home_blocks_mkdir(path):
+        raise FileNotFoundError(path)
     # Absolute WITHOUT normalising, as prepare_owner_only_sqlite does: ``abspath``
     # folds ``link/..`` away lexically, so it would create a directory the
     # caller's later open, resolved through the link, never reaches.
