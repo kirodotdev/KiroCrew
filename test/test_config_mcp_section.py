@@ -159,17 +159,16 @@ def test_protect_kiro_permission_rules_is_off_through_the_real_load(tmp_path, mo
 
 
 @pytest.mark.parametrize("raw", ["true", "yes", 1, ["x"], {}, None])
-def test_a_value_that_is_not_a_boolean_degrades_to_the_default(tmp_path, monkeypatch, raw):
-    """config.json is hand-editable, and a value of the wrong type is not a decision.
+def test_a_value_that_is_not_a_boolean_fails_closed(tmp_path, monkeypatch, raw):
+    """config.json is hand-editable, and a present non-boolean fails closed.
 
-    The schema validator removes an invalid value before the loader parses, so the
-    documented default applies rather than a guess at what the text meant. That is
-    the same rule every other field in this section follows, and it cannot invent a
-    bypass on its own: the owner still has to have written an ``autoApprove`` for
-    this key to decide anything. Opting out takes a real ``false``.
+    This switch relaxes a guard, so a malformed value must not ride the
+    on-by-default back to enabled: the loader coerces a present non-bool to
+    ``False`` before validation. Only an absent key reads as on (pinned
+    above); re-enabling takes a real ``true`` or removing the key.
     """
     cfg = _load_from(tmp_path, monkeypatch, {"mcp": {"honour_auto_approve": raw}})
-    assert cfg.mcp.honour_auto_approve is True
+    assert cfg.mcp.honour_auto_approve is False
 
 
 def test_honour_auto_approve_is_in_the_schema_registry():

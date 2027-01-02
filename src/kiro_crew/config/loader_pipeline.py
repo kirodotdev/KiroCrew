@@ -764,7 +764,7 @@ def read_config_document() -> ConfigDocument:
     # build_config agrees by construction.
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
-    # Same fail-closed-before-validation reason for the eight agent
+    # Same fail-closed-before-validation reason for the default-true
     # switches whose safe direction is FALSE.
     # `agent.session_control` is the operator's single withdrawal of
     # cross-session control, `agent.member_dispatch` gates whether
@@ -778,7 +778,7 @@ def read_config_document() -> ConfigDocument:
     # `agent.kas_api_key_sign_in` hands `KIRO_API_KEY` to the engine.
     # Schema validation pops a
     # present-but-malformed value and the missing-field default is TRUE
-    # for all eight, so a quoted `"false"` -- a routine operator quoting
+    # for all of them, so a quoted `"false"` -- a routine operator quoting
     # mistake -- would silently ride that default back to the
     # capability staying enabled. Coerce a present non-bool to False
     # HERE, so validation sees a valid bool and keeps it; a genuinely
@@ -792,29 +792,39 @@ def read_config_document() -> ConfigDocument:
     # the key, the type it found and the JSON it wanted, so the fix is
     # the next thing the operator does rather than a capability they
     # find missing later.
-    _agent_section = data.get("agent")
-    if isinstance(_agent_section, dict):
-        for _fail_closed_key in (
-            "session_control",
-            "member_dispatch",
-            "crew_panel",
-            "kas_persist_mcp_sign_in",
-            "conductor_own_child_verbs",
-            "kas_repair_kiro_cli_extract",
-            "deny_override",
-            "kas_api_key_sign_in",
+    # One table of (section, key) pairs, so a new default-true guard
+    # switch is added in one place. ``mcp.honour_auto_approve`` keeps MCP
+    # ``autoApprove`` lists (the runtime then approves such a call locally
+    # with no permission request) and ``browser.local_network_access``
+    # lets the browser reach private-network addresses; both default to
+    # TRUE and relax a guard, so the same rule covers them.
+    for _fail_closed_section, _fail_closed_key in (
+        ("agent", "session_control"),
+        ("agent", "member_dispatch"),
+        ("agent", "crew_panel"),
+        ("agent", "kas_persist_mcp_sign_in"),
+        ("agent", "conductor_own_child_verbs"),
+        ("agent", "kas_repair_kiro_cli_extract"),
+        ("agent", "deny_override"),
+        ("agent", "kas_api_key_sign_in"),
+        ("mcp", "honour_auto_approve"),
+        ("browser", "local_network_access"),
+    ):
+        _section = data.get(_fail_closed_section)
+        if (
+            isinstance(_section, dict)
+            and _fail_closed_key in _section
+            and not isinstance(_section[_fail_closed_key], bool)
         ):
-            if _fail_closed_key in _agent_section and not isinstance(
-                _agent_section[_fail_closed_key], bool
-            ):
-                logger.warning(
-                    "agent.%s is %s, not a boolean; reading it as the safe "
-                    "value false (the capability is OFF). Write true or false "
-                    "without quotes to choose.",
-                    _fail_closed_key,
-                    type(_agent_section[_fail_closed_key]).__name__,
-                )
-                _agent_section[_fail_closed_key] = False
+            logger.warning(
+                "%s.%s is %s, not a boolean; reading it as the safe "
+                "value false (the capability is OFF). Write true or false "
+                "without quotes to choose.",
+                _fail_closed_section,
+                _fail_closed_key,
+                type(_section[_fail_closed_key]).__name__,
+            )
+            _section[_fail_closed_key] = False
     # ``telemetry.enabled`` defaults to TRUE (local recording on), so the same
     # fail-closed rule applies: a present ``enabled`` that is not a bool, or a
     # ``telemetry`` that is not an object (an overlay's ``null`` replacing the base

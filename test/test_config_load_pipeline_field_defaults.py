@@ -63,6 +63,10 @@ _READ_STAGE_DEPARTURES = {
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,
+    # Fail closed: a malformed value must not keep MCP autoApprove lists.
+    ("mcp", "honour_auto_approve"): False,
+    # Fail closed: a malformed value must not open private-network access.
+    ("browser", "local_network_access"): False,
     # Fail closed: a malformed host limit reads as its tightest value, never as the
     # default, which may allow more than the owner wrote
     # (``config/sections_app_hosts.fail_closed_app_hosts``).
@@ -263,7 +267,7 @@ _BUILD_DEPARTURES = [
         {"mcp": {"honour_auto_approve": "maybe"}},
         lambda c: c.mcp.honour_auto_approve,
         False,
-        True,
+        False,
     ),
 ]
 

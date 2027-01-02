@@ -2968,16 +2968,19 @@ reader:
   - `dashboard.loop_stall_exit_after_secs` reads as `LOOP_STALL_EXIT_AFTER_DEFAULT`
     rather than automatic, and `instances.connect_timeout_secs` /
     `mint_timeout_secs` as the transport constants. Validation removes a value of
-    the wrong type at these keys and at `mcp.honour_auto_approve`, so through
-    `load()` they read their field default.
+    the wrong type at these keys, so through `load()` they read their field
+    default.
   - The read stage reads a present non-boolean `overnight_update` as off
     (`fields._coerce_bool`) and a present non-boolean `agent.session_control`,
     `agent.member_dispatch`, `agent.crew_panel`, `agent.kas_persist_mcp_sign_in`,
-    `agent.kas_api_key_sign_in`, `agent.kas_repair_kiro_cli_extract` or
-    `skills.project_skills_enabled` as `false` before validation can remove it, and
+    `agent.kas_api_key_sign_in`, `agent.kas_repair_kiro_cli_extract`,
+    `skills.project_skills_enabled`, `mcp.honour_auto_approve` or
+    `browser.local_network_access` as `false` before validation can remove it, and
     resolves `stt.provider` and
     `dashboard.default_memory_mode` by the builders' rules, so those keys load as
-    above.
+    above. For `mcp.honour_auto_approve` and `browser.local_network_access` that
+    means a present non-boolean value reads as off, while an absent key still
+    reads as on (their field default is `true`).
 
 `test_config_load_pipeline.py` builds every section from an empty one and compares
 each field with the bare dataclass, allowing two declared exceptions: the
