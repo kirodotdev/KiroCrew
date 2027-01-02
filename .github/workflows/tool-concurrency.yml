@@ -129,6 +129,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # throwaway probe: both arms' src come from history
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -224,23 +225,35 @@ jobs:
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
         run: |
           set -o pipefail
-          result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
-          echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
-          .venv/bin/python test/perf/tool_concurrency/bench.py \
-            --store-copy "$BENCH_BASE/store/memory.db" \
-            --member slack-bench --store member-slack-bench \
-            --models "$BENCH_BASE/crew/models" --index-mode on \
-            --shapes per-session --levels 1,5,20 \
-            --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
-          echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
-          if [ ! -s "$result" ]; then
-            echo "::error::the bench wrote no result"
-            exit 1
-          fi
-          if grep -q '"harness_error"' "$result"; then
-            echo "::error::the bench could not measure every tool; see the summary"
-            exit 1
-          fi
+          # Throwaway probe (never merged): x20 recalls only, #63879 (head) against
+          # its parent (base), alternating on the same runner, 4 passes per arm of
+          # 10 rounds (200 calls), so 800 calls per arm per runner, 2,400 in all.
+          head_sha="$(git rev-parse HEAD)"
+          fix_sha=8198422c8e462ef73d9353337e3cb7e1ae7d609b
+          base_sha=1f97b15b9de7dd27e9bb434dc07a0100513936c6
+          case "${{ matrix.run }}" in
+            2) order="head base" ;;
+            *) order="base head" ;;
+          esac
+          for pass in 1 2 3 4; do
+            for arm in $order; do
+              case "$arm" in
+                base) sha="$base_sha" ;;
+                head) sha="$fix_sha" ;;
+              esac
+              git restore --source="$sha" --worktree -- src
+              result="$BENCH_BASE/out/result-${{ matrix.run }}-$pass-$arm.json"
+              echo "pass $pass arm $arm src $sha load $(cut -d' ' -f1-3 /proc/loadavg)"
+              .venv/bin/python test/perf/tool_concurrency/bench.py \
+                --store-copy "$BENCH_BASE/store/memory.db" \
+                --member slack-bench --store member-slack-bench \
+                --models "$BENCH_BASE/crew/models" --index-mode on \
+                --shapes per-session --levels 20 --rounds 10 \
+                --tools nothing_to_do,memory_recall \
+                --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}-$pass-$arm.log" || true
+            done
+          done
+          git restore --source="$head_sha" --worktree -- src
 
       - name: Write this run's table
         if: always()

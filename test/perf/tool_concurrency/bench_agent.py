@@ -430,6 +430,8 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "ok": ok,
                 "reason": reason,
                 "late_ms": late,
+                # Throwaway probe: wall-clock start, to match the gateway log's lines.
+                "started": time.time() - (time.perf_counter() - begun),
                 "keyword_only": keyword_only(answer),
                 **recall_words_only(answer),
             }

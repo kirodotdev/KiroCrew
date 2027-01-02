@@ -599,6 +599,14 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 line["recall_gateway_fallbacks"] = (
                     _gateway_answered(gateway.home / "gateway.log") - fallbacks_before
                 )
+                # Throwaway probe: the gateway log (its "Memory recall timed out in
+                # <phases>" lines) beside --out, and when each failed call started.
+                shutil.copyfile(gateway.home / "gateway.log", args.out.with_suffix(".gateway.log"))
+                line["failed_calls"] = [
+                    {k: row.get(k) for k in ("ms", "reason", "started")}
+                    for row in rows
+                    if not row["ok"]
+                ]
             report["rows"].append(line)
             print(json.dumps(line), flush=True)
 
