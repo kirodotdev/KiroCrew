@@ -693,6 +693,7 @@ from kiro_crew.dashboard.deny_override import (  # noqa: F401
     DENY_OVERRIDE_ACTIONS,
     is_deny_override_card,
 )
+from kiro_crew.dashboard.desktop_run import DESKTOP_RUN_BEGAN_META_KEY
 from kiro_crew.dashboard.effort_overlay_mark import set_effort_overlay_clear_mark  # noqa: F401
 from kiro_crew.dashboard.full_chat_waits import (  # noqa: F401 -- read by chat_api.slot_detail
     waits_on_question_only,
@@ -988,6 +989,8 @@ _SESSION_RELOAD_NOTICE = (
 #: skill expansion reads.
 #: ``KAS_MARKER_META_KEY`` and ``KAS_EVENT_META_KEY`` draw a row as a workflow notice,
 #: so only the gateway's own rows carry them.
+#: ``DESKTOP_RUN_BEGAN_META_KEY`` is the gateway's record that a fast desktop run began a
+#: request (``desktop_run``), which a restart reads to tell the agent that it was cut.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -1025,6 +1028,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         KAS_MARKER_META_KEY,
         KAS_EVENT_META_KEY,
         OUT_OF_MEMORY_META_KEY,
+        DESKTOP_RUN_BEGAN_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).

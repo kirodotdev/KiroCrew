@@ -441,6 +441,7 @@ def _reconcile_local_turn_marker(
     ):
         # Lazy import: the persistence facade's owner-import contract forbids a
         # module-level import this facade does not already carry.
+        from kiro_crew.dashboard import desktop_run
         from kiro_crew.dashboard.gateway_notice import (
             GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART,
             gateway_notice_meta,
@@ -459,6 +460,7 @@ def _reconcile_local_turn_marker(
                 ),
             },
         )
+        desktop_run.was_cut(slot, slot._restored_turn_marker["mid"])
     slot._turn_in_flight_generation = 0
     slot._turn_in_flight_prompt = None
     slot._turn_in_flight_anchor = None

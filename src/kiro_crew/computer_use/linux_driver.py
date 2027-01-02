@@ -664,6 +664,7 @@ class LinuxBackend(ComputerUseBackend):
                 linux_wayland,
                 snapshot_linux,
                 x11_capture,
+                x11_windows,
             )
 
             deadline = self._deadline()
@@ -684,6 +685,9 @@ class LinuxBackend(ComputerUseBackend):
                         sess.conn, win, max_px=req.image_max_px, quality=req.image_quality
                     )
                     snap = snapshot_linux.attach_capture(snap, capture)
+                # Read last: the target policy is asked about it, for these rows and this picture.
+                title = x11_windows.title_of(sess.conn, win.xid) or snap.window_title
+                snap = replace(snap, window_title=title, walked_title=snap.window_title)
             self._remember(refs)
             return DriverResult(ok=True, snapshot=snap)
 

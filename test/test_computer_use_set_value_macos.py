@@ -145,7 +145,7 @@ class TestTheReadback:
         _apply_writes(fakes, after_reads=2)
         _, fact = _write(fakes, field)
         assert fact.readback == READBACK_MATCHED
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * 2
+        assert clock.sleeps == effect.SOON_WAITS_SECS[:2]
 
     def test_an_old_value_after_every_reread_reads_unchanged(
         self, fakes: _Fakes, clock: ManualClock
@@ -154,8 +154,8 @@ class TestTheReadback:
         _, fact = _write(fakes, field)
         assert fact == EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
         assert effect.write_not_applied(fact)
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * effect.REREAD_COUNT
-        assert _reads(fakes, "AXValue") == 2 + effect.REREAD_COUNT
+        assert sum(clock.sleeps) == pytest.approx(0.3)
+        assert _reads(fakes, "AXValue") == 2 + len(clock.sleeps)
 
     def test_clearing_a_field_confirms_when_it_answers_no_value(
         self, fakes: _Fakes, clock: ManualClock
@@ -355,7 +355,7 @@ class TestTheBackend:
         assert result.ok is False
         assert result.text == effect.ERR_WRITE_NOT_APPLIED.format(index=rec.index)
         assert result.effect is None
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * effect.REREAD_COUNT
+        assert sum(clock.sleeps) == pytest.approx(0.3)
 
     def test_a_document_write_that_did_not_apply_is_refused(
         self, fakes: _Fakes, clock: ManualClock

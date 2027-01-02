@@ -5,8 +5,10 @@ single click on an ``AXRow`` or ``AXCell`` that offers no ``AXPress`` and whose
 ``AXSelected`` is settable is one ``AXSelected`` write, read back through the element,
 where the press ladder's ``AXOpen`` would have opened a Finder row. Everything else
 (a double or right click, a row that offers ``AXPress``, a row on a web page) keeps the
-ladder. A click the route cannot decide (its settable state or its surface unread) is
+ladder. Where its list lets its selection be set, the row becomes all of that instead.
+A click the route cannot decide (its settable state or its surface unread) is
 refused with nothing sent, and only a list that holds the row alone reads confirmed.
+A fast run selects a row in the same way, and nothing at all runs in the place of that.
 The fake frameworks drive it on every host; the fake's ``AXUIElementSetAttributeValue``
 stores nothing unless ``_takes_selection`` makes the row take the write.
 """
@@ -33,8 +35,10 @@ from kiro_crew.computer_use import (
     effect,
     macos_driver,
     macos_ffi,
+    served_call,
     set_value_macos,
     snapshot_macos,
+    structured,
 )
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
@@ -129,6 +133,21 @@ class _Row:
         """Stage the container's list of selected items."""
         self.fakes.ax.attrs[(self.container, attribute)] = self.fakes.new_array(list(handles))
 
+    def lets_its_list_be_set(self) -> None:
+        """Have the container take what is written as its selection, as a list of Finder does."""
+        ax = self.fakes.ax
+        ax.settable[(self.container, "AXSelectedRows")] = True
+        original = ax.AXUIElementSetAttributeValue._fn
+
+        def set_attr(elem, key, value):
+            err = original(elem, key, value)
+            if (ax._id(elem), ax.heap.payload(key), err) == (self.container, "AXSelectedRows", 0):
+                self.selection("AXSelectedRows", *ax.heap.payload(value))
+                ax.attrs[(self.handle, "AXSelected")] = self.fakes.new_bool(True)
+            return err
+
+        ax.AXUIElementSetAttributeValue._fn = set_attr
+
 
 def _takes_selection(fakes: _Fakes, handle: int, *, after_reads: int = 0) -> None:
     """Make an ``AXSelected`` write on *handle* land, seen from the next read on or later."""
@@ -185,6 +204,23 @@ def _selection_writes(fakes: _Fakes) -> list:
     ]
 
 
+def _written(fakes: _Fakes) -> list:
+    """Every selection that was written: the reading asks the app itself for its whole tree."""
+    return [
+        args
+        for (name, args) in fakes.ax.calls
+        if name == "AXUIElementSetAttributeValue" and args[1] != macos_ffi.AX_MANUAL_ACCESSIBILITY
+    ]
+
+
+#: What the driver would send a click at a point with.
+_POINTER_CALLS = ("CGEventPost", "CGEventPostToPid", "CGWarpMouseCursorPosition")
+
+
+def _pointer_events(fakes: _Fakes) -> list:
+    return [name for (name, _args) in fakes.cg.calls if name in _POINTER_CALLS]
+
+
 def _click(fakes: _Fakes, rec: ElementRec, request: ClickRequest = _CLICK) -> DriverResult:
     """One click with a leak check: no reference it minted may stay live."""
     live_before = collections.Counter(fakes.heap.live)
@@ -224,7 +260,7 @@ class TestASingleClickSelects:
         _takes_selection(fakes, row.handle, after_reads=2)
         result = _click(fakes, row.rec)
         assert result.effect is not None and result.effect.readback == READBACK_MATCHED
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * 2
+        assert clock.sleeps == effect.SOON_WAITS_SECS[:2]
 
     def test_a_row_already_selected_reads_as_before(self, fakes: _Fakes, clock: ManualClock):
         row = _Row(fakes, selected=True)
@@ -313,6 +349,51 @@ class TestASingleClickSelects:
         assert result.effect == EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
 
 
+class TestAListWhoseSelectionCanBeSet:
+    """The side bar of Finder shows a row as selected once its ``AXSelected`` was written, and
+    does not go there."""
+
+    def test_the_row_becomes_all_of_the_selection(self, fakes: _Fakes, clock: ManualClock):
+        row = _Row(fakes)
+        row.selection("AXSelectedRows", fakes.new_element())
+        row.lets_its_list_be_set()
+        result = _click(fakes, row.rec)
+        assert (result.ok, result.text) == (True, f"selected element {row.rec.index}")
+        assert effect.resolve(result.effect)[0] == effect.CONFIRMED
+        assert _written(fakes) == [(row.container, "AXSelectedRows", [row.handle])]
+        assert _performed(fakes) == []
+        # Right before it the list gets a time limit of its own, as a row does.
+        calls = fakes.ax.calls
+        what, args = calls[calls.index(("AXUIElementSetAttributeValue", _written(fakes)[0])) - 1]
+        assert what == "AXUIElementSetMessagingTimeout"
+        assert fakes.heap.identity(args[0]) == row.container
+        assert args[1] == pytest.approx(macos_ffi.AX_MESSAGING_TIMEOUT_SECS)
+
+    @pytest.mark.parametrize("sent", [True, False], ids=["the app says no", "it cannot be sent"])
+    def test_an_error_refuses_and_nothing_is_sent_in_its_place(
+        self, fakes: _Fakes, clock: ManualClock, select: ModuleType, sent: bool
+    ):
+        row = _Row(fakes)
+        row.lets_its_list_be_set()
+        err = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        if sent:
+            fakes.ax.set_results[(row.container, "AXSelectedRows")] = err
+        else:
+            fakes.cf.CFArrayCreate._fn = lambda *_args: 0
+        result = _click(fakes, row.rec)
+        assert result.ok is False
+        assert result.text == select.ERR_SELECT_REFUSED.format(index=row.rec.index, err=err)
+        assert len(_written(fakes)) == sent
+        assert (_selection_writes(fakes), _performed(fakes)) == ([], [])
+
+    def test_a_cell_is_selected_by_itself(self, fakes: _Fakes, clock: ManualClock):
+        cell = _Row(fakes, role="AXCell", actions=(), container_role="AXTable")
+        fakes.ax.settable[(cell.container, "AXSelectedCells")] = True
+        _takes_selection(fakes, cell.handle)
+        assert _click(fakes, cell.rec).ok is True
+        assert [args[:2] for args in _written(fakes)] == [(cell.handle, "AXSelected")]
+
+
 class TestASelectionThatDoesNotTakeRefuses:
     def test_a_row_that_stays_unselected_refuses(
         self, fakes: _Fakes, clock: ManualClock, select: ModuleType
@@ -322,7 +403,7 @@ class TestASelectionThatDoesNotTakeRefuses:
         assert result.ok is False
         assert result.text == select.ERR_SELECT_NOT_APPLIED.format(index=row.rec.index)
         assert _performed(fakes) == [], "nothing is sent in the selection's place"
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * effect.REREAD_COUNT
+        assert sum(clock.sleeps) == pytest.approx(0.3)
 
     def test_a_write_error_refuses_and_sends_nothing_else(
         self, fakes: _Fakes, clock: ManualClock, select: ModuleType
@@ -343,13 +424,14 @@ class TestASelectionThatDoesNotTakeRefuses:
         text = getattr(select, name)
         assert "click_count 2" in text and "computer_perform_action" in text
 
-    def test_only_the_refusal_with_a_readback_says_nothing_changed(self, select: ModuleType):
-        """A write that came back with an error read nothing back, so it cannot say the
-        row is as it was; the one that reread the row still unselected can."""
-        assert "nothing changed" in select.ERR_SELECT_NOT_APPLIED
-        assert "nothing changed" not in select.ERR_SELECT_REFUSED
+    def test_no_refusal_says_that_nothing_changed(self, select: ModuleType):
+        """A write that came back with an error read nothing back. Where the row was read again and
+        is not selected, the app can have done something else with it: Finder opens a place of its
+        side bar in a new tab while the Command key is down."""
+        for name in ("ERR_SELECT_NOT_APPLIED", "ERR_SELECT_REFUSED", "ERR_SELECT_UNREAD"):
+            assert "nothing changed" not in getattr(select, name)
+        assert "still reads as not selected" in select.ERR_SELECT_NOT_APPLIED
         assert "nothing else was sent" in select.ERR_SELECT_REFUSED
-        assert "nothing changed" not in select.ERR_SELECT_UNREAD
         assert "nothing was sent" in select.ERR_SELECT_UNREAD
 
     def test_a_row_that_reports_disabled_now_is_refused_before_the_write(
@@ -528,6 +610,119 @@ class TestEveryOtherClickKeepsTheLadder:
             if name == "AXUIElementIsAttributeSettable" and args[1] == "AXSelected"
         ]
         assert settable_reads == []
+
+
+def _fast_run_clicks(
+    fakes: _Fakes, rec: ElementRec, over: "Callable[[], str | None]" = lambda: None
+) -> "tuple[DriverResult, str, bool]":
+    """A click of a fast run, which may act until *over* says why not: what it answers, why the
+    run's own check refused it, and whether anything may have been done."""
+    leave = structured.Leave(lambda: over() is None)
+    call = served_call.ServedCall(refusal=over, over=over)
+    with structured._collecting(None, leave) as ran, served_call.serving(call):
+        result = _click(fakes, rec)
+    return result, ran.refusal, leave.close()
+
+
+class TestAFastRunSelects:
+    """Its click is held to what was judged: one press, and for a row the selection."""
+
+    @pytest.mark.parametrize("role", ["AXRow", "AXCell"])
+    def test_a_row_or_a_cell_is_selected(self, fakes: _Fakes, clock: ManualClock, role: str):
+        row = _Row(fakes, role=role)
+        row.selection({"AXRow": "AXSelectedRows", "AXCell": "AXSelectedCells"}[role], row.handle)
+        _takes_selection(fakes, row.handle)
+        result, refusal, sent = _fast_run_clicks(fakes, row.rec)
+        assert (result.ok, refusal, sent) == (True, "", True)
+        assert result.text == f"selected element {row.rec.index}"
+        assert effect.resolve(result.effect)[0] == effect.CONFIRMED
+        assert (_selection_writes(fakes), _performed(fakes)) == ([row.handle], [])
+
+    def test_a_row_that_is_selected_beside_others_is_not_sure(
+        self, fakes: _Fakes, clock: ManualClock
+    ):
+        """What the run does next would be done to all of them."""
+        row = _Row(fakes)
+        row.selection("AXSelectedRows", fakes.new_element(), row.handle)
+        _takes_selection(fakes, row.handle)
+        result, _refusal, sent = _fast_run_clicks(fakes, row.rec)
+        assert (result.ok, sent, structured.unsure(result.text)) == (True, True, True)
+
+    def test_a_row_that_was_selected_already_is_no_failure(self, fakes: _Fakes, clock: ManualClock):
+        row = _Row(fakes, selected=True)
+        row.selection("AXSelectedRows", row.handle)
+        result, refusal, _sent = _fast_run_clicks(fakes, row.rec)
+        assert (result.ok, refusal) == (True, "")
+        assert result.effect == EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
+        assert _performed(fakes) == []
+
+    def test_a_row_that_is_another_one_by_then_is_left_alone(
+        self, fakes: _Fakes, clock: ManualClock
+    ):
+        """The list moved up after the lookup, and the last look at the row sees it."""
+        row = _Row(fakes)
+        settable = fakes.ax.AXUIElementIsAttributeSettable._fn
+
+        def moves_up(elem, key, out_ref):
+            if fakes.heap.payload(key) == "AXSelected":
+                fakes.ax.attrs[(row.handle, "AXTitle")] = fakes.new_string("notes.txt")
+            return settable(elem, key, out_ref)
+
+        fakes.ax.AXUIElementIsAttributeSettable._fn = moves_up
+        result, refusal, sent = _fast_run_clicks(fakes, row.rec)
+        assert (result.ok, refusal, sent) == (False, structured.OTHER_CONTROL, False)
+        assert (_selection_writes(fakes), _performed(fakes)) == ([], [])
+
+    @pytest.mark.parametrize("whole", [False, True], ids=["its own state", "the list's"])
+    def test_a_stop_at_any_call_before_the_write_leaves_the_row_alone(
+        self, fakes: _Fakes, clock: ManualClock, whole: bool
+    ):
+        """Nothing at all lies between the last question and the write: not a read, and not the
+        time limit that is set for the write."""
+        row = _Row(fakes)
+        fakes.ax.settable[(row.container, "AXSelectedRows")] = whole
+        journal = fakes.ax.calls
+        before = len(journal)
+        assert _fast_run_clicks(fakes, row.rec)[2] is True
+        names = [name for name, _args in journal[before:]]
+        write = names.index("AXUIElementSetAttributeValue") + 1
+        assert write > 20, "the lookup and the checks come first"
+        late = {}
+        for at in range(1, write):
+            for kept in (journal, fakes.heap.created, fakes.heap.released):
+                kept.clear()  # so that each click is counted alone
+            _result, _why, sent = _fast_run_clicks(
+                fakes, row.rec, lambda at=at: "stopped" if len(journal) >= at else None
+            )
+            if sent or _written(fakes) or _performed(fakes):
+                late[at] = names[at - 1]
+        assert late == {}
+
+    @pytest.mark.parametrize(
+        "why", ["cannot be written", "is not there", "on a web page", "unread", "disabled"]
+    )
+    def test_a_row_that_cannot_be_selected_is_left_to_the_agent(
+        self, fakes: _Fakes, clock: ManualClock, why: str
+    ):
+        """No press, no other action of the row and no click at its place."""
+        row = _Row(fakes, settable=why != "cannot be written", web=why == "on a web page")
+        errors = {
+            "is not there": macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,
+            "unread": macos_ffi.AX_ERR_CANNOT_COMPLETE,
+        }
+        if why in errors:
+            fakes.ax.settable_errors[(row.handle, "AXSelected")] = errors[why]
+        fakes.ax.attrs[(row.handle, "AXEnabled")] = fakes.new_bool(why != "disabled")
+        result, refusal, sent = _fast_run_clicks(fakes, row.rec)
+        assert (result.ok, refusal, sent) == (False, "", False)
+        assert (_selection_writes(fakes), _performed(fakes)) == ([], [])
+        assert _pointer_events(fakes) == []
+
+    def test_a_row_that_takes_a_press_is_pressed(self, fakes: _Fakes, clock: ManualClock):
+        row = _Row(fakes, actions=("AXPress", "AXOpen"))
+        result, refusal, sent = _fast_run_clicks(fakes, row.rec)
+        assert (result.ok, refusal, sent) == (True, "", True)
+        assert (_selection_writes(fakes), _performed(fakes)) == ([], ["AXPress"])
 
 
 def test_the_click_hands_its_count_to_the_route(fakes: _Fakes, clock: ManualClock):

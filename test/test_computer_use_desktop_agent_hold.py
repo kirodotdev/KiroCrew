@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,7 @@ from computer_use_snapshot_macos_helpers import fakes_fixture  # noqa: F401 -- r
 from test_computer_use_ffi import _Fakes
 
 from kiro_crew import mcp_computer
-from kiro_crew.computer_use import desktop_agent, hid_witness, macos_ffi
+from kiro_crew.computer_use import desktop_agent, hid_witness, macos_ffi, structured
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.desktop_agent.hold import (
@@ -58,7 +59,7 @@ from kiro_crew.computer_use.desktop_agent.hold import (
     RUN_STOPPED,
     Hold,
 )
-from kiro_crew.computer_use.types import ERROR_PREFIX, ComputerUseError
+from kiro_crew.computer_use.types import ERROR_PREFIX, AppRef, ComputerUseError
 from kiro_crew.computer_use.types_tools import (
     ALL_TOOLS,
     MUTATING_TOOLS,
@@ -1173,6 +1174,21 @@ def test_the_wrappers_fail_closed_when_the_hold_breaks(monkeypatch: pytest.Monke
     target: Any = SimpleNamespace(name="Calculator", pid=UNALLOCATABLE_PID)
     for ask in (desktop_agent.person_wait, desktop_agent.person_refusal):
         assert ask(target, lambda: None, lambda: False) == REFUSAL_PERSON_THERE
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_a_call_of_a_run_that_may_not_go_on_says_why(held: Hold, paused: bool) -> None:
+    """A pause takes the leave of a fast run as its end does, and the person resumes it."""
+    held.start_run(DESK)
+    caller = desktop_agent.DesktopCaller(desktop=True, root=DESK)
+    still = partial(desktop_agent.admitted_refusal, CLICK, caller, desktop_agent.run_generation())
+    assert still() is None
+    if paused:
+        held.pause()
+    target = AppRef(name="Music", pid=UNALLOCATABLE_PID)
+    with structured._collecting(None, structured.Leave(lambda: False)):
+        said = desktop_agent.person_wait(target, still, lambda: False)
+    assert said == (REFUSAL_PAUSED if paused else REFUSAL_NOT_RUNNING)
 
 
 def test_screenshots_are_withheld_when_the_check_breaks(monkeypatch: pytest.MonkeyPatch) -> None:

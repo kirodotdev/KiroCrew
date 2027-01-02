@@ -101,6 +101,8 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # CLEARED by absence once the flush delivers them — carried forward
         # instead, a restart would re-deliver a note the user already saw.
         "deferred_notes",
+        # What fast desktop runs did that the chat's agent was not told of yet.
+        "desktop_run",
         # Durable copy of the queued user prompts. Owned, not monotonic: the
         # value is written while prompts wait and must be CLEARED by absence
         # once the drain consumes them — carried forward instead, a restart

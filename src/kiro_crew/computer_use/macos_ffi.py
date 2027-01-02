@@ -5,7 +5,8 @@ Accessibility (AX) attribute/action calls, CoreGraphics window enumeration and
 event synthesis, and the in-process ImageIO encode, across this module and its
 owners: the framework binding in :mod:`~kiro_crew.computer_use.macos_ffi_bind`, the
 CoreFoundation helpers in :mod:`~kiro_crew.computer_use.macos_ffi_cf`, the AX calls in
-:mod:`~kiro_crew.computer_use.macos_ffi_ax`, window enumeration and capture in
+:mod:`~kiro_crew.computer_use.macos_ffi_ax`, the request for several attributes at once in
+:mod:`~kiro_crew.computer_use.macos_ffi_batch`, window enumeration and capture in
 :mod:`~kiro_crew.computer_use.macos_ffi_window`, and the event synthesis below. Every
 other computer-use module talks to macOS through these helpers, read and patched as
 ``macos_ffi.<name>`` (see :mod:`kiro_crew._facade_mirror`), so the FFI hazards are audited
@@ -307,6 +308,7 @@ def _post_built(
                 raise _ReleaseNotPosted(
                     control=control, gesture=gesture, detail=type(exc).__name__
                 ) from exc
+    served_call.note_sent()
     _pause_after(pause, last_step)
 
 
@@ -397,8 +399,10 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
     Both events are built before the down is posted (:func:`_built`), so a key-up
     that cannot be built refuses the call instead of leaving the key held. *name* is
     the key as the caller asked for it, so a key-up that cannot be posted names the
-    key that may be held.
+    key that may be held. Once both are built the call is asked whether it may still act.
     """
+    from kiro_crew.computer_use import served_call
+
     libs = _frameworks()
 
     def build(is_down: bool) -> "c_void_p | None":
@@ -407,6 +411,7 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
         )
 
     with _built(libs, (True, False), build, _ERR_NOT_BUILT.format(gesture="key press")) as built:
+        served_call.check_over()
         _post_built(
             built,
             lambda _is_down, event: libs.cg.CGEventPostToPid(int(pid), event),
@@ -485,7 +490,8 @@ def post_text(
     refusal counts in the whole text. Every refusal after the encoding is a
     :class:`TextCutShort`.
 
-    A fast run's text passes ``structured.gate`` first, and ``structured.may_type`` is asked
+    A fast run's text passes ``structured.gate`` before its first character: the field of a later
+    part holds the one before. ``structured.may_type`` is asked
     right before each character's key-down, once its events are built. A no stops typing there,
     with no key held, and the refusal says how many characters were typed. *why_stop* is asked
     at the same place for every text, and any reason it gives ends the typing there.
@@ -495,7 +501,8 @@ def post_text(
     libs = _frameworks()
     encoded = typable(text)
     total = total or done + len(encoded)
-    structured.gate(acts=False)
+    if not done:
+        structured.gate(acts=False)
     for typed, units in enumerate(encoded, start=done):
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
@@ -1060,6 +1067,7 @@ _OWNERS = (
     "kiro_crew.computer_use.macos_ffi_bind",
     "kiro_crew.computer_use.macos_ffi_cf",
     "kiro_crew.computer_use.macos_ffi_ax",
+    "kiro_crew.computer_use.macos_ffi_batch",
     "kiro_crew.computer_use.macos_ffi_window",
 )
 for _owner in _OWNERS:
@@ -1071,6 +1079,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
+        _ASKED,
         _READ_SCOPE,
         _SETUP_CLICK,
         _TOKEN_MARK,
@@ -1085,6 +1094,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         AXHit,
         AxReadScope,
         AxRun,
+        ElementSet,
         _ax_from_token,
         _ax_value_point,
         _ax_value_size,
@@ -1097,6 +1107,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _numbers,
         _sanitize_action,
         _timed_call,
+        _truth,
         _unbox_ax_value,
         accessibility_trusted,
         ax_actions,
@@ -1126,6 +1137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_read_timed_out,
         ax_retained_elements,
         ax_set_bool,
+        ax_set_only_bounded,
         ax_set_range,
         ax_set_str,
         ax_set_true,
@@ -1145,6 +1157,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         release_all,
         retain,
         same_element,
+    )
+    from kiro_crew.computer_use.macos_ffi_batch import (  # noqa: F401
+        _HAS_NONE,
+        MOST_REFUSED,
+        AttributeBatch,
+        _taken,
     )
     from kiro_crew.computer_use.macos_ffi_bind import (  # noqa: F401
         _CF_TYPE_ID,
@@ -1186,6 +1204,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ELECTRON_OPT_IN_WAIT_SECS,
         IO_KEY_LOSSY_QUALITY,
         IO_KEY_MAX_PIXEL_SIZE,
+        K_AX_VALUE_AX_ERROR,
         K_AX_VALUE_CF_RANGE,
         K_AX_VALUE_CG_POINT,
         K_AX_VALUE_CG_SIZE,
@@ -1288,6 +1307,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _dict_float,
         _dict_int,
         _dict_str,
+        _entry_value,
         _image_has_content,
         _listed,
         _pixel_layout,

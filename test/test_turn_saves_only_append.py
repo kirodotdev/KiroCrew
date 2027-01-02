@@ -33,7 +33,7 @@ from chat_test_helpers import await_successor, run_as_slot_task
 from kiro_crew.acp.transport_errors import AcpProcessDied
 from kiro_crew.acp.types import STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
-from kiro_crew.dashboard import chat_persistence, chat_runner
+from kiro_crew.dashboard import chat_persistence, chat_runner, display_verdicts
 from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _save_slot_to_history
 from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.dashboard.state import HOOK_CONTINUATION_RECOVERY_PREFIX
@@ -122,10 +122,47 @@ def copies(chat, monkeypatch) -> list[str]:
     return seen
 
 
+@pytest.fixture
+def judged(chat, tmp_path, monkeypatch):
+    """How many rows each save has had judged for display."""
+    if os.name == "nt":
+        pytest.skip("no verdicts are stored on Windows")
+    seen: list[int] = []
+    monkeypatch.setattr(display_verdicts, "rules_version", lambda: b"v" * 16)
+    monkeypatch.setattr(
+        display_verdicts, "project", lambda _key, lines, **_: seen.append(len(lines))
+    )
+    display_verdicts.disable_for_tests()
+    assert display_verdicts.enable(tmp_path)
+    yield seen
+    display_verdicts.disable_for_tests()
+    with display_verdicts._written_guard:
+        display_verdicts._written.clear()
+
+
 def _guest() -> dict:
     guest = tailnet_principal("ann@example.com", "laptop.ts.net", Provenance.TAILSCALE_SERVE)
     actor = ActorContext(principal=guest, request_id="r-1", transport=Transport.HTTP)
     return attribution.stamp_message_author({}, actor)
+
+
+@pytest.mark.asyncio
+async def test_a_whole_write_after_one_that_appended_has_no_row_judged_again(chat, judged) -> None:
+    async def save() -> None:
+        assert await asyncio.to_thread(chat.state.flush_slot_now, chat.slot)
+        await asyncio.to_thread(display_verdicts.drain_for_tests)
+
+    await chat.turn("one", _says("first"))
+    for n in range(40):
+        chat.slot.append("assistant", f"answer {n}", "msg msg-a")
+    await save()
+    chat.slot.append("assistant", "one more", "msg msg-a")
+    judged.clear()
+    await save()  # it appends
+    chat.slot.title = "Another name"  # on the file's first line, so that is written whole
+    chat.slot._dirty = True
+    await save()
+    assert judged == [1]
 
 
 @pytest.mark.asyncio

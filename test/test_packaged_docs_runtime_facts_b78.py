@@ -61,7 +61,7 @@ _DECISIONS_NOT_LABELS = {
     "Which model answers a chat message.",
     "What a mid-turn message does.",
     "Whether a watching loop should wake its session.",
-    "Which step comes next in a short desktop task.",
+    "Which steps a short desktop task needs.",
     "Its default is `2000`, about the last two or three turns.",
     "ceiling",
     'Every level starts empty, which means "leave it alone".',

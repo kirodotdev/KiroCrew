@@ -300,6 +300,15 @@ def test_the_title_is_net_wm_name_then_wm_name(tmp_path: Path) -> None:
     }
 
 
+def test_a_window_that_is_gone_has_no_title() -> None:
+    d = FakeDisplay(own_pid=OWN_PID)
+    d.add_window(CALC, net_wm_name="Calculator")
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        assert xwin.title_of(conn, CALC) == "Calculator"
+        d.remove_window(CALC)
+        assert xwin.title_of(conn, CALC) == ""
+
+
 def test_wm_class_takes_utf8_and_falls_back_to_latin1(tmp_path: Path) -> None:
     d = FakeDisplay(own_pid=OWN_PID)
     _app(d, CALC, CALC_PID, wm_class=None)

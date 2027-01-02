@@ -153,15 +153,19 @@ def harden_snapshot(snap: Snapshot) -> Snapshot:
     if hardened.selected_text and any(e.secure and e.focused for e in elements):
         hardened = replace(hardened, selected_text="")
     if (hardened.image_jpeg or hardened.image_path) and not screenshot_permitted(hardened):
-        if hardened.image_path:
-            # A frame a backend already spooled for a window it should not have
-            # captured: remove it, not just the reference to it.
-            try:
-                os.unlink(hardened.image_path)
-            except OSError:
-                logger.debug("could not remove a withheld frame", exc_info=True)
+        drop_picture(hardened)
         hardened = replace(hardened, image_jpeg=b"", image_path="", image_width=0, image_height=0)
     return hardened
+
+
+def drop_picture(snap: Snapshot) -> None:
+    """Remove the frame that a backend already spooled for a window it should not have captured,
+    not just the reference to it."""
+    if snap.image_path:
+        try:
+            os.unlink(snap.image_path)
+        except OSError:
+            logger.debug("could not remove a withheld frame", exc_info=True)
 
 
 #: The live stream's reason for each withheld screenshot and each omitted-image code it

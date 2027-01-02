@@ -171,7 +171,10 @@ async def wait_for_unwinding_turns(state: DashboardState | None) -> None:
     save, and the exit or exec would otherwise beat it.
 
     Bounded by ``DASHBOARD_TURN_UNWIND_SECS``, and never cancelling: a turn still
-    running at the deadline is left to the exit.
+    running at the deadline is left to the exit. But for the fast runs of the desktop
+    panel: they have no session that ``close_all()`` could cut. Most are over by
+    themselves in the first three quarters of that time. One that is not is ended then,
+    and saves what it did in the last (``desktop_run.cut``).
     """
     slots = getattr(state, "_slots", None)
     if not isinstance(slots, dict):
@@ -184,8 +187,13 @@ async def wait_for_unwinding_turns(state: DashboardState | None) -> None:
     if not unwinding:
         return
     from kiro_crew import gateway_shutdown_budget
+    from kiro_crew.dashboard import desktop_run
 
-    await asyncio.wait(unwinding, timeout=gateway_shutdown_budget.DASHBOARD_TURN_UNWIND_SECS)
+    quarter = gateway_shutdown_budget.DASHBOARD_TURN_UNWIND_SECS / 4
+    _over, still = await asyncio.wait(unwinding, timeout=3 * quarter)
+    if still:
+        desktop_run.cut(still)
+        await asyncio.wait(still, timeout=quarter)
 
 
 # Transient/streaming roles that are never persisted (mirrors

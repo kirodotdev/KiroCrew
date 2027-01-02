@@ -76,6 +76,8 @@ def log(tmp_path, monkeypatch) -> InstanceLog:
         "kiro_crew.shared_crew.owner.owner_principal_ids", lambda _owner="": frozenset({ME.id})
     )
     monkeypatch.setattr(list_events, "_book_path", lambda: tmp_path / list_events.BOOK_FILE)
+    # The wait before a list is compared has its own tests (test_crew_api_chat_list_settle.py).
+    monkeypatch.setattr(list_events, "SETTLE_SECS", 0)
     return log
 
 
@@ -115,7 +117,7 @@ class _World:
 def _started(*rows: dict[str, Any]) -> tuple[_World, Any]:
     world = _World(*rows)
     book = list_events._Book()
-    book.rows = list_events._build(OWNER_ID, world.rows, world.slots)
+    book.rows = list_events._build(book, OWNER_ID, world.rows, world.slots)
     return world, book
 
 
@@ -317,7 +319,7 @@ async def test_no_entry_point_names_a_chat_the_list_leaves_out(
     world.slots["c1"] = mine
     state = _State(world)
     book = list_events._Book()
-    book.rows = list_events._build(OWNER_ID, world.rows, world.slots)
+    book.rows = list_events._build(book, OWNER_ID, world.rows, world.slots)
     list_events._BOOKS[state] = book
     list_events.serve(state)
     judged: list[str] = []
@@ -639,6 +641,7 @@ async def test_a_stuck_writer_caps_lists_and_reports_only_the_latest_diff(
                 world.drop("gone")
                 world.put(_row("new", 3))
                 list_events.observe(state, state.serialize_slots())
+                list_events._compare_waiting(state)
                 # Before the bounded queue, each waiting list was its own chain task.
                 waiting = getattr(list_events, "_WAITING", {}).get(state)
                 depth = len(waiting.items) if waiting is not None else len(state._background_tasks)
@@ -657,7 +660,7 @@ async def test_a_stuck_writer_caps_lists_and_reports_only_the_latest_diff(
     finally:
         gate.set()
         await _settle(state)
-    newest = list_events._build(OWNER_ID, world.rows, world.slots)
+    newest = list_events._build(book, OWNER_ID, world.rows, world.slots)
     expected = [("chat.closed", {"chat": chat}) for chat in before if chat not in newest]
     for chat, row in newest.items():
         if chat not in before:
@@ -1088,7 +1091,8 @@ async def test_a_state_no_gateway_serves_publishes_nothing(log) -> None:
 
 
 def _picture_of_list(world: _World) -> dict[str, str]:
-    built = list_events._build(OWNER_ID, [dict(r) for r in world.rows], dict(world.slots))
+    rows = [dict(r) for r in world.rows]
+    built = list_events._build(list_events._Book(), OWNER_ID, rows, dict(world.slots))
     return {chat: row["status"] for chat, row in built.items()}
 
 
@@ -1339,6 +1343,7 @@ async def test_restart_queued_partial_list_reopens_every_saved_chat(log, tmp_pat
     try:
         state.slot_list_rebuilding = True
         list_events.observe(state, state.serialize_slots())
+        list_events._compare_waiting(state)
         first = turn_events._NEWEST[state]
         world.put(_row("c2", 2))
         state.slot_list_rebuilding = False
@@ -1630,7 +1635,7 @@ async def test_a_write_that_fails_tells_every_reader_to_resync(log, monkeypatch)
     list_events.observe(state, state.serialize_slots())
     await _settle(state)
 
-    def broken(_owner_id: str):
+    def broken(_book: Any, _owner_id: str):
         raise RuntimeError("no models")
 
     monkeypatch.setattr(list_events, "_context", broken)

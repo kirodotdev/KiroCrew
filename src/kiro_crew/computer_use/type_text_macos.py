@@ -14,12 +14,15 @@ every app, with no list of names:
    so it is for an element not known to be native (:func:`is_native`): a web page takes it
    in the background, and giving the window back would close the list of suggestions the
    next key picks from.
-2. **The window is given back only when the text has arrived** (:func:`_await_taken`): the
-   text can be read there and stands still, or the time a text of its length needs has
+2. **The window is given back only when the text has arrived** (:func:`_await_taken`): all
+   of it is read where the caret was, with the caret right behind it, or it can be read
+   somewhere and stands still, or the time a text of its length needs has
    passed. A long one goes out in parts, each waited for, until the time of the call is
    used up or the keys would go elsewhere. What an app reads after that is lost, and an app answers
    accessibility between two keys, so a quick answer does not mean that it is done:
-   PowerPoint lost the last letters of a title that way. A text that cannot be read back
+   PowerPoint lost the last letters of a title that way. What a search field finds comes
+   later than its text, and is waited for with the window given back (:func:`await_found`).
+   A text that cannot be read back
    whole adds :data:`NOTE_NOT_VERIFIED`, and one that the app gave other capitals or
    quotes :data:`NOTE_OTHER_LETTERS`.
 3. **The result is read** and compared with the reading from before: the element's own
@@ -56,6 +59,7 @@ from kiro_crew.computer_use import (
     served_call,
     set_value_macos,
     snapshot_macos,
+    structured,
 )
 from kiro_crew.computer_use.types import (
     AX_FOCUSED_UI_ELEMENT,
@@ -84,6 +88,8 @@ _T = TypeVar("_T")
 # The AX attribute set so typed keystrokes land in the addressed element rather
 # than wherever the target app last had focus.
 AX_FOCUSED = "AXFocused"
+#: The subrole of a field that looks for what is typed into it.
+SEARCH_FIELD: Final = "AXSearchField"
 #: With nothing changed for this long the app counts as done with the text.
 QUIET_SECS: Final = 1.0
 #: The time a text gets when it cannot be seen to have arrived: PowerPoint took up to 0.05 s
@@ -172,16 +178,28 @@ class Reading(NamedTuple):
     """What a comparison needs of a text, so that no text is kept between two reads."""
 
     mark: bytes
+    #: In UTF-16 units, in which an app counts its caret.
     length: int
     #: How often the typed text stands in it.
     shown: int
-    #: The same, whatever the capitals and the kind of the quotes (:func:`_plain`).
+    #: The same, whatever the capitals and the kind of the quotes (:func:`plain_text`).
     alike: int
+    #: The typed text is seen at its :class:`_Spot`, with the caret right behind it: letter by
+    #: letter, or in other capitals or quotes. ``None`` where that is not seen.
+    arrived: "bool | None" = None
 
 
 #: What a read answers for an element or a window that is gone or refuses, unlike ``None``
 #: for one that did not answer in time.
 _GONE: Final = Reading(b"", 0, 0, 0)
+
+
+class _Spot(NamedTuple):
+    """Where the next text goes into a field, in UTF-16 units."""
+
+    at: int
+    #: The length of what stays in the field: all but what the text replaces.
+    stays: int
 
 
 class Look(NamedTuple):
@@ -191,9 +209,17 @@ class Look(NamedTuple):
     before: "Reading | None"
     #: The element, when it is read by its own value, which is the whole text of a field.
     field: "object | None" = None
+    #: It looks for its text, and shows what it found a while later (:func:`await_found`).
+    finds: bool = False
 
 
-def look(app: AppRef, element: object, text: str, budget: "SnapshotRequest | None" = None) -> Look:
+def look(
+    app: AppRef,
+    element: object,
+    text: str,
+    budget: "SnapshotRequest | None" = None,
+    finds: bool = False,
+) -> Look:
     """The reading to compare with once *text* is typed: the element's own value, or for one
     without the text of its window.
 
@@ -203,7 +229,7 @@ def look(app: AppRef, element: object, text: str, budget: "SnapshotRequest | Non
     first = parts(text)[0]
     before = _read_own(element, first)
     if before is not None and before is not _GONE:
-        return Look(lambda typed: _read_own(element, typed), before, element)
+        return Look(lambda typed: _read_own(element, typed), before, element, finds)
     before = _read_window(app, budget, first)
     return Look(lambda typed: _read_window(app, budget, typed), None if before is _GONE else before)
 
@@ -423,7 +449,9 @@ def _once_shown(
     ends = min(ends, time.monotonic() + _needs(text))
     while True:
         last = now
-        now = effect.reread(lambda: seen.read(text), lambda read: not _same(read, last))
+        now = effect.reread(
+            lambda: seen.read(text), lambda read: not _same(read, last), soon=not seen.finds
+        )
         if now in (None, _GONE) or _same(now, last) or not _lacks(now, had):
             return now
         if time.monotonic() >= ends:
@@ -471,6 +499,7 @@ def _send_parts(
                 rest = NOTE_REST_TIME
             if rest:
                 break
+        spot = _spot(seen.field, before)
         try:
             with _counted(sent, total):
                 served_call.check()
@@ -486,10 +515,10 @@ def _send_parts(
             if not sent + cut_short.sent:
                 raise
             # Its count is of what was sent, and that must arrive too.
-            _await_taken(seen, before, part[: cut_short.sent])
+            _await_taken(seen, before, part[: cut_short.sent], spot)
             raise ComputerUseError(f"{cut_short} {_READ_FIRST}") from cut_short
         sent, last = sent + len(part), part
-        after, took_all = _await_taken(seen, before, part)
+        after, took_all = _await_taken(seen, before, part, spot)
         whole = whole and took_all
         exact = exact and _once_more(after, before)
         changed = changed or after is None or not _same(after, before)
@@ -498,6 +527,16 @@ def _send_parts(
     else:
         note = NOTE_NOT_VERIFIED if changed else NOTE_NOTHING_CHANGED.format(app=app.name)
     return sent, note + rest.format(next=sent + 1)
+
+
+def _spot(field: "object | None", before: "Reading | None") -> "_Spot | None":
+    """Where the next text goes into *field*, which read *before*. ``None`` for a field that does
+    not say where its caret is, and for an element without a text of its own."""
+    if field is None or before is None:
+        return None
+    with macos_ffi.ax_read_scope():  # of its own, as in :func:`_read_own`
+        chosen = macos_ffi.ax_range(field, AX_SELECTED_TEXT_RANGE)
+    return None if chosen is None else _Spot(chosen[0], before.length - chosen[1])
 
 
 def _needs(part: str) -> float:
@@ -567,7 +606,20 @@ def focus(app: AppRef, element: object) -> "tuple[int, bool]":
     """
     if snapshot_macos.holds_focus(app, element):
         return macos_ffi.AX_ERR_SUCCESS, False
-    return macos_ffi.ax_set_true(element, AX_FOCUSED), True
+    served_call.check_over()  # that read waits for the app, and a Stop can fall into it
+    err = macos_ffi.ax_set_true(element, AX_FOCUSED)
+    if err == macos_ffi.AX_ERR_SUCCESS and structured.guarded():
+        # A web page says yes first and moves its focus a moment later, and the first character
+        # of a fast run is not typed before that (:func:`structured.may_type`).
+        _took_focus(app, element)
+    return err, True
+
+
+def _took_focus(app: AppRef, element: object) -> bool:
+    """Whether *element* has the focus it was just given, looked at again for a short time."""
+    # Bounded, also for an app that stops answering: other calls wait for the keyboard's turn.
+    with macos_ffi.ax_read_scope(time.monotonic() + set_value_macos.READBACK_BUDGET_SECS):
+        return effect.reread(lambda: snapshot_macos.holds_focus(app, element), bool)
 
 
 def click(app: AppRef, rec: ElementRec, element: object) -> "DriverResult | None":
@@ -592,11 +644,7 @@ def click(app: AppRef, rec: ElementRec, element: object) -> "DriverResult | None
     if err != macos_ffi.AX_ERR_SUCCESS and not timed_out:
         text = ERR_FIELD_NOT_FOCUSED.format(index=rec.index, app=label, code=err)
         return DriverResult(ok=False, text=text)
-    # Bounded, also for an app that stops answering: other calls wait for the keyboard's turn.
-    with macos_ffi.ax_read_scope(time.monotonic() + set_value_macos.READBACK_BUDGET_SECS):
-        held = not timed_out and effect.reread(
-            lambda: snapshot_macos.holds_focus(app, element), bool
-        )
+    held = not timed_out and _took_focus(app, element)
     did = f"focused element {rec.index}" if held else f"asked element {rec.index} to take the focus"
     read = EffectFact(READBACK_MATCHED if held else READBACK_INCONCLUSIVE, same_handle=True)
     return DriverResult(
@@ -628,26 +676,37 @@ def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> No
         time.sleep(KEY_WAIT_SECS)
 
 
-def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Reading | None, bool]":
+def _await_taken(
+    seen: Look, before: "Reading | None", part: str, spot: "_Spot | None"
+) -> "tuple[Reading | None, bool]":
     """Wait until the app has *part*: the last reading, and whether all of it was seen.
 
-    Seen means that the part stands there once more than *before*, in the capitals and the
-    quotes that the app gives it, that the reading grew by all of its characters, and that
-    it then stood still for :data:`QUIET_SECS`: an editor that closes a bracket or indents
-    a line by itself shows a text before it has the last key. Anything else is no proof,
+    Two readings in a row in which it arrived at *spot* end the wait. An editor that closes a
+    bracket or indents a line by itself shows a text before it has the last key, but its caret
+    is not behind that text yet, or something is there that nobody typed.
+
+    Where that is not seen, seen means that the part stands there once more than *before*, in
+    the capitals and the quotes that the app gives it, that the reading grew by all of its
+    characters, and that it then stood still for :data:`QUIET_SECS`. Anything else is no proof,
     however still: the wait ends after the time the part needs, and says so.
     """
+    read = seen.read if spot is None else partial(_read_own, seen.field, spot=spot)
     last, after, started = before, None, time.monotonic()
-    changed_at = started
+    changed_at, arrived, size = started, False, _size(part)
     while True:
-        now, at = seen.read(part), time.monotonic()
+        now, at = read(part), time.monotonic()
         if now is _GONE:
             return _GONE, False
+        once, arrived = arrived, now is not None and now.arrived is not None
+        if once and arrived:
+            if seen.finds:
+                served_call.note_sent()  # what it finds has its time from here on
+            return now, True
         whole = (
             now is not None
             and before is not None
             and (now.alike > before.alike or _once_more(now, before))
-            and now.length - before.length >= len(part)
+            and now.length - before.length >= size
         )
         if now is not None:
             after = now
@@ -663,31 +722,67 @@ def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Read
 
 def _once_more(now: "Reading | None", before: "Reading | None") -> bool:
     """Does the typed text stand in *now* once more than in *before*, letter by letter?"""
+    if now is not None and now.arrived is not None:
+        return now.arrived
     return now is not None and before is not None and now.shown > before.shown
 
 
-def _plain(text: str) -> str:
+def await_found(borrowed: bool) -> None:
+    """Leave the app of a :data:`SEARCH_FIELD` the time to find something.
+
+    The list follows the text, often in two steps: first that the app is looking, or no row at
+    all. Nothing tells that from what was found. So a *borrowed* window, which goes back once it
+    has the text, is left alone for :data:`QUIET_SECS` from then on. The pause after an act comes
+    on top, in front too.
+    """
+    if borrowed:
+        ends = (served_call.sent_at() or time.monotonic()) + QUIET_SECS
+        time.sleep(max(0.0, ends - time.monotonic()))
+    served_call.note_sent()
+
+
+def plain_text(text: str) -> str:
     """*text* without what an app changes in it by itself: TextEdit makes a capital of the
     first letter of a sentence, and a curly quote of a straight one. Two letters for one, as
     "ss" for a sharp s, are another spelling."""
     return text.replace("\r\n", "\n").translate(_OTHER_SIGNS).lower()
 
 
+def _units(text: str) -> bytes:
+    """*text* as UTF-16, in which an app counts its caret."""
+    return text.encode("utf-16-le", "surrogatepass")
+
+
+def _size(text: str) -> int:
+    return len(_units(text)) // 2
+
+
 def _measure(parts: "Iterable[str]", typed: str) -> Reading:
     """The :class:`Reading` of *parts*, with *typed* looked for in them."""
     mark, length, shown, alike = hashlib.blake2b(digest_size=16), 0, 0, 0
-    plain = _plain(typed)
+    plain = plain_text(typed)
     for part in parts:
         mark.update(f"{len(part)}:{part}".encode("utf-8", "surrogatepass"))
-        length += len(part)
+        length += _size(part)
         if typed:
             shown += part.count(typed)
-            alike += _plain(part).count(plain)
+            alike += plain_text(part).count(plain)
     return Reading(mark.digest(), length, shown, alike)
 
 
-def _read_own(element: object, typed: str) -> "Reading | None":
-    """*element*'s value when it is text, the empty text included.
+def _at_spot(text: str, typed: str, spot: _Spot) -> "bool | None":
+    """Is *typed* all that came into *text*, at *spot*? Letter by letter, or ``False`` for in
+    other capitals or quotes, and ``None`` when it is not."""
+    units, size = _units(text), len(_units(typed))
+    there = units[2 * spot.at : 2 * spot.at + size].decode("utf-16-le", "surrogatepass")
+    if len(units) != 2 * spot.stays + size or plain_text(there) != plain_text(typed):
+        return None
+    return there == typed
+
+
+def _read_own(element: object, typed: str, spot: "_Spot | None" = None) -> "Reading | None":
+    """*element*'s value when it is text, the empty text included. With a *spot* the reading
+    says whether *typed* arrived there.
 
     ``None`` when it did not answer in time, and :data:`_GONE` for any other answer.
     """
@@ -706,7 +801,13 @@ def _read_own(element: object, typed: str) -> "Reading | None":
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE
-        return _measure((macos_ffi.cf_string_value(raw),), typed)
+        text = macos_ffi.cf_string_value(raw)
+        read = _measure((text,), typed)
+        if spot is not None and (arrived := _at_spot(text, typed, spot)) is not None:
+            behind = (spot.at + _size(typed), 0)
+            if macos_ffi.ax_range(element, AX_SELECTED_TEXT_RANGE) == behind:
+                read = read._replace(arrived=arrived)
+        return read
 
 
 def _read_window(app: AppRef, budget: "SnapshotRequest | None", typed: str) -> "Reading | None":
@@ -774,6 +875,7 @@ __all__ = [
     "Look",
     "Reading",
     "aimed",
+    "await_found",
     "borrows",
     "check_keys",
     "click",

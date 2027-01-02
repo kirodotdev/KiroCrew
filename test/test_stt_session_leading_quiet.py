@@ -78,35 +78,137 @@ def _soft(seconds: float, level_db: float) -> bytes:
     return _int16(seconds, amplitude=10 ** (level_db / 20) * np.sqrt(2))
 
 
-#: A room at -60 dBFS (`_room_tone`), and ahead of the detected speech something that is
-#: or may be a word: each keeps the whole buffer.
+@pytest.fixture
+def given(fake, monkeypatch):  # noqa: F811
+    """What each decode was given, newest last."""
+    sounds: "list[np.ndarray]" = []
+    decode = fake.decode
+
+    async def keeps(pcm: np.ndarray, **kw: object) -> "str | None":
+        sounds.append(pcm)
+        return await decode(pcm, **kw)
+
+    monkeypatch.setattr(fake, "decode", keeps)
+    return sounds
+
+
+def _parts(whole: np.ndarray, sound: np.ndarray) -> "list[float]":
+    """Where each part that *sound* is made of begins and ends in *whole*, in seconds."""
+    at, edges = 0, []
+    while sound.size:
+        frame = sound[: vad.FRAME_SAMPLES]
+        while not np.array_equal(whole[at : at + frame.size], frame):
+            at += vad.FRAME_SAMPLES
+            assert at < whole.size, "a sound that was not recorded there"
+        both = min(sound.size, whole.size - at)
+        differs = np.flatnonzero(sound[:both] != whole[at : at + both])
+        same = int(differs[0]) if differs.size else both
+        edges += [at / SR, (at + same) / SR]
+        sound, at = sound[same:], at + same
+    return edges
+
+
+def _cut(sound: bytes, *at: float) -> "list[bytes]":
+    """*sound* in pieces, cut at so many seconds."""
+    edges = [0, *(2 * int(secs * SR) for secs in at), len(sound)]
+    return [sound[begins:ends] for begins, ends in zip(edges, edges[1:])]
+
+
+#: What is or may be a word, between what is ahead of it and what is behind it, in a room at
+#: -60 dBFS (`_room_tone`) or a louder one. Last: how long it takes to rise above that, in seconds.
 MAY_BE_SPEECH = {
-    "word-too-short-for-the-detector": _room_tone(10.0) + _int16(0.1) + _room_tone(10.0),
-    "soft-sentence-before-a-louder-one": _quiet_word_in_a_room(3.0, room=0.001, total=12.0),
-    "far-voice-just-over-the-noise": _room_tone(5.0, level=NOISY_ROOM)
-    + _quiet_word_in_a_room(0.6, total=6.0),
-    "soft-word-between-noise-gated-zeros": _silence_int16(0.4)
-    + _soft(0.3, -34)
-    + _silence_int16(8.0),
-    "peaks-that-are-not-in-a-row": _room_tone(2.0)
-    + (_click() + _room_tone(0.06)) * 3
-    + _room_tone(6.0),
+    "too-short-for-the-detector": (_room_tone(10.0), _int16(0.1), _room_tone(10.0), 0.0),
+    "too-short-and-too-soft": (_room_tone(7.0), _soft(0.08, -50), _room_tone(8.0), 0.0),
+    "a-soft-sentence": (*_cut(_quiet_word_in_a_room(3.0, 0.001, total=21.0), 7.0, 10.0), 0.7),
+    "far-and-just-over-the-noise": (*_cut(_quiet_word_in_a_room(0.6, total=21.0), 7.0, 7.6), 0.15),
+    "peaks-that-are-not-in-a-row": (
+        _room_tone(7.0),
+        (_click() + _room_tone(0.06)) * 3,
+        _room_tone(7.0),
+        0.0,
+    ),
+    "where-the-microphone-opens": (b"", _soft(0.3, -50), _room_tone(8.0), 0.15),
+    "with-a-short-quiet-on-both-sides": (_room_tone(4.0), _int16(0.1), _room_tone(4.0), 0.0),
 }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ahead", MAY_BE_SPEECH.values(), ids=MAY_BE_SPEECH.keys())
-async def test_nothing_is_left_out_when_the_quiet_may_hold_a_word(fake, ahead):  # noqa: F811
-    """A word left out is lost for good, which is worse than a wrong language."""
+@pytest.mark.parametrize(
+    ("ahead", "word", "behind", "rises"), MAY_BE_SPEECH.values(), ids=MAY_BE_SPEECH.keys()
+)
+async def test_what_may_be_a_word_in_the_quiet_is_kept_and_a_long_quiet_beside_it_is_not(
+    fake, given, ahead, word, behind, rises  # noqa: F811
+):
+    """A word left out is lost for good, which is worse than a wrong language. But one sound in
+    the quiet is no reason to give the recogniser all of it."""
     session = _session(silence_ms=5_000)
     await session.prepare()
-    recording = ahead + _int16(1.5)
+    recording = ahead + word + behind + _int16(1.5)
     await _feed(session, recording)
+    whole = _pcm(recording)
+    speech = whole.size / SR - 1.5
+    word_ends = speech - len(behind) / 2 / SR
+    word_begins = word_ends - len(word) / 2 / SR
     start = session._endpointer.speech_start_sample
-    assert start is not None and start >= len(ahead) // 2 - vad.FRAME_SAMPLES, "heard early"
+    assert start is not None and start / SR >= speech - 0.02, "heard early"
     event = await session.finish()
-    assert fake.decodes[-1][0] == len(recording) // 2
-    assert (event.text, event.audio_start_sample) == ("spoken words", 0), "from the soft part on"
+
+    edges = [max(0.0, word_begins + rises - 0.5), whole.size / SR]
+    if edges[0] < 5.0:
+        edges[0] = 0.0
+    if speech - 0.5 - (word_ends - rises + 0.5) >= 5.0:
+        edges[1:1] = [word_ends - rises + 0.5, speech - 0.5]
+    assert _parts(whole, given[-1]) == pytest.approx(edges, abs=0.1)
+    assert event.text == "spoken words"
+    # Its words may begin with the buffer.
+    assert event.audio_start_sample == event.audio_end_sample - whole.size
+
+
+@pytest.mark.asyncio
+async def test_one_click_in_the_quiet_is_no_word(fake, given):  # noqa: F811
+    session = _session(silence_ms=5_000)
+    await session.prepare()
+    recording = _room_tone(9.0) + _click() + _room_tone(11.0) + _int16(1.5)
+    await _feed(session, recording)
+    await session.finish()
+    whole = _pcm(recording)
+    assert _parts(whole, given[-1]) == pytest.approx(
+        [whole.size / SR - 2.0, whole.size / SR], abs=0.1
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_soft_word_between_the_zeros_of_a_noise_gate_is_kept(fake, given):  # noqa: F811
+    session, word = _session(), _soft(0.3, -34)
+    await session.prepare()
+    await _feed(session, _silence_int16(7.0) + word + _silence_int16(8.0) + _int16(1.5))
+    assert (await session.finish()).text == "spoken words"
+    said = np.trim_zeros(_pcm(word))
+    assert np.array_equal(np.trim_zeros(given[-1])[: said.size], said)
+    assert given[-1].size / SR == pytest.approx(0.5 + 0.3 + 0.5 + 0.5 + 1.5, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_each_long_quiet_between_such_sounds_is_left_out(fake, given):  # noqa: F811
+    """A browser's noise suppression needs a moment as the microphone opens, and lets a plain room
+    flutter now and then."""
+    louder = _room_tone(0.08, level=0.0022)
+    recording = (
+        _room_tone(0.1)
+        + louder
+        + _room_tone(9.0)
+        + louder
+        + _room_tone(4.0)
+        + louder
+        + _room_tone(12.0)
+        + _int16(1.5)
+    )
+    session = _session(partial_interval_ms=60_000)
+    await session.prepare()
+    await _feed(session, recording)
+    assert (await session.finish()).text == "spoken words"
+    edges = _parts(_pcm(recording), given[-1])
+    assert edges == pytest.approx([0.0, 0.68, 8.68, 13.84, 24.84, 26.84], abs=0.1)
 
 
 @pytest.mark.asyncio

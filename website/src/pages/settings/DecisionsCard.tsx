@@ -513,14 +513,14 @@ export function DecisionsCard() {
   const chosen = chosenModel(named, view.configuredEndpoint)
   // A read that failed, or an older gateway's: the address is known, and not whose model it is.
   const unread = named === undefined && !providerQ.isLoading
-  const toModel = chosen && (
+  // No window is sent to a model that the gateway runs, so none is named as the one that gets it.
+  // What the switch allows is said all the same: the yes holds for the model chosen next as well.
+  const toModel = chosen && !chosen.local && (
     unread
       ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_unread', { model: chosen.name })
-      : chosen.local
-        ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_local', { model: chosen.name })
-        : onThisMachine && named?.active === 'custom'
-          ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_server', { model: chosen.name })
-          : i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to', { model: chosen.name })
+      : onThisMachine && named?.active === 'custom'
+        ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_server', { model: chosen.name })
+        : i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to', { model: chosen.name })
   )
   const textLimits = i18nT('pages.developer.featurePreviewsTab.decisions_text_limits')
   const SCOPE_DESC: Record<string, ReactNode> = {

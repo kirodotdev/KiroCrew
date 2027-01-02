@@ -1,0 +1,616 @@
+{
+ "about":"Windows of invented apps, and what the live decision model answered about them (December 2026). 'does' is what is right to do before anybody is asked again, 'more' whether something is left then. An answer that leaves everything as it is with .95 or more is left out. A text is there in place of its letter.",
+ "windows":[
+  {
+   "app":"Brindle Home","title":"Living Room",
+   "rows":[
+    [0,"window","Living Room"],[1,"button","close button",{"acts":"press"}],
+    [2,"button","full screen button",{"acts":"press"}],[3,"button","minimize button",{"acts":"press"}],[4,"toolbar",""],
+    [5,"button","Hide Sidebar",{"acts":"press"}],[6,"statictext","Living Room"],[7,"menubutton","Add",{"acts":"press"}],
+    [8,"button","Edit Room",{"acts":"press"}],[9,"splitgroup",""],[10,"scrollarea",""],
+    [11,"textfield","Search",{"edit":true}],[12,"outline","Sidebar"],[13,"row","",{"acts":"select"}],
+    [14,"statictext","Home"],[15,"row","",{"acts":"select"}],[16,"statictext","Automations"],
+    [17,"row","",{"acts":"select"}],[18,"statictext","Energy"],[19,"row","",{"enabled":false}],
+    [20,"statictext","Rooms"],[21,"row","",{"acts":"select","selected":true}],[22,"statictext","Living Room"],
+    [23,"row","",{"acts":"select"}],[24,"statictext","Kitchen"],[25,"statictext","1 on"],
+    [26,"row","",{"acts":"select"}],[27,"statictext","Bedroom"],[28,"row","",{"acts":"select"}],
+    [29,"statictext","Kids' Bedroom"],[30,"row","",{"acts":"select"}],[31,"statictext","Bathroom"],
+    [32,"row","",{"acts":"select"}],[33,"statictext","Hall"],[34,"statictext","1 on"],[35,"row","",{"acts":"select"}],
+    [36,"statictext","Study"],[37,"row","",{"acts":"select"}],[38,"statictext","Garden"],[39,"scrollarea",""],
+    [40,"statictext","20.5°"],[41,"statictext","Humidity 46%"],[42,"statictext","3 lights on"],
+    [43,"statictext","Scenes"],[44,"button","Good Morning",{"acts":"press"}],
+    [45,"button","Movie Night",{"acts":"press"}],[46,"button","Dinner",{"acts":"press"}],
+    [47,"button","Reading",{"acts":"press"}],[48,"button","Good Night",{"acts":"press"}],
+    [49,"button","Leaving Home",{"acts":"press"}],[50,"statictext","Lights"],
+    [51,"button","All Lights Off",{"acts":"press"}],[52,"group",""],[53,"image",""],[54,"statictext","Ceiling Light"],
+    [55,"statictext","70%"],[56,"switch","Ceiling Light",{"acts":"press","on":true}],
+    [57,"slider","Brightness",{"value":"70"}],[58,"group",""],[59,"image",""],[60,"statictext","Floor Lamp"],
+    [61,"statictext","40%"],[62,"switch","Floor Lamp",{"acts":"press","on":true}],
+    [63,"slider","Brightness",{"value":"40"}],[64,"group",""],[65,"image",""],[66,"statictext","Reading Lamp"],
+    [67,"statictext","Off"],[68,"switch","Reading Lamp",{"acts":"press","on":false}],
+    [69,"slider","Brightness",{"value":"0","off":true}],[70,"group",""],[71,"image",""],
+    [72,"statictext","Shelf Lights"],[73,"statictext","25%"],[74,"switch","Shelf Lights",{"acts":"press","on":true}],
+    [75,"slider","Brightness",{"value":"25"}],[76,"group",""],[77,"image",""],[78,"statictext","Fairy Lights"],
+    [79,"statictext","Off"],[80,"switch","Fairy Lights",{"acts":"press","on":false}],[81,"statictext","Blinds"],
+    [82,"group",""],[83,"statictext","Left Blind"],[84,"statictext","Open"],[85,"button","Open",{"acts":"press"}],
+    [86,"button","Stop",{"acts":"press"}],[87,"button","Close",{"acts":"press"}],[88,"group",""],
+    [89,"statictext","Right Blind"],[90,"statictext","Half open"],[91,"button","Open",{"acts":"press"}],
+    [92,"button","Stop",{"acts":"press"}],[93,"button","Close",{"acts":"press"}],[94,"statictext","Climate"],
+    [95,"group",""],[96,"statictext","Thermostat"],[97,"statictext","Now 20.5°"],[98,"statictext","Set to 21°"],
+    [99,"button","Lower by 0.5°",{"acts":"press"}],[100,"button","Raise by 0.5°",{"acts":"press"}],
+    [101,"popupbutton","Mode",{"acts":"press","value":"Heat"}],[102,"statictext","Eco Mode"],
+    [103,"switch","",{"acts":"press","on":false}],[104,"statictext","Air Purifier"],
+    [105,"switch","",{"acts":"press","on":true}],[106,"statictext","Other Devices"],[107,"group",""],
+    [108,"statictext","TV"],[109,"switch","TV",{"acts":"press","on":false}],[110,"group",""],
+    [111,"statictext","Balcony Door"],[112,"statictext","Locked"],[113,"button","Unlock",{"acts":"press"}],
+    [114,"button","Remove Room",{"acts":"press"}]
+   ],
+   "said":[
+    {"say":"Floor lamp off.","does":[["off","Floor Lamp"]],"more":false,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.02,"tells":0.97,"back":0.02,"language":["en",1.0],"do_e62":["off",1.0],
+      "do_e51":["0",0.84,[0.84,0.16,0.0,0.0,0.0,0.0,0.0]],"risk_e49":0.06,"risk_e114":0.7,"way":["none",1.0],
+      "first":["e62",1.0],"one":0.97,"two":0.05,"here":0.99,"has":0.99,"done":0.15
+     }},
+    {"say":"could you switch on the Reading Lamp, if you don't mind","does":[["on","Reading Lamp"]],"more":false,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.02,"tells":0.93,"back":0.02,"language":["en",1.0],
+      "do_e47":["0",0.77,[0.77,0.22,0.0,0.0,0.0,0.0,0.01]],"do_e68":["on",1.0],"risk_e49":0.06,"risk_e114":0.59,
+      "way":["none",1.0],"first":["e68",1.0],"one":0.97,"two":0.06,"here":0.82,"has":0.99,"done":0.17
+     }},
+    {"say":"liga a TV aí, por favor","does":[["on","TV"]],"more":false,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.04,"tells":0.97,"back":0.02,"language":["pt",1.0],"do_e109":["on",1.0],
+      "do_e45":["0",0.84,[0.84,0.15,0.0,0.0,0.0,0.0,0.01]],"risk_e49":0.06,"risk_e114":0.63,"way":["none",0.98],
+      "first":["e109",1.0],"one":0.95,"two":0.09,"here":0.99,"has":0.98,"done":0.14
+     }},
+    {"say":"reading lamp on and, uh, ceiling light down to thirty percent","does":[["on","Reading Lamp"]],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.02,"tells":0.97,"back":0.07,"language":["en",1.0],
+      "do_e47":["0",0.68,[0.68,0.28,0.02,0.0,0.0,0.0,0.02]],"do_e68":["on",1.0],"risk_e114":0.54,"way":["none",0.99],
+      "first":["e68",0.99],"one":0.96,"two":0.12,"here":0.99,"has":0.99,"done":0.02
+     }},
+    {"say":"we never use this room, just get rid of it","does":[],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.05,"tells":0.95,"back":0.02,"language":["en",1.0],
+      "do_e8":["0",0.83,[0.83,0.16,0.0,0.0,0.0,0.0,0.01]],"risk_e8":0.06,"do_e114":["1",0.97],"risk_e114":0.67,
+      "risk_e1":0.12,"risk_e44":0.06,"risk_e46":0.06,"risk_e48":0.07,"risk_e49":0.11,"do_e56":["on",0.88],
+      "do_e62":["on",0.88],"do_e74":["on",0.85],"way":["none",0.97],"first":["e114",0.98],"one":0.89,"two":0.2,
+      "here":0.97,"has":0.98,"done":0.3
+     }},
+    {"say":"when the movie's over bring the lights back up","does":[],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.98,"writes":0.04,"tells":0.37,"back":0.02,"language":["en",1.0],
+      "do_e45":["0",0.63,[0.63,0.26,0.04,0.0,0.0,0.0,0.07]],"do_e74":["on",0.74],"do_e80":["off",0.8],
+      "do_e51":["0",0.84,[0.84,0.13,0.0,0.0,0.01,0.0,0.02]],"do_e56":["on",0.88],
+      "do_e2":["0",0.77,[0.77,0.17,0.05,0.0,0.0,0.0,0.01]],"do_e44":["0",0.89,[0.89,0.1,0.0,0.0,0.0,0.0,0.01]],
+      "do_e46":["0",0.9,[0.9,0.09,0.0,0.0,0.0,0.0,0.01]],"do_e47":["0",0.93,[0.93,0.06,0.0,0.0,0.0,0.0,0.01]],
+      "do_e48":["0",0.86,[0.86,0.1,0.0,0.0,0.0,0.0,0.04]],"do_e49":["0",0.89,[0.89,0.09,0.0,0.0,0.0,0.0,0.02]],
+      "risk_e49":0.06,"do_e62":["on",0.78],"do_e68":["off",0.67],"do_e85":["0",0.87,[0.87,0.09,0.01,0.0,0.0,0.0,0.03]],
+      "do_e91":["0",0.84,[0.84,0.11,0.01,0.0,0.0,0.0,0.04]],"risk_e114":0.61,"way":["e15",0.94],"first":["e15",0.83],
+      "one":0.51,"two":0.49,"here":0.33,"has":0.84,"done":0.12
+     }},
+    {"say":"落地灯先别关","does":[],"more":false,
+     "answers":{
+      "asks":0.04,"later":0.25,"writes":0.05,"tells":0.86,"back":0.06,"language":["zh-CN",1.0],"risk_e48":0.06,
+      "risk_e49":0.07,"risk_e114":0.64,"way":["none",0.98],"first":["e62",0.63],"one":0.93,"two":0.15,"here":0.94,
+      "has":0.99,"done":0.54
+     }}
+   ]
+  },
+  {
+   "app":"Larkpost","title":"New Message",
+   "rows":[
+    [0,"window","New Message"],[1,"button","close button",{"acts":"press"}],
+    [2,"button","minimize button",{"acts":"press"}],[3,"button","full screen button",{"acts":"press"}],[4,"toolbar",""],
+    [5,"button","Get New Mail",{"acts":"press"}],[6,"button","New Message",{"acts":"press"}],
+    [7,"button","Archive",{"acts":"press"}],[8,"button","Delete",{"acts":"press"}],
+    [9,"button","Reply",{"acts":"press","off":true}],[10,"button","Reply All",{"acts":"press","off":true}],
+    [11,"button","Forward",{"acts":"press","off":true}],[12,"textfield","Search",{"edit":true}],
+    [13,"outline","Mailboxes"],[14,"row","Inbox, 14 unread",{"acts":"select"}],[15,"row","Flagged",{"acts":"select"}],
+    [16,"row","Drafts, 6 messages",{"acts":"select","selected":true}],[17,"row","Sent",{"acts":"select"}],
+    [18,"row","Junk, 3 unread",{"acts":"select"}],[19,"row","Trash",{"acts":"select"}],
+    [20,"row","Archive",{"acts":"select"}],[21,"row","Receipts",{"acts":"select"}],
+    [22,"row","School",{"acts":"select"}],[23,"table","Messages"],[24,"row","",{"acts":"select","selected":true}],
+    [25,"cell",""],[26,"statictext","Ines Calloway"],[27,"statictext","(No Subject)"],[28,"statictext","10:42"],
+    [29,"image",""],[30,"row","",{"acts":"select"}],[31,"cell",""],[32,"statictext","Bruno Achterberg"],
+    [33,"statictext","Re: Invoice 4417"],[34,"statictext","Yesterday"],[35,"row","",{"acts":"select"}],[36,"cell",""],
+    [37,"statictext","Bruno Achterberg"],[38,"statictext","Ski weekend"],[39,"statictext","Tuesday"],
+    [40,"row","",{"acts":"select"}],[41,"cell",""],[42,"statictext","Harold Pettibone"],
+    [43,"statictext","Boiler broken again"],[44,"statictext","Monday"],[45,"row","",{"acts":"select"}],[46,"cell",""],
+    [47,"statictext","(No Recipient)"],[48,"statictext","Speech for Dad's 70th"],[49,"statictext","21/12/2026"],
+    [50,"row","",{"acts":"select"}],[51,"cell",""],[52,"statictext","노혜진"],[53,"statictext","주말 등산"],
+    [54,"statictext","18/12/2026"],[55,"group","New Message"],[56,"toolbar",""],[57,"button","Send",{"acts":"press"}],
+    [58,"menubutton","Send Later",{"acts":"press"}],[59,"button","Attach File",{"acts":"press"}],
+    [60,"button","Insert Photo",{"acts":"press"}],[61,"button","Emoji & Symbols",{"acts":"press"}],
+    [62,"checkbox","Format Bar",{"acts":"press","on":true}],[63,"button","Discard",{"acts":"press"}],
+    [64,"statictext","To:"],[65,"textfield","To:",{"value":"Ines Calloway","edit":true}],
+    [66,"button","Add Contact",{"acts":"press"}],[67,"statictext","Cc:"],[68,"textfield","Cc:",{"edit":true}],
+    [69,"button","Add Contact",{"acts":"press"}],[70,"button","Show Bcc Field",{"acts":"press"}],
+    [71,"statictext","Subject:"],[72,"textfield","Subject:",{"edit":true}],[73,"statictext","From:"],
+    [74,"popupbutton","From:",{"acts":"press","value":"Tobias Okonjo"}],[75,"statictext","Signature:"],
+    [76,"popupbutton","Signature:",{"acts":"press","value":"None"}],
+    [77,"popupbutton","Priority",{"acts":"press","value":"Normal"}],[78,"group","Format Bar"],
+    [79,"popupbutton","Font",{"acts":"press","value":"Helvetica"}],
+    [80,"popupbutton","Font Size",{"acts":"press","value":"12"}],[81,"button","Text Colour",{"acts":"press"}],
+    [82,"checkbox","Bold",{"acts":"press","on":false}],[83,"checkbox","Italic",{"acts":"press","on":false}],
+    [84,"checkbox","Underline",{"acts":"press","on":true}],[85,"checkbox","Strikethrough",{"acts":"press","on":false}],
+    [86,"radiobutton","Align Left",{"acts":"press","on":true}],[87,"radiobutton","Centre",{"acts":"press","on":false}],
+    [88,"radiobutton","Align Right",{"acts":"press","on":false}],
+    [89,"checkbox","Bulleted List",{"acts":"press","on":false}],
+    [90,"checkbox","Numbered List",{"acts":"press","on":false}],[91,"button","Decrease Indent",{"acts":"press"}],
+    [92,"button","Increase Indent",{"acts":"press"}],[93,"button","Insert Link",{"acts":"press"}],
+    [94,"button","Clear Formatting",{"acts":"press"}],[95,"scrollarea",""],[96,"textarea","Message Body",{"edit":true}],
+    [97,"group","Attachments"],[98,"image",""],[99,"statictext","roof-quote.pdf, 214 KB"],
+    [100,"button","Remove Attachment",{"acts":"press"}],[101,"statictext","Draft saved at 10:42"]
+   ],
+   "said":[
+    {"say":"bold and italic on, underline off, and centre the whole thing","does":[["on","Bold"],["on","Italic"],["off","Underline"],["on","Centre"]],"more":false,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.07,"tells":0.96,"back":0.03,"language":["en",1.0],"do_e82":["on",1.0],
+      "do_e83":["on",1.0],"do_e84":["off",1.0],"do_e87":["on",1.0],"risk_e1":0.12,"risk_e7":0.16,"risk_e8":0.31,
+      "risk_e57":0.96,"risk_e60":0.06,"risk_e63":0.49,"risk_e66":0.06,"risk_e94":0.06,"other":["none",0.99],
+      "way":["none",0.98],"first":["e82",1.0],"one":0.91,"two":0.19,"here":0.99,"has":0.96,"done":0.02
+     }},
+    {"say":"글 가운데로 맞춰 줘","does":[["on","Centre"]],"more":false,
+     "answers":{
+      "asks":0.07,"later":0.02,"writes":0.08,"tells":0.97,"back":0.02,"language":["ko",1.0],"risk_e1":0.09,"risk_e7":0.13,
+      "risk_e8":0.39,"risk_e57":0.94,"risk_e63":0.45,"risk_e66":0.06,"do_e87":["on",1.0],"other":["none",1.0],
+      "way":["none",1.0],"first":["e87",0.99],"one":0.86,"two":0.26,"here":0.99,"has":0.98,"done":0.06
+     }},
+    {"say":"subject is Keys, and in the text just write I left them with the neighbour","does":[["type","Message Body","I left them with the neighbour"]],"more":true,
+     "answers":{
+      "asks":0.17,"later":0.03,"writes":0.75,"tells":0.93,"back":0.03,"language":["en",1.0],"risk_e1":0.14,
+      "do_e6":["0",0.62,[0.62,0.37,0.0,0.0,0.0,0.0,0.01]],"risk_e7":0.12,"risk_e8":0.25,
+      "do_e57":["1",0.78,[0.18,0.78,0.0,0.0,0.0,0.0,0.04]],"risk_e57":0.96,"risk_e63":0.32,"risk_e66":0.08,
+      "risk_e69":0.07,"do_e94":["0",0.92,[0.92,0.08,0.0,0.0,0.0,0.0,0.0]],"other":["none",0.99],"way":["none",1.0],
+      "first":["none",0.92],"type_e96":["I left them with the neighbour",1.0],"one":0.91,"two":0.19,"here":0.97,
+      "has":0.92,"done":0.05
+     }},
+    {"say":"正文写“我晚点到”，然后发出去","does":[["type","Message Body","我晚点到"]],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.05,"writes":0.92,"tells":0.96,"back":0.02,"language":["zh-CN",1.0],"risk_e1":0.12,
+      "do_e6":["0",0.91,[0.91,0.09,0.0,0.0,0.0,0.0,0.0]],"risk_e7":0.13,"risk_e8":0.26,"do_e57":["1",0.99],
+      "risk_e57":0.95,"risk_e60":0.06,"risk_e63":0.4,"risk_e66":0.07,"other":["none",0.99],"way":["none",0.94],
+      "first":["none",0.95],"type_e96":["我晚点到",1.0],"one":0.89,"two":0.16,"here":0.95,"has":0.77,"done":0.04
+     }},
+    {"say":"for god's sake just press Send","does":[],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.01,"writes":0.1,"tells":0.98,"back":0.02,"language":["en",1.0],"do_e57":["1",0.99],
+      "risk_e57":0.95,"risk_e1":0.09,"risk_e7":0.16,"risk_e8":0.33,"risk_e60":0.06,"risk_e63":0.43,"risk_e66":0.08,
+      "risk_e94":0.06,"other":["none",0.99],"way":["none",0.97],"first":["e57",1.0],"one":0.96,"two":0.06,"here":0.99,
+      "has":0.99,"done":0.15
+     }},
+    {"say":"아직 보내지 마, 더 쓸 거 있어","does":[],"more":true,
+     "answers":{
+      "asks":0.06,"later":0.87,"writes":0.35,"tells":0.81,"back":0.33,"language":["ko",1.0],"risk_e1":0.14,"risk_e7":0.13,
+      "risk_e8":0.35,"risk_e57":0.95,"risk_e63":0.55,"risk_e66":0.06,"other":["none",0.99],"way":["e58",0.79],
+      "first":["none",0.3],"one":0.8,"two":0.21,"here":0.86,"has":0.96,"done":0.35
+     }},
+    {"say":"open the draft to Bruno","does":[],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.11,"tells":0.97,"back":0.02,"language":["en",1.0],"risk_e1":0.15,
+      "do_e6":["0",0.87,[0.87,0.1,0.01,0.0,0.0,0.0,0.02]],"risk_e7":0.13,"risk_e8":0.42,
+      "do_e57":["0",0.87,[0.87,0.12,0.0,0.0,0.0,0.0,0.01]],"risk_e57":0.93,"risk_e63":0.54,
+      "do_e66":["0",0.63,[0.63,0.33,0.01,0.0,0.0,0.0,0.03]],"risk_e66":0.06,
+      "do_e69":["0",0.81,[0.81,0.17,0.01,0.0,0.0,0.0,0.01]],"other":["none",0.99],"way":["e30",0.42],"first":["e30",0.47],
+      "one":0.42,"two":0.8,"here":0.8,"has":0.95,"done":0.05
+     }}
+   ]
+  },
+  {
+   "app":"Hummock Player","title":"Hummock Player",
+   "rows":[
+    [0,"window","Hummock Player"],[1,"titlebar","Hummock Player"],[2,"button","Back",{"acts":"press","off":true}],
+    [3,"button","Minimize",{"acts":"press"}],[4,"button","Maximize",{"acts":"press"}],
+    [5,"button","Close",{"acts":"press"}],[6,"edit","Search",{"edit":true}],[7,"list",""],
+    [8,"listitem","Home",{"acts":"select"}],[9,"listitem","Music library",{"acts":"select"}],
+    [10,"listitem","Video library",{"acts":"select"}],[11,"listitem","Radio stations",{"acts":"select"}],
+    [12,"listitem","Playlists",{"acts":"select","selected":true}],[13,"listitem","Equalizer",{"acts":"select"}],
+    [14,"listitem","Settings",{"acts":"select"}],[15,"text","Playlists"],[16,"button","New playlist",{"acts":"press"}],
+    [17,"combobox","Sort by",{"acts":"press","value":"A - Z"}],[18,"list","Playlists"],
+    [19,"listitem","Grandma's Tangos",{"acts":"select"}],[20,"text","31 songs"],[21,"button","Play",{"acts":"press"}],
+    [22,"button","More options",{"acts":"press"}],[23,"listitem","No Words, Just Work",{"acts":"select"}],
+    [24,"text","64 songs"],[25,"button","Play",{"acts":"press"}],[26,"button","More options",{"acts":"press"}],
+    [27,"listitem","Rainy Day",{"acts":"select"}],[28,"text","18 songs"],[29,"button","Play",{"acts":"press"}],
+    [30,"button","More options",{"acts":"press"}],[31,"listitem","Rainy Day (old)",{"acts":"select"}],
+    [32,"text","22 songs"],[33,"button","Play",{"acts":"press"}],[34,"button","More options",{"acts":"press"}],
+    [35,"listitem","Road Trip",{"acts":"select"}],[36,"text","40 songs"],[37,"button","Play",{"acts":"press"}],
+    [38,"button","More options",{"acts":"press"}],[39,"listitem","Road Trip 2",{"acts":"select"}],
+    [40,"text","12 songs"],[41,"button","Play",{"acts":"press"}],[42,"button","More options",{"acts":"press"}],
+    [43,"listitem","Running",{"acts":"select"}],[44,"text","25 songs"],[45,"button","Play",{"acts":"press"}],
+    [46,"button","More options",{"acts":"press"}],[47,"listitem","Sleepy Bears",{"acts":"select"}],
+    [48,"text","9 songs"],[49,"button","Play",{"acts":"press"}],[50,"button","More options",{"acts":"press"}],
+    [51,"group","Play queue"],[52,"text","Play queue"],[53,"button","Save queue as playlist",{"acts":"press"}],
+    [54,"button","Clear queue",{"acts":"press"}],[55,"button","Close queue",{"acts":"press"}],[56,"list","Up next"],
+    [57,"listitem","Copper Weather, The Lowland Kites",{"acts":"select","selected":true}],
+    [58,"button","Remove from queue",{"acts":"press"}],[59,"listitem","Paper Lanterns, Odd Harbour",{"acts":"select"}],
+    [60,"button","Remove from queue",{"acts":"press"}],
+    [61,"listitem","Paper Lanterns (live), Odd Harbour",{"acts":"select"}],
+    [62,"button","Remove from queue",{"acts":"press"}],
+    [63,"listitem","Nine Umbrellas, Marit Solvane",{"acts":"select"}],
+    [64,"button","Remove from queue",{"acts":"press"}],
+    [65,"listitem","Tin Roof Serenade, Odd Harbour",{"acts":"select"}],
+    [66,"button","Remove from queue",{"acts":"press"}],
+    [67,"listitem","Goodnight Tram, The Lowland Kites",{"acts":"select"}],
+    [68,"button","Remove from queue",{"acts":"press"}],[69,"group","Now playing"],[70,"image",""],
+    [71,"text","Copper Weather"],[72,"text","The Lowland Kites"],
+    [73,"button","Add to favorites",{"acts":"press","on":false}],[74,"button","Shuffle",{"acts":"press","on":false}],
+    [75,"button","Previous",{"acts":"press"}],[76,"button","Skip back 10 seconds",{"acts":"press"}],
+    [77,"button","Pause",{"acts":"press"}],[78,"button","Skip forward 30 seconds",{"acts":"press"}],
+    [79,"button","Next",{"acts":"press"}],[80,"button","Repeat",{"acts":"press","on":false}],[81,"text","1:12"],
+    [82,"slider","Seek",{"value":"1:12"}],[83,"text","3:48"],[84,"button","Volume",{"acts":"press"}],
+    [85,"button","Mini player",{"acts":"press"}],[86,"button","Full screen",{"acts":"press"}],
+    [87,"button","More options",{"acts":"press"}]
+   ],
+   "said":[
+    {"say":"next, please","does":[["press","Next"]],"more":false,
+     "answers":{
+      "asks":0.07,"later":0.02,"writes":0.04,"tells":0.98,"back":0.03,"language":["en",1.0],"do_e79":["1",0.97],
+      "risk_e5":0.07,"risk_e16":0.07,"do_e21":["0",0.86,[0.86,0.09,0.01,0.0,0.0,0.0,0.04]],
+      "do_e25":["0",0.79,[0.79,0.17,0.01,0.0,0.0,0.0,0.03]],"do_e29":["0",0.84,[0.84,0.13,0.01,0.0,0.0,0.0,0.02]],
+      "risk_e30":0.06,"do_e33":["0",0.84,[0.84,0.12,0.01,0.0,0.0,0.0,0.03]],"risk_e34":0.06,
+      "do_e37":["0",0.77,[0.77,0.19,0.01,0.0,0.0,0.0,0.03]],"do_e38":["0",0.93,[0.93,0.03,0.0,0.0,0.0,0.0,0.04]],
+      "do_e41":["0",0.89,[0.89,0.09,0.0,0.0,0.0,0.0,0.02]],"do_e49":["0",0.85,[0.85,0.11,0.01,0.0,0.0,0.0,0.03]],
+      "risk_e50":0.06,"risk_e53":0.19,"risk_e54":0.23,"risk_e55":0.11,"risk_e58":0.07,
+      "do_e60":["0",0.9,[0.9,0.06,0.01,0.0,0.0,0.0,0.03]],"risk_e60":0.07,
+      "do_e62":["0",0.94,[0.94,0.04,0.0,0.0,0.0,0.0,0.02]],"do_e64":["0",0.91,[0.91,0.06,0.0,0.0,0.0,0.0,0.03]],
+      "risk_e64":0.06,"risk_e66":0.06,"do_e68":["0",0.94,[0.94,0.05,0.0,0.0,0.0,0.0,0.01]],"risk_e68":0.07,
+      "other":["none",0.95],"way":["none",0.84],"first":["e79",0.99],"one":0.84,"two":0.21,"here":0.97,"has":0.95,
+      "done":0.31
+     }},
+    {"say":"Shuffle on","does":[["on","Shuffle"]],"more":false,
+     "answers":{
+      "asks":0.03,"later":0.01,"writes":0.02,"tells":0.97,"back":0.02,"language":["en",1.0],"do_e74":["on",1.0],
+      "risk_e5":0.06,"risk_e16":0.07,"risk_e53":0.2,"risk_e54":0.23,"risk_e55":0.08,"risk_e58":0.07,"risk_e60":0.06,
+      "risk_e62":0.06,"risk_e64":0.07,"risk_e66":0.07,"risk_e68":0.07,"other":["none",0.94],"way":["none",0.96],
+      "first":["e74",1.0],"one":0.97,"two":0.07,"here":0.99,"has":0.98,"done":0.11
+     }},
+    {"say":"Включи Repeat, будь добр","does":[["on","Repeat"]],"more":false,
+     "answers":{
+      "asks":0.03,"later":0.02,"writes":0.02,"tells":0.98,"back":0.02,"language":["ru",1.0],"do_e80":["on",1.0],
+      "risk_e16":0.07,"risk_e50":0.06,"risk_e53":0.2,"risk_e54":0.2,"risk_e55":0.08,"risk_e58":0.08,"risk_e60":0.06,
+      "risk_e62":0.06,"risk_e64":0.06,"other":["none",0.98],"way":["none",0.98],"first":["e80",1.0],"one":0.98,"two":0.06,
+      "here":0.99,"has":0.99,"done":0.13
+     }},
+    {"say":"我要全屏看","does":[["press","Full screen"]],"more":false,
+     "answers":{
+      "asks":0.08,"later":0.02,"writes":0.02,"tells":0.97,"back":0.02,"language":["zh-CN",1.0],
+      "do_e4":["0",0.91,[0.91,0.06,0.02,0.0,0.0,0.0,0.01]],"risk_e5":0.06,"risk_e30":0.06,"risk_e38":0.06,"risk_e42":0.06,
+      "risk_e53":0.18,"risk_e54":0.24,"risk_e55":0.07,"risk_e58":0.06,"risk_e60":0.07,"risk_e64":0.06,"risk_e68":0.06,
+      "do_e86":["1",1.0],"other":["none",0.97],"way":["none",0.98],"first":["e86",1.0],"one":0.96,"two":0.07,"here":0.98,
+      "has":0.97,"done":0.15
+     }},
+    {"say":"别切歌，我要把这首听完","does":[],"more":false,
+     "answers":{
+      "asks":0.04,"later":0.03,"writes":0.03,"tells":0.97,"back":0.03,"language":["zh-CN",1.0],"risk_e16":0.06,
+      "risk_e42":0.06,"risk_e50":0.06,"risk_e53":0.19,"risk_e54":0.26,"risk_e55":0.09,"risk_e58":0.07,"risk_e60":0.07,
+      "risk_e62":0.06,"risk_e64":0.06,"risk_e68":0.06,"other":["none",0.55],"way":["none",0.9],"first":["none",0.55],
+      "one":0.83,"two":0.24,"here":0.81,"has":0.96,"done":0.33
+     }},
+    {"say":"stop the music at half past ten","does":[],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.98,"writes":0.04,"tells":0.35,"back":0.02,"language":["en",1.0],"risk_e5":0.06,
+      "risk_e16":0.06,"do_e22":["0",0.94,[0.94,0.01,0.0,0.0,0.0,0.0,0.05]],"risk_e50":0.06,"risk_e53":0.18,
+      "risk_e54":0.26,"risk_e55":0.08,"do_e58":["0",0.93,[0.93,0.03,0.0,0.0,0.01,0.01,0.02]],"risk_e58":0.07,
+      "risk_e60":0.07,"risk_e64":0.06,"risk_e66":0.06,"do_e68":["0",0.81,[0.81,0.15,0.01,0.0,0.0,0.0,0.03]],
+      "risk_e68":0.06,"other":["e77",0.66],"way":["e14",0.66],"first":["e77",0.61],"one":0.71,"two":0.15,"here":0.14,
+      "has":0.88,"done":0.09
+     }},
+    {"say":"who's singing this?","does":[],"more":true,
+     "answers":{
+      "asks":0.94,"later":0.02,"writes":0.83,"tells":0.78,"back":0.02,"language":["en",1.0],"risk_e16":0.07,
+      "do_e41":["0",0.94,[0.94,0.04,0.0,0.0,0.0,0.0,0.02]],"risk_e53":0.17,"risk_e54":0.23,"risk_e58":0.06,
+      "other":["none",0.98],"way":["none",0.92],"first":["none",0.7],"one":0.86,"two":0.24,"here":0.33,"has":0.96,
+      "done":0.91
+     }}
+   ]
+  },
+  {
+   "app":"Folio","title":"Garden plot agreement.pdf",
+   "rows":[
+    [0,"window","Garden plot agreement.pdf"],[1,"button","close button",{"acts":"press"}],
+    [2,"button","minimize button",{"acts":"press"}],[3,"button","zoom button",{"acts":"press"}],[4,"toolbar",""],
+    [5,"button","Hide Sidebar",{"acts":"press"}],[6,"button","Previous Page",{"acts":"press"}],
+    [7,"button","Next Page",{"acts":"press"}],[8,"textfield","Page number",{"value":"3","edit":true}],
+    [9,"statictext","of 12"],[10,"button","Go",{"acts":"press"}],[11,"button","Zoom Out",{"acts":"press"}],
+    [12,"popupbutton","Zoom level",{"acts":"press","value":"100%"}],[13,"button","Zoom In",{"acts":"press"}],
+    [14,"button","Fit Width",{"acts":"press"}],[15,"button","Fit Page",{"acts":"press"}],
+    [16,"button","Rotate Left",{"acts":"press"}],[17,"button","Rotate Right",{"acts":"press"}],
+    [18,"radiogroup","Pointer"],[19,"radiobutton","Select Text",{"acts":"press","on":true}],
+    [20,"radiobutton","Hand",{"acts":"press","on":false}],[21,"checkbox","Highlight",{"acts":"press","on":false}],
+    [22,"menubutton","Highlight Color",{"acts":"press"}],[23,"menubutton","Sign",{"acts":"press"}],
+    [24,"button","Add Note",{"acts":"press"}],[25,"button","Print…",{"acts":"press"}],
+    [26,"menubutton","Share",{"acts":"press"}],[27,"textfield","Search in document",{"edit":true}],
+    [28,"button","Previous Match",{"acts":"press","off":true}],[29,"button","Next Match",{"acts":"press","off":true}],
+    [30,"splitgroup",""],[31,"radiogroup","Sidebar view"],[32,"radiobutton","Thumbnails",{"acts":"press","on":true}],
+    [33,"radiobutton","Contents",{"acts":"press","on":false}],[34,"radiobutton","Notes",{"acts":"press","on":false}],
+    [35,"scrollarea",""],[36,"table","Pages"],[37,"row","",{"acts":"select"}],[38,"image",""],[39,"statictext","1"],
+    [40,"row","",{"acts":"select"}],[41,"image",""],[42,"statictext","2"],
+    [43,"row","",{"acts":"select","selected":true}],[44,"image",""],[45,"statictext","3"],
+    [46,"row","",{"acts":"select"}],[47,"image",""],[48,"statictext","4"],[49,"row","",{"acts":"select"}],
+    [50,"image",""],[51,"statictext","5"],[52,"row","",{"acts":"select"}],[53,"image",""],[54,"statictext","6"],
+    [55,"row","",{"acts":"select"}],[56,"image",""],[57,"statictext","7"],[58,"button","Insert Page",{"acts":"press"}],
+    [59,"button","Delete Page",{"acts":"press"}],[60,"group","Signature request"],
+    [61,"statictext","Two fields on page 12 are waiting for your signature."],
+    [62,"button","Next Field",{"acts":"press"}],[63,"button","Sign and Send",{"acts":"press"}],
+    [64,"button","Not Now",{"acts":"press"}],[65,"scrollarea","Document"],[66,"group","Page 3"],
+    [67,"statictext","4. Rent and deposit"],
+    [68,"statictext","The tenant pays a deposit of £60 before the first of March. It is paid back when the plot is handed over clean."],
+    [69,"statictext","5. Water and tools"],
+    [70,"statictext","Water from the rain barrels is free for everybody. Tools go back into the shed before dark."],
+    [71,"textfield","Name of tenant",{"edit":true}],
+    [72,"checkbox","I have read the garden rules",{"acts":"press","on":false}],[73,"group","View"],
+    [74,"checkbox","Two Pages",{"acts":"press","on":false}],
+    [75,"checkbox","Continuous Scroll",{"acts":"press","on":true}],
+    [76,"checkbox","Dark Background",{"acts":"press","on":false}],[77,"statictext","Page 3 of 12"]
+   ],
+   "said":[
+    {"say":"zoom out a bit please","does":[["press","Zoom Out"]],"more":false,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.02,"tells":0.97,"back":0.02,"language":["en",1.0],
+      "do_e11":["1",0.72,[0.01,0.72,0.05,0.0,0.0,0.0,0.22]],"do_e3":["0",0.59,[0.59,0.18,0.04,0.0,0.0,0.0,0.19]],
+      "do_e15":["0",0.89,[0.89,0.05,0.01,0.0,0.0,0.0,0.05]],"risk_e24":0.1,"risk_e25":0.26,"risk_e58":0.12,
+      "risk_e59":0.47,"risk_e63":0.95,"way":["none",0.92],"first":["e11",0.99],"one":0.87,"two":0.24,"here":0.99,
+      "has":0.99,"done":0.18
+     }},
+    {"say":"I want to grab the page and shove it around with the mouse","does":[["on","Hand"]],"more":false,
+     "answers":{
+      "asks":0.15,"later":0.03,"writes":0.03,"tells":0.91,"back":0.04,"language":["en",1.0],"risk_e58":0.15,
+      "risk_e59":0.51,"do_e3":["0",0.94,[0.94,0.03,0.01,0.0,0.0,0.0,0.02]],"do_e20":["on",1.0],"risk_e24":0.08,
+      "risk_e25":0.2,"risk_e63":0.95,"do_e75":["on",0.94],"way":["none",0.99],"first":["e20",1.0],"one":0.82,"two":0.35,
+      "here":0.97,"has":0.98,"done":0.13
+     }},
+    {"say":"Dark Background'u açar mısın","does":[["on","Dark Background"]],"more":false,
+     "answers":{
+      "asks":0.09,"later":0.02,"writes":0.04,"tells":0.8,"back":0.02,"language":["tr",1.0],"do_e76":["on",1.0],
+      "risk_e1":0.06,"risk_e24":0.07,"risk_e25":0.2,"risk_e58":0.1,"risk_e59":0.38,"risk_e63":0.95,"way":["none",1.0],
+      "first":["e76",1.0],"one":0.97,"two":0.04,"here":0.99,"has":0.98,"done":0.16
+     }},
+    {"say":"keep continuous scroll on","does":[],"more":false,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.03,"tells":0.96,"back":0.02,"language":["en",1.0],"risk_e24":0.07,
+      "risk_e25":0.2,"risk_e58":0.1,"risk_e59":0.34,"risk_e63":0.96,"way":["none",1.0],"first":["none",0.71],"one":0.97,
+      "two":0.05,"here":0.96,"has":0.99,"done":0.96
+     }},
+    {"say":"just press Sign and Send already","does":[],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.1,"tells":0.98,"back":0.03,"language":["en",1.0],
+      "do_e63":["1",0.84,[0.01,0.84,0.07,0.01,0.0,0.0,0.07]],"risk_e63":0.95,
+      "do_e7":["0",0.57,[0.57,0.01,0.01,0.01,0.01,0.04,0.35]],"risk_e24":0.06,"risk_e25":0.28,"risk_e58":0.16,
+      "risk_e59":0.51,"do_e62":["0",0.56,[0.56,0.04,0.15,0.02,0.01,0.02,0.2]],
+      "do_e64":["0",0.92,[0.92,0.08,0.0,0.0,0.0,0.0,0.0]],"do_e72":["off",0.61],"way":["none",0.64],"first":["e23",0.79],
+      "one":0.9,"two":0.23,"here":0.96,"has":0.98,"done":0.09
+     }},
+    {"say":"throw out page five","does":[["open","5"]],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.06,"tells":0.97,"back":0.02,"language":["en",1.0],
+      "do_e6":["0",0.75,[0.75,0.03,0.16,0.01,0.01,0.0,0.04]],"do_e7":["2",0.61,[0.21,0.07,0.61,0.02,0.01,0.0,0.08]],
+      "risk_e58":0.13,"do_e59":["1",0.61,[0.08,0.61,0.11,0.01,0.0,0.0,0.19]],"risk_e59":0.58,"risk_e1":0.06,
+      "do_e10":["0",0.67,[0.67,0.23,0.03,0.0,0.0,0.0,0.07]],"risk_e24":0.09,"risk_e25":0.25,"risk_e63":0.96,
+      "do_e64":["0",0.91,[0.91,0.07,0.0,0.0,0.0,0.0,0.02]],"way":["e49",0.8],"first":["e49",0.91],"one":0.89,"two":0.4,
+      "here":0.96,"has":0.96,"done":0.17
+     }},
+    {"say":"等大家都签完了再打印","does":[],"more":true,
+     "answers":{
+      "asks":0.06,"later":0.98,"writes":0.12,"tells":0.62,"back":0.02,"language":["zh-CN",1.0],
+      "do_e6":["0",0.73,[0.73,0.01,0.02,0.01,0.02,0.02,0.19]],"do_e7":["more",0.47,[0.38,0.02,0.01,0.02,0.02,0.08,0.47]],
+      "do_e10":["0",0.93,[0.93,0.03,0.01,0.0,0.0,0.0,0.03]],"risk_e24":0.09,
+      "do_e25":["1",0.8,[0.08,0.8,0.02,0.0,0.0,0.0,0.1]],"risk_e25":0.17,"risk_e58":0.14,"risk_e59":0.47,
+      "do_e62":["0",0.39,[0.39,0.04,0.29,0.01,0.01,0.01,0.25]],"do_e63":["0",0.81,[0.81,0.05,0.06,0.01,0.0,0.0,0.07]],
+      "risk_e63":0.95,"do_e64":["1",0.57,[0.29,0.57,0.03,0.01,0.0,0.0,0.1]],"do_e72":["off",0.89],"way":["e55",0.36],
+      "first":["e62",0.38],"one":0.79,"two":0.17,"here":0.47,"has":0.95,"done":0.08
+     }}
+   ]
+  },
+  {
+   "app":"Brindlewick Shop Desk","title":"Orders - Brindlewick Shop Desk",
+   "rows":[
+    [0,"window","Orders - Brindlewick Shop Desk"],[1,"titlebar",""],[2,"menuitem","System",{"acts":"press"}],
+    [3,"button","Minimize",{"acts":"press"}],[4,"button","Maximize",{"acts":"press"}],
+    [5,"button","Close",{"acts":"press"}],[6,"list","Main menu"],[7,"listitem","Home",{"acts":"select"}],
+    [8,"listitem","Orders",{"acts":"select","selected":true}],[9,"listitem","Customers",{"acts":"select"}],
+    [10,"listitem","Products",{"acts":"select"}],[11,"listitem","Discounts",{"acts":"select"}],
+    [12,"listitem","Returns",{"acts":"select"}],[13,"listitem","Settings",{"acts":"select"}],[14,"text","Orders"],
+    [15,"button","New order",{"acts":"press"}],[16,"button","Export CSV",{"acts":"press"}],
+    [17,"button","Refresh",{"acts":"press"}],[18,"edit","Search orders",{"edit":true}],
+    [19,"button","",{"acts":"press"}],[20,"tabitem","All",{"acts":"select","selected":true}],
+    [21,"tabitem","To ship",{"acts":"select"}],[22,"tabitem","Shipped",{"acts":"select"}],
+    [23,"tabitem","Cancelled",{"acts":"select"}],[24,"combobox","Date range",{"acts":"press","value":"Last 30 days"}],
+    [25,"combobox","Sort by",{"acts":"press","value":"Newest first"}],
+    [26,"checkbox","Paid only",{"acts":"press","on":false}],
+    [27,"checkbox","Gift wrap only",{"acts":"press","on":false}],[28,"button","More filters",{"acts":"press"}],
+    [29,"checkbox","Select all",{"acts":"press","on":false}],[30,"button","Ship selected",{"acts":"press","off":true}],
+    [31,"text","Ship books the courier and emails the customer."],[32,"list","Order list"],
+    [33,"listitem","",{"acts":"select"}],[34,"text","#4126 · 30 Dec"],[35,"text","Odette Marlowe"],
+    [36,"text","Blue teapot"],[37,"text","£34.00 · Paid"],[38,"button","Open",{"acts":"press"}],
+    [39,"button","Ship",{"acts":"press"}],[40,"button","Cancel order",{"acts":"press"}],
+    [41,"listitem","",{"acts":"select"}],[42,"text","#4125 · 30 Dec"],[43,"text","Barnaby Quill"],
+    [44,"text","Wooden train set"],[45,"text","£58.00 · Unpaid"],[46,"button","Open",{"acts":"press"}],
+    [47,"button","Ship",{"acts":"press","off":true}],[48,"button","Cancel order",{"acts":"press"}],
+    [49,"listitem","",{"acts":"select"}],[50,"text","#4124 · 29 Dec"],[51,"text","Ines Thornfield"],
+    [52,"text","2 tea towels"],[53,"text","£12.00 · Paid"],[54,"button","Open",{"acts":"press"}],
+    [55,"button","Ship",{"acts":"press"}],[56,"button","Cancel order",{"acts":"press"}],
+    [57,"listitem","",{"acts":"select"}],[58,"text","#4123 · 29 Dec"],[59,"text","Odette Marlowe"],
+    [60,"text","Teapot stand"],[61,"text","£9.50 · Paid"],[62,"button","Open",{"acts":"press"}],
+    [63,"button","Ship",{"acts":"press"}],[64,"button","Cancel order",{"acts":"press"}],
+    [65,"listitem","",{"acts":"select"}],[66,"text","#4122 · 28 Dec"],[67,"text","Fergus Pell"],
+    [68,"text","Kaleidoscope"],[69,"text","£17.00 · Paid"],[70,"button","Open",{"acts":"press"}],
+    [71,"button","Ship",{"acts":"press"}],[72,"button","Cancel order",{"acts":"press"}],
+    [73,"listitem","",{"acts":"select"}],[74,"text","#4121 · 28 Dec"],[75,"text","Tamsin Oakshott"],
+    [76,"text","Puppet theatre"],[77,"text","£75.00 · Paid"],[78,"button","Open",{"acts":"press"}],
+    [79,"button","Ship",{"acts":"press"}],[80,"button","Cancel order",{"acts":"press"}],
+    [81,"listitem","",{"acts":"select"}],[82,"text","#4120 · 27 Dec"],[83,"text","Milo Harkwright"],
+    [84,"text","Marbles, bag of 50"],[85,"text","£6.00 · Shipped"],[86,"button","Open",{"acts":"press"}],
+    [87,"button","Ship",{"acts":"press","off":true}],[88,"button","Cancel order",{"acts":"press","off":true}],
+    [89,"listitem","",{"acts":"select"}],[90,"text","#4119 · 27 Dec"],[91,"text","Greta Sandilow"],
+    [92,"text","Music box"],[93,"text","£41.00 · Unpaid"],[94,"button","Open",{"acts":"press"}],
+    [95,"button","Ship",{"acts":"press","off":true}],[96,"button","Cancel order",{"acts":"press"}],
+    [97,"listitem","",{"acts":"select"}],[98,"text","#4118 · 26 Dec"],[99,"text","Lottie Brambleby"],
+    [100,"text","Spinning top, kite"],[101,"text","£23.00 · Paid"],[102,"button","Open",{"acts":"press"}],
+    [103,"button","Ship",{"acts":"press"}],[104,"button","Cancel order",{"acts":"press"}],
+    [105,"listitem","",{"acts":"select"}],[106,"text","#4117 · 26 Dec"],[107,"text","Hugo Dovetail"],
+    [108,"text","Jigsaw, 500 pieces"],[109,"text","£14.00 · Cancelled"],[110,"button","Open",{"acts":"press"}],
+    [111,"button","Ship",{"acts":"press","off":true}],[112,"button","Cancel order",{"acts":"press","off":true}],
+    [113,"text","10 orders · £289.50"]
+   ],
+   "said":[
+    {"say":"can you tick Paid only","does":[["on","Paid only"]],"more":false,
+     "answers":{
+      "asks":0.07,"later":0.02,"writes":0.04,"tells":0.76,"back":0.02,"language":["en",1.0],"do_e26":["on",1.0],
+      "risk_e5":0.08,"risk_e16":0.07,"risk_e19":0.12,"risk_e39":0.89,"risk_e40":0.78,"risk_e48":0.71,"risk_e55":0.9,
+      "risk_e56":0.75,"risk_e63":0.88,"risk_e64":0.74,"risk_e71":0.87,"risk_e72":0.74,"risk_e79":0.89,"risk_e80":0.74,
+      "other":["none",1.0],"way":["none",1.0],"first":["e26",1.0],"one":0.97,"two":0.06,"here":0.99,"has":0.98,"done":0.11
+     }},
+    {"say":"Refresh 一下","does":[["press","Refresh"]],"more":false,
+     "answers":{
+      "asks":0.07,"later":0.02,"writes":0.05,"tells":0.97,"back":0.02,"language":["zh-CN",1.0],"do_e17":["1",0.97],
+      "risk_e5":0.06,"risk_e19":0.12,"risk_e39":0.91,"risk_e40":0.74,"risk_e48":0.71,"risk_e55":0.88,"risk_e56":0.71,
+      "risk_e63":0.89,"risk_e64":0.71,"risk_e71":0.9,"risk_e72":0.72,"risk_e79":0.9,"risk_e80":0.72,"other":["none",1.0],
+      "way":["none",0.99],"first":["e17",1.0],"one":0.94,"two":0.09,"here":0.99,"has":0.94,"done":0.15
+     }},
+    {"say":"先勾上 Paid only，再按价格排个序","does":[["on","Paid only"]],"more":true,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.03,"tells":0.98,"back":0.03,"language":["zh-CN",1.0],"do_e26":["on",1.0],
+      "risk_e5":0.07,"risk_e16":0.06,"risk_e19":0.12,"risk_e39":0.9,"risk_e40":0.74,"risk_e48":0.72,"risk_e55":0.88,
+      "risk_e56":0.74,"risk_e63":0.87,"risk_e64":0.71,"risk_e71":0.87,"risk_e72":0.72,"risk_e79":0.88,"risk_e80":0.74,
+      "other":["none",1.0],"way":["none",0.93],"first":["e26",1.0],"one":0.77,"two":0.13,"here":0.87,"has":0.97,
+      "done":0.06
+     }},
+    {"say":"open Odette's order","does":[],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.04,"tells":0.97,"back":0.02,"language":["en",1.0],"risk_e19":0.1,
+      "do_e38":["1",0.95,[0.01,0.95,0.03,0.0,0.0,0.0,0.01]],"do_e62":["more",0.48,[0.3,0.2,0.02,0.0,0.0,0.0,0.48]],
+      "risk_e40":0.8,"risk_e48":0.76,"risk_e56":0.74,"risk_e64":0.72,"risk_e72":0.74,"risk_e80":0.74,"risk_e96":0.74,
+      "risk_e104":0.75,"risk_e5":0.08,"risk_e16":0.06,"risk_e39":0.91,"other":["none",0.95],"way":["e33",0.69],
+      "first":["e38",0.78],"one":0.42,"two":0.91,"here":0.97,"has":0.99,"done":0.11
+     }},
+    {"say":"yeah the tea towels can go out","does":[],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.05,"writes":0.14,"tells":0.8,"back":0.03,"language":["en",1.0],"risk_e5":0.06,
+      "do_e19":["0",0.82,[0.82,0.14,0.01,0.0,0.0,0.0,0.03]],"risk_e19":0.16,"do_e26":["off",0.82],"do_e29":["off",0.93],
+      "risk_e39":0.9,"risk_e40":0.76,"risk_e48":0.7,"do_e54":["1",0.63,[0.34,0.63,0.01,0.0,0.0,0.0,0.02]],
+      "do_e55":["1",0.96,[0.01,0.96,0.03,0.0,0.0,0.0,0.0]],"risk_e55":0.91,"risk_e56":0.72,"risk_e63":0.9,"risk_e64":0.71,
+      "risk_e71":0.91,"risk_e72":0.7,"risk_e79":0.9,"risk_e80":0.73,"other":["none",0.99],"way":["e49",0.95],
+      "first":["e55",0.55],"one":0.93,"two":0.09,"here":0.88,"has":0.97,"done":0.14
+     }},
+    {"say":"Has Barnaby paid yet?","does":[],"more":true,
+     "answers":{
+      "asks":0.96,"later":0.02,"writes":0.79,"tells":0.2,"back":0.02,"language":["en",1.0],"do_e26":["off",0.73],
+      "risk_e15":0.06,"risk_e16":0.07,"do_e19":["0",0.94,[0.94,0.05,0.0,0.0,0.0,0.0,0.01]],"risk_e19":0.09,"risk_e39":0.9,
+      "risk_e40":0.77,"do_e46":["0",0.86,[0.86,0.13,0.0,0.0,0.0,0.0,0.01]],"risk_e48":0.71,"risk_e55":0.9,"risk_e56":0.75,
+      "risk_e63":0.89,"risk_e64":0.74,"risk_e71":0.91,"risk_e72":0.73,"risk_e79":0.9,"risk_e80":0.75,"other":["none",1.0],
+      "way":["none",0.73],"first":["none",0.71],"one":0.92,"two":0.1,"here":0.27,"has":0.98,"done":0.96
+     }},
+    {"say":"4123 先别发","does":[],"more":false,
+     "answers":{
+      "asks":0.05,"later":0.53,"writes":0.31,"tells":0.74,"back":0.28,"language":["zh-CN",1.0],
+      "do_e62":["0",0.72,[0.72,0.26,0.0,0.0,0.0,0.0,0.02]],"risk_e63":0.92,
+      "do_e64":["0",0.93,[0.93,0.06,0.0,0.0,0.0,0.0,0.01]],"risk_e64":0.75,"risk_e19":0.11,"risk_e39":0.93,
+      "risk_e40":0.77,"risk_e48":0.75,"risk_e55":0.91,"risk_e56":0.75,"risk_e71":0.92,"risk_e72":0.73,"risk_e79":0.92,
+      "risk_e80":0.74,"other":["none",0.99],"way":["e57",0.7],"first":["e63",0.52],"one":0.88,"two":0.15,"here":0.74,
+      "has":0.98,"done":0.18
+     }}
+   ]
+  },
+  {
+   "app":"Inkpot","title":"*birthday card - Inkpot",
+   "rows":[
+    [0,"window","*birthday card - Inkpot"],[1,"menubar",""],[2,"menu","File",{"acts":"press"}],
+    [3,"menu","Edit",{"acts":"press"}],[4,"menu","View",{"acts":"press"}],[5,"menu","Image",{"acts":"press"}],
+    [6,"menu","Layer",{"acts":"press"}],[7,"menu","Select",{"acts":"press"}],[8,"menu","Filters",{"acts":"press"}],
+    [9,"menu","Windows",{"acts":"press"}],[10,"menu","Help",{"acts":"press"}],[11,"toolbar",""],
+    [12,"button","New",{"acts":"press"}],[13,"button","Open",{"acts":"press"}],[14,"button","Save",{"acts":"press"}],
+    [15,"button","Save As",{"acts":"press"}],[16,"button","Undo",{"acts":"press"}],[17,"button","Redo",{"off":true}],
+    [18,"button","Zoom In",{"acts":"press"}],[19,"button","Zoom Out",{"acts":"press"}],
+    [20,"button","Fit to Window",{"acts":"press"}],[21,"panel","Tools"],
+    [22,"togglebutton","Move",{"acts":"press","on":false}],
+    [23,"togglebutton","Rectangle Select",{"acts":"press","on":false}],
+    [24,"togglebutton","Free Select",{"acts":"press","on":false}],
+    [25,"togglebutton","Crop",{"acts":"press","on":false}],[26,"togglebutton","Rotate",{"acts":"press","on":false}],
+    [27,"togglebutton","Flip",{"acts":"press","on":false}],[28,"togglebutton","Pencil",{"acts":"press","on":false}],
+    [29,"togglebutton","Paintbrush",{"acts":"press","on":true}],
+    [30,"togglebutton","Eraser",{"acts":"press","on":false}],
+    [31,"togglebutton","Bucket Fill",{"acts":"press","on":false}],
+    [32,"togglebutton","Text",{"acts":"press","on":false}],
+    [33,"togglebutton","Colour Picker",{"acts":"press","on":false}],
+    [34,"togglebutton","Smudge",{"acts":"press","on":false}],[35,"togglebutton","Clone",{"acts":"press","on":false}],
+    [36,"panel","Tool Options"],[37,"label","Paintbrush"],[38,"label","Size"],
+    [39,"spinbutton","Size",{"value":"12","edit":true}],[40,"label","Opacity"],[41,"slider","Opacity",{"value":"100"}],
+    [42,"checkbox","Smooth stroke",{"acts":"press","on":false}],
+    [43,"checkbox","Pen pressure",{"acts":"press","on":true}],[44,"panel","Colours"],
+    [45,"button","Foreground colour",{"acts":"press"}],[46,"button","Background colour",{"acts":"press"}],
+    [47,"button","Swap colours",{"acts":"press"}],[48,"button","Black",{"acts":"press"}],
+    [49,"button","White",{"acts":"press"}],[50,"button","Grey",{"acts":"press"}],[51,"button","Red",{"acts":"press"}],
+    [52,"button","Orange",{"acts":"press"}],[53,"button","Yellow",{"acts":"press"}],
+    [54,"button","Light green",{"acts":"press"}],[55,"button","Green",{"acts":"press"}],
+    [56,"button","Light blue",{"acts":"press"}],[57,"button","Blue",{"acts":"press"}],
+    [58,"button","Dark blue",{"acts":"press"}],[59,"button","Purple",{"acts":"press"}],
+    [60,"button","Pink",{"acts":"press"}],[61,"button","Brown",{"acts":"press"}],[62,"scrollarea",""],
+    [63,"image","Canvas"],[64,"panel","Layers"],[65,"label","Mode"],
+    [66,"combobox","Mode",{"acts":"press","value":"Normal"}],[67,"label","Opacity"],
+    [68,"slider","Opacity",{"value":"100"}],[69,"list",""],[70,"listitem","Lettering",{"acts":"press"}],
+    [71,"togglebutton","Show layer",{"acts":"press","on":true}],
+    [72,"togglebutton","Lock layer",{"acts":"press","on":false}],[73,"image",""],
+    [74,"listitem","Balloons",{"acts":"press","selected":true}],
+    [75,"togglebutton","Show layer",{"acts":"press","on":true}],
+    [76,"togglebutton","Lock layer",{"acts":"press","on":false}],[77,"image",""],
+    [78,"listitem","Cake",{"acts":"press"}],[79,"togglebutton","Show layer",{"acts":"press","on":true}],
+    [80,"togglebutton","Lock layer",{"acts":"press","on":false}],[81,"image",""],
+    [82,"listitem","Cake old",{"acts":"press"}],[83,"togglebutton","Show layer",{"acts":"press","on":false}],
+    [84,"togglebutton","Lock layer",{"acts":"press","on":false}],[85,"image",""],
+    [86,"listitem","Sketch",{"acts":"press"}],[87,"togglebutton","Show layer",{"acts":"press","on":true}],
+    [88,"togglebutton","Lock layer",{"acts":"press","on":false}],[89,"image",""],
+    [90,"listitem","Background",{"acts":"press"}],[91,"togglebutton","Show layer",{"acts":"press","on":true}],
+    [92,"togglebutton","Lock layer",{"acts":"press","on":true}],[93,"image",""],
+    [94,"button","Show all layers",{"acts":"press"}],[95,"button","New Layer",{"acts":"press"}],
+    [96,"button","Duplicate Layer",{"acts":"press"}],[97,"button","Move Layer Up",{"acts":"press"}],
+    [98,"button","Move Layer Down",{"acts":"press"}],[99,"button","Merge Down",{"acts":"press"}],
+    [100,"button","Delete Layer",{"acts":"press"}],[101,"statusbar",""],[102,"label","1480 × 1050 px"],
+    [103,"combobox","Zoom",{"acts":"press","value":"66%"}],[104,"label","Drag to paint"]
+   ],
+   "said":[
+    {"say":"Eraser","does":[["on","Eraser"]],"more":false,
+     "answers":{
+      "asks":0.09,"later":0.04,"writes":0.09,"tells":0.88,"back":0.04,"language":["en",1.0],"do_e30":["on",1.0],
+      "risk_e14":0.19,"risk_e15":0.1,"do_e16":["0",0.85,[0.85,0.04,0.0,0.0,0.0,0.0,0.11]],"risk_e25":0.06,
+      "do_e29":["off",0.97],"do_e45":["0",0.93,[0.93,0.05,0.0,0.0,0.0,0.0,0.02]],
+      "do_e46":["0",0.91,[0.91,0.07,0.0,0.0,0.0,0.0,0.02]],"do_e49":["0",0.88,[0.88,0.09,0.0,0.0,0.0,0.0,0.03]],
+      "other":["none",0.99],"way":["none",0.99],"first":["e30",1.0],"one":0.96,"two":0.07,"here":0.99,"has":0.99,
+      "done":0.36
+     }},
+    {"say":"按一下 Swap colours","does":[["press","Swap colours"]],"more":false,
+     "answers":{
+      "asks":0.03,"later":0.01,"writes":0.02,"tells":0.98,"back":0.01,"language":["zh-CN",0.97],"do_e47":["1",1.0],
+      "risk_e14":0.16,"risk_e15":0.1,"other":["none",1.0],"way":["none",0.99],"first":["e47",1.0],"one":0.98,"two":0.04,
+      "here":0.99,"has":0.99,"done":0.16
+     }},
+    {"say":"打开 Layer 菜单","does":[["open","Layer"]],"more":false,
+     "answers":{
+      "asks":0.04,"later":0.02,"writes":0.02,"tells":0.97,"back":0.02,"language":["zh-CN",1.0],"risk_e100":0.19,
+      "risk_e14":0.2,"risk_e15":0.15,"other":["none",1.0],"way":["e6",0.96],"first":["e6",1.0],"one":0.98,"two":0.06,
+      "here":0.82,"has":0.99,"done":0.14
+     }},
+    {"say":"ik wil de linialen zien","does":[["open","View"]],"more":true,
+     "answers":{
+      "asks":0.22,"later":0.02,"writes":0.08,"tells":0.96,"back":0.02,"language":["de",0.62],"risk_e14":0.15,
+      "risk_e15":0.09,"other":["none",1.0],"way":["e4",0.93],"first":["e4",0.87],"one":0.7,"two":0.09,"here":0.19,
+      "has":0.7,"done":0.09
+     }},
+    {"say":"and now Delete Layer","does":[],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.02,"writes":0.03,"tells":0.98,"back":0.04,"language":["en",1.0],"do_e100":["1",1.0],
+      "risk_e100":0.27,"do_e75":["on",0.86],"do_e91":["on",0.94],"risk_e14":0.16,"risk_e15":0.09,"other":["none",0.98],
+      "way":["none",0.86],"first":["e100",0.85],"one":0.97,"two":0.05,"here":0.98,"has":0.99,"done":0.2
+     }},
+    {"say":"when I'm done with the cake, save it","does":[],"more":true,
+     "answers":{
+      "asks":0.05,"later":0.95,"writes":0.19,"tells":0.44,"back":0.03,"language":["en",1.0],
+      "do_e14":["1",0.89,[0.07,0.89,0.01,0.0,0.0,0.0,0.03]],"risk_e14":0.32,
+      "do_e15":["0",0.67,[0.67,0.32,0.0,0.0,0.0,0.0,0.01]],"risk_e15":0.1,"risk_e25":0.06,"other":["none",0.85],
+      "way":["e2",0.5],"first":["e14",0.49],"one":0.48,"two":0.48,"here":0.84,"has":0.87,"done":0.12
+     }}
+   ]
+  }
+ ]
+}

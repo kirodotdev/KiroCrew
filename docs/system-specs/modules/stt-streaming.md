@@ -397,6 +397,16 @@ exactly what the stream left; once anything changed it, it is appended and
 nothing is removed. A comment box passes no
 `handOffStream`, so its drain still ends with the box.
 
+Speech-to-text opens the microphone first and its socket after it. A session that brings a
+socket of its own (`useStreamingStt`'s `start({ socket })`, the voice that talks by itself)
+signs in before its `ready`, which takes longer than a microphone takes to open, so there
+the socket opens first and the microphone beside it. It gets nothing before there is sound:
+the gateway sends its provider quiet until then. It closes when the microphone is refused,
+when the start is cancelled or no longer `wanted`, and when a newer start begins, and a
+socket that ends while the microphone opens lets that microphone go. The panel says
+**Connecting** until the gateway listens and the microphone is on. Pinned by
+`useStreamingStt.socketFirst.test.tsx` and `useLiveConversation.test.tsx`.
+
 Audio start-up has two failure messages, one per step. A rejected
 `audioWorklet.addModule` load of `/pcm-worklet.js` reports that dictation could
 not finish loading and points at the connection; a rejected
@@ -933,12 +943,16 @@ where to cut it. On a pause too short to end the utterance, the audio so far is
 decoded once and its text is *committed*, and the phrase buffer resets. A partial
 is then the committed text plus a decode of the current phrase, so its cost
 tracks the current phrase rather than the whole recording. Decoding the entire
-utterance on every partial makes each update grow with the recording and can fall behind the speaker. Committed text never regresses under the speaker. Cadence is `stt.partial_interval_ms`, pinned by `test/test_stt_session.py`.
+utterance on every partial makes each update grow with the recording and can fall behind the speaker. Committed text never regresses under the speaker: only a decode of everything said so far takes its place ("The final begins in the pause", below). Cadence is `stt.partial_interval_ms`, pinned by `test/test_stt_session.py`.
 
 A phrase boundary requires `PHRASE_SILENCE_MS` of consecutive quiet; an individual
 quiet analysis frame inside a syllable does not discard the model's phrase context.
 The partial interval starts when inference completes, so CPU inference taking
 longer than that interval cannot trigger another decode immediately on return.
+Half a sentence can be a phrase that whisper repeats to itself, and it then decodes that
+several times over. So live text of an utterance that is over in what was received is taken
+back (`LocalSession.note_end`, from the VAD at receipt below), and the final does not wait
+for it.
 
 **Backpressure.** The local transport receives PCM and `stop` independently of
 inference, in a byte- and frame-bounded inbox. Its limits admit the browser's
@@ -1001,24 +1015,61 @@ the text that reaches the message box has the full context the model would have 
 streamed, followed by `filter_hallucinations`. Partials are fast and approximate
 on purpose; the final is the accurate one.
 
+**The final begins in the pause.** The detector waits `stt.silence_ms` before it calls an
+utterance over, and most pauses that get past a phrase's are that end. So while an
+endpointer runs (semantic endpointing, or `?endpoint=vad`), a pause of `PHRASE_SILENCE_MS`
+commits a phrase of `MIN_COMMIT_SECS` as before, so live text does not wait, and one of
+`EARLY_SILENCE_MS` starts the final's decode of the whole utterance
+(`LocalSession._decode_early`). Its text takes the place of the committed one. When the
+utterance ends, or `stop` comes, with nothing said since, that text is the final: it is there
+when both the wait and the decode are over, where a decode begun at the end came after the
+wait. So it gains the time of a decode that fits into the pause, and little where a decode
+takes longer than that.
+
+A voice that falls at the end of a sentence goes under the detector's margin before it is
+done, and a decode that misses that end gives another last word. So the decode starts later
+than a phrase is committed, and only where the loud part of the speech stands
+`EARLY_RISE_DB` above the room (`LocalSession._stands_out`): in a room that is nearly as loud
+as the voice the final is decoded at the end, as without all this.
+
+Nothing was said since when `Endpointer.speech_end_sample`, the place of the newest speech
+frame, has not moved, and the quiet behind that decode holds no soft word the detector
+missed (`_rises`, as ahead of the speech; the whole pause tells what the room is, and a word
+of which the decode heard only the start is missed too).
+Otherwise the final is decoded as before. That the decode heard no words is an answer too
+(`""`), and is not asked again: whisper makes some up for a cough. Only one that failed or was
+taken back gives none (`None`). It is taken back as soon as the speaker goes on. The transport tells
+the session how far the received speech goes (`LocalSession.note_speech`, from the VAD at
+receipt above), and both places are compared as places in the stream, because receipt runs
+ahead of the decoder and the next utterance leaves a slow decode of this one alone. A
+`stop` does not abort it, since the final needs its text; a final or the decode of another
+session does. There is one try for each pause, and none while audio is queued or for an
+utterance over `MAX_EARLY_DECODE_SECS` without the quiet ahead of it, which would take several
+windows of the recogniser in each pause. Where no endpointer runs (plain dictation, a meeting) nothing tells the
+session what is received, and its decodes are as before.
+`test/test_stt_session_early_decode.py` pins this.
+
 **Quiet ahead of the speech.** An utterance's buffer starts where the last one ended, so
 in a session that stays open it can begin with a minute of a quiet room. With `auto`,
 whisper picks the language from the start of the buffer (after a sized preview it hears
 about the first 10 s of it, `PREVIEW_AUDIO_CTX_FLOOR`), and it invents words for quiet:
 a Chinese or English sentence said 20 s into the buffer came out in another language or
-made up. So once the detector hears speech, `stt.session._leading_quiet` leaves the audio
-up to `LEAD_IN_SECS` before it (`Endpointer.speech_start_sample`) out of the final and of
-the utterance's first phrase, which live text decodes. It leaves out all of that part or
-none, and none under `MIN_LEADING_QUIET_SECS`, so a dictation after a pause is decoded as
-recorded. A lost word is worse than a wrong language, so nothing is left out when the
-part holds either evidence of speech described below, with
-the room measured on that part alone and exact zeros counted as quiet: a soft first word
-is kept whatever is louder after it, also between the zeros of a noise gate. Nothing is
-left out either when the detector heard no speech, or in the batch path. Audio positions
+made up. So once the detector hears speech, each long stretch of quiet before it
+(`Endpointer.speech_start_sample`) is left out of the final and of
+the utterance's first phrase, which live text decodes (`stt.session._long_quiet`). One that is shorter than
+`MIN_LEADING_QUIET_SECS` stays, so a dictation after a pause is decoded as
+recorded. A lost word is worse than a wrong language, so what may be one is no quiet: the
+frames that are either evidence of speech described below (`_rises`), with
+the room measured on that part alone and exact zeros counted as quiet. So a soft first word
+is kept whatever is louder after it, also between the zeros of a noise gate, with
+`LEAD_IN_SECS` on both sides of it, as before the speech. A knock, or the noise suppression of a browser,
+which lets more of a plain room through as the microphone opens and now and then after that, looks the
+same: it stays, and the quiet on both sides of it does not. Nothing is
+left out when the detector heard no speech, or in the batch path. Audio positions
 (`audio_end_sample`) count every sample, the quiet included.
-`test/test_stt_session_leading_quiet.py` pins this. The accepted residual is a knock or
-another sound in the quiet, or a microphone that gives exact zeros for a tenth of it:
-the whole buffer is then decoded, and the language can still come out wrong. A voice that
+`test/test_stt_session_leading_quiet.py` pins this. The accepted residual is a room with such a sound
+every few seconds, or a microphone that gives exact zeros for a tenth of the quiet: that is
+decoded too, and the language can still come out wrong. A voice that
 never rises `SUSTAINED_RISE_DB` above the room counts as quiet, as it does below.
 
 Room tone left after a pause clears the digital-silence floor, so it is decoded, and
@@ -1080,9 +1131,9 @@ visible only in whisper.cpp's own stderr (`whisper_full_with_state: failed to en
 `stt.engine` therefore reads that status itself, from the same extension module the
 library calls, and `WhisperEngine.decode` RAISES `engine.DecodeFailed` carrying
 `stt_decode_failed` for a native failure, an exception out of the call, or a decode
-that outran `DEFAULT_TIMEOUT_SECS`. It still returns `""` for the three non-events a
-caller already handles — no resident model, a superseded partial, and an `expect`
-mismatch — so an empty transcript means nothing was heard and nothing else.
+that outran `DEFAULT_TIMEOUT_SECS`. It returns `None` for the three non-events a
+caller already handles: no resident model, a request that was superseded or taken back, and
+an `expect` mismatch. So `""` means nothing was heard and nothing else.
 
 `LocalSession` splits the two failure classes by what the user keeps. A FINAL decode
 failure becomes an `error` event carrying that code, which the transport relays as an
@@ -1814,7 +1865,8 @@ transcription surfaces are deliberately open to an app token):
   names no model, so its figures belong to the model `last_load` names: a load of
   another model drops them, and while `last_load` names a model other than the
   payload's `model` (a Settings switch nothing has loaded yet) `last_final`,
-  `last_decode` and `decodes` are empty and the partial counts zero. Splitting
+  `last_decode` and `decodes` are empty and the partial counts zero. `last_final` is the
+  newest decode of a whole utterance, one begun in its pause included. Splitting
   the load episode is what makes a cold start legible -- a 1.6 GB model spends
   seconds in its digest verification before the recognizer is asked to do anything,
   and one total cannot tell that apart from a slow model.
@@ -1988,7 +2040,8 @@ restated here, because a copied constant goes stale silently.
 | `MAX_SESSION_SECS` | `stt/session.py` | Audio one local session buffers |
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
 | `PHRASE_SILENCE_MS` | `stt/session.py` | Sustained quiet needed to commit a phrase |
-| `LEAD_IN_SECS`, `MIN_LEADING_QUIET_SECS` | `stt/session.py` | Quiet kept ahead of the speech when the rest is left out, and the shortest quiet left out |
+| `EARLY_SILENCE_MS`, `EARLY_RISE_DB`, `MAX_EARLY_DECODE_SECS` | `stt/session.py` | Quiet before the final's decode starts in a pause (400 ms), how far the speech stands above the room for one (30 dB), and the longest utterance that has one |
+| `LEAD_IN_SECS`, `MIN_LEADING_QUIET_SECS`, `SETTLING_FRAMES` | `stt/session.py` | Quiet kept ahead of the speech when the rest is left out, the shortest quiet left out, and how long a microphone takes at the start of a session to be as quiet as its room |
 | `MIN_DECODE_SECS`, `MIN_COMMIT_SECS` | `stt/session.py` | Floors below which a decode or a commit is not worth doing |
 | `THREAD_CEILING` | `stt/limits.py` | Ceiling on the auto (derived) thread count; an explicit `stt.threads` is not bounded by it |
 | `MAX_THREADS` | `stt/limits.py` | A stored `stt.threads`; the engine lowers an explicit count to the cores this process may run on |

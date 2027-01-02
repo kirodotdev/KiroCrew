@@ -1429,14 +1429,14 @@ def _reset_chromium_opt_in_record():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.computer_use.snapshot_macos")
-        for name in ("_CHROMIUM_OPT_IN_RETRY_AT", "_ELECTRON_STUB_RETRY_AT"):
-            record = getattr(module, name, None)
+        for module, name in (
+            ("kiro_crew.computer_use.snapshot_macos", "_ELECTRON_STUB_RETRY_AT"),
+            ("kiro_crew.computer_use.chromium_page_macos", "_CHROMIUM_OPT_IN_RETRY_AT"),
+            ("kiro_crew.computer_use.chromium_page_macos", "_processes"),
+        ):
+            record = getattr(sys.modules.get(module), name, None)
             if record is not None:
                 record.clear()
-        pages = sys.modules.get("kiro_crew.computer_use.chromium_page_macos")
-        if pages is not None:
-            pages._processes.clear()
 
     clear()
     try:

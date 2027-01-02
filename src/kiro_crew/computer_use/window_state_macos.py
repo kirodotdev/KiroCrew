@@ -46,6 +46,7 @@ from kiro_crew.computer_use.types import (
     ComputerUseError,
     PolicyConfig,
 )
+from kiro_crew.computer_use.work_interval_macos import pause, working
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,7 @@ class Shown:
     asked: bool = False
 
 
+@working()
 def parked(
     represented: "Collection[int]", meant: "Callable[[AppRef], bool]" = lambda _app: True
 ) -> Found:
@@ -232,6 +234,7 @@ def is_hidden(pid: int) -> "bool | None":
         return None if scope.timed_out else hidden
 
 
+@working()
 def without_window(
     represented: "Collection[int]", meant: "Callable[[AppRef], bool]" = lambda _app: True
 ) -> Found:
@@ -243,6 +246,7 @@ def without_window(
     """
     found: list[AppRef] = []
     refused: list[AppRef] = []
+    asked: list[AppRef] = []
     try:
         cfg = enable_state.load_policy_config()
         names = {w.pid: w.owner_name for w in macos_ffi.all_windows(titles=False) if w.owner_name}
@@ -254,8 +258,12 @@ def without_window(
                 continue
             if policy.check_app(app, cfg, verify_anchor=lambda _app: None) is not None:
                 refused.append(app)
-            elif _bare(pid):
-                found.append(app)
+            else:
+                asked.append(app)
+        pause()
+        # All at once: one that hangs does not hold up the list for its whole limit.
+        bare = apps_macos.ask_at_once(asked, lambda app: _bare(app.pid))
+        found = [app for app in asked if bare[app.pid]]
     except Exception:
         logger.debug("apps without a window could not be read", exc_info=True)
     return Found(tuple(found), tuple(refused))
@@ -425,7 +433,7 @@ def _show(app: AppRef, was: "tuple[str, ...]") -> "tuple[float, float, float, fl
     served_call.check()
     _current[0].asked = True
     for state in was:
-        _write(app, state, False)
+        _write(app, state, False, may=served_call.check)
     ends, last = time.monotonic() + SHOW_WAIT_SECS, None
     while time.monotonic() < ends:
         time.sleep(_POLL_SECS)

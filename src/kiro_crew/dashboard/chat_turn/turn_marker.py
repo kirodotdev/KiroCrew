@@ -340,10 +340,13 @@ def turn_rows_on_disk(slot: _ChatSlot, *, unstarted: int = 1) -> int:
 
     A history read for the prompt skips them: the opener travels as the prompt
     itself, a message waiting behind it has its own turn, and the reply a Regenerate
-    replaces must not come back as an answer. ``0`` when the opener was not saved,
-    or when other work follows it, which a skip would drop from the history.
-    *unstarted* is the answer for a slot no turn was started on.
+    replaces must not come back as an answer. The steps of a fast desktop run that
+    began this turn are told of in the prompt (``desktop_run.tell``). ``0`` when the
+    opener was not saved, or when other work follows it, which a skip would drop from
+    the history. *unstarted* is the answer for a slot no turn was started on.
     """
+    from kiro_crew.dashboard.desktop_run import is_step
+
     anchor = getattr(slot, "_turn_in_flight_anchor", None)
     if not isinstance(anchor, dict):
         return unstarted
@@ -355,6 +358,8 @@ def turn_rows_on_disk(slot: _ChatSlot, *, unstarted: int = 1) -> int:
         skipped += 1
         if anchor["mid"] and row_mid(row) == anchor["mid"]:
             return skipped
+        if is_step(row):
+            continue
         if row.get("role") in ("assistant", "tool") and id(row) not in replaced:
             return 0
     return 0

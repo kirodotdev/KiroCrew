@@ -33,7 +33,7 @@ from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin
 from kiro_crew.subagent_manager import spawn_tree
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 
 class _Tree:
@@ -482,6 +482,18 @@ async def test_stop_ends_every_helper_and_no_report_starts_a_turn(desk, stops) -
     assert not desk.slot._held_reports
     run = desk.hold.snapshot()
     assert (run.state, run.helpers, run.turn_open) == (RUN_STOPPED, False, False)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_is_over_as_soon_as_its_turn_is(desk, stops, monkeypatch) -> None:
+    """A turn saves how it ended before it is gone, so the first look always comes too early."""
+    monkeypatch.setattr(desktop_run_end, "STOP_RETRY_SECS", FALLBACK_TIMEOUT_SECS)
+    turn = _turn(desk)
+    stop = _press(desk)
+    await async_wait_until(lambda: desk.tree.passes > 1, describe=lambda: "a look at the turn")
+    turn.set_result(None)
+    await asyncio.wait_for(stop.work, timeout=FALLBACK_TIMEOUT_SECS / 2)
+    assert not desk.hold.snapshot().helpers
 
 
 @pytest.mark.asyncio

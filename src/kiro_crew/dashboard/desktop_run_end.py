@@ -301,7 +301,11 @@ class RunStop:
                 continue
             if ended and not self._going():
                 break
-            await asyncio.sleep(wait)
+            turn = self._task if self._going() else None
+            if turn is not None:
+                await asyncio.wait({turn}, timeout=wait)  # its end is the next look
+            else:
+                await asyncio.sleep(wait)
             wait = min(wait * 2, STOP_RETRY_MAX_SECS)
             if self._going() and self._stopping.done() and not self._stopping.result():
                 if not _compaction_in_flight(self._state, self._key):

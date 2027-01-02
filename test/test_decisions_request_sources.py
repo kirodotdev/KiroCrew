@@ -34,7 +34,8 @@ from test_browser_reflex import seam  # noqa: F401 - fixture
 from kiro_crew import decisions as core
 from kiro_crew.browser_harness import judge, ops
 from kiro_crew.computer_use import structured
-from kiro_crew.computer_use.desktop_agent import decide, moves
+from kiro_crew.computer_use.desktop_agent import decide
+from kiro_crew.computer_use.desktop_agent.page import page_of
 from kiro_crew.decisions import consent, gate
 from kiro_crew.decisions.points import (
     compaction_keep,
@@ -146,19 +147,25 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
         "recent_verdicts[].*": RECORD,
         "?needs_owner": LOOP,
     },
-    "computer.task": {
+    "computer.task words": {
         "request": ASKED,
         "app": (APP_TEXT, "the app's name"),
-        "text": ASKED,
-        "text_to_type": ASKED,
+    },
+    "computer.task window": {
+        "request": ASKED,
+        "app": (APP_TEXT, "the app's name"),
         "window_title": APP_WINDOW,
         "screen.*": APP_WINDOW,
         "done_so_far[]": APP_WINDOW,
-        "pressed_so_far[]": APP_WINDOW,
-        "next_move.operation": OURS,
-        "next_move.entry": OURS,
-        "next_move.words": APP_WINDOW,
-        "new_lines.*": APP_WINDOW,
+        # Each of these names one entry of the window, or offers several.
+        "?do_*": APP_WINDOW,
+        "?risk_*": APP_WINDOW,
+        "?other": APP_WINDOW,
+        "?way": APP_WINDOW,
+        "?first": APP_WINDOW,
+        "?result": APP_WINDOW,
+        # The texts for a field are parts of the request.
+        "?type_*": ASKED,
     },
     "browser pick": {
         "goal": DESCRIBED,
@@ -216,7 +223,6 @@ KEYED_BY_DATA = (
     "target_options",
     "words",
     "screen",
-    "new_lines",
     "risk_moves",
     "read",
     "steps",
@@ -252,10 +258,16 @@ def _leaves(value: Any, path: str = "") -> set[str]:
     return {path}
 
 
+def _asked(question_id: str) -> str:
+    """A question as the table lists it: one about an entry of a window has its key in its id."""
+    about, of_entry, number = question_id.rpartition("_e")
+    return f"?{about}_*" if of_entry and number.isdigit() else f"?{question_id}"
+
+
 def _sources(state: dict[str, Any], questions: list) -> set[str]:
     """The state's keys, and every question that holds words a caller wrote."""
     asked = {
-        f"?{q.id}"
+        _asked(q.id)
         for q in questions
         if any(MARK in text or KEY in text for text in question_texts(q))
     }
@@ -367,36 +379,35 @@ def test_the_recall_wake_and_voice_requests(sent):
 
 
 def test_the_desktop_run_requests(sent):
-    row = structured.Row(3, "button", words=f'button "{MARK}"', name=MARK, actions=("AXPress",))
-    field = structured.Row(4, "textarea", words="textarea", name="")
-    switch = structured.Row(
-        6,
-        "checkbox",
-        words=f'checkbox "{MARK}"',
-        name=MARK,
-        actions=("AXPress",),
-        toggles=True,
-        on=True,
-    )
-    line = structured.Row(5, "statictext", words=f'statictext "{MARK}"', name=MARK)
-    window = structured.Window(f"{MARK} Notes", "", 1, 1, MARK, (row, field, line, switch))
-    space = moves.offer(window, text=MARK)
-    assert space is not None
-    move = space.press["e3"]
-    asked = {"session_key": "s", "wait_s": 0.5}
+    def entry(at: int, role: str, **kw: Any) -> structured.Row:
+        name = f"{MARK} {at}"
+        return structured.Row(at, role, words=f'{role} "{name}"', name=name, **kw)
+
+    def control(at: int, role: str = "button", **kw: Any) -> structured.Row:
+        return entry(at, role, actions=("AXPress",), **kw)
+
+    # More than have questions of their own, so that the last is asked about in "other".
+    many = range(decide.MOST // 2)
+    controls = [*map(control, many), control(90, "checkbox", toggles=True, on=True)]
+    others = [control(91, "tab"), entry(92, "textfield"), entry(93, "statictext")]
+    window = structured.Window(f"{MARK} Notes", "", 1, 1, MARK, (*controls, *others))
+    page, asked = page_of(window), {"session_key": "s", "wait_s": 0.5}
 
     async def every_request() -> None:
-        await decide.fit(f"write {MARK}", f"{MARK} Notes", **asked)
-        await decide.check_text(f"write {MARK}", MARK, **asked)
-        done = [decide.said(move)]
-        await decide.step(f"write {MARK}", window, space, done=done, text=MARK, **asked)
-        for one in (move, space.press["e6"]):
-            await decide.judge(f"write {MARK}", window, space, one, **asked)
-        await decide.shown_result(f"write {MARK}", [line], **asked)
+        sent.record("computer.task words")
+        await decide.ask_words(f"write {MARK}", f"{MARK} Notes", **asked)
+        sent.record("computer.task window")
+        await decide.ask_window(
+            page,
+            f"write {MARK}",
+            texts={"e92": [MARK]},
+            done=[f"Pressed {MARK}."],
+            came=[others[-1]],
+            **asked,
+        )
 
-    sent.record("computer.task")
     asyncio.run(every_request())
-    _check(sent, "computer.task")
+    _check(sent, "computer.task words", "computer.task window")
 
 
 #: The gate's own ``extra.kind`` of a browser request, as the table names it.
@@ -556,8 +567,8 @@ def test_every_call_that_sends_a_request_is_captured_here():
         # The browser's and the desktop run's, one ``_ask`` each.
         "decide.py": 2,
     }
-    # Five requests of the browser and five of the desktop run go through those two.
-    assert asked == 10
+    # Five requests of the browser and two of the desktop run go through those two.
+    assert asked == 7
 
 
 def test_the_recalled_text_length_is_the_one_the_code_sends():

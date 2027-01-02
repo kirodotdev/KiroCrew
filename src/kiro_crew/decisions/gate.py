@@ -466,6 +466,8 @@ def _consented_for(
     session_key: str | None = None,
     point: str | None = None,
     scopes: Sequence[str] = (),
+    *,
+    sends: bool = True,
 ) -> bool:
     """Read the keystone and hold it against the configured endpoint. Filesystem IO.
 
@@ -487,6 +489,9 @@ def _consented_for(
 
     *scopes* names further keystone scopes one request needs (:data:`REQUEST_SCOPES`),
     held against the same read so scope and endpoint come from one snapshot.
+
+    *sends* is false for what the consent allows without the model. Nothing goes to it then,
+    so the server of one on this computer may still be starting.
     """
     endpoint = configured_endpoint(config)
     from kiro_crew.decisions.local_models import ENDPOINT_NONE
@@ -515,7 +520,7 @@ def _consented_for(
         )
 
         model = configured_provider_model(config)
-        local = is_local_preset(endpoint, model)
+        local = is_local_preset(endpoint, model, serving=sends)
         # A preset's address is sent to only while the runtime attests the server on
         # it. Until then -- the model downloading, starting, or a program that took
         # the port -- whatever listens there is not known to be ours.
@@ -1309,8 +1314,15 @@ def _sampled(point: str, session_key: str | None, config: Any | None, *, consent
     return in_bucket(session_key, getattr(decisions, "bucket", _BUCKET_MOD))
 
 
-def is_enabled(point: str, *, session_key: str | None = None, config: Any | None = None) -> bool:
-    """Whether *point* would get past refusals 1-3 right now. Never raises.
+def is_enabled(
+    point: str,
+    *,
+    session_key: str | None = None,
+    config: Any | None = None,
+    sends: bool = True,
+) -> bool:
+    """Whether *point* would get past refusals 1-3 right now. Never raises. With *sends* false,
+    whether the person's consent holds for what sends nothing (:func:`_consented_for`).
 
     For a hook whose STATE is expensive to build -- walking the skill tree, reading
     frontmatter -- which would otherwise do that work on the default configuration
@@ -1327,7 +1339,7 @@ def is_enabled(point: str, *, session_key: str | None = None, config: Any | None
         cfg = config if config is not None else _snapshot()
         if cfg is None:
             return False
-        consented = _consented_for(cfg, session_key, point)
+        consented = _consented_for(cfg, session_key, point, sends=sends)
         # The judge is the one point whose authority is not simply the keystone:
         # its LLM lane runs on the provider key alone. Resolved here as well as in
         # ``decide`` so a hook that skips expensive state building on a False reads

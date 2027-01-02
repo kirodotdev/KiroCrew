@@ -38,6 +38,7 @@ from kiro_crew.computer_use import capture_macos, floors, session_macos, snapsho
 from kiro_crew.computer_use.backend import run_guarded
 from kiro_crew.computer_use.live_source import REASON_SCREEN_LOCKED
 from kiro_crew.computer_use.types import AppRef, DriverResult, SnapshotRequest
+from kiro_crew.computer_use.work_interval_macos import working
 
 
 class MacOSLiveFrame:
@@ -58,7 +59,8 @@ class MacOSLiveFrame:
         walks = self._live_walks
         if walks is None:
             walks = self._live_walks = floors.LiveWalks()
-        return run_guarded("live_frame", lambda: live_frame(app, req, walks))
+        with working(False):  # nobody waits for a frame
+            return run_guarded("live_frame", lambda: live_frame(app, req, walks))
 
 
 def live_frame(app: AppRef, req: SnapshotRequest, walks: floors.LiveWalks) -> DriverResult:

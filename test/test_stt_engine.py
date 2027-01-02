@@ -42,7 +42,7 @@ from stt_engine_helpers import (  # noqa: F401 -- the fixture is requested by na
 from conftest import requires_symlinks
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import limits as stt_limits
-from kiro_crew.stt import models
+from kiro_crew.stt import models, telemetry
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ── Catalog ──
@@ -484,20 +484,30 @@ def test_a_sized_decode_with_no_full_reference_counts_no_strike():
 
 
 @pytest.mark.asyncio
-async def test_an_aborted_decode_sets_no_full_window_reference(fake_engine, monkeypatch):
-    """An abort unwinds early; its short time would make every sized decode look slow."""
+@pytest.mark.parametrize("kind", ["prewarm", "partial", "phrase_commit", "final"])
+async def test_an_aborted_decode_sets_no_full_window_reference(fake_engine, monkeypatch, kind):
+    """An abort unwinds early; its short time would make every sized decode look slow, and this
+    computer look fast in Settings."""
     eng, fake = fake_engine
+    monkeypatch.setattr(telemetry, "_recorder", telemetry.Recorder())
     await eng.ensure_loaded("base", "en")
     stop = threading.Event()
     _native_with_window(monkeypatch, fake, _WindowBinding(status=-6, on_full=stop.set))
 
     assert (
         await eng.decode(
-            np.zeros(_secs(1.0), dtype=np.float32), superseding=True, abort_if=stop.is_set
+            np.zeros(_secs(1.0), dtype=np.float32),
+            superseding=True,
+            abort_if=stop.is_set,
+            kind=kind,
         )
-        == ""
+        is None
     )
     assert eng._full_window_ms is None
+    record = telemetry.recorder().snapshot()
+    assert record["last_decode"]["aborted"] is True
+    assert record["last_final"] is None
+    assert record["last_load"]["first_decode_ms"] == 0.0
 
 
 @pytest.mark.asyncio
@@ -1034,7 +1044,7 @@ async def test_a_decode_that_ignores_its_abort_does_not_wedge_the_engine(monkeyp
         assert eng.loaded_key is None
         # With nothing resident this is the documented non-event, not a failure: the
         # caller's re-prepare is what loads a fresh context.
-        assert await eng.decode(np.zeros(engine_mod.SAMPLE_RATE_HZ, dtype=np.float32)) == ""
+        assert await eng.decode(np.zeros(engine_mod.SAMPLE_RATE_HZ, dtype=np.float32)) is None
     finally:
         release.set()
 

@@ -157,6 +157,8 @@ def app(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> FakeApp:
     monkeypatch.setattr(_typing(), "_read_window", fake.read_window)
     monkeypatch.setattr(_typing(), "_read_own", fake.read_own)
     monkeypatch.setattr(macos_ffi, "ax_range_length", lambda *_a: fake.selected)
+    # It does not say where its caret is. One that does: test_computer_use_macos_typing_arrives.py
+    monkeypatch.setattr(macos_ffi, "ax_range", lambda *_a: None)
     monkeypatch.setattr(
         _typing().snapshot_macos, "holds_focus", lambda *_a: not (fake.moved or fake.unsure)
     )

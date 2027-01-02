@@ -278,6 +278,17 @@ size, except for a chat registered `bySentence` (above). This reduces model laun
 invalidates the chain's epoch, so an old promise cannot start its queued text
 after a newer response starts.
 
+A chat read `bySentence` asks for two sentences at a time, because a short one is over
+before the next is made. The second begins `HEAD_START_MS` after the first, so the sentence
+that plays next keeps most of the engine, and it waits for the synthesis before the first to
+end, so there are never more than two (the gateway takes no more, see Admission). The
+answers can come in the other order, so `lanesRef` holds the events of a later sentence,
+whole, with their `words`, until the sentence before it has ended or failed, and then hands
+them to the same handlers: one stream plays at a time, in source order. An interruption
+drops what is held with the rest. Every other chat asks for one at a time, and so does a
+voice session that a duplex provider reads, where a sentence waits for the end of the one
+before. `useWebSocket.voiceLanes.test.ts` pins this.
+
 Each `voice_chunk` carries `sentence`, the text that chunk voices with its markup
 taken out: Polly's split sentence, an edition provider's own, and on the default
 `system` engine's single-WAV path the request's `strip_markdown` form (`speakable`),
@@ -382,9 +393,13 @@ the same report without creating a duplicate; it owns only page-local recovery.
 ## Admission
 
 The dashboard admits at most two syntheses (`chat_voice._MAX_ACTIVE_SYNTHESES`).
-Each browser already serializes its sentence requests; further requests receive
-HTTP 429 with `voice_busy`, which is retryable after the outstanding work
-finishes. Cancelled work keeps its slot until the request task has unwound.
+A chat read by the sentence can use both (above), every other one asks for one at a
+time. A further request receives HTTP 429 with `voice_busy`, and
+`api.voiceSynthesize` asks that one again each `BUSY_RETRY_MS` until `BUSY_LIMIT_MS` have passed, in every
+window alike: a reply read in a chat window while the desktop agent's panel reads begins
+later, and no failure is told. A 429 without that code, as from a tunnel in between, is a failure
+like any other. The clock counts, so a page that slept meanwhile asks no more. A Stop
+(`api.voiceCancel`) ends the asking at once. Cancelled work keeps its slot until the request task has unwound.
 `test/test_voice_streaming.py` covers request identity, cancellation before and
 during synthesis, and malformed requests.
 

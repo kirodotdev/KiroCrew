@@ -122,6 +122,11 @@ export interface VoicePlayback {
   dispose(): void
 }
 
+/** What a sentence has to itself before the next one is made beside it: two at once take
+ *  longer each, and the first one is what the person waits for. */
+const HEAD_START_MS = 500
+const headStart = () => new Promise<void>(wake => { setTimeout(wake, HEAD_START_MS) })
+
 export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
   /** Audio element chunks waiting to play, each with its synthesis request. */
   const voiceQueueRef = useRef<{ url: string; spoken: string }[]>([])
@@ -164,6 +169,11 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
   // aloud, a slot change) empties it through `stopVoice`.
   const spokenRef = useRef<VoiceRequest[]>([])
   const synthChainRef = useRef<Promise<unknown>>(Promise.resolve())  // serialize TTS calls
+  // Settles once every synthesis asked for has.
+  const askedRef = useRef<Promise<unknown>>(Promise.resolve())
+  // The sentences made two at a time and not settled yet, in the order they are read, each
+  // with what came for it while it was not the first of them.
+  const lanesRef = useRef(new Map<string, (() => void)[]>())
   // The sentence asked for last, and whether a duplex provider read it. A sentence the
   // other one reads waits until that one has ended: their players know nothing of each other.
   const lastAskedRef = useRef<{ id: string; duplex: boolean } | null>(null)
@@ -196,6 +206,26 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         || awaitingAudioRef.current.size || pendingVoiceRef.current
       ) return
       noteVoiceIdle()
+    }
+
+    /** Whether *event*, *requestId*'s next, waits for its turn: made side by side, sentences
+     *  are still played, and settled, one after the other. */
+    const waitsForTurn = (requestId: string, event: () => void): boolean => {
+      const waiting = lanesRef.current.get(requestId)
+      const [first] = lanesRef.current.keys()
+      if (!waiting || first === requestId) return false
+      waiting.push(event)
+      return true
+    }
+
+    /** Take *requestId* off the open requests: whether it was one. Once the event that
+     *  settled it is handled, what came for the sentence after it goes on. */
+    const settle = (requestId: string): boolean => {
+      if (lanesRef.current.delete(requestId)) queueMicrotask(() => {
+        const [next] = lanesRef.current.values()
+        for (const event of next?.splice(0) ?? []) event()
+      })
+      return voiceRequestsRef.current.delete(requestId)
     }
 
     /** Whether *play*, *requestId*'s next event, waits: the person began to speak while its
@@ -307,7 +337,8 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       }
       pendingVoiceRef.current = null
       heldRef.current = null
-      synthChainRef.current = Promise.resolve()
+      synthChainRef.current = askedRef.current = Promise.resolve()
+      lanesRef.current.clear()
       pcmPlayerRef.current?.stop()
       if (activeAudioRef.current) {
         activeAudioRef.current.onended = null
@@ -452,21 +483,35 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           if (lastAskedRef.current && !await previousEnded(epoch)) return
         }
         lastAskedRef.current = { id: request_id, duplex: false }
-        try {
-          await api.voiceSynthesize(slot, request.text, { request_id, clientFallback })
-        } catch {
-          const failed = () => {
-            if (!voiceRequestsRef.current.delete(request_id)) return
-            noteVoiceCut()
-            audioSettled(request_id)
-            wakeQuietWaiters()
-            if (epoch === voiceEpochRef.current && slot === storeFocusedSlot()) {
-              reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' })
+        const synthesize = async () => {
+          try {
+            await api.voiceSynthesize(slot, request.text, { request_id, clientFallback })
+          } catch {
+            const failed = () => {
+              if (waitsForTurn(request_id, failed)) return
+              if (heldRef.current) {
+                heldRef.current.push(failed)
+                return
+              }
+              if (!settle(request_id)) return
+              noteVoiceCut()
+              audioSettled(request_id)
+              wakeQuietWaiters()
+              if (epoch === voiceEpochRef.current && slot === storeFocusedSlot()) {
+                reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' })
+              }
             }
+            failed()
           }
-          if (heldRef.current) heldRef.current.push(failed)
-          else failed()
         }
+        // A chat read by the sentence has the next one made while this one still is, never
+        // more than two at once.
+        const two = speaksRepliesBySentence(slot)
+        if (two) lanesRef.current.set(request_id, [])
+        const before = askedRef.current
+        const asked = synthesize()
+        askedRef.current = Promise.all([before, asked])
+        await (two ? Promise.race([asked, Promise.all([before, headStart()])]) : asked)
       })
     }
 
@@ -645,6 +690,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
         const { audio: b64, audioMime, request_id, sentence, words } = data as { audio: string; audioMime?: string; request_id?: string; sentence?: unknown; words?: unknown }
         if (!request_id || voiceRequestsRef.current.get(request_id) !== data.slot) return
+        if (waitsForTurn(request_id, () => playback.onVoiceChunk(data))) return
         if (b64 && waitsForPerson(request_id, () => playback.onVoiceChunk(data))) return
         // What the chunk voices, for the record of what played: the text the
         // gateway says it spoke (markup taken out), else the request's own.
@@ -670,22 +716,23 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       },
       onVoiceComplete(data) {
         const { audio: b64, request_id } = data as { audio?: string; request_id?: string }
-        if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
+        if (!request_id || voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
+        if (waitsForTurn(request_id, () => playback.onVoiceComplete(data))) return
         if (heldRef.current) {
           heldRef.current.push(() => playback.onVoiceComplete(data))
           return
         }
-        if (!request_id || !voiceRequestsRef.current.delete(request_id)) return
+        if (!settle(request_id)) return
         audioSettled(request_id)
         if (b64) dispatch(setVoiceAudio(b64))
         replyEndedIfDone()
       },
       onVoiceError(data) {
         const { request_id, code, speakable, words } = data as { request_id?: string; code?: string; speakable?: string; words?: string }
-        if (!request_id) return
+        if (!request_id || waitsForTurn(request_id, () => playback.onVoiceError(data))) return
         // The client may read it instead, and that is a voice too.
         if ((heldRef.current || fallbackRef.current.has(request_id)) && waitsForPerson(request_id, () => playback.onVoiceError(data))) return
-        if (!voiceRequestsRef.current.delete(request_id)) return
+        if (!settle(request_id)) return
         const wasPaused = isVoicePaused()
         audioSettled(request_id)
         const shown = !voiceMutedRef.current && data.slot === storeFocusedSlot() && code !== 'voice_cancelled'
@@ -736,8 +783,9 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         }
         const onVoiceFailed = (event: Event) => {
           const detail = (event as CustomEvent<{ slot: string; request_id: string; code: string; speakable?: string; words?: string }>).detail
+          if (waitsForTurn(detail.request_id, () => onVoiceFailed(event))) return
           if ((heldRef.current || fallbackRef.current.has(detail.request_id)) && waitsForPerson(detail.request_id, () => onVoiceFailed(event))) return
-          if (!voiceRequestsRef.current.delete(detail.request_id)) return
+          if (!settle(detail.request_id)) return
           const wasPaused = isVoicePaused()
           audioSettled(detail.request_id)
           const shown = !voiceMutedRef.current && detail.slot === storeFocusedSlot()

@@ -30,18 +30,17 @@ The interface:
 * :func:`encode` -- the line a save writes from slot state, in the form's key
   order, given the values the save folds against the disk (:class:`SaveFolds`).
 
-The line is a file the agent's own tools can write. Each row's read keeps exactly
-the checks its hand-written reader applied, no more and no fewer: some values are
-re-validated (the title state, the compaction threshold, the dismissed links, the
-model and effort, the mode, the custom color hex, the tags, the agent kind, the
-artifact, the executor, the held notes, the queue, the title-notice record), and
-the rest are still copied as written. The checks a value of its own needs before a
-slot takes it live in ``metadata_values``.
-New slot-owned metadata fields belong here: a row, its key in ``LINE_ORDER`` and
-``MERGE_ORDER``, and in ``history.SLOT_OWNED_META_KEYS`` when its absence must
-clear it; ``test/test_slot_metadata_codec.py`` round-trips the row once
-``_POPULATED`` sets it. Outside the table, ``channel_slots.surface_channel_session`` and the cron
-binders still read a few fields of the line by hand.
+The line is a file the agent's own tools can write. Each row's read keeps exactly the checks its
+hand-written reader applied, no more and no fewer: some values are re-validated (the title state,
+the compaction threshold, the dismissed links, the model and effort, the mode, the custom color
+hex, the tags, the agent kind, the artifact, the executor, the held notes, the desktop runs, the
+queue, the title-notice record), and the rest are still copied as written. The checks a value of
+its own needs before a slot takes it live in ``metadata_values``.
+New slot-owned metadata fields belong here: a row, its key in ``LINE_ORDER`` and ``MERGE_ORDER``,
+and in ``history.SLOT_OWNED_META_KEYS`` when its absence must clear it;
+``test/test_slot_metadata_codec.py`` round-trips the row once ``_POPULATED`` sets it. Outside the
+table, ``channel_slots.surface_channel_session`` and the cron binders still read a few fields of
+the line by hand.
 """
 
 from __future__ import annotations
@@ -66,6 +65,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
+    restored_runs,
     sanitize_restored_deferred_notes,
 )
 from kiro_crew.memory_stores import named_store_or_empty
@@ -832,6 +832,10 @@ def _read_session_notice_marks(r: _Read) -> None:
         r.slot._session_notice_marks = kept[-SESSION_NOTICE_MARKS:]
 
 
+def _read_desktop_run(r: _Read) -> None:
+    r.slot._desktop_run = restored_runs(r.meta.get("desktop_run"))
+
+
 def _read_deferred_notes(r: _Read) -> None:
     # Sanitized and bounded by the DURABLE CEILING; entries whose delivered row
     # is already committed are dropped by ``settle``, against the loaded rows.
@@ -940,6 +944,7 @@ def _read_session_title_notice(r: _Read) -> None:
 
 
 _ALL = PURPOSES
+_RUNS = _truthy(lambda slot: list(slot._desktop_run))
 
 #: The field × purpose table, in the order a read applies it.
 FIELDS: tuple[Field, ...] = (
@@ -1480,6 +1485,8 @@ FIELDS: tuple[Field, ...] = (
         merge=_truthy(lambda s: s._session_notice_marks),
         read=_read_session_notice_marks,
     ),
+    # What fast desktop runs did that the chat's agent was not told of yet.
+    Field("desktop_run", _ALL, "_desktop_run", _RUNS, _RUNS, _read_desktop_run),
     Field(
         "last_user_at",
         frozenset(),
@@ -1717,6 +1724,7 @@ LINE_ORDER: tuple[str, ...] = (
     "telemetry_notice_shown",
     "project_hook_files_notice_shown",
     "session_notice_marks",
+    "desktop_run",
     "last_user_at",
     "deferred_notes",
     "queued_prompts",
@@ -1796,6 +1804,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "telemetry_notice_shown",
     "project_hook_files_notice_shown",
     "session_notice_marks",
+    "desktop_run",
     "channel_folder_filed",
     "closed",
     "closed_at",

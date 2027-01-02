@@ -5,7 +5,8 @@ with ``-g``, which asks LaunchServices to start the app without activating it. W
 the flag the new app takes the user's keyboard focus and covers their work.
 
 Windows: the launch asks for its window without activation. Beside
-``test_computer_use_launch.py``, which is at its size cap.
+``test_computer_use_launch.py``, which is at its size cap. So is how often the window of a
+launched app is looked for, which every platform shares.
 
 Runs on every platform: ``Popen`` is a fake that records what it was given, and
 ``subprocess`` and ``platform_compat`` are faked where ``launch_windows`` reads them, so
@@ -18,7 +19,9 @@ import types
 
 import pytest
 
-from kiro_crew.computer_use import desktop_env, launch_windows
+from kiro_crew.computer_use import backend, desktop_env, launch_windows
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP
 
 pytestmark = pytest.mark.xdist_group("computer_use_launch")
 
@@ -106,6 +109,37 @@ def test_off_windows_the_launch_passes_no_startupinfo(monkeypatch, tmp_path):
     # that is not None, so the module must neither build nor pass it there.
     seen = _spawn(monkeypatch, tmp_path, windows=False)
     assert seen.get("startupinfo") is None
+
+
+@pytest.mark.parametrize(
+    ("comes", "found"), [(0.0, 0.0), (0.12, 0.15), (0.97, 1.0), (1.3, 1.5), (None, 30.0)]
+)
+def test_a_window_is_looked_for_more_often_in_the_first_second(monkeypatch, comes, found):
+    """A warm start has its window by then. Later the looks are as far apart as they were."""
+    clock = ManualClock()
+    clock.install(monkeypatch, backend)
+    started, looks = clock.monotonic(), []
+
+    def find():
+        looks.append(clock.monotonic() - started)
+        return FAKE_FILES_APP if comes is not None and looks[-1] >= comes else None
+
+    app, waited = backend.await_launched_window(find)
+    assert (app, waited) == (None if comes is None else FAKE_FILES_APP, pytest.approx(found))
+    apart = [round(b - a, 2) for a, b in zip(looks, looks[1:])]
+    assert apart == [0.05] * min(20, len(apart)) + [0.25] * max(0, len(apart) - 20)
+
+
+def test_a_shorter_time_between_two_looks_is_kept(monkeypatch):
+    clock = ManualClock()
+    clock.install(monkeypatch, backend)
+    looks = []
+    backend.await_launched_window(
+        lambda: looks.append(1),
+        timeout=0.02,  # flake-ok: a time of the manual clock, never a real wait
+        interval=0.005,
+    )
+    assert len(looks) == 5
 
 
 def test_a_windows_launch_gets_the_desktop_allowlist_not_the_gateway_environment(

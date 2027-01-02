@@ -34,7 +34,7 @@ class TestWindowText:
         seen: dict[str, int] = {}
 
         def get_text(handle, buf, size):
-            seen["handle"], seen["size"] = handle.value, size
+            seen.update(handle=handle.value, size=size, room=len(buf))
             buf.value = "Notes"
             return 5
 
@@ -42,8 +42,26 @@ class TestWindowText:
             monkeypatch, user32=_Lib(GetWindowTextLengthW=lambda h: 5, GetWindowTextW=get_text)
         )
         assert ffi.window_text(0x1234) == "Notes"
-        # The buffer holds the title AND its terminator, or the last character is cut.
-        assert seen == {"handle": 0x1234, "size": 6}
+        # Windows goes by the size alone, so a larger one lets it write past the buffer.
+        assert (seen["handle"], seen["size"]) == (0x1234, seen["room"])
+
+    @pytest.mark.parametrize("grown", ["", "Hall and Kitchen - " * 40])
+    def test_a_title_that_grows_before_it_is_read_comes_back_whole(
+        self, monkeypatch, grown: str
+    ) -> None:
+        """A new window has the name of its app for a moment, and then a title of its own. An
+        entry of the blocked list is looked for in that, and "Famil" matches none."""
+        title = f"Notes - {grown}Family Vault"
+
+        def get_text(handle, buf, size):
+            buf.value = title[: size - 1]
+            return len(buf.value)
+
+        _install(
+            monkeypatch,
+            user32=_Lib(GetWindowTextLengthW=lambda h: len("Notes"), GetWindowTextW=get_text),
+        )
+        assert ffi.window_text(7) == title
 
     def test_an_untitled_window_is_empty_and_its_text_is_never_read(self, monkeypatch) -> None:
         def get_text(*args):

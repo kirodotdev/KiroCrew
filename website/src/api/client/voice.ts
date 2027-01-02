@@ -9,6 +9,11 @@ import { parseErrorCode, parseErrorField } from '../../utils/errorReport'
 import { ApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
+/** The gateway makes two syntheses at a time for all its windows and answers `voice_busy` to one more.
+ *  That one is asked for again this often, for as long as a short reply takes another window. */
+const BUSY_RETRY_MS = 500
+const BUSY_LIMIT_MS = 30_000
+
 export function createVoiceEndpoints({ post, put, j, jfetch: fetch }: ClientTransport) {
   const speechToText = {
     // STT
@@ -84,6 +89,9 @@ export function createVoiceEndpoints({ post, put, j, jfetch: fetch }: ClientTran
     voiceSystemVoices: () => fetch('/api/voice/system-voices').then(j),
   }
 
+  /** The syntheses that wait to be asked for again. One that is cancelled is not any more. */
+  const waiting = new Set<string>()
+
   const synthesis = {
     voiceSynthesize: (slot: string, text: string, opts?: { voice?: string; engine?: string; rate?: string; pitch?: string; request_id?: string; clientFallback?: boolean }) => {
       const { clientFallback = false, ...synthOpts } = opts ?? {}
@@ -95,7 +103,17 @@ export function createVoiceEndpoints({ post, put, j, jfetch: fetch }: ClientTran
       // and showing the failure notice. `clientSpeechAvailable()` is re-checked
       // there, at the moment of the decision.
       window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot, request_id, clientFallback, text } }))
-      return post('/api/voice/synthesize', { slot, text, ...synthOpts, request_id }).then(j).catch(error => {
+      const until = Date.now() + BUSY_LIMIT_MS
+      const ask = async (): Promise<Response> => {
+        const answer = await post('/api/voice/synthesize', { slot, text, ...synthOpts, request_id })
+        // A tunnel in between can answer 429 too. Only the gateway says that it has no room.
+        if (answer.status !== 429 || parseErrorCode(await answer.clone().text()) !== 'voice_busy') return answer
+        waiting.add(request_id)
+        await new Promise<void>(wake => { setTimeout(wake, BUSY_RETRY_MS) })
+        // By the clock: a page that was put to sleep wakes long after.
+        return waiting.delete(request_id) && Date.now() < until ? ask() : answer
+      }
+      return ask().then(j).catch(error => {
         const code = error instanceof ApiError ? parseErrorCode(error.body) : undefined
         // The gateway's cleaned (strip_markdown) text and how the voice reads it, carried on voice_unavailable
         // so the client fallback voices placeholders rather than raw markup. Only
@@ -106,8 +124,10 @@ export function createVoiceEndpoints({ post, put, j, jfetch: fetch }: ClientTran
         throw error
       })
     },
-    voiceCancel: (slot: string, request_id: string) =>
-      post('/api/voice/cancel', { slot, request_id }).then(j),
+    voiceCancel: (slot: string, request_id: string) => {
+      waiting.delete(request_id)
+      return post('/api/voice/cancel', { slot, request_id }).then(j)
+    },
   }
 
   return { speechToText, voiceSettings, synthesis }

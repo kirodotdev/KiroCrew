@@ -422,6 +422,29 @@ def test_a_save_that_never_committed_leaves_its_rows_unjudged(home, battery):
     assert item is not None and len(item[1]) == 3, "the next save offers them again"
 
 
+@pytest.mark.parametrize(("most", "again"), [(3, 0), (2, 2)], ids=["under the bound", "at it"])
+def test_a_save_that_only_adds_rows_leaves_the_others_judged_up_to_a_bound(
+    home, monkeypatch, most, again
+):
+    """A chat that only grows would otherwise keep a mark of every row it ever had. At the bound
+    only the rows of the last save stay judged: a later save of the whole file has the others
+    judged once more."""
+    judged: list[str] = []
+    monkeypatch.setattr(dv, "project", lambda _key, lines, **_: judged.extend(lines))
+    monkeypatch.setattr(dv, "_WRITTEN_MARKS_MAX", most)
+    assert dv.enable(home)
+    lines = ["one\n", "two\n", "three\n"]
+    for note, written in (
+        (dv.note_written_lines, lines[:2]),
+        (dv.note_added_lines, lines[2:]),
+        (dv.note_written_lines, lines),
+    ):
+        note(KEY, written)
+        dv.submit_committed()
+        dv.drain_for_tests()
+    assert judged == lines + lines[:again]
+
+
 def test_without_enable_nothing_is_stored(home, battery):
     _render(_rows(3))
     assert not (home / dv.DIR_NAME).exists()

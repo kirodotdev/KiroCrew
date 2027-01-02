@@ -9,12 +9,12 @@ import type { HandsFreeSession } from './useHandsFreeSession'
 import { HEARING_HOLD_MS, KEEP_SAID_MS, useLiveConversation, type LiveConversationInputs } from './useLiveConversation'
 
 type SttOpts = { onError: (message: string, code?: string) => void; onLevel: (level: number) => void }
-const stt = vi.hoisted(() => ({ opts: null as unknown, starts: true, cancel: vi.fn(), start: vi.fn() }))
+const stt = vi.hoisted(() => ({ opts: null as unknown, starts: true, recording: false, cancel: vi.fn(), start: vi.fn() }))
 vi.mock('../../hooks/mic', () => ({ createLevelMeter: () => () => {} }))
 vi.mock('../../hooks/useStreamingStt', () => ({
   useStreamingStt: (opts: unknown) => {
     stt.opts = opts
-    return { start: stt.start, cancel: stt.cancel, recording: false }
+    return { start: stt.start, cancel: stt.cancel, recording: stt.recording }
   },
 }))
 const opts = () => stt.opts as SttOpts
@@ -43,6 +43,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   stt.start.mockImplementation(async ({ socket }: { socket: () => unknown }) => { if (stt.starts) socket(); return stt.starts })
   stt.starts = true
+  stt.recording = false
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -67,6 +68,18 @@ it('starts with the number seen at the press, also when another account is confi
   view.set({ consent: 8 })
   await act(async () => { open() })
   expect(VoiceSocket.all.map(s => new URL(s.url).searchParams.get('consent'))).toEqual(['7'])
+})
+
+it.each(['the microphone', 'the gateway'])('connects until the gateway listens and the microphone is on: %s is last', async last => {
+  const steps = { 'the microphone': () => { stt.recording = true; view.set({}) }, 'the gateway': () => act(() => ws().get({ type: 'ready' })) }
+  const view = mount()
+  expect(view.talk().connecting).toBe(false)
+  await act(async () => { view.talk().openSession() })
+  expect(view.talk().connecting).toBe(true)
+  for (const [name, step] of Object.entries(steps)) if (name !== last) step()
+  expect(view.talk().connecting).toBe(true)
+  steps[last as keyof typeof steps]()
+  expect(view.talk().connecting).toBe(false)
 })
 
 it('opens one conversation, however often it is pressed, and says what it hears by the levels', async () => {

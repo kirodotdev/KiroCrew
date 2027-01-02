@@ -1310,7 +1310,7 @@ def appendable_tail(
     if entries is None:
         return None
     lines = [json.dumps(e) + "\n" for e in entries]
-    display_verdicts.note_written_lines(history_key, lines)
+    display_verdicts.note_added_lines(history_key, lines)
     if entries:
         slot.note_disk_tail(None, entries[-1].get("ts"))
     return lines

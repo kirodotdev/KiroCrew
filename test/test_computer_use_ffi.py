@@ -52,6 +52,7 @@ import struct
 import pytest
 from computer_use_fake_carbon import FakeCarbon
 from computer_use_point_guard_helpers import FakeHitTest
+from computer_use_several_attributes_fake import copy_several, release_owned
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import macos_ffi, snapshot_macos
@@ -141,6 +142,7 @@ class _Heap:
         # element the caret is in, and a focus-marker test would pass against a
         # comparison that can never fire in production.
         self.origins: dict[int, int] = {}
+        self.owned: dict[int, tuple] = {}  # an array -> its values, which go with it
 
     def new(self, type_id: int, payload: object, *, origin: int = 0) -> int:
         self.next_handle += 0x10
@@ -245,6 +247,7 @@ class _FakeCF:
         # addresses would answer "different" for the very case ``CFEqual`` exists
         # to resolve.
         self.CFEqual = _FakeFn(lambda a, b: bool(_addr(a)) and heap.identity(a) == heap.identity(b))
+        self.CFHash = _FakeFn(heap.identity)
         self.CFStringCreateWithCString = _FakeFn(self._string_create)
         self.CFStringGetLength = _FakeFn(self._string_length)
         self.CFStringGetCString = _FakeFn(self._string_get)
@@ -304,6 +307,7 @@ class _FakeCF:
     def _release(self, ref):
         self.heap.released.append(_addr(ref))
         self.calls.append(("CFRelease", (_addr(ref),)))
+        release_owned(self.heap, _addr(ref))
         return None
 
     def _retain(self, ref):
@@ -434,6 +438,7 @@ class _FakeAX:
         self.AXUIElementGetTypeID = _FakeFn(lambda: _TID_ELEMENT)
         self.AXUIElementCreateApplication = _FakeFn(self._create_app)
         self.AXUIElementCopyAttributeValue = _FakeFn(self._copy_attr)
+        self.AXUIElementCopyMultipleAttributeValues = _FakeFn(copy_several(self))
         self.AXUIElementSetAttributeValue = _FakeFn(self._set_attr)
         self.AXUIElementCopyActionNames = _FakeFn(self._copy_actions)
         self.AXUIElementPerformAction = _FakeFn(self._perform)
@@ -481,6 +486,9 @@ class _FakeAX:
         obj = getattr(out_ref, "_obj", None)
         if obj is None:
             return False
+        if kind == 5:  # an AXError, in an int32
+            obj.value = int(fields[0])
+            return True
         # Assign by declared field order, so a CGPoint fills (x, y) and a CGSize
         # fills (width, height) — the transposition the production type check
         # exists to prevent would show up here as a wrong-field assertion.

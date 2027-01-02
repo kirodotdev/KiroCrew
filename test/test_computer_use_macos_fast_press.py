@@ -1,9 +1,10 @@
 """What the macOS driver does differently for a call that holds a leave (``structured.Leave``).
 
 It asks ``structured.gate`` right before each native action, and a click is one ``AXPress`` on
-the very element that was judged: no other verb, no row selection and no enclosing control.
-Every other caller keeps the ladder (``test_computer_use_macos_press_timeout.py``). All of it
-runs through the fake frameworks on every host.
+the very element that was judged: no other verb and no enclosing control. A row that takes no
+press is selected instead (``test_computer_use_macos_row_select.py``). Every other caller keeps
+the ladder (``test_computer_use_macos_press_timeout.py``). All of it runs through the fake
+frameworks on every host.
 """
 
 from __future__ import annotations
@@ -88,6 +89,18 @@ def test_no_enclosing_control_is_pressed_instead(fakes: _Fakes) -> None:
     result, _refusal, sent = _guarded(lambda: DRIVER.click(_APP, rec, _LEFT))
     assert (result.ok, sent) == (False, False)
     assert {handle for handle, _verb in _sent(fakes)} == {node}
+
+
+def test_a_stop_before_the_press_of_what_is_around_a_text_leaves_that_alone(fakes: _Fakes) -> None:
+    """A click of an agent. The text took none of its verbs, and the person presses Stop."""
+    rec, node, _wrappers = _text_in_wrappers(fakes, hops=1)
+    tried = len(_PRESS_LADDER) + 1  # the last one is sent without being listed
+    call = macos_driver.served_call.ServedCall(
+        refusal=lambda: "stopped" if len(_sent(fakes)) == tried else None
+    )
+    with macos_driver.served_call.serving(call):
+        assert not DRIVER.click(_APP, rec, _LEFT).ok
+    assert [handle for handle, _verb in _sent(fakes)] == [node] * tried
 
 
 def test_a_leave_that_is_over_sends_nothing(fakes: _Fakes) -> None:
@@ -371,11 +384,32 @@ def test_a_stop_between_two_characters_ends_the_typing_there(
     assert "after 2 of 5" in result.text
 
 
+def test_text_waits_for_a_page_that_moves_its_focus_a_moment_after_it_said_yes(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    focus = _focuses(fakes, monkeypatch, handle)
+    monkeypatch.setattr(macos_driver.macos_ffi, "ax_set_true", lambda *_a: 0)
+    clock = ManualClock()
+    clock.install(monkeypatch, effect)
+    held = snapshot_macos.holds_focus
+
+    def look(app: AppRef, element: object) -> bool:
+        if sum(clock.sleeps) > 0.05:
+            focus(handle)
+        return held(app, element)
+
+    monkeypatch.setattr(snapshot_macos, "holds_focus", look)
+    result, refusal, sent = _guarded(lambda: DRIVER.type_text(_APP, rec, "hello"))
+    assert (result.ok, len(_posts(fakes)), refusal, sent) == (True, 10, "", True)
+
+
 @pytest.mark.parametrize("taken", [0, 2])
 def test_text_stops_where_the_app_moves_the_focus(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, taken: int
 ) -> None:
     """A form goes on to its next field by itself, or never gave the focus at all."""
+    ManualClock().install(monkeypatch, effect)
     rec, handle = _button(fakes, _PRESS_LADDER)
     focus = _focuses(fakes, monkeypatch, handle)
     held = snapshot_macos.holds_focus
@@ -436,7 +470,7 @@ def test_text_for_an_app_behind_another_one_asks_before_each_character_of_each_p
     typed = last if ends else 300
     assert (result.ok, len(_posts(fakes))) == (not ends, 2 * typed)
     assert (f"after {typed} of 300" in result.text) is bool(ends)
-    assert gates == [0, 0, 200], "before the focus and before each part"
+    assert gates == [0, 0], "before the window is borrowed and the first part"
     assert window == ["borrowed", "given back"]
 
 

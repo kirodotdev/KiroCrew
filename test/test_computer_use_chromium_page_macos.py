@@ -159,7 +159,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     with contextlib.suppress(ModuleNotFoundError):  # a tree without the fix has no wait
         page = importlib.import_module("kiro_crew.computer_use.chromium_page_macos")
         clock.install(monkeypatch, page)
-    monkeypatch.setattr(snapshot_macos, "_browser_process", lambda pid: (pid, "start"))
+        monkeypatch.setattr(page, "browser_process", lambda pid: (pid, "start"))
     return clock
 
 

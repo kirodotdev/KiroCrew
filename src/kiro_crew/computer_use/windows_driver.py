@@ -733,6 +733,9 @@ class WindowsBackend(ComputerUseBackend):
                     max_px=capture_macos.budget_long_edge(snap.window_bounds, req.image_max_px),
                     quality=req.image_quality,
                 )
+            # Read last: the target policy is asked about it, for these rows and this picture.
+            title = windows_ffi.window_text(app.window_id) or snap.window_title
+            snap = replace(snap, window_title=title, walked_title=snap.window_title)
             return DriverResult(ok=True, app=app, snapshot=snap)
 
         return _guarded("snapshot", run)

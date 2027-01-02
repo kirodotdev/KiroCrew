@@ -87,6 +87,7 @@ from kiro_crew.computer_use.types import (
     ComputerUseError,
     Snapshot,
 )
+from kiro_crew.computer_use.work_interval_macos import pause, working
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +192,7 @@ def _owned_spool(path: str) -> bool:
     return True
 
 
+@working()
 def capture_snapshot_image(
     snap: Snapshot,
     *,
@@ -351,6 +353,7 @@ def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, in
     """
     clamped_px = max(MIN_SCREENSHOT_MAX_PX, min(int(max_px), MAX_SCREENSHOT_MAX_PX))
     clamped_quality = max(1, min(int(quality), 100)) / _QUALITY_SCALE
+    pause()  # macOS can need seconds for this, and an end of the process waits for a thread in one
     try:
         raw, width, height = macos_ffi.capture_window_jpeg(
             app.window_id, max_px=clamped_px, quality=clamped_quality

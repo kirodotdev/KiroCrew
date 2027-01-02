@@ -93,8 +93,10 @@ class _Slow:
         read = macos_ffi.ax_str
 
         def ax_str(element: int, name: str) -> str:
+            # A walk asks who a row is twice, with nothing else in between: one look.
+            looks_at_it = bool(self.asked) and self.asked[-1][0] == element
             self.asked.append((element, name))
-            if name == "AXRole":
+            if name == "AXRole" and not looks_at_it:
                 self.clock.advance(self.secs.get(element, 0.0))
             return read(element, name)
 

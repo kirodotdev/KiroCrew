@@ -193,6 +193,14 @@ def _title(conn: X11Connection, atoms: _Atoms, xid: int) -> str:
     return _text(reply.value, utf8=utf8)[:MAX_TITLE_CHARS]
 
 
+def title_of(conn: X11Connection, xid: int) -> str:
+    """The title that *xid* has at this moment, or ``""`` when it has none or is gone."""
+    try:
+        return _title(conn, _Atoms(conn), xid)
+    except xw.X11RequestError:
+        return ""
+
+
 def _wm_class(conn: X11Connection, xid: int) -> tuple[str, str] | None:
     """``(instance, class)`` from WM_CLASS, or None when the window has none."""
     reply = _read(conn, xid, xw.ATOM_WM_CLASS, long_length=_CLASS_LONGS)
@@ -724,5 +732,6 @@ __all__ = [
     "post_target",
     "prove_owner_channel",
     "stacking_toplevels",
+    "title_of",
     "toplevel_of",
 ]

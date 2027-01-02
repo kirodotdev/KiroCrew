@@ -606,6 +606,54 @@ describe('voice synthesis request ownership', () => {
       window.removeEventListener('voice-synthesis-failed', failed)
     }
   })
+
+  it('asks again while the gateway has no room for one more, and fails when it never has', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const busy = res(429, { error: 'voice synthesis is busy', code: 'voice_busy' })
+    const seen = vi.fn()
+    const names = ['voice-synthesis-start', 'voice-synthesis-failed']
+    names.forEach(name => window.addEventListener(name, seen))
+    try {
+      fetchMock.mockResolvedValueOnce(busy).mockResolvedValueOnce(busy)
+      const made = api.voiceSynthesize('slot-1', '你好', { request_id: 'request-1' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await made
+      expect(fetchMock.mock.calls.map((_, n) => call(n).body?.request_id)).toEqual(['request-1', 'request-1', 'request-1'])
+      expect(seen.mock.calls.map(([event]) => event.type)).toEqual(['voice-synthesis-start'])
+
+      fetchMock.mockResolvedValue(busy)
+      const never = expect(api.voiceSynthesize('slot-1', '你好')).rejects.toMatchObject({ status: 429 })
+      await vi.advanceTimersByTimeAsync(30_000)
+      await never
+      expect(seen.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'voice-synthesis-failed', detail: { code: 'voice_busy' } })
+    } finally {
+      vi.useRealTimers()
+      names.forEach(name => window.removeEventListener(name, seen))
+    }
+  })
+
+  it('fails at once where a tunnel in between has enough of it', async () => {
+    fetchMock.mockResolvedValue(res(429, '<html>Too many requests</html>'))
+    await expect(api.voiceSynthesize('slot-1', '你好')).rejects.toMatchObject({ status: 429 })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it.each(['it was stopped', 'the page was asleep for an hour'])('does not ask again once %s', async why => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const asks = () => fetchMock.mock.calls.filter((_, n) => call(n).url.endsWith('/synthesize')).length
+    try {
+      fetchMock.mockResolvedValueOnce(res(429, { error: 'voice synthesis is busy', code: 'voice_busy' }))
+      const made = expect(api.voiceSynthesize('slot-1', '你好', { request_id: 'request-1' })).rejects.toMatchObject({ status: 429 })
+      await vi.advanceTimersByTimeAsync(0)
+      if (why === 'it was stopped') await api.voiceCancel('slot-1', 'request-1')
+      else vi.setSystemTime(Date.now() + 3_600_000)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await made
+      expect(asks()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 /* ─────────────────── 4. whole-surface request invariant ─────────────────── */

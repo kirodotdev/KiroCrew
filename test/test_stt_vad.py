@@ -72,6 +72,22 @@ def test_a_pause_shorter_than_the_window_does_not_end_it():
     assert not ep.push(_tone(0.8)).ended
 
 
+def test_the_end_of_the_speech_moves_only_when_somebody_speaks():
+    """It tells one pause from the next, so more of the same quiet leaves it alone."""
+    ep = vad.Endpointer(silence_ms=5_000)
+    ep.push(_quiet_room(0.3))
+    assert ep.speech_end_sample is None
+    ep.push(_syllables(1.0))
+    ep.push(_silence(0.2))
+    end = ep.speech_end_sample
+    assert end == int(1.3 * vad.SAMPLE_RATE_HZ)
+    ep.push(_silence(1.0))
+    assert ep.speech_end_sample == end
+    ep.push(_syllables(0.3))
+    ep.push(_silence(0.2))
+    assert ep.speech_end_sample > end + int(1.0 * vad.SAMPLE_RATE_HZ)
+
+
 def test_speech_and_silent_are_not_complements():
     """The two flags answer different questions, which is why both exist."""
     ep = vad.Endpointer(silence_ms=900)

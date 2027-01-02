@@ -23,7 +23,9 @@ from computer_use_atspi_fake import (
     ACTION,
     COMP,
     EDIT,
+    FAILED,
     GTK4,
+    HANG,
     NAME_HAS_NO_OWNER,
     SHOWN,
     TEXT,
@@ -76,6 +78,7 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 from kiro_crew.dbus_client import DBusRemoteError
+from kiro_crew.dbus_wire import Variant
 from kiro_crew.testing.clock import ManualClock
 
 START = 1000.0
@@ -746,6 +749,55 @@ def test_a_frame_with_no_extents_gives_no_element_a_frame(wl: Wayland) -> None:
     wl.node(FRAME).interfaces = [ACC]
     snap = wl.snapshot()
     assert snap.elements and all(rec.frame is None for rec in snap.elements)
+
+
+def after_the_walk(monkeypatch: pytest.MonkeyPatch, happens: Callable[[], None]) -> None:
+    """Run *happens* once the rows of a window are read, before its name is asked again."""
+    walk = at.AtspiClient.walk
+
+    def walked(*args: Any, **kwargs: Any) -> Any:
+        rows = walk(*args, **kwargs)
+        happens()
+        return rows
+
+    monkeypatch.setattr(at.AtspiClient, "walk", walked)
+
+
+@pytest.mark.parametrize(
+    ("answer", "told"),
+    [
+        (("v", (Variant("s", "Family Vault"),)), "Family Vault"),
+        # As the list of the apps has it, for which the target policy is asked.
+        (("v", (Variant("s", "Family\ufffcVault"),)), "Family Vault"),
+        (("v", (Variant("s", ""),)), EDITOR_TITLE),
+        (("v", (Variant("i", 7),)), EDITOR_TITLE),
+        (FAILED, EDITOR_TITLE),
+        (HANG, EDITOR_TITLE),
+    ],
+    ids=["another", "a-sign-in-it", "none", "no-text", "error", "no-answer"],
+)
+def test_a_snapshot_has_the_name_that_its_frame_has_at_the_end(
+    wl: Wayland, monkeypatch: pytest.MonkeyPatch, answer: Any, told: str
+) -> None:
+    # A page can turn while its rows are read. The target policy is asked about this title, so
+    # it has to be that of what the rows show. It is asked about the one from before as well. A
+    # frame that does not say it keeps the one it had.
+    frame = wl.node(FRAME)
+    after_the_walk(monkeypatch, lambda: frame.overrides.update({"Get:Name": answer}))
+    snap = wl.snapshot()
+    assert (snap.window_title, snap.walked_title) == (told, EDITOR_TITLE)
+
+
+def test_a_bus_that_drops_before_the_name_is_asked_fails_the_snapshot(
+    wl: Wayland, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rows are of objects on that bus, so no number of them would lead anywhere.
+    after_the_walk(monkeypatch, lambda: setattr(wl.bus, "drop_after", len(wl.bus.calls)))
+    result = wl.backend.snapshot(wl.app(), NO_IMAGE)
+    assert (result.ok, result.text) == (
+        False,
+        "the accessibility bus connection was lost during snapshot; nothing was re-sent",
+    )
 
 
 def test_a_requested_screenshot_says_there_is_no_capture_route(wl: Wayland) -> None:

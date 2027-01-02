@@ -189,6 +189,20 @@ def _fresh_windows_uia_client_facts():
 
 
 @per_test_guard
+def _no_computer_use_work_interval(_floor_monkeypatch):
+    """Give every test a Mac that has no work interval and does not load one.
+
+    The first desktop read of a process starts a thread that opens AudioToolbox and keeps its
+    functions in ``work_interval_macos._lib``. It would meet the fake ``ctypes`` of another test.
+    A test of the interval puts a fake there itself.
+    """
+    from kiro_crew.computer_use import work_interval_macos
+
+    _floor_monkeypatch.setattr(work_interval_macos, "_lib", None)
+    _floor_monkeypatch.setattr(work_interval_macos, "warm", lambda: None)
+
+
+@per_test_guard
 def _fake_computer_use_display_hold():
     """Give every test a display-awake hold that holds nothing real.
 

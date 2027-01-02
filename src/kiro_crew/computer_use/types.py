@@ -172,10 +172,12 @@ MAX_LAUNCH_SUGGESTIONS = 6
 #: took 9.9s from spawn to a titled top-level window, and the launcher process itself
 #: exits IMMEDIATELY — so a launch cannot be confirmed by the child's exit status and
 #: has to be confirmed by finding the window. 30s is triple the measured cold start,
-#: which is the margin a loaded machine needs; 250ms keeps the poll cheap while
-#: reporting a warm start promptly.
+#: which is the margin a loaded machine needs; 250ms keeps the poll cheap. A warm start has
+#: its window within some tenths of a second, so in the first second it is looked for each 50ms.
 LAUNCH_WINDOW_TIMEOUT_SECS = 30.0
 LAUNCH_POLL_INTERVAL_SECS = 0.25
+LAUNCH_WARM_SECS = 1.0
+LAUNCH_WARM_POLL_INTERVAL_SECS = 0.05
 #: Result prose. The window is reported when one appeared, because the model's next
 #: call needs the name to address — and the ABSENCE of a window is reported as a
 #: SUCCESS with a caveat rather than a failure: the process really did start, and a
@@ -278,7 +280,8 @@ NOTE_APPS_SILENT = (
 # politeness delay: without it the walk can read the PRE-action tree, and a model
 # shown an unchanged result retries an action that already landed (a doubled click,
 # a second row deleted). 150ms is what the reference implementation settled on after
-# live tuning, and it is below the threshold where a turn feels slow.
+# live tuning, and it is below the threshold where a turn feels slow. It counts from the
+# last event of the call, where a driver notes that (``served_call.still_to_wait``).
 POST_ACTION_SETTLE_SECS = 0.15
 #: How long an app gets for one click of the real pointer before its point is looked at again for
 #: the next one, on Windows and on Linux. Measured on Windows with a button that a click renames or
@@ -375,10 +378,15 @@ SCREENSHOT_KEEP = 200
 
 # ── Accessibility attribute / role names ──
 AX_ROLE = "AXRole"
+#: The role of an element that is of none of the known ones.
+AX_UNKNOWN = "AXUnknown"
 AX_SUBROLE = "AXSubrole"
 AX_TITLE = "AXTitle"
 AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
+# The attribute naming a control's label element: the static text a form lays out
+# beside a field that has no title of its own (``Name:`` before a text field).
+AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
 #: What a person writes a text in on a Mac. One with no value is empty.
 AX_TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 AX_CHILDREN = "AXChildren"
@@ -1364,6 +1372,9 @@ class Snapshot:
     app: AppRef
     elements: tuple[ElementRec, ...] = ()
     window_title: str = ""
+    #: The title that the window had before its rows were read, from a driver that reads it then
+    #: and once more at the end, for ``window_title``. Only the target policy is asked about it.
+    walked_title: str = ""
     captured_at: float = 0.0
     truncated: bool = False
     depth_truncated: bool = False

@@ -133,10 +133,15 @@ def admitted_refusal(tool_name: str, caller: DesktopCaller, run: int) -> "str | 
     """:func:`hold_refusal` for a call that passed it in *run* (:func:`run_generation`).
 
     A Stop and a new ask in the same chat, or a Resume, made another run since: that one
-    did not ask for this call.
+    did not ask for this call. Nor does a fast run that is over, as by a Stop on the chat page,
+    which leaves the hold as it is. The hold is asked first: a pause takes the leave of a run
+    too, and is not its end.
     """
+    from kiro_crew.computer_use import structured
+
     refusal = hold_refusal(tool_name, caller)
-    return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
+    going = run_generation() == run and structured.may_go_on()
+    return refusal or (None if going else hold.REFUSAL_NOT_RUNNING)
 
 
 def person_refusal(
@@ -162,15 +167,11 @@ def person_wait(
 ) -> "str | None":
     """BLOCKING, for ``hold.HANDS_WAIT_SECS`` at most: a desktop session's verb on *target*
     waits until the person is done there. ``None`` when it may go on, else why not: *held*'s
-    answer, that the run or Kiro Crew is ending, or that they are still there. Never
-    raises."""
+    answer, that Kiro Crew is ending, or that they are still there. Never raises."""
     from kiro_crew import shutdown_event
-    from kiro_crew.computer_use import structured
 
     def over() -> "str | None":
-        if shutdown_event.is_set() or not structured.may_go_on():
-            return hold.REFUSAL_NOT_RUNNING
-        return held()
+        return hold.REFUSAL_NOT_RUNNING if shutdown_event.is_set() else held()
 
     try:
         return hold.get_hold().wait_for_person(target.name, target.pid, over, beside)

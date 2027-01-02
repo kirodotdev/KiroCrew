@@ -253,6 +253,7 @@ class TestTheFrameKeepsToThePixelBudget:
                 lambda snap, *, max_px, platform=platform, **_kw: asked.append((platform, max_px))
                 or snap,
             )
+        monkeypatch.setattr(windows_driver.windows_ffi, "window_text", lambda hwnd: "")
         req = SnapshotRequest(
             max_nodes=10, max_depth=5, text_limit=100, want_image=True, image_max_px=1280
         )

@@ -213,6 +213,10 @@ def _image_path(pid: int) -> str:
         return ""
 
 
+#: More than a title can grow by while it is read, in characters.
+_TITLE_MAX_CHARS = 32768
+
+
 def window_text(hwnd: int) -> str:
     """The window's title, or ``""``."""
     libs = _libraries()
@@ -220,8 +224,11 @@ def window_text(hwnd: int) -> str:
     length = int(libs["user32"].GetWindowTextLengthW(handle))
     if length <= 0:
         return ""
-    buf = ctypes.create_unicode_buffer(length + 1)
-    libs["user32"].GetWindowTextW(handle, buf, length + 1)
+    for room in (length + 256, length + _TITLE_MAX_CHARS):
+        buf = ctypes.create_unicode_buffer(room)
+        # One that fills it has grown since its length was asked for.
+        if libs["user32"].GetWindowTextW(handle, buf, room) < room - 1:
+            break
     return buf.value or ""
 
 

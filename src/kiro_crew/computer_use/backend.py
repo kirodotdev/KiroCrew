@@ -50,6 +50,8 @@ from kiro_crew.computer_use.types import (
     LAUNCH_RESULT,
     LAUNCH_RESULT_NO_WINDOW,
     LAUNCH_RESULT_OTHER_SPACE,
+    LAUNCH_WARM_POLL_INTERVAL_SECS,
+    LAUNCH_WARM_SECS,
     LAUNCH_WINDOW_TIMEOUT_SECS,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
@@ -772,9 +774,11 @@ def await_launched_window(
         found = find()
         if found is not None:
             return found, time.monotonic() - started
-        if time.monotonic() >= deadline:
-            return None, time.monotonic() - started
-        time.sleep(interval)
+        now = time.monotonic()
+        if now >= deadline:
+            return None, now - started
+        warm = now - started < LAUNCH_WARM_SECS
+        time.sleep(min(interval, LAUNCH_WARM_POLL_INTERVAL_SECS) if warm else interval)
 
 
 #: Ends the already-running refusal when no read of that window follows it.
@@ -796,11 +800,19 @@ class RunningResult(DriverResult):
 
 
 def _shown_title(app: AppRef) -> str:
-    """The window title of *app* as a reply shows it, with no credential in it."""
+    """The window title of *app* as a reply shows it: on one line, with no credential in it."""
     # Imported here: the MCP servers load this module before their tool list.
     from kiro_crew.computer_use import credential_fields
 
-    return credential_fields.clean(app.window_title)
+    return " ".join(credential_fields.clean(app.window_title).split())
+
+
+def titled_now(app: AppRef, text: str, title: str) -> str:
+    """*text*, which a launch says of *app*, with the *title* that its window has by now, as the
+    reply shows it over the rows: a launch finds the window in its first moments, and the title
+    that it keeps can come later."""
+    now = " ".join(title.split())
+    return text.replace(f"'{_shown_title(app)}'", f"'{now}'", 1) if now else text
 
 
 def running_refusal(name: str, running: AppRef) -> RunningResult:

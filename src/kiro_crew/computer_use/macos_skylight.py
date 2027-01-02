@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import functools
 import logging
 import threading
 import time
@@ -412,8 +413,24 @@ def on_other_spaces(window_ids: "Iterable[int]") -> "frozenset[int]":
 
     A window on no Space (an app's hidden helper, one of a background launch, a minimized
     one on some versions) is not among them. Empty when macOS lacks one of the three reads.
+
+    Asked about many windows, macOS names every Space that one of them is on. So one question is
+    enough while none of them is elsewhere, and any other answer is looked into by halves.
     """
-    return _by_space(window_ids, current=False)
+    active, spaces_of = _space_on_screen()
+    there: list[int] = []
+    left = [[int(w) for w in window_ids]] if active else []
+    while left:
+        part = left.pop()
+        found = spaces_of(part) if part else []
+        if found is not None and set(found) <= {active}:
+            continue
+        if len(part) > 1:
+            half = len(part) // 2
+            left += [part[:half], part[half:]]
+        elif found and active not in found:
+            there += part
+    return frozenset(there)
 
 
 def on_current_space(window_ids: "Iterable[int]") -> "frozenset[int]":
@@ -421,7 +438,8 @@ def on_current_space(window_ids: "Iterable[int]") -> "frozenset[int]":
 
     A hidden app's windows and a minimized one do, and an app's helpers on no Space do not.
     """
-    return _by_space(window_ids, current=True)
+    active, spaces = _spaces_by_window(window_ids)
+    return frozenset(window_id for window_id, found in spaces.items() if active in found)
 
 
 def on_no_space(window_ids: "Iterable[int]") -> "frozenset[int]":
@@ -431,37 +449,38 @@ def on_no_space(window_ids: "Iterable[int]") -> "frozenset[int]":
     return frozenset(window_id for window_id, found in spaces.items() if not found)
 
 
-def _by_space(window_ids: "Iterable[int]", *, current: bool) -> "frozenset[int]":
-    active, spaces = _spaces_by_window(window_ids)
-    return frozenset(
-        window_id for window_id, found in spaces.items() if found and (active in found) is current
-    )
-
-
 def _spaces_by_window(window_ids: "Iterable[int]") -> "tuple[int, dict[int, list[int]]]":
     """The Space on the screen, and the Spaces of each window that could be asked about."""
-    spi = _get_spi()
-    if None in (spi.connection, spi.active_space, spi.spaces_for_windows):
-        return 0, {}
-    connection = c_int32(int(spi.connection()))
-    active = int(spi.active_space(connection))
-    if not active:
-        return 0, {}
-    asked = {int(w): _spaces_of(spi, connection, int(w)) for w in window_ids}
+    active, spaces_of = _space_on_screen()
+    asked = {int(w): spaces_of([int(w)]) for w in window_ids} if active else {}
     return active, {window_id: found for window_id, found in asked.items() if found is not None}
 
 
-def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int] | None":
-    """The ids of the Spaces *window_id* is on, or ``None`` when that could not be read."""
+def _space_on_screen() -> "tuple[int, Callable[[list[int]], list[int] | None]]":
+    """The Space on the screen, 0 when macOS does not say, and what asks :func:`_spaces_of`."""
+    spi = _get_spi()
+    if None in (spi.connection, spi.active_space, spi.spaces_for_windows):
+        return 0, lambda _window_ids: None
+    connection = c_int32(int(spi.connection()))
+    return int(spi.active_space(connection)), functools.partial(_spaces_of, spi, connection)
+
+
+def _spaces_of(
+    spi: _SkyLightSPI, connection: c_int32, window_ids: "list[int]"
+) -> "list[int] | None":
+    """The ids of the Spaces that *window_ids* are on together, or ``None`` when that could not
+    be read."""
     libs = macos_ffi._frameworks()
-    number = c_void_p(
+    numbers = [
         libs.cf.CFNumberCreate(None, macos_ffi.K_CF_NUMBER_SINT32, ctypes.byref(c_int32(window_id)))
-    )
-    if not number:
-        return None
+        for window_id in window_ids
+    ]
     array = result = None
     try:
-        array = c_void_p(libs.cf.CFArrayCreate(None, (c_void_p * 1)(number), 1, None))
+        if not all(numbers):
+            return None
+        items = (c_void_p * len(numbers))(*numbers)
+        array = c_void_p(libs.cf.CFArrayCreate(None, items, len(numbers), None))
         if not array:
             return None
         result = c_void_p(spi.spaces_for_windows(connection, _SPACES_ALL, array))
@@ -470,7 +489,7 @@ def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[
         ids = [macos_ffi.cf_number_int(item) for item in macos_ffi.cf_array_items(result)]
         return [space for space in ids if space] if all(ids) else None
     finally:
-        for ref in (result, array, number):
+        for ref in (result, array, *numbers):
             if ref:
                 libs.cf.CFRelease(ref)
 

@@ -516,8 +516,9 @@ class TestThroughTheDriver:
             _active(fakes, bool(front))
             if front is None:
                 fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = macos_ffi.AX_ERR_API_DISABLED
+            written = focus(app, element)
             stopped.append(not sent)
-            return focus(app, element)
+            return written
 
         monkeypatch.setattr(typing, "focus", comes_forward)
         call = served_call.ServedCall(refusal=lambda: "stopped" if any(stopped) else None)

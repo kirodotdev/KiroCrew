@@ -277,7 +277,9 @@ class TestTruncationFields:
 
 class TestEveryAnswerIsKept:
     @pytest.mark.parametrize(
-        "count", [memory_recall.MAX_CANDIDATES, compaction_keep.QUESTIONS_PER_REQUEST]
+        # The last is the most that one request takes. A quick task asks about a whole window.
+        "count",
+        [memory_recall.MAX_CANDIDATES, compaction_keep.QUESTIONS_PER_REQUEST, 127],
     )
     def test_a_full_request_keeps_every_answer(self, install_impl, log_home, count):  # noqa: F811
         questions = [

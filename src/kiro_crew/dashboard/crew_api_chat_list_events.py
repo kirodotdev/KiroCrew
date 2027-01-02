@@ -26,11 +26,17 @@ the last row it reported for each chat (the book) and compares each new list wit
   nothing: a busy turn moves it with each row it writes. The chat's next line names it
   in ``changed``, and the turn's end brings one, since its status changes then.
 
-Each comparison runs where the WebSocket is sent the list: after a slots broadcast
+Each list is taken where the WebSocket is sent it: after a slots broadcast
 (``_do_slots_broadcast``), and for the edits that reach patch sockets without one (a
-rename, a lineage move, a close), on the next loop step after the frame. Up to 64
-lists per state wait for comparison in observation order. On overflow, all waiting
-lists are dropped and only the newest is kept until the queue drains. One warning
+rename, a lineage move, a close), on the next loop step after the frame. It is compared
+``SETTLE_SECS`` later, with every list taken meanwhile: a person's message changes the
+list and then starts a turn, and the comparison would slow that start. The wait ends at
+once when a chat asks the person for something new (an approval, an answer, a choice), in
+the shutdown step, and before a line of a turn or of a question, which follow the waiting
+lists.
+
+Up to 64 lists per state wait for comparison in observation order. On overflow, all
+waiting lists are dropped and only the newest is kept until the queue drains. One warning
 per overflow episode names the count dropped at overflow. On the shared write
 chain, after earlier queued lines and before comparing the newest list, every
 chat-list reader is marked lost and told ``410 resync_required``. After the final
@@ -87,6 +93,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -119,6 +126,8 @@ WATCHED: Final = ("title", "model", "parent_id", "conductor", "created_at") + (
 #: The fields a change of which alone sends nothing while the chat runs.
 _QUIET_WHILE_RUNNING: Final = frozenset({"last_activity_at"})
 _TITLE: Final = "title"
+#: A row's flags that say its chat asks the person: for an approval, an answer, a choice.
+_ASKS: Final = ("pending_approval", "needs_input", "has_options")
 #: The file the shutdown step keeps the book in, beside ``instance/``.
 BOOK_FILE: Final = "chat-list-book.json"
 #: Chats one list opens that are written together. The write lock is held for each group,
@@ -127,6 +136,9 @@ _OPENED_TOGETHER: Final = 100
 #: Maximum lists waiting for comparison per state, excluding a comparison already running,
 #: and maximum lines of one kind waiting on the chain (:class:`Lines`).
 QUEUE_MAX: Final = 64
+#: Seconds from the first list that waits to the comparison of all that wait then, and
+#: for how long one read of the model ids serves.
+SETTLE_SECS: Final = 0.25
 
 
 @dataclass
@@ -135,6 +147,11 @@ class _Waiting:
 
     items: deque[tuple[object, Callable[[], None]]] = field(default_factory=deque)
     batch: object = field(default_factory=object)
+    #: Ends the newest batch's wait; ``None`` once the batch is on the chain.
+    timer: asyncio.TimerHandle | None = None
+    #: The chats that ask the person in the newest list, each with the flag that says so and
+    #: its last activity: that moves when a chat asks again and no list came in between.
+    asking: frozenset[tuple[Any, ...]] = frozenset()
     task: asyncio.Task[None] | None = None
     overflow: bool = False
 
@@ -151,13 +168,15 @@ class _Book:
     rows: dict[str, dict[str, Any]] | None = None
     #: Saved chats and chats missing from a partial list, reopened once when seen again.
     held: set[str] = field(default_factory=set)
+    #: When the owner's model ids were last read, and the ids (:func:`_context`).
+    models: tuple[float, frozenset[str]] | None = None
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
 #: The states whose instance streams the gateway's startup step prepared: only they
 #: publish, so a state no gateway serves writes nothing.
 _SERVED: weakref.WeakSet[Any] = weakref.WeakSet()
-#: The states with a comparison already asked for on the next loop step.
+#: The states whose list is already asked for on the next loop step.
 _SOON: weakref.WeakSet[Any] = weakref.WeakSet()
 #: The last turn number a slot's ``chat.turn.started`` was queued for.
 _STARTED: weakref.WeakKeyDictionary[Any, tuple[Any, int]] = weakref.WeakKeyDictionary()
@@ -170,10 +189,12 @@ def serve(state: Any) -> None:
 
 
 def stop(state: Any) -> None:
-    """The shutdown step began: publish nothing more for *state*. A change after it is
-    left to the next gateway's comparison with the book this step keeps."""
+    """The shutdown step began: publish nothing more for *state* but the lists that
+    wait, which are compared now. A change after it is left to the next gateway's
+    comparison with the book this step keeps."""
     with contextlib.suppress(TypeError):
         _SERVED.discard(state)
+        _compare_waiting(state)
 
 
 def _book(state: Any) -> _Book:
@@ -269,7 +290,9 @@ class Lines:
             self.dropped = 0
 
     def put(self, state: Any, make: Any, *, on_loop: bool = False) -> asyncio.Task[None] | None:
-        """Queue one line as :func:`_chain` does, or drop it when there is no place."""
+        """Queue one line as :func:`_chain` does, or drop it when there is no place. The lists
+        that wait were taken before it, so they come before it."""
+        _compare_waiting(state)
         if self.full(state):
             return None
         task = _chain(state, make, on_loop=on_loop)
@@ -292,10 +315,12 @@ def turn_lines(state: Any) -> Lines:
 
 
 def observe(state: Any, rows: list[dict[str, Any]]) -> None:
-    """Compare the list *rows* (the sidebar's bare rows of one slots pass) with the
-    book and write what changed. On the loop; never raises."""
+    """Have the list *rows* (the sidebar's bare rows of one slots pass) compared with the
+    book in ``SETTLE_SECS``, at once when a chat in it asks the person for something new,
+    and what changed written. On the loop; never raises."""
     try:
-        if state not in _SERVED or _loop() is None:
+        loop = _loop()
+        if state not in _SERVED or loop is None:
             return
         slots = dict(state._slots)
         partial = getattr(state, "slot_list_rebuilding", False) is True
@@ -316,21 +341,40 @@ def observe(state: Any, rows: list[dict[str, Any]]) -> None:
 
         # A turn queued since the last list separates the drains, so a later list
         # can never be compared ahead of that turn on the shared chain.
-        new_drain = (
+        new_drain = waiting.timer is None and (
             waiting.task is None
             or waiting.task.done()
             or (turn_events._NEWEST.get(state) is not waiting.task)
         )
         if new_drain:
             waiting.batch = object()
-        batch = waiting.batch
+            waiting.timer = loop.call_later(SETTLE_SECS, _compare_waiting, state)
         waiting.items.append(
-            (batch, lambda: _compare(book, owner_id, rows, slots, partial=partial))
+            (waiting.batch, lambda: _compare(book, owner_id, rows, slots, partial=partial))
         )
-        if new_drain:
-            waiting.task = _chain(state, lambda: _drain(state, waiting, batch), on_loop=True)
+        asking = frozenset(
+            (row.get("key"), flag, row.get("last_activity_ts"))
+            for flag in _ASKS
+            for row in rows
+            if row.get(flag)
+        )
+        if asking - waiting.asking:
+            _compare_waiting(state)
+        waiting.asking = asking
     except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
         logger.warning("Crew API chat list not compared: %s", type(exc).__name__)
+
+
+def _compare_waiting(state: Any) -> None:
+    """End the wait of *state*'s lists, if one has begun: their comparison takes its place
+    on the chain now, before any line queued after this. On the loop."""
+    waiting = _WAITING.get(state)
+    if waiting is None or waiting.timer is None:
+        return
+    waiting.timer.cancel()
+    waiting.timer = None
+    batch = waiting.batch
+    waiting.task = _chain(state, lambda: _drain(state, waiting, batch), on_loop=True)
 
 
 async def _drain(state: Any, waiting: _Waiting, batch: object) -> None:
@@ -358,8 +402,8 @@ async def _drain(state: Any, waiting: _Waiting, batch: object) -> None:
 
 
 def observe_soon(state: Any) -> None:
-    """Compare on the next loop step, once however often asked before it: for an edit
-    that reached patch sockets without a slots pass. Never raises."""
+    """Take the list on the next loop step, once however often asked before it: for an
+    edit that reached patch sockets without a slots pass. Never raises."""
     try:
         loop = _loop()
         if state not in _SERVED or loop is None or state in _SOON:
@@ -474,9 +518,10 @@ def _write_all(lines: list[tuple[str, dict[str, Any]]], keys: tuple[str, ...]) -
         log.announce_all(lines, None, keys)
 
 
-def _context(owner_id: str) -> tuple[bytes, frozenset[str], Any, bool, str]:
+def _context(book: _Book, owner_id: str) -> tuple[bytes, frozenset[str], Any, bool, str]:
     """The id key, the owner's model ids, the owner test, the Shared Crew flag and this
-    Kiro Crew's id: what :func:`crew_api_chat_rows.build` takes. Blocks."""
+    Kiro Crew's id: what :func:`crew_api_chat_rows.build` takes. The model ids, whose read
+    opens every agent file, serve for ``SETTLE_SECS``; the rest is read anew. Blocks."""
     from kiro_crew.dashboard import crew_api_chat_rows
     from kiro_crew.dashboard.crew_api_chats import owner_test
     from kiro_crew.dashboard.crew_api_instance import _instance_id
@@ -485,9 +530,12 @@ def _context(owner_id: str) -> tuple[bytes, frozenset[str], Any, bool, str]:
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
 
+    if book.models is None or time.monotonic() - book.models[0] >= SETTLE_SECS:
+        ids = frozenset(row["id"] for row in usable_models())
+        book.models = time.monotonic(), ids
     return (
         crew_api_chat_rows.id_key(_get_secret()),
-        frozenset(row["id"] for row in usable_models()),
+        book.models[1],
         owner_test(owner_principal_ids(owner_id)),
         preview_enabled(),
         _instance_id(),
@@ -503,10 +551,12 @@ def _kept(row: Mapping[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _build(owner_id: str, rows: list[dict[str, Any]], slots: Mapping[str, Any]) -> dict[str, Any]:
+def _build(
+    book: _Book, owner_id: str, rows: list[dict[str, Any]], slots: Mapping[str, Any]
+) -> dict[str, Any]:
     from kiro_crew.dashboard import crew_api_chat_rows
 
-    key, models, is_owner, shared, instance = _context(owner_id)
+    key, models, is_owner, shared, instance = _context(book, owner_id)
     built = crew_api_chat_rows.build(
         rows,
         slots,
@@ -544,7 +594,7 @@ def _compare(
     A *partial* list closes nothing and holds chats it lacks. The first complete
     list after the restore closes saved chats that never returned, without a
     preceding chat.created, and clears the held set."""
-    built = _build(owner_id, rows, slots)
+    built = _build(book, owner_id, rows, slots)
     if book.rows is None:
         book.rows = _load_book()
         if book.rows is None:
@@ -699,7 +749,9 @@ def _turn(book: _Book, owner_id: str, row: dict[str, Any], slot: Any, turn: int 
             book.rows = None
             return
         book.held = set(book.rows)
-    built = _build(owner_id, [row], {row["key"]: slot}) if isinstance(row.get("key"), str) else {}
+    built = (
+        _build(book, owner_id, [row], {row["key"]: slot}) if isinstance(row.get("key"), str) else {}
+    )
     if not built:
         return
     chat, built_row = next(iter(built.items()))

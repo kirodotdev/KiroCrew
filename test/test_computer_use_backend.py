@@ -431,7 +431,12 @@ class TestPlatformSelection:
           reads no flag: it asks :func:`platform_id_for_current_os`, so which child
           it spawns comes from the selector's own answer;
         * ``annotation_proc.py`` is the desktop agent's drawing child, a process of its own
-          like those two: it reads ``IS_MACOS``, and writes a line and exits elsewhere.
+          like those two: it reads ``IS_MACOS``, and writes a line and exits elsewhere;
+        * ``work_interval_macos.py`` guards its load of AudioToolbox the same way: off macOS
+          nothing is loaded and no call is made;
+        * ``urgency.py`` is what ``render.py`` and ``structured.py``, which every platform
+          shares, name in its place: off macOS it leaves their functions as they are and
+          does not import that module.
 
         An extra reader anywhere else fails here. Matched by AST attribute access,
         not substring: the driver docstrings NAME these flags to explain how the
@@ -476,6 +481,8 @@ class TestPlatformSelection:
             "overlay_proc.py": {"IS_MACOS"},
             "overlay_win_proc.py": {"IS_WINDOWS"},
             "annotation_proc.py": {"IS_MACOS"},
+            "work_interval_macos.py": {"IS_MACOS"},
+            "urgency.py": {"IS_MACOS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
             "windows_desktop.py": {"IS_WINDOWS"},

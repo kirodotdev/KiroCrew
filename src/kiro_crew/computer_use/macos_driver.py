@@ -810,7 +810,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     ) -> DriverResult:
         """Activate the addressed element through accessibility — no pointer at all.
 
-        *press_only*: one ``AXPress`` of this very element and nothing in its place.
+        *press_only*: one ``AXPress`` of this very element and nothing in its place. A fast
+        run is held to that too, or to the selection where a click selects.
         *at*: the point the element, *itself*, was found at. Nothing is sent when another
         control is there by now. *alone*: nothing is pressed in its place.
 
@@ -851,9 +852,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         instead, as a pointer click does, when :func:`ax_select_macos.routes` says so:
         the ladder's ``AXOpen`` would open a Finder row. :func:`ax_select_macos.select`
         hands it back to the ladder only when accessibility says the row cannot be
-        selected or it is on a web page; it refuses a row that reports disabled right
-        now through :func:`_reports_disabled`, as the ladder does. A double click still
-        runs the ladder, which is how it opens the item.
+        selected or it is on a web page, and a fast run ends there; it refuses a row that
+        reports disabled right now through :func:`_reports_disabled`, as the ladder does. A
+        double click still runs the ladder, which is how it opens the item.
 
         In a text or password field these clicks send ``AXPress`` or no action: most list
         ``AXConfirm`` in its place, which submits their text, as Return does. A left click
@@ -866,7 +867,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         field = _in_a_field(rec, button)
         if field:
             ladder = (AX_PRESS_ACTION,)
-        # What was judged for a fast run is one press of this very element.
+        selects = not press_only and ax_select_macos.routes(rec, button, count)
+        # What was judged for a fast run is one press, or the selection, of this very element.
         press_only = press_only or structured.guarded()
         if press_only:
             ladder = (AX_PRESS_ACTION,)
@@ -877,10 +879,17 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         ):
             if isinstance(element, DriverResult):
                 return element
-            if not press_only and ax_select_macos.routes(rec, button, count):
-                selected = ax_select_macos.select(app, rec, element, disabled=_reports_disabled)
+            if selects:
+                selected = ax_select_macos.select(
+                    app, rec, element, disabled=_reports_disabled, ask=_ask_last
+                )
                 if selected is not None:
                     return selected
+                if press_only:
+                    # Nothing stands in for the selection that was judged.
+                    return _action_failed(
+                        app, rec, AX_PRESS_ACTION, macos_ffi.AX_ERR_ACTION_UNSUPPORTED
+                    )
             # ``advertised`` is what the element SAYS it supports. Preferred over
             # blind attempts so an unsupported action is skipped without a
             # round-trip — but an advertised action can still fail, so the result
@@ -901,9 +910,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             for action in ladder:
                 if (page or advertised) and action not in advertised:
                     continue
-                served_call.check()
-                structured.gate()  # asks the same again last, where a yes counts as sent
-                err, timed_out = macos_ffi.ax_perform_bounded(element, action)
+                err, timed_out = macos_ffi.ax_perform_bounded(element, action, ask=_ask_last)
                 if timed_out:
                     return _timed_out_press(app, _sent_text(rec.index, action))
                 if err == macos_ffi.AX_ERR_SUCCESS:
@@ -922,9 +929,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # node can perform a press it never listed.
                 if not page and not field and not any(a in advertised for a in ladder):
                     last_action = ladder[0]
-                    served_call.check()
-                    structured.gate()  # asks the same again last, where a yes counts as sent
-                    last_err, timed_out = macos_ffi.ax_perform_bounded(element, last_action)
+                    last_err, timed_out = macos_ffi.ax_perform_bounded(
+                        element, last_action, ask=_ask_last
+                    )
                     if timed_out:
                         return _timed_out_press(app, _sent_text(rec.index, last_action))
                     if last_err == macos_ffi.AX_ERR_SUCCESS:
@@ -1023,7 +1030,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     or _keys_need_screen(app, rec, element)
                     or not other_space_macos.has_keys(app)
                 )
-                seen = type_text_macos.look(app, element, words, budget) if borrow else None
+                finds = rec.subrole == type_text_macos.SEARCH_FIELD
+                seen = type_text_macos.look(app, element, words, budget, finds) if borrow else None
                 # Focus the addressed element first, so the keystrokes land
                 # where the model aimed rather than wherever the target app
                 # last had focus.
@@ -1052,6 +1060,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                         if counted:
                             raise ComputerUseError(f"{cut} {counted}.") from cut
                         raise
+                if finds:
+                    type_text_macos.await_found(aim.borrowed)
             if counted and sent < len(words):
                 note += f". {counted}"
             return DriverResult(
@@ -1723,8 +1733,9 @@ def _ancestor_press(
                 continue
             if page_of is not None and not chromium_page_macos.lists_press(page_of, parent):
                 continue
-            served_call.check()
-            err, timed_out = macos_ffi.ax_perform_bounded(parent, AX_PRESS_ACTION)
+            err, timed_out = macos_ffi.ax_perform_bounded(
+                parent, AX_PRESS_ACTION, ask=served_call.check
+            )
             if timed_out:
                 return _ANCESTOR_TIMED_OUT
             if err == macos_ffi.AX_ERR_SUCCESS:
@@ -1742,6 +1753,12 @@ def _first_ladder_action(ladder: "tuple[str, ...]", advertised: "set[str]") -> s
     verb blind. The disabled refusal names this verb, so it says what was held back.
     """
     return next((a for a in ladder if not advertised or a in advertised), ladder[0])
+
+
+def _ask_last() -> None:
+    """Raise when the press or the selection of this call may not be sent any more."""
+    served_call.check()
+    structured.gate()  # asks the same again last, where a yes counts as sent
 
 
 def _refuses_while_disabled(element: object, action: str) -> bool:

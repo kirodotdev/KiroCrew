@@ -118,6 +118,12 @@ observations that a locked session shows no app's windows and that from macOS 14
 the screen saver and display sleep lock the session even with no password set.
 No code from trycua/cua is copied.
 
+The macOS accessibility walk (src/kiro_crew/computer_use/snapshot_macos.py with
+src/kiro_crew/computer_use/macos_ffi_batch.py beside it) asks an element for
+several attributes in one request, the approach trycua/cua
+(https://github.com/trycua/cua, MIT License) takes for its own walk. No code is
+copied from it.
+
 The Windows computer-use launch (src/kiro_crew/computer_use/launch_windows.py)
 asks for the launched application's first window to be shown without
 activation, the approach trycua/cua (https://github.com/trycua/cua, MIT

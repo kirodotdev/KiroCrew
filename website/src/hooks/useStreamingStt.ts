@@ -374,7 +374,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
    * the next step is built: false stops the tracks, closes what the start built
    * as a cancel does and starts nothing, for a start whose asker gave it up
    * while it waited. `socket` opens another one in speech-to-text's place, for a session that
-   * takes the same sound and `stop` and answers `ready`, `final` and `error` as it does.
+   * takes the same sound and `stop` and answers `ready`, `final` and `error` as it does. It is
+   * opened first, and the microphone beside it.
    */
   const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean; socket?: () => WebSocket }) => {
     if (!streamingSupported) return false
@@ -397,25 +398,37 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     const session = { cancelled: false }
     sessionRef.current = session
     const unwanted = () => opts?.wanted?.() === false
-    let stream: MediaStream
-    try {
-      stream = await acquireMicStream()
-    } catch (e) {
-      // Only the still-current start surfaces the error; a superseded one is moot.
-      if (sessionRef.current === session && !session.cancelled) onErrorRef.current?.(humanizeMicError(e))
-      return false
+    /** No newer start, no cancel, and a socket opened before the microphone is still there. */
+    const goesOn = () => sessionRef.current === session && !session.cancelled && (!opts?.socket || wsRef.current !== null)
+    /** The microphone this start records from, or null when there is none for it. */
+    const openMic = async (): Promise<MediaStream | null> => {
+      let opened: MediaStream
+      try {
+        opened = await acquireMicStream()
+      } catch (e) {
+        // Only the still-current start surfaces the error; a superseded one is moot.
+        if (goesOn()) onErrorRef.current?.(humanizeMicError(e))
+        return null
+      }
+      // Superseded or cancelled DURING the acquire: don't build a live socket for a
+      // session the user already restarted or cancelled, or one its asker no longer
+      // wants. Release the mic and bail.
+      if (!goesOn() || unwanted()) {
+        opened.getTracks().forEach(t => t.stop())
+        return null
+      }
+      streamRef.current = opened
+      watchTrack(opened)
+      onDeviceRef.current?.(opened.getAudioTracks()[0]?.label || '', activeDeviceId(opened))
+      levelStopRef.current = createLevelMeter(opened, v => onLevelRef.current?.(v), sampleRef)
+      return opened
     }
-    // Superseded or cancelled DURING the acquire — don't build a live socket for a
-    // session the user already restarted or cancelled, or one its asker no longer
-    // wants. Release the mic and bail.
-    if (sessionRef.current !== session || session.cancelled || unwanted()) {
-      stream.getTracks().forEach(t => t.stop())
-      return false
-    }
-    streamRef.current = stream
-    watchTrack(stream)
-    onDeviceRef.current?.(stream.getAudioTracks()[0]?.label || '', activeDeviceId(stream))
-    levelStopRef.current = createLevelMeter(stream, v => onLevelRef.current?.(v), sampleRef)
+    // A session with a socket of its own signs in before it is `ready`, which takes longer
+    // than a microphone takes to open: its socket does not wait for that. Speech-to-text
+    // keeps the microphone first, since a recogniser can end a stream that hears nothing for
+    // 15 seconds, and the browser's question for the microphone can stay open longer.
+    let stream = opts?.socket ? null : await openMic()
+    if (!stream && !opts?.socket) return false
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
@@ -614,6 +627,11 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       onErrorRef.current?.(i18nT('hooks.useStreamingStt.stt_connection_error'))
       rejectReady(new Error('ws connection failed'))
     }
+
+    // Beside that socket, whose frames have their handlers by now. It gets nothing before the
+    // microphone is on, and closes when this start gets none.
+    stream ??= await openMic()
+    if (!stream) return goesOn() ? giveUp() : false
 
     const ctx = new AudioContext()
     ctxRef.current = ctx

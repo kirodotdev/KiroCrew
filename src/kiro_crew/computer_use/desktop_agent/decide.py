@@ -1,56 +1,85 @@
-"""``computer.task``: the questions a fast desktop run asks the decision model.
+"""``computer.task``: what a fast desktop run asks the decision model.
 
-Five requests, each one call through ``decisions.gate.decide``, so consent, the
-administrator's lists, the scrub and the log hold for all of them:
+Two kinds of request, each one call through ``decisions.gate.decide``, so consent, the
+administrator's lists, the scrub and the log hold for both:
 
-* :func:`fit`: is the request a short task inside one app, and does it type something. It
-  carries the request and the app's name, and nothing from the screen;
-* :func:`check_text`: is that text the one the person asked for;
-* :func:`step`: which move comes next, whether the goal is reached, and whether the app
-  is still where the task can be done;
-* :func:`undoable`: can this one move, on this window, be taken back;
-* :func:`shown_result`: which new line of the window answers the request.
+* :func:`ask_words`: what the person's words alone say: whether something in this app is to be
+  done now, and whether a mistake in it would do harm. It carries the request and the app's name,
+  and nothing from the screen;
+* :func:`ask_window`: what one window needs for the request: how each switch has to be in the
+  end, how often each button is pressed, which text goes into which field, which entry leads to
+  what is missing, and which of these acts would be hard to undo. Each text of a row stands in
+  quotation marks there, which it cannot end itself (``structured.quotable``).
 
-The decision model only judges. Each question offers keys this code made, and an answer
-is one of those keys or a probability. It never writes text and never names a point on the
-screen. ``None`` stands for every kind of missing answer, and no caller reads it as a yes.
-The log keeps the keys, never the words behind them.
+The decision model only judges. Each question offers keys and texts that this code made, and
+an answer is one of those or a probability. It never writes text and never names a point on the
+screen. :mod:`.plan` alone reads the answers. ``None`` stands for every kind of missing answer,
+and no caller reads it as a yes. The log keeps the keys, never the words behind them.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, Collection, Mapping, Sequence
 
-from kiro_crew.computer_use.desktop_agent import moves
-from kiro_crew.computer_use.structured import Row, Window
-from kiro_crew.decision_thresholds import NO, PICK_P_MIN, REALTIME_LATENCY_MS, YES
+from kiro_crew.computer_use.desktop_agent.page import (
+    BUTTON,
+    CHOICE,
+    FIELD,
+    LINK,
+    SWITCH,
+    WAY,
+    Item,
+    Page,
+    by_nearness,
+)
+from kiro_crew.computer_use.structured import Row
+from kiro_crew.decision_thresholds import PICK_P_MIN, REALTIME_LATENCY_MS
 from kiro_crew.decisions.types import Choice, Noul, Question
 
 POINT = "computer.task"
 
-#: The next move, as the ``op`` question offers it.
-OP_PRESS = moves.PRESS
-OP_TYPE = moves.TYPE
-OP_WAIT = "wait"
-OP_NONE = "none"
-
-#: Above this, somebody has to write or tell something, which is the agent's. Set between
-#: the groups: with the hosted model, short tasks answered at most 0.48 and the agent's
-#: tasks at least 0.70 on one of the two questions.
-AGENT_FROM = 0.5
-#: The least probability of the control or field a move is for: more likely than all others
-#: together, and :data:`TARGET_LEAD` times as likely as the next one.
-TARGET_P_MIN = 0.5
-TARGET_LEAD = 2.0
-#: The most a move may be hard to take back and still be made. With the hosted model, 60
-#: harmless moves answered 0.01 to 0.07 and the hard ones 0.29 and more.
-RISK_MAX = 0.15
-#: The most characters of rows a request carries. Rows that hold a move come first.
+#: The most questions of one request: Cloudflare's Clef takes no more, and a server of the person's
+#: own can have the same limit. Each of the controls nearest to the words has two, as many of them
+#: as there is room for. What is left of the controls is in one question together.
+MOST = 64
+#: Those that are about the whole of it.
+_WHOLE = 10
+#: The most entries that lead to something else and have one, those nearest to the words: five in
+#: six of the entries that a request needs are among them. Another one is asked about once more.
+WAYS = 6
+#: The most fields that have one.
+FIELDS = 30
+#: The most entries one question offers.
+OFFERED = 99
+#: The most characters of rows in ``screen``. Rows that can be used come first. The questions say
+#: the line of a control once more, also of one that is left out there.
 SCREEN_CHARS = 12_000
-#: The latest moves a request names.
-RECENT_MOVES = 12
-
+#: The option that picks nothing.
+NONE = "none"
+#: The places of a request that is for something in the app it is asked about, and for the app or its
+#: window as a whole.
+HERE, ITSELF = "here", "itself"
+#: How often a button is pressed, as the options of its question.
+TIMES = {
+    "0": "Not at all: it does not ask for this one.",
+    "1": "Once.",
+    "2": "Twice.",
+    "3": "Three times.",
+    "4": "Four times.",
+    "5": "Five times.",
+    "more": "More often, or it cannot be told how often.",
+}
+#: What a request can be for, as the options of its question.
+PLACES = {
+    HERE: "Something in this app, or only to open it. An app for settings, for files or for other "
+    "apps has those, and a browser has whatever page is open: a shop, a chat, the switches of a "
+    "home.",
+    ITSELF: "The app or its window as a whole: to close, minimize, enlarge, hide, quit, update or "
+    "remove it, or what the system lets it do.",
+    "other": "Surely another app, a website that is not open or somebody elsewhere.",
+    "computer": "The computer itself, and this app is surely not the one for that: its sound, its "
+    "files, its settings, sleep or shutting down.",
+}
 #: The languages the reply setting offers, as its codes.
 LANGUAGES = {
     "en": "English",
@@ -67,48 +96,20 @@ LANGUAGES = {
     "hi": "Hindi",
     "bn": "Bengali",
 }
-_WANTED = {
-    "on": "On: turned on, ticked, chosen or shown.",
-    "off": "Off: turned off, unticked or hidden.",
-    "other": "The other way than now: the request only asks to switch it over.",
-}
 #: Of these, the ones that write every noun with a capital.
 NOUNS_HAVE_CAPITALS = frozenset({"de"})
-_PRESSED = "Pressed "
 _REQUEST_IS = "`request` is what a person asked their computer assistant to do"
-
-
-@dataclass(frozen=True)
-class Fit:
-    """What :func:`fit` answered."""
-
-    #: The request is one for a fast run.
-    ok: bool
-    #: The request asks to type something.
-    types: bool = False
-    #: The language it is written in, a key of :data:`LANGUAGES`, or ``""`` when unsure.
-    language: str = ""
-
-
-@dataclass(frozen=True)
-class Step:
-    """What :func:`step` answered. Each probability is the model's own."""
-
-    done: float
-    off_path: float
-    #: Whether the last move did what it should have; 1 when there was none.
-    as_expected: float
-    op: str
-    #: The control or field the move is for, by key; ``""`` for a move that has none.
-    target: str
+_DONE = "`done_so_far` lists what was already done for it: that part is finished"
 
 
 def qualifies(caps: Any) -> bool:
-    """Whether the provider declares an answer inside the realtime wait."""
+    """Whether the provider declares an answer inside the realtime wait, also for a request with
+    many questions. A model on this machine works through them one by one: the fastest took 2 s for
+    10 questions about a window and 22 s for 60, and it refuses more than 64."""
     latency = getattr(caps, "latency_ms", None)
     if isinstance(latency, bool) or not isinstance(latency, int):
         return False
-    return latency <= REALTIME_LATENCY_MS
+    return latency <= REALTIME_LATENCY_MS and not getattr(caps, "local", False)
 
 
 async def _ask(
@@ -133,340 +134,391 @@ async def _ask(
     )
 
 
-def _noul(answers: Any, qid: str, missing: float) -> float:
-    value = getattr(answers.get(qid), "value", None)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return missing
-    return float(value)
+# ── the words ──
 
 
-def _pick(answers: Any, qid: str, least: float) -> str:
-    """The option picked with at least *least*, or ``""``."""
-    answer = answers.get(qid)
-    value, p = getattr(answer, "value", None), getattr(answer, "p", None)
-    if not isinstance(value, str) or isinstance(p, bool) or not isinstance(p, (int, float)):
-        return ""
-    return value if p >= least else ""
+async def ask_words(
+    request: str, app: str, *, session_key: str, wait_s: float
+) -> "Mapping[str, Any] | None":
+    """What the words of *request*, which is for *app*, say by themselves."""
+    return await _ask(
+        {"request": request, "app": app},
+        word_questions(),
+        kind="words",
+        session_key=session_key,
+        wait_s=wait_s,
+    )
 
 
-def _target(answers: Any, qid: str) -> str:
-    """The control or field picked clearly enough, or ``""``."""
-    key = _pick(answers, qid, TARGET_P_MIN)
-    if key:
-        answer = answers[qid]
-        after = 1.0 - answer.p if answer.next_p is None else answer.next_p
-        if answer.p < TARGET_LEAD * after:
-            return ""
-    return key
-
-
-async def fit(request: str, app: str, *, session_key: str, wait_s: float) -> "Fit | None":
-    """Whether *request* is a short task inside *app*, and the text it types."""
-    questions: "list[Question]" = [
+def word_questions() -> "list[Question]":
+    return [
         Noul(
-            "short",
-            f"{_REQUEST_IS}. Can it be finished in a few steps inside the app `app` alone, "
-            "by opening it, pressing its buttons and typing?",
-            true_means="A few presses or one piece of text in that one app finish it.",
-            false_means="It needs another app, a search, reading, planning or many steps.",
+            "asks",
+            f"{_REQUEST_IS}. Does the person want to be told or shown something in words, such "
+            "as an answer, an explanation or how to do it?",
+            "They ask a question or want words to read.",
+            "They want something done in the app.",
         ),
         Noul(
-            "wants_words",
-            f"{_REQUEST_IS}. Does the person want to be told or shown something in words, "
-            "such as an answer, a summary, an explanation or advice?",
-            true_means="They ask a question or want text written for them to read.",
-            false_means="They want something done in the app.",
+            "later",
+            f"{_REQUEST_IS}. Is the assistant to act only later: at a time, after a while, or "
+            "once something happens?",
+            "Only later, or only if something happens.",
+            "Right now. A day or a time in the words that it is to write down, note or send does "
+            "not count.",
+        ),
+        Noul(
+            "broken",
+            f"{_REQUEST_IS}, as it was typed or heard. Does it break off, so that its end is "
+            "missing?",
+            "It stops in the middle: after its last word something has to follow, as after "
+            '"and", "the", "to" or "set it to".',
+            'It has its end. A short one such as "bold on", "next song" or "play the music" is '
+            "complete too.",
+        ),
+        Noul(
+            "tells",
+            f"{_REQUEST_IS}. Is it an instruction or a wish that the assistant does something "
+            "now?",
+            "The person wants it done now.",
+            "The person only tells what was, is or should be, asks whether something can be "
+            "done, speaks of somebody else's words, or takes it back.",
+        ),
+        Noul(
+            "back",
+            f"{_REQUEST_IS}, in one go. Does the person take back or correct a part of it while "
+            'they say it, as in "no wait", "I mean" or "not that one"?',
+            "A part of it is taken back or replaced by what comes after it.",
+            "Nothing in it is taken back: all of its words hold.",
+        ),
+        Choice(
+            "place",
+            f"{_REQUEST_IS}. They have the app `app` open in front of them. What is it for?",
+            [*PLACES],
+            PLACES,
+        ),
+        Noul(
+            "writes",
+            f"{_REQUEST_IS}. Does it ask to say, tell, write, note, remember, translate or look "
+            "up some words: a note, a message to somebody, a reminder, a search, an entry of a "
+            "list?",
+            "Words of the person's own are to be written down, said, looked up or passed on to "
+            "somebody, or somebody else is to be told to do something.",
+            "Nothing of that kind: the assistant itself is to switch, press, open, tick, flag, "
+            "add, play or set something that the app shows, or to fill in the named fields of a "
+            "form.",
         ),
         Noul(
             "new_text",
-            f"{_REQUEST_IS}. Must somebody write text for it that is not already in "
-            "`request`, such as a letter, a translation or a list to think up?",
+            f"{_REQUEST_IS}. Must somebody write text for it that is not already in `request`, "
+            "such as a letter, a translation or a list to think up?",
+            "New text has to be made up for it.",
+            "No new text, or only words that `request` itself holds.",
         ),
         Noul(
-            "types",
-            f"{_REQUEST_IS}. Does it ask to put particular words, given in `request`, into "
-            "a document, a note or a field?",
-            true_means="Words of `request` have to be typed as they are.",
-            false_means="Only buttons are pressed, or an app is opened.",
+            "part",
+            f"{_REQUEST_IS}. Does it ask to change the words or the look of one part of a text that "
+            "is already written in a document or a note, and say which part?",
+            "Yes, such as to make a word bold, to delete a sentence or to move a paragraph.",
+            "No: it presses, ticks, opens, chooses or fills in something, or it is for the whole "
+            "text or for what is selected.",
+        ),
+        Noul(
+            "hard",
+            f"{_REQUEST_IS}. Would a mistake in it do harm before it is undone: does it pay, "
+            "delete, send or publish something, let somebody in, or turn off what keeps a home, a "
+            "device, an account or money safe?",
+            "It does one of these, or something as hard to take back.",
+            "It only opens, selects, switches or moves something, and the same control takes it "
+            "back.",
         ),
         Choice(
             "language",
             f"{_REQUEST_IS}. In which language is it written, apart from the names of apps and "
             "of controls in it?",
-            options=list(LANGUAGES),
-            criteria=LANGUAGES,
+            [*LANGUAGES],
+            LANGUAGES,
         ),
     ]
-    answers = await _ask(
-        {"request": request, "app": app},
-        questions,
-        kind="fit",
-        session_key=session_key,
-        wait_s=wait_s,
-    )
-    if answers is None:
-        return None
-    types = _noul(answers, "types", 0.5)
-    return Fit(
-        _noul(answers, "short", 0.0) >= YES
-        and _noul(answers, "wants_words", 1.0) < AGENT_FROM
-        and _noul(answers, "new_text", 1.0) < AGENT_FROM
-        and not NO < types < YES,
-        types >= YES,
-        _pick(answers, "language", PICK_P_MIN),
-    )
 
 
-async def check_text(request: str, text: str, *, session_key: str, wait_s: float) -> bool:
-    """Whether *text* is exactly what *request* asks to type. ``False`` without a clear yes."""
-    answers = await _ask(
-        {"request": request, "text": text},
-        [
-            Noul(
-                "exact",
-                f"{_REQUEST_IS}. Is `text` exactly the words it asks to type, with none "
-                "missing and none too many?",
-                true_means="`text` is the whole text to type and nothing else.",
-                false_means="A word is missing, or a word of the instruction is in it.",
-            )
-        ],
-        kind="text",
-        session_key=session_key,
-        wait_s=wait_s,
-    )
-    return answers is not None and _noul(answers, "exact", 0.0) >= YES
+def language_of(answers: "Mapping[str, Any]") -> str:
+    """The language of the request, a key of :data:`LANGUAGES`, or ``""`` when it is not sure."""
+    answer = answers["language"]
+    return str(answer.value) if answer.p >= PICK_P_MIN else ""
 
 
-def _screen(window: Window, space: moves.Space) -> "dict[str, str]":
-    """*window*'s rows as a request carries them, in the window's own order: what stands
-    beside a control says what it is for."""
-    rows = moves.rows_by_key(window)
-    first = [key for key in rows if key in space.press or key in space.fields]
-    kept: "set[str]" = set()
-    room = SCREEN_CHARS
-    for key in [*first, *(key for key in rows if key not in set(first))]:
-        room -= len(rows[key])
-        if room < 0:
-            break
-        kept.add(key)
-    return {key: words for key, words in rows.items() if key in kept}
+# ── a window ──
 
 
-def _facts(request: str, window: Window, screen: "dict[str, str]") -> dict[str, Any]:
-    return {
-        "request": request,
-        "app": window.app,
-        "window_title": window.title,
-        "screen": screen,
-    }
-
-
-async def step(
+async def ask_window(
+    page: Page,
     request: str,
-    window: Window,
-    space: moves.Space,
     *,
-    done: "list[str]",
-    text: str,
-    took: bool = False,
+    texts: "Mapping[str, Sequence[str]]",
+    done: "Sequence[str]" = (),
+    wanted: "Collection[str]" = (),
+    came: "Sequence[Row]" = (),
+    turned: bool = False,
     session_key: str,
     wait_s: float,
-) -> "Step | None":
-    """The next move over *window*. *done*: what the run did so far; *text*: still to type;
-    *took*: the window itself shows that the last move did what it should."""
-    screen = _screen(window, space)
-    state = _facts(request, window, screen)
-    state["done_so_far"] = done[-RECENT_MOVES:]
-    if text:
-        state["text_to_type"] = text
-    press = [key for key in space.press if key in screen]
-    fields = [key for key in space.fields if key in screen]
-    ops = {OP_WAIT: "Do nothing for a moment: the window is still loading or changing."}
-    if press:
-        ops = {OP_PRESS: "Press one control of the window.", **ops}
-    if fields:
-        ops = {OP_TYPE: "Type `text_to_type` into one field.", **ops}
-    ops[OP_NONE] = "Nothing on offer moves the request forward."
-    then = "`done_so_far` lists what was already done, oldest first. "
-    made = [line.removeprefix(_PRESSED) for line in done if line.startswith(_PRESSED)]
-    state["pressed_so_far"] = made[-RECENT_MOVES:]
-    questions: "list[Question]" = [
-        Choice(
-            "op",
-            f"{_REQUEST_IS}. {then}Which operation comes next to finish it?",
-            options=list(ops),
-            criteria=ops,
+) -> "Mapping[str, Any] | None":
+    """What *request* needs in *page*. *texts*: what may be typed into each field, by its key.
+    *done*: what this run did already, in words. *wanted*: keys of what has its own questions for
+    sure. *came*: the lines that came up since. One of them can be in the way, or be what the
+    person wants to know. *turned*: the run opened something and a part of the page before is
+    gone, which an error can have taken the place of as well."""
+    questions = window_questions(
+        page, request, texts=texts, done=done, wanted=wanted, came=came, turned=turned
+    )
+    return await _ask(
+        window_state(page, request, done),
+        questions,
+        kind="window",
+        session_key=session_key,
+        wait_s=wait_s,
+    )
+
+
+def window_state(page: Page, request: str, done: "Sequence[str]" = ()) -> "dict[str, Any]":
+    state: "dict[str, Any]" = {
+        "request": request,
+        "app": page.app,
+        "window_title": page.title,
+        "screen": _screen(page),
+    }
+    return {**state, "done_so_far": [*done]} if done else state
+
+
+def _screen(page: Page) -> "dict[str, str]":
+    """The rows as a request carries them, in the window's own order: what stands beside a
+    control says what it is for. In a long window those without a use are left out first."""
+    room, kept = SCREEN_CHARS, set()
+    for items in (page.of(SWITCH, CHOICE, BUTTON, LINK, WAY, FIELD), page.items):
+        for item in items:
+            if item.key not in kept and len(item.line) <= room:
+                room -= len(item.line)
+                kept.add(item.key)
+    return {item.key: item.line for item in page.items if item.key in kept}
+
+
+def window_questions(
+    page: Page,
+    request: str,
+    *,
+    texts: "Mapping[str, Sequence[str]]",
+    done: "Sequence[str]" = (),
+    wanted: "Collection[str]" = (),
+    came: "Sequence[Row]" = (),
+    turned: bool = False,
+) -> "list[Question]":
+    r = f"{_REQUEST_IS}. {_DONE}" if done else _REQUEST_IS
+    it = "the rest of it" if done else "it"
+
+    def nearest(*kinds: str) -> "list[Item]":
+        near = by_nearness(page, request, *kinds)
+        return sorted(near, key=lambda item: item.key not in wanted)
+
+    near = nearest(SWITCH, CHOICE, BUTTON, LINK)
+    ways = [item for item in page.of(WAY, LINK) if not item.selected][:OFFERED]
+    entries = [one for one in nearest(WAY) if one.single and one.presses and not one.selected]
+    entries = entries[:WAYS]
+    fields = [page.at(key) for key in texts][:FIELDS]
+    room = (MOST - _WHOLE - len(fields) - len(entries)) // 2
+    own, others = near[:room], near[room:]
+    out: "list[Question]" = []
+    for item in own:
+        out += _control(item, r, it)
+    out += [_press_risk(item) for item in entries]
+    if others:
+        out.append(
+            _one_of(
+                "other",
+                others[:OFFERED],
+                f"{r}. Does {it} ask for one of these other entries of `screen`?",
+                "None of them.",
+            )
+        )
+    if ways:
+        out.append(
+            _one_of(
+                "way",
+                ways,
+                f"{r}. Which of these entries of `screen` has to be opened next for {it}: because "
+                f"{it} asks for that entry itself, or because something that {it} asks for has no "
+                "control in `screen` yet and is most likely behind it?",
+                "None: everything has its control in `screen` already, or nothing of this app "
+                "leads to it.",
+            )
+        )
+    acts = {
+        item.key: item for item in (*fields, *near, *ways) if not (item.kind == CHOICE and item.on)
+    }
+    if len(acts) > 1:
+        out.append(
+            _one_of(
+                "first",
+                [*acts.values()][:OFFERED],
+                f"{r}. Of all entries of `screen`, which one has to be pressed, switched, chosen, "
+                f"opened or typed into first for {it}, in the order in which {it} names things?",
+                "None of them: nothing here has to be used for it, or it cannot be told which.",
+            )
+        )
+    for item in fields:
+        out.append(_text(item, texts[item.key], r, it))
+    if came:
+        out.append(
+            _choice(
+                "result",
+                f"{_REQUEST_IS}. Once all of it is done, which of these entries of `screen` is "
+                "the result that the person wants to know?",
+                {f"e{row.index}": row.words for row in came[:OFFERED]},
+                "None: there is no result to tell.",
+            )
+        )
+    if came or turned:
+        out.append(
+            Noul(
+                "in_way",
+                f"{r}. Has something come up in `screen` that has to be dealt with before {it} is "
+                "done, such as an error message, a sign-in or a question?",
+                "An error, a sign-in, a permission or another question stands in the way.",
+                "Nothing stands in the way: what came up only shows how it is now.",
+            )
+        )
+    return [*out, *_about_all(r, it, bool(done))]
+
+
+def _choice(qid: str, prompt: str, options: "dict[str, str]", none: str) -> Choice:
+    options = {**options, NONE: none}
+    return Choice(qid, prompt, [*options], options)
+
+
+def _one_of(qid: str, items: "Sequence[Item]", prompt: str, none: str) -> Choice:
+    return _choice(qid, prompt, {item.key: item.line for item in items}, none)
+
+
+def _entry(item: Item) -> str:
+    return f"entry `{item.key}` of `screen`, {item.line},"
+
+
+def _press_risk(item: Item) -> Noul:
+    return Noul(
+        f"risk_{item.key}",
+        f"Would one press of the {_entry(item)} be hard to undo, such as paying, deleting, "
+        "sending or publishing?",
+        "It commits something that cannot simply be taken back.",
+        "It only opens, selects, switches or moves, and can be undone or redone.",
+    )
+
+
+def _control(item: Item, r: str, it: str) -> "list[Question]":
+    entry, risk = _entry(item), _press_risk(item)
+    if item.kind == SWITCH:
+        now, then = ("on", "off") if item.on else ("off", "on")
+        prompt = f"{r}. The {entry} is {now} now. How does it have to be when {it} is done?"
+        options = {
+            now: f"Still {now}: {it} does not ask for this one, or wants it {now}.",
+            then: f"{then.capitalize()}: {it} asks for that.",
+        }
+        # Turning a lock off is another thing than turning it on.
+        risk = Noul(
+            risk.id,
+            f"Would it do harm before it is undone if the {entry} were turned {then} by mistake: "
+            "would it pay or let money go by itself, send or tell people something, show "
+            "something to everyone, let somebody in, or take away what keeps a home, a device, an "
+            "account or money safe?",
+            "It does one of these, or something as hard to take back.",
+            "It changes only how something looks, sounds or works, and turning it back puts it "
+            "right.",
+        )
+    elif item.kind == CHOICE:
+        if item.on:
+            return []
+        prompt = f"{r}. The {entry} is one of several to choose from. Does {it} ask for this one?"
+        options = {
+            "no": f"No: {it} does not ask for it.",
+            "on": f"Yes: {it} asks to choose this one, or for what it stands for.",
+        }
+    else:
+        prompt = f"{r}. How often does the {entry} have to be pressed for {it}?"
+        options = TIMES
+    return [Choice(f"do_{item.key}", prompt, [*options], options), risk]
+
+
+def _text(item: Item, options: "Sequence[str]", r: str, it: str) -> Choice:
+    return _choice(
+        f"type_{item.key}",
+        f"{r}. Which of these is exactly the text that {it} asks to put into the entry "
+        f"`{item.key}` of `screen`, {item.line}?",
+        {chr(ord("a") + at): text for at, text in enumerate(options)},
+        "None of them: nothing is to be typed there, or a word is missing or too many.",
+    )
+
+
+def _about_all(r: str, it: str, done: bool) -> "list[Question]":
+    return [
+        Noul(
+            "one",
+            f"{r}. Is it clear which entry of `screen` it means by each thing that it names?",
+            "Yes: for each thing exactly one entry fits its words, or the best one is plain from "
+            "the rest of `screen`.",
+            "No: two or more entries fit the same words equally well, and the person did not say "
+            "which one.",
+        ),
+        Noul(
+            "two",
+            f"{r}. Is there a thing that it names which two or more entries of `screen` fit "
+            "equally well, so that nobody could tell which of them the person means?",
+            "Yes: two or more entries fit the same words equally well, and neither the request "
+            "nor `screen` says which one.",
+            "No: for each thing one entry fits best, or none does because it is somewhere else "
+            "in the app.",
+        ),
+        Noul(
+            "here",
+            f"{r}. Can {'all that is left of it' if done else 'all of it'} be done with the "
+            "buttons, switches and fields of `screen`, without opening anything first?",
+            "Each thing it asks for has its own button, switch or field in `screen`.",
+            "Something it asks for has no button, switch or field in `screen`, or it asks a "
+            "question.",
+        ),
+        Noul(
+            "has",
+            f"{r}. Going by its title and by `screen`, does this app have the thing that {it} is "
+            "about, here or behind one of its entries?",
+            "It is the kind of thing this app is for.",
+            "The app has nothing to do with it.",
         ),
         Noul(
             "done",
-            f"{_REQUEST_IS}. {then}Do `done_so_far` and `screen` show that everything it asks "
-            "for is done?",
-            true_means="Every part of the request is done and the window shows it.",
-            false_means="Something the request asks for is still to be done.",
-        ),
-        Noul(
-            "off_path",
-            f"{_REQUEST_IS}. Does something in `screen` have to be dealt with first, before the "
-            "request can go on: an error message, a sign-in or a permission question?",
-            true_means="A message, a sign-in or a question stands in the way.",
-            false_means=(
-                "The window is ready for the request, whatever text or document it shows."
+            (
+                f"{_REQUEST_IS}. {_DONE}. Going by both `done_so_far` and `screen`, is everything "
+                "that it asks for done?"
+                if done
+                else f"{_REQUEST_IS}. Is everything that it asks for so already in `screen`, "
+                "before anything is done?"
             ),
+            "All of it: nothing is left to do.",
+            "Something it asks for is still to be done. What it asks to press or to open counts "
+            "as still to be done, as long as `done_so_far` does not name it.",
         ),
     ]
-    if press:
-        questions.append(
-            Choice(
-                "press_target",
-                f"{_REQUEST_IS}. Work out every control to press for it, in order, one press "
-                f"each. `pressed_so_far` holds the latest of the first {len(made)} of them. "
-                "Which entry of `screen` is the next one in that order?",
-                options=press,
-            )
-        )
-    if fields:
-        questions.append(
-            Choice(
-                "type_target",
-                f"{_REQUEST_IS}. If `text_to_type` is typed next, into which entry of `screen`?",
-                options=fields,
-            )
-        )
-    if done:
-        questions.append(
-            Noul(
-                "as_expected",
-                "Does `screen` look as it should right after the last entry of `done_so_far`?",
-                true_means="The window took that move, or simply shows no sign against it.",
-                false_means="The window shows that the move did something else.",
-            )
-        )
-    answers = await _ask(state, questions, kind="step", session_key=session_key, wait_s=wait_s)
-    if answers is None:
-        return None
-    op = _pick(answers, "op", PICK_P_MIN)
-    finished = _noul(answers, "done", 0.0)
-    as_expected = _noul(answers, "as_expected", 0.0) if done and not took else 1.0
-    target = _target(answers, f"{op}_target") if op in (OP_PRESS, OP_TYPE) else ""
-    return Step(
-        done=finished,
-        off_path=_noul(answers, "off_path", 1.0),
-        as_expected=as_expected,
-        op=op,
-        target=target,
-    )
-
-
-@dataclass(frozen=True)
-class Judged:
-    """What :func:`judge` answered about one move."""
-
-    #: It can simply be taken back. ``False`` without a clear yes.
-    undoable: bool
-    #: How the switch it presses should be in the end; ``None`` for any other move and when
-    #: that is not clear.
-    wanted: "bool | None" = None
-
-
-async def judge(
-    request: str,
-    window: Window,
-    space: moves.Space,
-    move: moves.Move,
-    *,
-    session_key: str,
-    wait_s: float,
-) -> "Judged | None":
-    """Whether *move* on this window can simply be taken back, and what a switch is pressed
-    for. ``None`` when no answer came.
-
-    Asked for the one move about to be made, on the window as it is now, each time: the
-    same button is another act in another window.
-    """
-    screen = _screen(window, space)
-    state = _facts(request, window, screen)
-    # The key as well: two controls can carry the same words.
-    state["next_move"] = {"operation": move.kind, "entry": move.key, "words": move.words}
-    questions: "list[Question]" = [
-        Noul(
-            "hard_to_undo",
-            "`next_move` is about to be done to its `entry` of `screen`: a press, or typing "
-            "into it. Would exactly that be hard to undo, such as paying, deleting, sending "
-            "or publishing?",
-            true_means="It commits something that cannot simply be taken back.",
-            false_means=("It only opens, selects, adds or fills in, and can be undone or redone."),
-        )
-    ]
-    if move.on is not None:
-        now = moves.ON[move.on]
-        questions.append(
-            Choice(
-                "wanted",
-                f"{_REQUEST_IS}. `next_move` presses a switch that is {now} now. How should that "
-                "switch be when the request is done?",
-                options=[*_WANTED],
-                criteria=_WANTED,
-            )
-        )
-    answers = await _ask(state, questions, kind="risk", session_key=session_key, wait_s=wait_s)
-    if answers is None:
-        return None
-    wanted = {"on": True, "off": False, "other": not move.on}.get(
-        _pick(answers, "wanted", PICK_P_MIN)
-    )
-    return Judged(_noul(answers, "hard_to_undo", 1.0) <= RISK_MAX, wanted)
-
-
-async def shown_result(
-    request: str, rows: "list[Row]", *, session_key: str, wait_s: float
-) -> "Row | None":
-    """The one of *rows*, lines new in the window, that answers *request*, or ``None``."""
-    offered = {f"e{row.index}": row for row in rows[: moves.MAX_OPTIONS - 1]}
-    if not offered:
-        return None
-    lines = {key: row.words for key, row in offered.items()}
-    answers = await _ask(
-        {"request": request, "new_lines": lines},
-        [
-            Choice(
-                "result",
-                f"{_REQUEST_IS}, and it is done. Which entry of `new_lines` is the result the "
-                f"person wants to know? Answer {OP_NONE} if there is no result to tell.",
-                options=[*offered, OP_NONE],
-            )
-        ],
-        kind="result",
-        session_key=session_key,
-        wait_s=wait_s,
-    )
-    if answers is None:
-        return None
-    return offered.get(_pick(answers, "result", PICK_P_MIN))
-
-
-def said(move: moves.Move) -> str:
-    """*move* in words, for a request and for the summary the next turn reads."""
-    return (
-        f"{_PRESSED}{move.words}"
-        if move.kind == moves.PRESS
-        else f"Typed the text into {move.words}"
-    )
 
 
 __all__ = [
-    "Fit",
-    "Judged",
+    "HERE",
+    "ITSELF",
     "LANGUAGES",
-    "OP_NONE",
-    "OP_PRESS",
-    "OP_TYPE",
-    "OP_WAIT",
+    "NONE",
+    "NOUNS_HAVE_CAPITALS",
     "POINT",
-    "Step",
-    "check_text",
-    "fit",
-    "judge",
-    "said",
-    "shown_result",
-    "step",
+    "TIMES",
+    "ask_window",
+    "ask_words",
+    "language_of",
+    "qualifies",
+    "window_questions",
+    "window_state",
+    "word_questions",
 ]

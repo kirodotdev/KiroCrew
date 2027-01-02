@@ -21,7 +21,7 @@ vi.mock('../../lib/duplexVoice', async importOriginal => {
 })
 const stt = vi.hoisted(() => ({ fails: (_message: string, _code?: string) => {} }))
 vi.mock('../../hooks/useStreamingStt', () => ({
-  useStreamingStt: ({ onError }: { onError: typeof stt.fails }) => { stt.fails = onError; return ({ start: async ({ socket }: { socket: () => unknown }) => { socket(); return true }, cancel: () => {}, recording: false }) },
+  useStreamingStt: ({ onError }: { onError: typeof stt.fails }) => { stt.fails = onError; return ({ start: async ({ socket }: { socket: () => unknown }) => { socket(); return true }, cancel: () => {}, recording: true }) },
 }))
 
 const ws = () => VoiceSocket.all.find(s => s.url.includes('converse=1'))!
