@@ -29,18 +29,36 @@ import os as _probe_os
 import sys as _probe_sys
 import time as _probe_time
 
+from kiro_crew import _schprobe
+
 # Probe only (never merged): per-phase wall and thread CPU of one search, in ms.
-_PROBE: dict[str, float] = {}
+_PROBE = _schprobe.PROBE
+_probe_now = _schprobe.now
+_probe_mark = _schprobe.mark
+_PROBE_CALLS = [0]
 
 
-def _probe_now() -> tuple[float, float]:
-    return _probe_time.perf_counter(), _probe_time.thread_time()
+def _probe_io() -> dict[str, int]:
+    try:
+        with open("/proc/self/io", encoding="ascii") as f:
+            pairs = (line.split(":") for line in f)
+            return {k.strip(): int(v) for k, v in pairs if k.strip() in ("rchar", "syscr")}
+    except OSError:
+        return {}
 
 
-def _probe_mark(name: str, start: tuple[float, float]) -> None:
-    wall, cpu = _probe_now()
-    _PROBE[name] = _PROBE.get(name, 0.0) + (wall - start[0]) * 1e3
-    _PROBE[name + ".cpu"] = _PROBE.get(name + ".cpu", 0.0) + (cpu - start[1]) * 1e3
+def _probe_index_size() -> dict[str, int]:
+    found: dict[str, int] = {}
+    try:
+        base = _probe_os.path.join(str(_listing_log()._dir), ".index")
+        for name in _probe_os.listdir(base):
+            found["idx:" + name] = _probe_os.path.getsize(_probe_os.path.join(base, name))
+        found["transcripts"] = sum(
+            1 for n in _probe_os.listdir(str(_listing_log()._dir)) if n.endswith(".jsonl")
+        )
+    except Exception as exc:  # noqa: BLE001 - probe only
+        found["idx_error"] = len(str(exc))
+    return found
 
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
@@ -376,20 +394,30 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
     from kiro_crew import history_locks
 
     _PROBE.clear()
+    _schprobe.COUNTS.clear()
+    _PROBE_CALLS[0] += 1
     polls = history_locks.PROBE_POLLS[0]
+    io = _probe_io()
+    modules = len(_probe_sys.modules)
     start = _probe_now()
     cpu = _probe_time.process_time()
     try:
         return _search_chat_history(name, args)
     finally:
         _probe_mark("whole", start)
+        io_after = _probe_io()
         row = {
             "pid": _probe_os.getpid(),
+            "call": _PROBE_CALLS[0],
             "t": _probe_time.time(),
             "load1": _probe_os.getloadavg()[0],
             "process_cpu_ms": (_probe_time.process_time() - cpu) * 1e3,
             "polls": history_locks.PROBE_POLLS[0] - polls,
+            "new_modules": len(_probe_sys.modules) - modules,
+            **{"io_" + k: io_after.get(k, 0) - io.get(k, 0) for k in io},
             **{key: round(value, 1) for key, value in _PROBE.items()},
+            **{"n_" + key: value for key, value in _schprobe.COUNTS.items()},
+            **(_probe_index_size() if _PROBE_CALLS[0] in (1, 2) else {}),
         }
         print("SCHPROBE " + _probe_json.dumps(row), file=_probe_sys.stderr, flush=True)
 

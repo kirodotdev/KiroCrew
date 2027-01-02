@@ -895,7 +895,12 @@ class SessionCatalogProjection:
             # The rest is the query from here on: it is what the content gate
             # and the snippet look for, and the term only narrows the window.
             query = scope.rest
+        from kiro_crew import _schprobe
+
+        probe_start = _schprobe.now()
         needles, phrase, adjacency_floor = parse_search_query(query)
+        _schprobe.mark("s_parse", probe_start)
+        _schprobe.count("needles", len(needles))
         if not needles and title_filter is not None:
             # Exclusions alone match nothing on their own, but under a title scope
             # they remove sessions from the title matches.
@@ -1058,10 +1063,17 @@ class SessionCatalogProjection:
             # here: a *keys* search of an older one returned before any read.
             window = [m for m in window if m["key"] in keys]
         searched = min(eligible, start + scan_window)
+        from kiro_crew import _schprobe
+
+        _schprobe.count("window_in", len(window))
+        probe_start = _schprobe.now()
         # A never-used session still counts as searched, but is neither a hit nor a weight.
         window = [
             meta for meta in window if _has_user_content(self._log, meta, indexed=keys is None)
         ]
+        _schprobe.mark("s_has_content", probe_start)
+        _schprobe.count("window", len(window))
+        probe_start = _schprobe.now()
         # Each title is folded once per search, for the shortlist and the loop below.
         folded_titles = [shown_title_folded(meta.get("title")) for meta in window]
         # The content index covers the newest window, so it vouches for no session of
@@ -1071,6 +1083,10 @@ class SessionCatalogProjection:
             if window_index
             else self._index_shortlist(window, needles, folded_titles)
         )
+        _schprobe.mark("s_shortlist_all", probe_start)
+        _schprobe.count("vouched", len(rowids))
+        _schprobe.count("allowed", -1 if allowed is None else len(allowed))
+        probe_start = _schprobe.now()
         self._release_vouched_texts(rowids)
         if keys is None and title_filter is None and folders is None and not window_index:
             # Only an unrestricted search of the newest window sees every live
@@ -1130,6 +1146,9 @@ class SessionCatalogProjection:
                 continue
             phrase_hits = content.count_phrase(phrase, phrase_key) if multi else 0
             candidates.append((rank, meta, title_folded, content.doc_chars, hits, phrase_hits))
+        _schprobe.mark("s_gate_loop", probe_start)
+        _schprobe.count("candidates", len(candidates))
+        probe_start = _schprobe.now()
         mean_doc_chars = weights.mean_doc_chars
         idf = weights.idf()
         for rank, meta, title_folded, doc_chars, hits, phrase_hits in candidates:
@@ -1203,6 +1222,8 @@ class SessionCatalogProjection:
             # (newer) rank wins ties after the descending sort.
             scored.append((verbatim_runs, score, -rank, meta, (content_hits or saturated_hits) > 0))
         scored.sort(reverse=True)
+        _schprobe.mark("s_rank", probe_start)
+        probe_start = _schprobe.now()
 
         # Snippets are attached AFTER the sort+slice, so the cost is proportional
         # to the rows actually returned rather than to every session that
@@ -1246,8 +1267,12 @@ class SessionCatalogProjection:
                     start=start,
                     size=scan_window,
                 )
+        _schprobe.mark("s_meaning", probe_start)
+        probe_start = _schprobe.now()
+        result_rows = self._result_rows(picked, keys, query)
+        _schprobe.mark("s_result_rows", probe_start)
         return SearchRows(
-            self._result_rows(picked, keys, query),
+            result_rows,
             searched=searched,
             eligible=eligible,
             start=start,
@@ -1423,19 +1448,31 @@ class SessionCatalogProjection:
           moved on — stays in play unconditionally, because no row describes its
           current text.
         """
+        from kiro_crew import _schprobe
+
+        probe_start = _schprobe.now()
         index = self.search_index
         if not index.available:
+            _schprobe.count("index_unavailable")
             return (None, {}, None)
+        index._ensure_open()
+        _schprobe.mark("s_index_open", probe_start)
+        probe_start = _schprobe.now()
         stats: dict[str, os.stat_result] = {}
         for meta in window:
             try:
                 stats[meta["key"]] = self._stat_key(meta["key"])
             except OSError:
                 continue
+        _schprobe.mark("s_stats", probe_start)
+        probe_start = _schprobe.now()
         # One snapshot for both answers: read separately, a row dropped by the
         # backfill between them leaves its session vouched-for AND out of every
         # candidate set, which silently loses a hit the scan path would return.
         rowids, per_needle = index.shortlist(stats, needles)
+        _schprobe.mark("s_index_shortlist", probe_start)
+        _schprobe.count("index_fresh_rows", len(rowids))
+        _schprobe.count("needles_looked_up", -1 if per_needle is None else len(per_needle))
         # Then re-stamp. The stats above were taken BEFORE the snapshot, so on their
         # own they can vouch for a row whose file has since grown -- not as a race,
         # but as an ordering error: the vouch would rest on an observation older than
@@ -1505,12 +1542,23 @@ class SessionCatalogProjection:
         whenever the row is missing, unreadable, or belongs to a different
         session, so a degraded or recycled index costs speed and never results.
         """
+        from kiro_crew import _schprobe
+
         row = rowids.get(key)
         if row is not None:
+            probe_start = _schprobe.now()
             doc = self.search_index.document(row.rowid, key)
+            _schprobe.mark("s_doc_index", probe_start)
             if doc is not None:
+                _schprobe.count("doc_from_index")
+                _schprobe.count("doc_index_chars", len(doc[1]))
                 return doc
-        return self._log._folded_content(key)
+        _schprobe.count("doc_from_file")
+        probe_start = _schprobe.now()
+        try:
+            return self._log._folded_content(key)
+        finally:
+            _schprobe.mark("s_doc_file", probe_start)
 
     def _folded_content(self, key: str) -> tuple[int, str]:
         """Return ``(doc_chars, casefolded_content)`` for *key*, memoized by
@@ -1689,6 +1737,14 @@ class SessionCatalogProjection:
         runs, independent of how many queries were served.
         """
         texts: list[str] = []
+        from kiro_crew import _schprobe
+
+        _schprobe.count("files_folded")
+        try:
+            size = os.path.getsize(self._log._path(key))
+        except OSError:
+            size = 0
+        _schprobe.count("files_folded_bytes", size)
         try:
             texts = list(self._log._iter_message_texts(key))
         except OSError:

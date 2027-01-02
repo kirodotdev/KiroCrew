@@ -532,6 +532,9 @@ class SessionSearchIndex:
             "SELECT session_key, fts_rowid, mtime_ns, size, dev, ino, doc_chars, digest"
             " FROM session_entry"
         ).fetchall()
+        from kiro_crew import _schprobe
+
+        _schprobe.count("entry_rows_read", len(rows))
         fresh: dict[str, IndexRow] = {}
         for key, rowid, mtime_ns, size, dev, ino, doc_chars, digest in rows:
             st = stats.get(key)
@@ -904,8 +907,15 @@ class SessionSearchIndex:
             conn = self._ensure_open()
             conn.execute("BEGIN")
             try:
+                from kiro_crew import _schprobe
+
+                probe_start = _schprobe.now()
                 fresh = self._fresh_from(conn, stats) if stats else {}
+                _schprobe.mark("s_fresh", probe_start)
+                probe_start = _schprobe.now()
                 candidates = self._candidates_from(conn, lookups) if lookups else None
+                _schprobe.mark("s_candidates", probe_start)
+                _schprobe.count("lookups", len(lookups) if lookups else 0)
                 return (fresh, candidates)
             finally:
                 conn.execute("COMMIT")

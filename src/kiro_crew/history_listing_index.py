@@ -824,6 +824,11 @@ class SessionListingIndex:
         except OSError:
             logger.debug("Session listing index could not read %s", self._base, exc_info=True)
             return
+        from kiro_crew import _schprobe
+
+        _schprobe.count("listing_build")
+        _schprobe.count("listing_saved_rows", len(known))
+        _schprobe.count("listing_heads_reread", len(fresh))
         self._replayed(epoch)
         self._built = True
         self._over = False

@@ -666,6 +666,12 @@ class ConversationLog:
         return False
 
     def listing_has_messages(self, key: str) -> bool:
+        from kiro_crew import _schprobe
+
+        _schprobe.count("listing_has_messages")
+        return self._listing_has_messages_probe(key)
+
+    def _listing_has_messages_probe(self, key: str) -> bool:
         """:meth:`has_messages` for the Older Sessions listing, memoized per file.
 
         The listing asks this of every untitled transcript on each refresh. When
