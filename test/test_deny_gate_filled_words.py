@@ -111,6 +111,60 @@ def test_a_filled_in_word_gets_the_answer_of_a_plain_one(command: str, filled: s
     assert _cards(line) == _cards(plain)
 
 
+@pytest.mark.parametrize("command", _COMMANDS)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "bash -c '{}'",
+        "eval '{}'",
+        "echo $(bash -c '{}')",
+        "sudo -u $(a) sh -c '{}'",
+        "X=$({} \\\n)",
+    ],
+)
+def test_a_command_inside_another_line_gets_that_answer_too(line: str, command: str) -> None:
+    for filled in ("$(a)", "`a`"):
+        said = [line.format(command.format(word)) for word in (filled, "x1")]
+        assert bool(would_deny(said[0])) == bool(would_deny(said[1]))
+        assert _cards(said[0]) == _cards(said[1])
+
+
+@pytest.mark.parametrize(
+    "word", ["${P}$(a)", "x{$(a)", '"a&$(b)"', '"a;$(b)"', "--do$(a)", "a!$(b)"]
+)
+def test_a_sign_inside_a_word_starts_no_command(word: str) -> None:
+    line = _COMMANDS[3].format(word)
+    assert would_deny(line) is not None and _cards(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "echo 'see {} and git' '{} " + "push origin main'",
+        "git commit -m 'a {} b' -m '" + "push origin main'",
+        "printf '%s' '" + "rm {}' '-rf /'",
+        "rg '" + "git push --force origin main' {}",
+        "echo 'a $(git) $(" + "push origin main)' {}",
+    ],
+)
+def test_texts_in_quotes_make_no_command_together(line: str) -> None:
+    assert all(would_deny(line.replace("{}", word)) is None for word in ("$(ls)", "x1"))
+
+
+def test_many_texts_in_single_quotes_are_one_more_line() -> None:
+    line = "echo " + " ".join(f"'x $(a{n}) b'" for n in range(200))
+    (other,) = other_lines(line)
+    assert other.count(SPAN) == 200 and len(other) < 2 * len(line)
+
+
+@pytest.mark.parametrize(
+    "before", ["", "a; ", "a && ", "a |", "{ ", "! ", "( ", "if ", "while ", "do ", "a & ", 'b; "']
+)
+def test_a_filled_in_program_stays(before: str) -> None:
+    line = f"{before}$(a) b c"
+    assert all(SPAN not in other for other in other_lines(line))
+
+
 @pytest.mark.parametrize("command", _EVERYDAY)
 def test_an_everyday_command_gets_nothing_new(command: str) -> None:
     for line in other_lines(command):
@@ -184,7 +238,21 @@ def test_an_owners_rule_does_not_meet_the_placeholder() -> None:
             'gh pr create --body "$(cat <<E\nRun \\`a b\\` then\nE\n)"',
             (f'gh pr create --body "{SPAN}"',),
         ),
-        ("n=`printf '%s' '\\`a b\\`'`", (f"n={SPAN}",)),
+        # A text in single quotes can be a line for another shell, so it is read in its place.
+        (
+            "n=`printf '%s' '\\`a b\\`'`",
+            (f"n={SPAN}", "printf '%s' 'a b'"),
+        ),
+        ("a # it's $(b)\nc 'f $(d e)' '$5'", (f"a # it's $(b)\nc 'f {SPAN} ;\nd e ;\n' '$5'",)),
+        # Its first word is the program and stays, so the line is given with the whole text too.
+        ("a $(b) '$(c) d'", (f"a {SPAN} '$(c) d'", f"a {SPAN} 'c'", "b")),
+        # A comment with one quote in it opens nothing.
+        ("a # it's\nc 'x $(d)'", (f"a # it's\nc 'x {SPAN} ;\nd ;\n'",)),
+        # A dollar sign behind a backslash is a letter, so the next one opens a word.
+        (r"a \$$(b)", (rf"a \${SPAN}", "b")),
+        (r"a \\$$(b)", ()),
+        # The shell joins the lines before it reads them.
+        ("X=$(a $(b) \\\n c)", (f"X={SPAN}", f"a {SPAN}  c", "b")),
     ],
 )
 def test_only_what_means_the_same_is_read_on_its_own(command: str, lines: tuple[str, ...]) -> None:

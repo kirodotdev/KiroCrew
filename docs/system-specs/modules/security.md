@@ -2898,7 +2898,9 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   the character `SPAN` (`git -C $(pwd) status` gives `git -C SPAN status`), or `None` when they nest more than
   eight deep or nothing closes one. `calls_that_ask` reads both. `other_lines(command)` gives
   the line with every span as `SPAN`, those in double quotes too, and the line
-  inside each span. It gives nothing for a line that cannot be
+  inside each span. A text in single quotes, which can be a line for another shell
+  (`bash -c '…'`), is read the same way in
+  its place, with what its spans hold below it, all such texts in one line. It gives nothing for a line that cannot be
   read, which keeps the answer it has.
 - `deny_gate_filled_words.py` — `is_denied` also judges a command's `other_lines`, so a command
   with a filled-in word gets the answer it gets with a plain word there. They are judged first, silently and with no waiver. Only when one is refused and
