@@ -52,7 +52,7 @@ class FakeRelay:
             raise supervisor.CdpError(method, {"message": "Invalid cookie fields"})
         return {}
 
-    async def start(self, upstream: Any) -> str:
+    async def start(self, upstream: Any, check: Any = None) -> str:
         return "http://127.0.0.1:1/secret"
 
     async def close(self) -> None:
