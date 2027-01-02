@@ -27,8 +27,10 @@ yourself.
 
 When the chat also holds a schedule its agent set with the `schedule` tool, the
 control opens on a list instead: the chat's goal loop or pull request watch,
-then each schedule. A watch on MCP events (`deliver: "events"`, below) is not
-in it; find it with `list(kind: "subscriptions")` and end it with `cancel`.
+then each schedule. A watch on MCP events (`deliver: "events"`, below) takes
+the loop's place in it only while no goal loop or other watch holds the chat;
+when one does, find the watch with `list(kind: "subscriptions")` and end it
+with `cancel` and its id.
 Each row acts on itself only, with **More** holding the rest; Pause shows only
 while the row is running:
 
@@ -207,7 +209,9 @@ unanswered approval, a merge or close found then ends it with no last turn. It h
 dashboard-chat limit as the `monitor_watch` form, and it refuses `gate: false`,
 `watch` and `banner`. `list(kind: "subscriptions")` shows it with its pull
 request and whether it is typed or gated, and `cancel` with
-its `evs_` id ends it; `monitor_stop` does not.
+its `evs_` id ends it. `monitor_inspect`, `monitor_update` and `monitor_stop`
+reach either form of the watch too, while no other loop holds the chat; when
+one does, they act on that loop and their answer names the watch.
 
 ## Where loops work
 

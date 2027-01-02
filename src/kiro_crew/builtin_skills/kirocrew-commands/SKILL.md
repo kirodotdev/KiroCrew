@@ -45,7 +45,7 @@ which would over-grant.
 | `kirocrew kas install` | Download this release's pinned KAS engine and Node runtime (`--force` replaces an installed copy; `--from DIR` installs offline; `--version`/`--url` need `--unpinned` to leave the pin) |
 | `kirocrew kas status` | Show the pinned engine, what is installed, and the route |
 | `kirocrew kas remove` | Delete installed engine versions (`--version V` for one, `--yes` skips the confirmation) |
-| `kirocrew kas login` | Sign the vault in with a device code, no browser needed on this host (`--provider builder_id\|idc\|google\|github`, default `builder_id`; `idc` needs `--start-url`, and takes `--region`) |
+| `kirocrew kas login` | Sign the vault in with a device code, no browser needed on this host (`--provider builder_id\|idc\|google\|github\|external_idp`, default `builder_id`; `idc` needs `--start-url`, and takes `--region`; `external_idp`, a Work account, needs `--email` or a Kiro `--start-url`, and takes `--region`) |
 | `kirocrew kas whoami` | Show the vault's Kiro identity (machine mode: token file check) (`--format text\|json`) |
 | `kirocrew kas logout` | Remove every Kiro identity from the vault |
 | `kirocrew kas route` | Print which program owns the Kiro sign-in here (`kas-bundle`: Kiro Crew's own engine) |
