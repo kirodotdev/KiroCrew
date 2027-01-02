@@ -769,6 +769,7 @@ def _tell_of_what_stays(state: Any, job: Any, left: list[str], key_left: bool) -
             text,
             meta={"app": app},
             channel="system.apps",
+            waits_on_person=True,  # only they can end it, by hand on that machine
         )
     except Exception:  # noqa: BLE001 - the detach stands
         logger.warning("could not tell of what stays on %s", job.id, exc_info=True)
