@@ -207,6 +207,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/knowledge/agent-remove-source"): RouteAccess(
         "knowledge.agent_source.remove", UNSTABLE
     ),
+    # Owner-only preview of local knowledge ranking for draft search weights
+    # (handlers/knowledge_library.py). Reads only; writes nothing.
+    ("POST", "/api/knowledge/search/preview"): RouteAccess("knowledge.search.preview", UNSTABLE),
     # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
     # internal secret for an attested session; it raises a card and writes nothing
     # (handlers/request_hook.py).

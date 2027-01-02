@@ -11,12 +11,14 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import date, datetime
 from functools import partial
 
 from aiohttp import web
 
 from kiro_crew._sqlite_compat import fts5_segment_for_index
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -33,7 +35,18 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.audience import hidden_item_sql
-from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
+from kiro_crew.knowledge.retrieval import (
+    DEFAULT_GRAPH_RRF_WEIGHT,
+    DEFAULT_KEYWORD_RRF_WEIGHT,
+    DEFAULT_SEARCH_WEIGHTS,
+    SEARCH_WEIGHT_MAX,
+    SEARCH_WEIGHT_MIN,
+    VECTOR_RRF_WEIGHT,
+    HybridRetriever,
+    read_search_weights,
+    vector_leg,
+)
+from kiro_crew.knowledge.search_preview import raw_search_weights
 from kiro_crew.validation import clamp_query_offset
 
 # ---------- Namespaces ----------
@@ -357,10 +370,18 @@ async def list_items(request: web.Request) -> web.Response:
         # The availability probe and retriever.search (its blocking query embed)
         # both occupy the shared in-process model — run off-loop, mirroring
         # search_for_context in ``knowledge_agent_context``.
+        weights = read_search_weights(await asyncio.to_thread(KiroCrewConfig.load))
         embedder = request.app.get("knowledge_embedder")
-        available = bool(embedder) and await embedder.is_available_async()
-        embed_fn, embed_sig = vector_leg(embedder if available else None)
-        retriever = HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
+        if weights[2] > 0.0 and embedder is not None:
+            available = await embedder.is_available_async()
+            embed_fn, embed_sig = vector_leg(embedder if available else None)
+        else:
+            embed_fn, embed_sig = None, None
+        retriever = (
+            HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
+            if weights == DEFAULT_SEARCH_WEIGHTS
+            else HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig, weights=weights)
+        )
         # mc-embed bulkhead: the search's query embed blocks on the shared model.
         # The retriever ranks globally, so post-retrieval filtering can discard
         # an unbounded share of any fixed window: if enough higher-ranked hits
@@ -486,6 +507,100 @@ async def list_items(request: web.Request) -> web.Response:
             caller_view,
         )
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
+
+
+def _parse_preview_weight(raw: object, name: str, default: float) -> float:
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise TypeError(f"{name} must be a number")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"{name} must be finite")
+    if val < SEARCH_WEIGHT_MIN or val > SEARCH_WEIGHT_MAX:
+        raise ValueError(f"{name} must be between {SEARCH_WEIGHT_MIN} and {SEARCH_WEIGHT_MAX}")
+    return val
+
+
+_PREVIEW_SEARCH_MAX_BYTES = 16_384
+
+
+async def preview_search(request: web.Request) -> web.Response:
+    """POST /api/knowledge/search/preview — compare baseline vs draft RRF weights."""
+    denied = await require_owner_for_dashboard_caller(request, "knowledge.search.preview")
+    if denied is not None:
+        return denied
+    body, err = await read_bounded_json(request, max_bytes=_PREVIEW_SEARCH_MAX_BYTES)
+    if err is not None:
+        return err
+    if not isinstance(body, dict):
+        return web.json_response(
+            {"error": "JSON object required", "code": "invalid_json_object"}, status=400
+        )
+    query = str(body.get("query") or "").strip()
+    if not query:
+        return web.json_response(
+            {"error": "query is required", "code": "missing_query"}, status=400
+        )
+    raw_limit = body.get("limit", 10)
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+        return web.json_response(
+            {"error": "limit must be an integer", "code": "invalid_limit"}, status=400
+        )
+    limit = max(1, min(50, raw_limit))
+    raw_weights = body.get("weights")
+    if raw_weights is None:
+        raw_weights = {}
+    if not isinstance(raw_weights, dict):
+        return web.json_response(
+            {"error": "weights must be an object", "code": "invalid_weights"}, status=400
+        )
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    base_raw = raw_search_weights(cfg)
+    try:
+        kw_w = _parse_preview_weight(raw_weights.get("keyword"), "keyword", base_raw[0])
+        gr_w = _parse_preview_weight(raw_weights.get("graph"), "graph", base_raw[1])
+        vec_w = _parse_preview_weight(raw_weights.get("semantic"), "semantic", base_raw[2])
+    except (TypeError, ValueError) as exc:
+        return web.json_response({"error": str(exc), "code": "invalid_search_weight"}, status=400)
+    if kw_w + gr_w + vec_w <= 0.0:
+        return web.json_response(
+            {
+                "error": "at least one search weight must be greater than 0",
+                "code": "all_search_weights_zero",
+            },
+            status=400,
+        )
+    store = _store(request)
+    embedder = request.app.get("knowledge_embedder")
+    needs_vector = base_raw[2] > 0.0 or vec_w > 0.0
+    available = needs_vector and bool(embedder) and await embedder.is_available_async()
+    scope, view_refusal = await page_scope(request)
+    if view_refusal is not None:
+        return view_refusal
+
+    def _run_preview() -> dict:
+        embed_fn, embed_sig = vector_leg(embedder) if available else (None, None)
+        retriever = HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig, weights=base_raw)
+        return retriever.preview_search(
+            query,
+            limit=limit,
+            status="active",
+            scope=scope,
+            baseline_weights=base_raw,
+            proposed_weights=(kw_w, gr_w, vec_w),
+        )
+
+    result = await run_in_embed_pool(_run_preview)
+    result["defaults"] = {
+        "keyword": DEFAULT_KEYWORD_RRF_WEIGHT,
+        "graph": DEFAULT_GRAPH_RRF_WEIGHT,
+        "semantic": VECTOR_RRF_WEIGHT,
+    }
+    return web.json_response(result)
 
 
 def _item_detail(store, item_id: str) -> dict | None:

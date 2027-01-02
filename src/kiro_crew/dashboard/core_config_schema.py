@@ -89,6 +89,7 @@ from kiro_crew.config.sections import (
     validate_strands_env_patch,
 )
 from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES
+from kiro_crew.config.sections_limits import SEARCH_WEIGHT_MAX, SEARCH_WEIGHT_MIN
 from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
 from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
@@ -748,6 +749,24 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "knowledge.sweep_chunk_budget": {"type": "int", "min": 0, "max": SWEEP_CHUNK_BUDGET_MAX},
     "knowledge.import_chunk_budget": {"type": "int", "min": 0, "max": IMPORT_CHUNK_BUDGET_MAX},
     "knowledge.embed_rate_limit": {"type": "int", "min": 0, "max": EMBED_RATE_LIMIT_MAX},
+    "knowledge.keyword_weight": {
+        "type": "float",
+        "min": SEARCH_WEIGHT_MIN,
+        "max": SEARCH_WEIGHT_MAX,
+        "clamp_fn": lambda v: max(SEARCH_WEIGHT_MIN, min(SEARCH_WEIGHT_MAX, float(v))),
+    },
+    "knowledge.graph_weight": {
+        "type": "float",
+        "min": SEARCH_WEIGHT_MIN,
+        "max": SEARCH_WEIGHT_MAX,
+        "clamp_fn": lambda v: max(SEARCH_WEIGHT_MIN, min(SEARCH_WEIGHT_MAX, float(v))),
+    },
+    "knowledge.semantic_weight": {
+        "type": "float",
+        "min": SEARCH_WEIGHT_MIN,
+        "max": SEARCH_WEIGHT_MAX,
+        "clamp_fn": lambda v: max(SEARCH_WEIGHT_MIN, min(SEARCH_WEIGHT_MAX, float(v))),
+    },
     # Background work on battery. Explicit adds never run through the sweeps it gates.
     "power.on_battery": {"type": "enum", "values": list(ON_BATTERY_MODES)},
     # One note when the host runs on battery at or below this level; 0 is off.

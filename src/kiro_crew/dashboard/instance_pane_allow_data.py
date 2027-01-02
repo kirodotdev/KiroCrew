@@ -781,6 +781,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kiro-prerequisite/repair-specs"),
         ("POST", "/api/kiro-prerequisite/update-cli"),
         ("POST", "/api/knowledge/embedding/generate"),
+        ("POST", "/api/knowledge/search/preview"),
         ("POST", "/api/knowledge/sources"),
         ("POST", "/api/lessons"),
         ("POST", "/api/logs/level"),

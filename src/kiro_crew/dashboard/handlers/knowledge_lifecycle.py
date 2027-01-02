@@ -46,6 +46,7 @@ from kiro_crew.dashboard.handlers.knowledge_library import (
     list_entities,
     list_items,
     list_namespaces,
+    preview_search,
     source_counts,
     update_item,
 )
@@ -456,6 +457,7 @@ def setup_knowledge_routes(app: web.Application) -> None:
     app.router.add_get("/api/knowledge/embedding/status", get_embedding_status)
     app.router.add_post("/api/knowledge/embedding/generate", batch_embed_items)
     app.router.add_get("/api/knowledge/search-for-context", search_for_context)
+    app.router.add_post("/api/knowledge/search/preview", preview_search)
     app.router.add_post("/api/knowledge/remote-search", remote_search)
     app.router.add_get("/api/knowledge/agent-scope", agent_scope)
     app.router.add_post("/api/knowledge/agent-search", agent_search)

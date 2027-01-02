@@ -101,6 +101,30 @@ _STOPWORDS = frozenset({
 # Weight applied to the vector leg in RRF fusion so semantically-strong matches
 # dominate when the keyword leg returns weak/literal junk.
 VECTOR_RRF_WEIGHT = 2.0
+DEFAULT_KEYWORD_RRF_WEIGHT = 1.0
+DEFAULT_GRAPH_RRF_WEIGHT = 1.0
+DEFAULT_SEARCH_WEIGHTS: tuple[float, float, float] = (
+    DEFAULT_KEYWORD_RRF_WEIGHT,
+    DEFAULT_GRAPH_RRF_WEIGHT,
+    VECTOR_RRF_WEIGHT,
+)
+DEFAULT_SEARCH_WEIGHT_SUM = sum(DEFAULT_SEARCH_WEIGHTS)
+DEFAULT_RRF_K = 60
+SEARCH_WEIGHT_MIN = 0.0
+SEARCH_WEIGHT_MAX = 10.0
+
+
+def normalize_search_weights(weights):
+    from kiro_crew.knowledge.search_preview import normalize_search_weights as f
+
+    return f(weights)
+
+
+def read_search_weights(source):
+    from kiro_crew.knowledge.search_preview import read_search_weights as f
+
+    return f(source)
+
 
 # Opt OUT of the vector leg's embedding-space predicate, for a caller holding a
 # bare ``callable(str) -> list[float]`` with no declarable vector-space identity
@@ -204,7 +228,14 @@ def vector_leg(embedder) -> tuple[Any, str | None]:
 class HybridRetriever:
     """FTS5 keyword + graph traversal + optional vector search, fused with RRF."""
 
-    def __init__(self, store: KnowledgeStore, embedder=None, *, embed_sig: str | None = None):
+    def __init__(
+        self,
+        store: KnowledgeStore,
+        embedder=None,
+        *,
+        embed_sig: str | None = None,
+        weights: tuple[float, float, float] | None = None,
+    ):
         """store: KnowledgeStore instance. embedder: optional callable(str) -> list[float].
 
         ``embed_sig`` is the :func:`~kiro_crew.knowledge.embedder.embed_signature`
@@ -231,6 +262,7 @@ class HybridRetriever:
         self.store = store
         self.embedder = embedder
         self.embed_sig = embed_sig
+        self.weights = DEFAULT_SEARCH_WEIGHTS if weights is None else normalize_search_weights(weights)
 
     def search(
         self,
@@ -240,6 +272,8 @@ class HybridRetriever:
         namespace: str | None = None,
         status: str | None = "active",
         scope: Scope = EVERYTHING,
+        *,
+        weights: tuple[float, float, float] | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion. Returns [{id, title, summary, content, score, source, match_type}].
 
@@ -276,29 +310,53 @@ class HybridRetriever:
         # cannot be bound to SQLite and raised from every leg; swap it for
         # U+FFFD so the rest of the query still searches.
         query = query.encode("utf-8", "replace").decode("utf-8")
+        w = self.weights if weights is None else normalize_search_weights(weights)
         hidden = scope
-        kw = self._keyword_search(
-            query,
-            limit=limit * 2,
-            source_id=source_id,
-            namespace=namespace,
-            status=status,
-            scope=hidden,
+        kw = (
+            self._keyword_search(
+                query,
+                limit=limit * 2,
+                source_id=source_id,
+                namespace=namespace,
+                status=status,
+                scope=hidden,
+            )
+            if w[0] > 0.0
+            else []
         )
-        gr = self._graph_search(query, limit=limit * 2, status=status, scope=hidden)
-        vec = self._vector_search(
-            query,
-            limit=limit * 2,
-            source_id=source_id,
-            namespace=namespace,
-            status=status,
-            scope=hidden,
+        gr = (
+            self._graph_search(query, limit=limit * 2, status=status, scope=hidden)
+            if w[1] > 0.0
+            else []
         )
+        vec = (
+            self._vector_search(
+                query,
+                limit=limit * 2,
+                source_id=source_id,
+                namespace=namespace,
+                status=status,
+                scope=hidden,
+            )
+            if w[2] > 0.0
+            else None
+        )
+        return self._fuse_and_build(kw, gr, vec, limit=limit, weights=w, scope=hidden)
 
-        # Vector leg is weighted higher so semantic matches dominate when the
-        # keyword leg is weak. Weights align positionally
-        # with (kw, gr, vec).
-        fused = self._rrf_fuse(kw, gr, vec, weights=(1.0, 1.0, VECTOR_RRF_WEIGHT))
+    def _fuse_and_build(
+        self,
+        kw: list[tuple[str, int]],
+        gr: list[tuple[str, int]],
+        vec: list[tuple[str, int]] | None,
+        *,
+        limit: int,
+        weights: tuple[float, float, float],
+        scope: Scope = EVERYTHING,
+        ranks_out: dict[str, int] | None = None,
+    ) -> list[dict]:
+        kw_w = weights[0]
+        hidden = scope
+        fused = self._rrf_fuse(kw, gr, vec, k=DEFAULT_RRF_K, weights=weights)
 
         # Resolve every fused candidate up front: both the recency tie-break below
         # and the result rows read the same item, so one read serves both. It takes
@@ -323,6 +381,15 @@ class HybridRetriever:
             return (score, updated)
 
         fused.sort(key=_sort_key, reverse=True)
+        if ranks_out is not None:
+            ranks_out.update(
+                {
+                    item_id: idx
+                    for idx, (item_id, _) in enumerate(
+                        ((i, s) for i, s in fused if i in items_cache), start=1
+                    )
+                }
+            )
 
         # Track which lists each item appeared in
         kw_ids = {i for i, _ in kw}
@@ -368,7 +435,7 @@ class HybridRetriever:
         # score, which downstream confidence floors depend on, and it is appended
         # before the enrichment passes below so it stays as citable as any ranked
         # row.
-        if kw:
+        if kw and kw_w > 0.0:
             top_kw_id = kw[0][0]
             if all(item_id != top_kw_id for item_id, _ in picks):
                 picks += [(i, s) for i, s in fused if i == top_kw_id]
@@ -525,6 +592,10 @@ class HybridRetriever:
             agent_uri = item_to_agent_uri.get(result["id"])
             if agent_uri:
                 result["source_uri"] = agent_uri
+
+    def preview_search(self, query, *args, **kwargs):
+        from kiro_crew.knowledge.search_preview import run_preview_search
+        return run_preview_search(self, query, *args, **kwargs)
 
     def _keyword_search(
         self,

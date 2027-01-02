@@ -1371,6 +1371,27 @@ class KnowledgeConfig:
             "0 removes the bound.",
         ),
     )
+    keyword_weight: float = field(
+        default=1.0,
+        metadata=_meta(
+            "Keyword Search Weight",
+            "Relative RRF weight for keyword search (0-10); 0 disables.",
+        ),
+    )
+    graph_weight: float = field(
+        default=1.0,
+        metadata=_meta(
+            "Knowledge Graph Search Weight",
+            "Relative RRF weight for graph traversal (0-10); 0 disables.",
+        ),
+    )
+    semantic_weight: float = field(
+        default=2.0,
+        metadata=_meta(
+            "Semantic Search Weight",
+            "Relative RRF weight for vector search (0-10); 0 disables.",
+        ),
+    )
     extraction_backend: str = field(
         default="",
         metadata=_meta(

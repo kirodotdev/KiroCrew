@@ -45,7 +45,12 @@ from kiro_crew.knowledge import agent_search as agent_search_rows
 from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
-from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
+from kiro_crew.knowledge.retrieval import (
+    DEFAULT_SEARCH_WEIGHTS,
+    HybridRetriever,
+    read_search_weights,
+    vector_leg,
+)
 from kiro_crew.validation import LOCAL_KNOWLEDGE_SEARCH_SCHEMA, ValidationError, validate_tool_args
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
@@ -128,10 +133,19 @@ async def ranked_results(
     reads every source, an app credential reads Global ones only.
     """
     store = _store(request)
+    weights = read_search_weights(await asyncio.to_thread(KiroCrewConfig.load))
     embedder = request.app.get("knowledge_embedder")
-    available = embedder is not None and await embedder.is_available_async()
-    embed_fn, embed_sig = vector_leg(embedder if available else None)
-    retriever = HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
+    if weights[2] > 0.0 and embedder is not None:
+        available = await embedder.is_available_async()
+        embed_fn, embed_sig = vector_leg(embedder if available else None)
+    else:
+        embed_fn, embed_sig = None, None
+    # Omit weights when at defaults so test doubles with the original signature keep working.
+    retriever = (
+        HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
+        if weights == DEFAULT_SEARCH_WEIGHTS
+        else HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig, weights=weights)
+    )
     # HybridRetriever.search runs on an mc-embed worker thread; KnowledgeStore
     # hands each thread its own sqlite connection, so all sqlite
     # access is thread-safe here. mc-embed bulkhead: the query embed occupies

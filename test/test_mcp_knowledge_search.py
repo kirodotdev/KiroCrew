@@ -10,6 +10,7 @@ from knowledge_agent_search_helpers import gateway_post
 from redaction_structured_cases import github_classic
 
 from kiro_crew.knowledge.audience import EVERYTHING
+from kiro_crew.knowledge.retrieval import DEFAULT_SEARCH_WEIGHTS
 from kiro_crew.validation import ValidationError
 
 
@@ -282,13 +283,16 @@ class TestKnowledgeSearchSourceFilter:
 
         store = MagicMock()
         store.db.execute.return_value.fetchone.return_value = (1,)
-        with patch.object(agent_search, "HybridRetriever") as retriever_cls:
+        with (
+            patch.object(agent_search, "HybridRetriever") as retriever_cls,
+            patch.object(agent_search, "_load_search_weights", return_value=DEFAULT_SEARCH_WEIGHTS),
+        ):
             retriever_cls.return_value.search.return_value = []
             answer = asyncio.run(
                 agent_search.answer(store, None, "auth", 3, scope=EVERYTHING, **expected)
             )
         retriever_cls.return_value.search.assert_called_once_with(
-            "auth", limit=3, scope=EVERYTHING, **expected
+            "auth", limit=3, scope=EVERYTHING, weights=DEFAULT_SEARCH_WEIGHTS, **expected
         )
         assert answer == {"results": [], "available": False}
 

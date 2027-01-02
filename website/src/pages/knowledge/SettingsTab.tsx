@@ -9,6 +9,7 @@ import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredB
 import { fetchConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import { SearchRankingSection } from './SearchRankingSection'
 
 // ── Constants matching backend _EDITABLE_CONFIG bounds ──
 const EMBED_RATE_MIN = 0
@@ -59,6 +60,9 @@ export function SettingsTab() {
       extraction_model?: string
       extraction_effort?: string
       extraction_pool_size?: number
+      keyword_weight?: number
+      graph_weight?: number
+      semantic_weight?: number
     }
   }>({
     queryKey: ['kirocrewConfig'],
@@ -359,6 +363,13 @@ export function SettingsTab() {
           <SchemaRestartBadge configKey="knowledge.extraction_pool_size" />
         </div>
       </SettingRow>
+
+      <SearchRankingSection
+        savedKeyword={cfg?.keyword_weight}
+        savedSemantic={cfg?.semantic_weight}
+        savedGraph={cfg?.graph_weight}
+        configReady={cfgQ.isSuccess}
+      />
     </div>
   )
 }

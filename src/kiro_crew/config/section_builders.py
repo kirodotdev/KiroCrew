@@ -107,6 +107,8 @@ from kiro_crew.config.sections import (
     EXTRACTION_POOL_SIZE_MIN,
     FOLDER_INGEST_CHUNK_BUDGET_MAX,
     IMPORT_CHUNK_BUDGET_MAX,
+    SEARCH_WEIGHT_MAX,
+    SEARCH_WEIGHT_MIN,
     SLACK_TRANSPORT_RELAY,
     SLACK_TRANSPORT_SOCKET,
     SWEEP_CHUNK_BUDGET_MAX,
@@ -557,6 +559,15 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         ),
         embed_rate_limit=section.read(
             "embed_rate_limit", _safe_nonnegative_int, EMBED_RATE_LIMIT_MAX
+        ),
+        keyword_weight=section.read(
+            "keyword_weight", _safe_float, SEARCH_WEIGHT_MIN, SEARCH_WEIGHT_MAX
+        ),
+        graph_weight=section.read(
+            "graph_weight", _safe_float, SEARCH_WEIGHT_MIN, SEARCH_WEIGHT_MAX
+        ),
+        semantic_weight=section.read(
+            "semantic_weight", _safe_float, SEARCH_WEIGHT_MIN, SEARCH_WEIGHT_MAX
         ),
         extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),

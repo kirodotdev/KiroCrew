@@ -142,6 +142,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _located_item_ids  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _matches_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _namespace_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _parse_preview_weight  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _readable_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _related_items  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _scoped_search  # noqa: F401
@@ -159,8 +160,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import list_entities  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import list_items  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import list_namespaces  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import preview_search  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import source_counts  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import update_item  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import (  # noqa: F401
+        _PREVIEW_SEARCH_MAX_BYTES,
+    )
     from kiro_crew.dashboard.handlers.knowledge_lifecycle import _create_embedder  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_lifecycle import _start_watcher_async  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_lifecycle import _stop_artifact_ingest  # noqa: F401
@@ -338,8 +343,16 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.partial_index import partial_documents  # noqa: F401
     from kiro_crew.knowledge.partial_index import partial_sources  # noqa: F401
     from kiro_crew.knowledge.readers import FileReader  # noqa: F401
+    from kiro_crew.knowledge.retrieval import DEFAULT_GRAPH_RRF_WEIGHT  # noqa: F401
+    from kiro_crew.knowledge.retrieval import DEFAULT_KEYWORD_RRF_WEIGHT  # noqa: F401
+    from kiro_crew.knowledge.retrieval import DEFAULT_SEARCH_WEIGHTS  # noqa: F401
+    from kiro_crew.knowledge.retrieval import SEARCH_WEIGHT_MAX  # noqa: F401
+    from kiro_crew.knowledge.retrieval import SEARCH_WEIGHT_MIN  # noqa: F401
+    from kiro_crew.knowledge.retrieval import VECTOR_RRF_WEIGHT  # noqa: F401
     from kiro_crew.knowledge.retrieval import HybridRetriever  # noqa: F401
+    from kiro_crew.knowledge.retrieval import read_search_weights  # noqa: F401
     from kiro_crew.knowledge.retrieval import vector_leg  # noqa: F401
+    from kiro_crew.knowledge.search_preview import raw_search_weights  # noqa: F401
     from kiro_crew.knowledge.spend import source_progress  # noqa: F401
     from kiro_crew.knowledge.spend import source_spend  # noqa: F401
     from kiro_crew.knowledge.store import _ACCOUNT_BOUND_SOURCE_TYPE  # noqa: F401

@@ -482,15 +482,10 @@ describe('KnowledgeSettingsTab', () => {
   })
 
   describe('extraction pool size', () => {
-    /** The pool-size input is the second number input on the tab. */
+    /** Locate the pool-size input by its accessible label. */
     async function poolInput() {
       wrap()
-      await waitFor(() => {
-        const inputs = document.querySelectorAll('input[type="number"]')
-        expect(inputs.length).toBeGreaterThanOrEqual(2)
-      })
-      const inputs = document.querySelectorAll('input[type="number"]')
-      return inputs[inputs.length - 1] as HTMLInputElement
+      return await screen.findByRole('spinbutton', { name: /extraction pool size/i }) as HTMLInputElement
     }
 
     it('PATCHes the pool size on blur with an in-range value', async () => {

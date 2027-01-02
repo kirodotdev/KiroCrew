@@ -440,6 +440,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/memory_copy_jobs.py::api_memory_copy_job_start": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_copy_jobs.py::_job_body": ("4096", _BOUNDED_EXPLICIT),
     # knowledge.py -- the 9 sites that moved off the deleted duplicate helper.
+    "handlers/knowledge_library.py::preview_search": (
+        "_PREVIEW_SEARCH_MAX_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     "handlers/knowledge_library.py::update_item": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/knowledge_sources.py::add_source": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/knowledge_sources.py::rename_source": ("None", _CONTROL_FIELDS_CAP_PENDING),
