@@ -8,8 +8,10 @@ failure paths with a tiny script in place of the child.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import random
+import subprocess
 import sys
 import textwrap
 import threading
@@ -21,10 +23,15 @@ from member_memory_helpers import forget_declared_stores, write_member_home
 
 import kiro_crew.recall_pool_v2 as rp2
 from kiro_crew import memory_usage
+from kiro_crew.consolidation_write_child import ChildUnavailable
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.memory_index import changelog
 from kiro_crew.memory_recall_filters import parse_filters
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 from kiro_crew.vector_memory import open_member_database
+from kiro_crew.vector_memory_runtime import episodic_search as episodic_mod
+from kiro_crew.vector_memory_runtime import lessons as lessons_mod
+from kiro_crew.vector_memory_runtime import semantic as semantic_mod
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes and signals"),
@@ -246,6 +253,254 @@ class TestEndToEnd:
         )
         assert got == expected
         assert "key:project.deploy.region" in {f["id"] for f in got["retrieval"]["facts"]}
+
+
+@pytest.fixture(scope="module")
+def _context_wire_child(tmp_path_factory):
+    """One real recall child, and the home of the one store it serves, for the module.
+
+    The first test that asks starts it inside its own pinned home; the module's end
+    stops it. The wire checks then pay one cold start instead of one each.
+    """
+    shared: dict = {"home": tmp_path_factory.mktemp("context-wire-home")}
+    yield shared
+    child = shared.get("child")
+    if child is not None:
+        child.close()
+
+
+@pytest.fixture
+def wired_alice(_context_wire_child, on, monkeypatch: pytest.MonkeyPatch):
+    """alice's store and a pool holding the module's warm child; no pool is started.
+
+    The pool is not registered, so the per-test shutdown leaves the child running.
+    """
+    shared = _context_wire_child
+    home = shared["home"]
+    first = "child" not in shared
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    if first:
+        write_member_home(home, "alice", "bob")
+    forget_declared_stores(monkeypatch)
+    tier = _tier(home, "alice")
+    pool = rp2.StorePool(tier, "member-alice", free_memory_mb=_ROOMY)
+    try:
+        if first:
+            for key, value in FACTS.items():
+                tier.set_semantic(key, value, 0.9, "user_explicit")
+            for text in EPISODES:
+                tier.write_episodic(text, _vector(text), "conv-1")
+            tier.write_lesson(LESSON, "knowledge", source="user_explicit")
+            conn = rp2.recall_pool.spawn_child(rp2.CHILD_MAX_RSS_MB, free_memory_mb=_ROOMY)
+            shared["child"] = rp2._Child(conn)
+            # The helpers' bound, under the shard's per-test timeout: a child that
+            # never answers its warm-up fails here with its frame, not at the watchdog.
+            frame = rp2.recall_pool.exchange(
+                conn, pool._warm_job(), 0, timeout=FALLBACK_TIMEOUT_SECS, serve={}
+            )
+            assert frame.get("ok"), f"the shared child did not warm up: {frame}"
+        assert shared["child"].alive, "the shared child has exited"
+        pool._idle.append(shared["child"])
+        monkeypatch.setattr(rp2, "pool_for", lambda *_a, **_k: pool)
+        yield tier, pool
+    finally:
+        with pool._cond:
+            pool._idle.clear()
+            pool._busy.clear()
+        tier.close()
+
+
+class TestContextReads:
+    @staticmethod
+    def _lessons_kwargs(**over):
+        kw = dict(
+            query_text=QUERY,
+            cap=7000,
+            background=True,
+            hard_cap=40000,
+            directive_budget=30000,
+            experience_budget=1500,
+        )
+        kw.update(over)
+        return kw
+
+    @staticmethod
+    def _forbid_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+        """Make the gateway's context readers fail: only a child may answer."""
+
+        def boom(*_a, **_k):
+            raise AssertionError("context read ran in this process")
+
+        monkeypatch.setattr(semantic_mod, "get_semantic_context", boom)
+        monkeypatch.setattr(episodic_mod, "get_episodic_context", boom)
+        monkeypatch.setattr(lessons_mod, "get_lessons_context", boom)
+
+    @staticmethod
+    def _pool_calls(monkeypatch: pytest.MonkeyPatch) -> list:
+        """Record every ``pool_for`` call; none returns a pool, so reads stay here."""
+        calls: list = []
+        monkeypatch.setattr(rp2, "pool_for", lambda *a, **_k: calls.append(a))
+        return calls
+
+    def test_all_three_reads_match_the_gateway(
+        self, wired_alice, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        alice, pool = wired_alice
+        expected_semantic = alice.get_semantic_context(QUERY, 1500)
+        expected_episodic = alice.get_episodic_context(_vector(EPISODES[0]), EPISODES[0], 3000)
+        recall_query = alice.startup_lesson_query(QUERY)
+        expected_lessons = alice.get_lessons_context(
+            **self._lessons_kwargs(recall_query=recall_query)
+        )
+        assert expected_semantic and expected_episodic and expected_lessons
+
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        self._forbid_in_process(monkeypatch)
+
+        assert alice.get_semantic_context(QUERY, 1500) == expected_semantic
+        assert (
+            alice.get_episodic_context(_vector(EPISODES[0]), EPISODES[0], 3000) == expected_episodic
+        )
+        assert (
+            alice.get_lessons_context(**self._lessons_kwargs(recall_query=recall_query))
+            == expected_lessons
+        )
+        assert pool.counts() == {"idle": 1, "busy": 0, "starting": 0, "waiting": 0}
+
+    def test_an_untracked_read_notes_no_uses_in_the_gateway(
+        self, wired_alice, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        alice, pool = wired_alice
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        self._forbid_in_process(monkeypatch)
+        with memory_usage.untracked():
+            with memory_usage.collect() as uses:
+                assert alice.get_semantic_context(QUERY, 1500)
+        assert uses == {}
+        assert pool.counts()["idle"] == 1
+
+    def test_a_child_error_falls_back_to_the_gateway(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected = alice.get_semantic_context(QUERY, 1500)
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        ran: list[str] = []
+
+        def lost(_child, job, _serve):
+            ran.append(job["read"])
+            raise ChildUnavailable("test child lost")
+
+        pool = SimpleNamespace(
+            db_path=str(alice._db_path),
+            store_name="member-alice",
+            embedding_dim=_DIM,
+            acquire_ready=lambda _wait, **_k: object(),
+            run=lost,
+        )
+        monkeypatch.setattr(rp2, "pool_for", lambda *_a, **_k: pool)
+        assert alice.get_semantic_context(QUERY, 1500) == expected
+        assert ran == ["semantic"]
+
+    @pytest.mark.parametrize("stale", [False, True])
+    def test_an_answer_read_across_a_space_change_is_read_again_here(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch, stale: bool
+    ) -> None:
+        expected = alice.get_lessons_context(**self._lessons_kwargs())
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        pool = SimpleNamespace(
+            db_path=str(alice._db_path),
+            store_name="member-alice",
+            embedding_dim=_DIM,
+            acquire_ready=lambda _wait, **_k: object(),
+            run=lambda *_a: {"ok": True, "text": "from the child"},
+        )
+        monkeypatch.setattr(rp2, "pool_for", lambda *_a, **_k: pool)
+        monkeypatch.setattr(rp2, "_space_stale", lambda _tier: stale)
+        got = alice.get_lessons_context(**self._lessons_kwargs())
+        assert got == (expected if stale else "from the child")
+
+    def test_an_answer_read_before_a_finished_model_swap_is_read_again_here(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A swap that completed while the child read leaves the store current, so
+        only the job's generation shows the answer was ranked in the old space."""
+        expected = alice.get_lessons_context(**self._lessons_kwargs())
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        replayed: list = []
+        monkeypatch.setattr(rp2.recall_pool, "_replay_records", replayed.append)
+
+        def swapped(_child, job, _serve):
+            alice._space_generation = job["space_generation"] + 1
+            return {"ok": True, "text": "from the child", "uses": {"lesson-1": 1}}
+
+        pool = SimpleNamespace(
+            db_path=str(alice._db_path),
+            store_name="member-alice",
+            embedding_dim=_DIM,
+            acquire_ready=lambda _wait, **_k: object(),
+            run=swapped,
+        )
+        monkeypatch.setattr(rp2, "pool_for", lambda *_a, **_k: pool)
+        monkeypatch.setattr(rp2, "_space_stale", lambda _tier: False)
+        assert alice.get_lessons_context(**self._lessons_kwargs()) == expected
+        assert replayed == [], "the old ranking's records were replayed"
+
+    def test_pool_size_zero_reads_in_the_gateway(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected = alice.get_semantic_context(QUERY, 1500)
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (0, 0))
+        calls = self._pool_calls(monkeypatch)
+        assert alice.get_semantic_context(QUERY, 1500) == expected
+        assert calls == [], "a V2 pool was looked up with the setting off"
+
+    def test_explicit_recall_does_not_offload_its_lesson_block(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        calls = self._pool_calls(monkeypatch)
+        result = alice.recall(QUERY, cap=3000, conversation_id="conv-1")
+        assert result["lessons_context"]
+        assert calls == [], "explicit recall took the context-pool path"
+
+    def test_context_limit_does_not_change_the_shared_pool_ceiling(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pool = rp2.StorePool(alice, "member-alice", free_memory_mb=_ROOMY)
+        pool.ceiling = 8
+        monkeypatch.setattr(rp2, "pool_for", lambda *_a, **_k: pool)
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (1, 3072))
+        seen: dict = {}
+
+        def spy(_wait, **kwargs):
+            seen.update(kwargs)
+            return None
+
+        monkeypatch.setattr(pool, "acquire_ready", spy)
+        assert alice.get_semantic_context(QUERY, 1500)
+        assert seen["ceiling"] == 1
+        assert "max_rss_mb" not in seen
+        assert pool.ceiling == 8
+
+    def test_context_spawn_uses_the_child_limit_not_the_worker_setting(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A 3072 MB worker setting does not make a 2500 MB host too small.
+
+        Context spawns use CHILD_MAX_RSS_MB (2048), like every other V2 child, so
+        the configured per-worker limit never fails a spawn into the shared
+        pool's backoff. An in-process double stands in for the child: only the
+        limit the spawn seam is asked for, and whether the pool backs off, are checked.
+        """
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (1, 3072))
+        doubles = _ChildDoubles(monkeypatch, {"ok": True, "text": "from the child"})
+        doubles.gate.set()
+        assert alice.get_semantic_context(QUERY, 1500) == "from the child"
+        assert doubles.limits == [rp2.CHILD_MAX_RSS_MB]
+        assert rp2.CHILD_MAX_RSS_MB < 2500
+        pool = rp2.pool_for(alice, "member-alice")
+        assert pool is not None
+        assert pool._failures == 0
 
 
 class TestStoreBinding:
@@ -1095,3 +1350,133 @@ class TestFollowerCatchUp:
             upsert=lambda *a, **k: None,
         )
         assert index._catch_up(backend) is False, "a trimmed gap must rebuild, not read as current"
+
+
+class _DoubleProc:
+    """The process half of an in-process child double: alive until its connection closes."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float) -> int:
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("child double", timeout)
+        return self.returncode
+
+
+class _DoubleConn:
+    def __init__(self, pid: int) -> None:
+        self.proc = _DoubleProc(pid)
+
+    def close(self) -> None:
+        self.proc.returncode = rp2._KILLED
+
+
+class _ChildDoubles:
+    """In-process children behind the pool's spawn seam; the pool's accounting stays real.
+
+    Each start is counted with the memory limit it asked for. A warm-up waits for
+    :attr:`gate`, so a test registers its demand before any child is warm; a job
+    answers :attr:`frame`.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, frame: dict | None = None) -> None:
+        self.gate = threading.Event()
+        self.limits: list[int] = []
+        self.frame = frame or {"ok": True}
+        self._pids = itertools.count(2**23)  # made-up pids, above any the system gives out
+        monkeypatch.setattr(rp2.recall_pool, "spawn_child", self.spawn)
+        monkeypatch.setattr(rp2.recall_pool, "exchange", self.exchange)
+
+    def spawn(self, max_rss_mb: int, **_options) -> _DoubleConn:
+        self.limits.append(max_rss_mb)
+        return _DoubleConn(next(self._pids))
+
+    def exchange(self, conn: _DoubleConn, job: dict, job_id: int, **_options) -> dict:
+        if job["kind"] == "warm_v2":
+            assert self.gate.wait(FALLBACK_TIMEOUT_SECS), "the warm-up gate never opened"
+            return {"ok": True}
+        return dict(self.frame)
+
+
+class TestColdContextDemand:
+    """How many children cold context reads ask for, with warm-up held by a gate."""
+
+    @pytest.fixture
+    def doubles(self, monkeypatch) -> _ChildDoubles:
+        monkeypatch.setattr(rp2.StorePool, "_reap_loop", lambda self: None)
+        return _ChildDoubles(monkeypatch)
+
+    @staticmethod
+    def _pool(tmp_path) -> rp2.StorePool:
+        tier = _Tier(tmp_path / "memory.db")
+        pool = rp2.StorePool(tier, "member-stub", ceiling=4, free_memory_mb=_ROOMY)
+        pool._tier_keep = tier  # hold the tier: a released one stops the pool
+        return pool
+
+    @staticmethod
+    def _caller(pool: rp2.StorePool, got: list) -> threading.Thread:
+        def call() -> None:
+            child = pool.acquire_ready(60.0, start_children=2, ceiling=4)
+            got.append(child)
+            if child is not None:
+                pool.release(child, "ok")
+
+        return threading.Thread(target=call)
+
+    def test_two_cold_reads_start_two_children(self, doubles, tmp_path, monkeypatch) -> None:
+        pool = self._pool(tmp_path)
+        asked: list[int] = []
+        grow = pool.grow
+
+        def spy(wanted: int) -> None:
+            grow(wanted)
+            asked.append(wanted)
+
+        monkeypatch.setattr(pool, "grow", spy)
+        got: list = []
+        first, second = self._caller(pool, got), self._caller(pool, got)
+        try:
+            first.start()
+            wait_until(lambda: asked == [2], describe=pool.counts)
+            # The second read arrives while the first read's two children warm up.
+            second.start()
+            wait_until(lambda: len(asked) == 2, describe=pool.counts)
+            assert asked == [2, 2]
+            assert pool.counts()["starting"] == 2
+            doubles.gate.set()
+            wait_until(lambda: not first.is_alive() and not second.is_alive())
+            assert len(got) == 2 and all(got)
+            # One warm child may serve both reads before the other is warm.
+            wait_until(lambda: pool.counts()["starting"] == 0, describe=pool.counts)
+            assert len(pool.pids()) == 2 and pool.spawns == 2
+            assert len(doubles.limits) == 2
+        finally:
+            doubles.gate.set()
+            pool.close()
+
+    def test_a_cold_burst_grows_to_the_ceiling(self, doubles, tmp_path) -> None:
+        pool = self._pool(tmp_path)
+        got: list = []
+        callers = [self._caller(pool, got) for _ in range(8)]
+        try:
+            for caller in callers:
+                caller.start()
+            # No child is warm until every caller waits, so none is served early.
+            wait_until(
+                lambda: pool.counts()["waiting"] == 8 and pool.counts()["starting"] == 4,
+                describe=pool.counts,
+            )
+            doubles.gate.set()
+            wait_until(lambda: not any(c.is_alive() for c in callers), describe=pool.counts)
+            assert len(got) == 8 and all(got)
+            wait_until(lambda: pool.counts()["starting"] == 0, describe=pool.counts)
+            assert len(pool.pids()) == 4 and pool.spawns == 4
+            assert len(doubles.limits) == 4
+        finally:
+            doubles.gate.set()
+            pool.close()
