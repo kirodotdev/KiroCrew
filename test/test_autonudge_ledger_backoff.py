@@ -60,11 +60,11 @@ def _nosleep(monkeypatch):
 @pytest.fixture
 def _watched_board(monkeypatch):
     """Every loop reads as a work-ledger watch; the board's open state is the test's."""
-    from kiro_crew.autonudge_service import firing
+    from kiro_crew.autonudge_service import tick_bounds
 
     board = {"open": True}
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
-    monkeypatch.setattr(firing, "_ledger_has_open_items", lambda _key: board["open"])
+    monkeypatch.setattr(tick_bounds, "_ledger_has_open_items", lambda _key: board["open"])
     return board
 
 
@@ -283,7 +283,7 @@ async def test_a_turn_that_lands_while_the_board_is_read_ends_the_back_off(
 ):
     """The streak is read again after the board: a turn that landed meanwhile cleared it,
     so the wake is not deferred and no record is left to refuse a worker's push."""
-    from kiro_crew.autonudge_service import firing
+    from kiro_crew.autonudge_service import tick_bounds
 
     loop = await _armed(svc)
     svc._cancel_timer(loop.id)
@@ -298,7 +298,7 @@ async def test_a_turn_that_lands_while_the_board_is_read_ends_the_back_off(
         asyncio.run_coroutine_threadsafe(landed(), aio).result(default_timeout())
         return True
 
-    monkeypatch.setattr(firing, "_ledger_has_open_items", board)
+    monkeypatch.setattr(tick_bounds, "_ledger_has_open_items", board)
     await _tick(svc, loop)
 
     assert len(fired) == 1 and loop.id not in svc._ledger_backoff_paid

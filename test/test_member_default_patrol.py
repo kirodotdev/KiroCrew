@@ -38,7 +38,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol, execution_context
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.autonudge_authz import authorize_and_add_nudge, external_arm_refusal
-from kiro_crew.autonudge_service import firing
+from kiro_crew.autonudge_service import tick_bounds
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.monitoring.models import MonitorOutcome
@@ -749,7 +749,7 @@ async def test_a_spent_cap_with_an_open_item_is_raised_on_the_member_patrol(
         asked.append(key)
         return True
 
-    monkeypatch.setattr(firing, "_ledger_has_open_items", _open)
+    monkeypatch.setattr(tick_bounds, "_ledger_has_open_items", _open)
     svc = AutoNudgeService(base_dir=tmp_path / "an")
     try:
         patrol, error, status = await authorize_and_add_nudge(
@@ -759,7 +759,7 @@ async def test_a_spent_cap_with_an_open_item_is_raised_on_the_member_patrol(
         live = svc.get_by_slot(MATE)
         live.cycle_count = live.max_cycles
 
-        extended = await firing._extend_for_open_ledger(svc, live, "max_cycles")
+        extended = await tick_bounds._extend_for_open_ledger(svc, live, "max_cycles")
 
         assert extended is True
         assert asked == [MATE]

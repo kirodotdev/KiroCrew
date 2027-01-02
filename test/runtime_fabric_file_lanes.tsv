@@ -100,6 +100,7 @@ src/kiro_crew/auth/store.py	L7a
 src/kiro_crew/automated_mcp_scope.py	L5b-2
 src/kiro_crew/autonudge_service/boot_pacer.py	L8a
 src/kiro_crew/autonudge_service/firing.py	L8a
+src/kiro_crew/autonudge_service/tick_bounds.py	L8a
 src/kiro_crew/budget_report.py	L3
 src/kiro_crew/call_origin.py	L3
 src/kiro_crew/channel.py	L5b-2

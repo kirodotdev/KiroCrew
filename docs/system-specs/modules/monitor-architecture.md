@@ -674,13 +674,14 @@ unchanged deadline; one whose open items all wait on a person holds there, which
 moves its deadline one interval past the wake.
 
 With the runtime fabric on, a failing work-ledger patrol backs off instead of standing
-down. When `_timer`
+down. When `tick_bounds._tick_bounds`
 finds five failed cycles in a row (`_CONSECUTIVE_FAILURE_STANDDOWN_AFTER`) on an
 active loop that observes a work ledger (`_observes_work_ledger`) whose board has an
-open item at that tick (`_ledger_has_open_items`), `_ledger_backoff` keeps the loop
+open item at that tick (`_ledger_has_open_items`),
+`fabric_autonudge_firing.ledger_backoff` keeps the loop
 active, with no `expired` emit and no `stopped_reason`, and defers the wake by the
 loop's interval doubled per failure past the bound, at most an hour
-(`_LEDGER_BACKOFF_MAX_SECS`). The deferral moves the loop's deadline
+(`LEDGER_BACKOFF_MAX_SECS`). The deferral moves the loop's deadline
 (`next_due_ts`) to the deferred wake, persisted and announced with an `updated`
 frame, so the dashboard shows the countdown and keeps Fire now live. One wake per failure count is deferred
 (`_ledger_backoff_paid`); the next tick fires a cycle, which the gate never answers

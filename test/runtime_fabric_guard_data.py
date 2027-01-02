@@ -755,6 +755,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.autonudge_service.boot_pacer", "probe_host_posture"),
         ("kiro_crew.autonudge_service.firing", "_run_timer_callback"),
         ("kiro_crew.autonudge_service.firing", "fire_now"),
+        ("kiro_crew.autonudge_service.tick_bounds", "_tick_bounds"),
         ("kiro_crew.conductor_patrol", "_shipped_patrol_messages"),
         ("kiro_crew.conductor_patrol", "fire_text"),
         ("kiro_crew.conductor_wake", "_repeats_status"),
