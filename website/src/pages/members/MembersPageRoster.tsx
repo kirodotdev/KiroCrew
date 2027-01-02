@@ -577,7 +577,7 @@ export function MembersPageRosterColumn({
     for (const g of rosterGroups) {
       if (grouped) next += 1
       const open = !(grouped && collapsedTeams.has(g.id))
-      if (open && !starredOnly && g.members.some((m) => m.starred)) next += 1
+      if (open && !grouped && !starredOnly && g.members.some((m) => m.starred)) next += 1
       starts.set(g.id, next)
       if (open) next += g.members.length
     }
@@ -708,11 +708,12 @@ export function MembersPageRosterColumn({
                 {rosterPinned ? <PanelLeftLight size={16} /> : <PanelLeftSolid size={16} />}
               </button>
             )}
-            {compact && <h1 className="sr-only">{t('pages.membersPage.title')}</h1>}
+            {/* The heading in both densities; the full list's drawn title repeats it. */}
+            <h1 className="sr-only">{t('pages.membersPage.title')}</h1>
             <RosterPart of="full" compact={compact} clock={clock}>
             <div className={LIST_HEADER_CLS}>
               <div className={`flex items-baseline gap-1.5 min-w-0 flex-1 ${sidebarButton ? 'pl-1.5 md:pl-9' : 'pl-1.5'}`}>
-                <h1 className={LIST_TITLE_CLS}>{t('pages.membersPage.title')}</h1>
+                <span className={LIST_TITLE_CLS} aria-hidden="true">{t('pages.membersPage.title')}</span>
                 {/* Read whole by a screen reader and the tooltip. */}
                 <span className="shrink-0 text-[12px] text-muted tabular-nums" title={countText} data-testid="member-count">
                   <span aria-hidden="true">{countUnknown ? '\u2014' : narrowed ? `${fmtNumber(sortedMembers.length)}/${fmtNumber(shownMembers.length)}` : fmtNumber(shownMembers.length)}</span>
@@ -1083,8 +1084,9 @@ export function MembersPageRosterColumn({
                   muted "No team" group. With no teams the list is flat, as it was
                   before teams -- one anonymous group and no header. A collapsed
                   group hides its rows; the fold persists per team. A group's
-                  starred rows lead it under a Starred label (none under the
-                  Starred filter) and move among themselves only. */}
+                  starred rows lead it and move among themselves only. A flat list
+                  puts a Starred label over them (none under the Starred filter);
+                  under a team's own header the star on each row says it. */}
               {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : closeFloat} compact={compact} clock={clock} />}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
@@ -1107,7 +1109,7 @@ export function MembersPageRosterColumn({
                         clock={clock}
                       />
                     )}
-                    {!collapsed && !starredOnly && starredNames.length > 0 && <StarredRowsLabel compact={compact} clock={clock} />}
+                    {!collapsed && !grouped && !starredOnly && starredNames.length > 0 && <StarredRowsLabel compact={compact} clock={clock} />}
                     {!collapsed && (
                       <SortableContext id={group.id} items={starredNames}>
                       {group.members.map((m, i) => (

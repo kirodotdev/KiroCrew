@@ -20,7 +20,7 @@ import { defaultLookFor } from '../../lib/avatarPoses'
 import { type AutomationRecord } from '../../monitoring/automation'
 import { motion } from 'framer-motion'
 import { cn } from '../../lib/utils'
-import { ROW_IDLE_CLS, ROW_ACTIVE_CLS } from '../../components/listShell'
+import { ROW_BOX_CLS, ROW_IDLE_CLS, ROW_ACTIVE_CLS } from '../../components/listShell'
 import CrewmateRowBody from './CrewmateRowBody'
 import CrewmateStarButton from './CrewmateStarButton'
 import { type MemberSignals } from './rosterFilter'
@@ -180,7 +180,7 @@ export const MemberRow = memo(function MemberRow({
           ref={view.name === activeName ? scrollActiveRowIntoView : undefined}
           className={cn(
             'w-full flex items-center gap-2.5 text-sm text-left transition-all select-none',
-            'pl-2.5 pr-8 py-2 rounded-xl',
+            ROW_BOX_CLS, 'pl-2.5 pr-8 rounded-xl',
             view.name === activeName ? ROW_ACTIVE_CLS : ROW_IDLE_CLS,
           )}
           aria-current={view.name === activeName ? 'true' : undefined}

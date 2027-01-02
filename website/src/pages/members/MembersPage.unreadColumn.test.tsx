@@ -112,7 +112,8 @@ describe('MembersPage thread header unread column', () => {
     await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
     const roster = within(screen.getByTestId('member-roster'))
     for (const name of others) expect(roster.getByText(name)).toBeVisible()
-    fireEvent.keyDown(screen.getByTestId('member-search'), { key: 'Escape' })
+    // The saved filters and the fold are back with the full list.
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
     expect(roster.queryByText('foxtrot')).toBeNull()
     expect(localStorage.getItem('mc-members-starred-only')).toBe('1')
     expect(localStorage.getItem('mc-members-source')).toBe('package')

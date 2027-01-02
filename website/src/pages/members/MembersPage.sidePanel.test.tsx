@@ -67,6 +67,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // member must move the menu count and the filtered membership WITHOUT a
     // second GET /api/members — otherwise the row shows starred while the
     // count reads 0 (the bug this fixes).
+    localStorage.setItem('mc-members-roster-pinned', '1')
     await renderPage([
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
@@ -405,11 +406,11 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent('research'))
     expect(rosterMode()).toBe('pinned')
 
-    // The team header opens the team view; the roster stays beside it at md+
+    // "Open team" opens the team view; the roster stays beside it at md+
     // on its own there (the team header draws no switcher and its Back is
     // md:hidden, so the column is the desktop way back), and the pin's own
     // close is withheld — lifting the pin would change nothing on screen.
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click(await screen.findByTestId('team-group-open'))
     await screen.findByTestId('team-view')
     expect(rosterMode()).toBe('pinned')
     expect(screen.queryByTestId('member-roster-hide')).toBeNull()

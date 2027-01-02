@@ -9,8 +9,8 @@
  * `useStarredRowDrag`) or moved with Alt+ArrowUp / Alt+ArrowDown
  * (`useRosterStarOrder().step`), among the starred rows of its own group. A
  * move writes through the dock's write path (`useStarOrderReorder`), so the
- * dock and the panel show one order. A small Starred label heads each
- * group's starred rows (`StarredRowsLabel`), except under the Starred
+ * dock and the panel show one order. A small Starred label heads a flat list's
+ * starred rows (`StarredRowsLabel`), except under the Starred
  * filter, where every row is starred.
  */
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'

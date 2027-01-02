@@ -646,12 +646,13 @@ describe('MembersPage default member, memory and URL', () => {
       expect(currentUrl()).toBe('/members?member=alpha')
     })
 
-    it('a team header in the drawer opens the team view, and the view\'s Back slides the roster in again', async () => {
+    it('a team opened from its row menu in the drawer shows the team view, and the view\'s Back slides the roster in again', async () => {
       vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['alpha'] }] })
       await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
       await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
       const drawer = await openRosterDrawer()
-      fireEvent.click((await within(drawer).findAllByTestId('team-group-header'))[0])
+      fireEvent.pointerDown((await within(drawer).findAllByTestId('team-group-menu'))[0], { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Open team/ }))
       await screen.findByTestId('team-view')
       await waitFor(() => expect(currentUrl()).toBe('/members?team=abc123abc123'))
       await waitFor(() => expect(screen.queryByTestId('roster-drawer')).toBeNull(), { timeout: 3000 })

@@ -189,7 +189,7 @@ export function useRosterFloat({ enabled, cardRef }: {
      *  pointer already on its way down. Later the same spot is the search. */
     meantForChip: (e: MouseEvent) => {
       const chip = chipRef.current?.getBoundingClientRect()
-      return e.detail > 0 && performance.now() - outAt.current < CHIP_PRESS_MS && !!chip
+      return e.detail > 0 && performance.now() - outAt.current < CHIP_PRESS_MS && !!chip?.width
         && e.clientX >= chip.left && e.clientX <= chip.right && e.clientY >= chip.top && e.clientY <= chip.bottom
     },
     /** The chip. */

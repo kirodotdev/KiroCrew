@@ -307,7 +307,7 @@ async function main() {
     // icon, the gaps and "Open team" keep (TeamGroupHeader's cap). Anything
     // narrower than that budget that still shows an ellipsis is a cap biting
     // without pressure.
-    const names = await page.locator('[data-testid="team-group-header"] span.font-semibold').evaluateAll(els =>
+    const names = await page.locator('[data-testid="team-group-header"]').evaluateAll(els =>
       els.map(el => {
         const p = el.parentElement
         const cs = getComputedStyle(p)

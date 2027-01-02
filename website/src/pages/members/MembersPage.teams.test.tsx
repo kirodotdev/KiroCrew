@@ -320,6 +320,8 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
+  // The full list: filters, team headers and labels are drawn in that one alone.
+  localStorage.setItem('mc-members-roster-pinned', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -368,7 +370,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.remove).mockResolvedValue({ ok: true })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     fireEvent.click(within(await screen.findByTestId('team-view')).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
     fireEvent.click(screen.getByTestId('team-dialog-delete'))
@@ -383,7 +385,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.remove).mockRejectedValue(new Error('disk full'))
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     fireEvent.click(within(await screen.findByTestId('team-view')).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
     fireEvent.click(screen.getByTestId('team-dialog-delete'))
@@ -393,7 +395,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(notice).not.toHaveTextContent('Could not save the team')
   })
 
-  it('groups the roster by team with a trailing "No team" group, and a team header opens the team view', async () => {
+  it('groups the roster by team with a trailing "No team" group, and "Open team" opens the team view', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' }), row({ name: 'docs', slug: 'docs' })])
     await rosterRow('oncall')
@@ -402,9 +404,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(headers.map((h) => h.dataset.team)).toEqual(['abc123abc123', 'no-team'])
     expect(headers[0]).toHaveTextContent('Triage')
     expect(headers[1]).toHaveTextContent('No team')
-    // Selecting the header opens the team view where a chat would be: the URL
+    // "Open team" opens the team view where a chat would be: the URL
     // names the team, no member is open, and the empty-pane sentence is gone.
-    fireEvent.click(headers[0])
+    fireEvent.click(screen.getByTestId('team-group-open'))
     const view = await screen.findByTestId('team-view')
     expect(view.dataset.team).toBe('abc123abc123')
     expect(currentUrl()).toBe('/members?team=abc123abc123')
@@ -427,7 +429,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     } as never)
     await renderPage([row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     const card = await within(view).findByTestId('team-inbox-card', undefined, PANE_READY)
     // Three options: one chip plus ONE overflow menu holding the rest -- never
@@ -453,7 +455,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     } as never)
     await renderPage([row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const card = await within(await screen.findByTestId('team-view')).findByTestId('team-inbox-card', undefined, PANE_READY)
     expect(within(card).getAllByTestId('team-inbox-option').map((b) => b.textContent)).toEqual(['Draft “Yes”', 'Draft “No”'])
     expect(within(card).queryByTestId('team-inbox-option-more')).toBeNull()
@@ -470,7 +472,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     )
     await renderPage([row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const firstView = await screen.findByTestId('team-view')
     expect(await within(firstView).findByTestId('team-inbox-card', undefined, PANE_READY)).toHaveTextContent('Old opening: merge?')
     const oldReads = () => vi.mocked(api.chatSlotDetail).mock.calls.filter(([key]) => key === 'member-oncall').length
@@ -488,7 +490,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     const postsBeforeReopen = threadPosts()
     let confirm!: (value: Awaited<ReturnType<typeof api.memberThread>>) => void
     vi.mocked(api.memberThread).mockReturnValueOnce(new Promise((resolve) => { confirm = resolve }))
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const reopened = await screen.findByTestId('team-view')
     // Exactly one more POST: the reopened team view's own confirmation.
     await waitFor(() => expect(threadPosts()).toBe(postsBeforeReopen + 1))
@@ -520,7 +522,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1))
     const threadPosts = () => vi.mocked(api.memberThread).mock.calls.length
     const postsBeforeTeam = threadPosts()
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     expect(await within(view).findByTestId('team-inbox-card', undefined, PANE_READY)).toHaveTextContent('Old slot: merge?')
     expect(threadPosts()).toBe(postsBeforeTeam + 1)
@@ -581,7 +583,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const counts = await within(await screen.findByTestId('team-view')).findByTestId('team-status-counts')
     expect(counts).toHaveTextContent('Runs: 1 today · 2 this week')
     expect(counts.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'sm:inline']))
@@ -602,7 +604,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const counts = await within(await screen.findByTestId('team-view')).findByTestId('team-status-counts')
     expect(counts).toHaveTextContent('Runs: 1 today · 1 this week')
   })
@@ -621,7 +623,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const rows = await within(await screen.findByTestId('team-view')).findAllByTestId('team-week-row')
     expect(rows.map((r) => r.textContent)).toEqual([
       expect.stringContaining('Delegated run'),
@@ -639,8 +641,8 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Edit team, so it stays -- at "0 crewmates" -- above the No-team group.
     expect(headers.map((h) => h.dataset.team)).toEqual(['abc123abc123', 'no-team'])
     expect(headers[0]).toHaveTextContent('Release')
-    expect(headers[0]).toHaveTextContent('0 bots')
-    fireEvent.click(headers[0])
+    expect(screen.getAllByTestId('team-group')[0]).toHaveTextContent('0 bots')
+    fireEvent.click(screen.getByTestId('team-group-open'))
     const view = await screen.findByTestId('team-view')
     expect(within(view).getByTestId('team-empty')).toBeInTheDocument()
     expect(within(view).getByTestId('team-edit')).toBeInTheDocument()
@@ -650,7 +652,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Release', members: [] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     expect(within(view).getByTestId('team-empty')).toBeInTheDocument()
     expect(within(view).getByTestId('team-subtitle')).toHaveTextContent('0 bots')
@@ -669,7 +671,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       store.dispatch(sseConnected())
       store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, needs_input: true, messages: 3 }] as never))
     })
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     // The strip says waiting, so the inbox must not say "nothing waiting":
     // a card without a bubble names the state and offers the chat.
@@ -693,7 +695,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       thread: { slot_key: 'member-oncall-confirmed', slug: 'oncall', member: 'oncall' },
     })
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     await within(view).findByTestId('team-inbox-card')
     expect(api.memberThread).toHaveBeenCalledWith('oncall')
@@ -708,7 +710,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     update.mockResolvedValue({ team: { id: 'abc123abc123', name: 'Release', members: ['oncall'] } })
     await renderPage([row({ name: 'oncall', slug: 'oncall' }), row({ name: 'scribe', slug: 'scribe' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
@@ -733,7 +735,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await renderPage([row({ name: 'oncall', slug: 'oncall' }), row({ name: 'scribe', slug: 'scribe' })])
     await rosterRow('oncall')
     expect(screen.queryByTestId('member-roster-teams-error')).toBeNull()
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
@@ -762,7 +764,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       row({ name: 'fixer', slug: 'fixer' }),
     ])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[1])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[1])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
@@ -812,7 +814,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
     expect(screen.queryByTestId('team-view-teams-error')).toBeNull()
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
@@ -842,7 +844,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     fireEvent.click(await rosterRow('oncall'))
     fireEvent.click(await screen.findByTestId('crewmate-switcher'))
     await waitFor(() => expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'pinned'))
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
@@ -862,7 +864,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     update.mockResolvedValue({ team: { id: 'abc123abc123', name: 'Triage', members: ['scribe'] } })
     await renderPage([row({ name: 'oncall', slug: 'oncall' }), row({ name: 'scribe', slug: 'scribe' })])
     await rosterRow('oncall')
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
@@ -885,7 +887,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1))
     const threadPosts = () => vi.mocked(api.memberThread).mock.calls.length
     const postsBeforeTeam = threadPosts()
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click((await screen.findAllByTestId('team-group-open'))[0])
     await screen.findByTestId('team-view')
     // The open confirms the thread (one POST) and reads its tail once.
     await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledTimes(1), PANE_READY)
@@ -907,28 +909,30 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     }
   })
 
-  it('a team header says it opens the team, and the team dialog guards an unsaved draft against Escape', async () => {
+  it('a team header folds, its "Open team" opens, and the team dialog guards an unsaved draft against Escape', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' }), row({ name: 'docs', slug: 'docs' })])
     await rosterRow('oncall')
-    const header = (await screen.findAllByTestId('team-group-header'))[0]
-    // The header's click opens rather than folds, so it says so.
-    expect(within(header).getByTestId('team-group-open')).toHaveTextContent('Open team')
-    expect(header).toHaveAttribute('aria-label', 'Open team Triage')
-    // The "Open team ›" chevron sits in the row's right padding, so the header
-    // must WIN the padding merge against ROW_BOX_CLS's `pr-3`: with `pr-3` kept
-    // the absolute chevron lands on the label's tail and reads "Open te ›".
-    expect(header.className.split(/\s+/)).toContain('pr-8')
-    expect(header.className.split(/\s+/)).not.toContain('pr-3')
-    expect(header.className.split(/\s+/)).toContain('py-1.5')
-    expect(header.className.split(/\s+/)).not.toContain('py-2')
-    const noTeamHeader = (await screen.findAllByTestId('team-group-header'))[1]
-    expect(noTeamHeader.className.split(/\s+/)).toContain('py-1.5')
-    expect(noTeamHeader.className.split(/\s+/)).not.toContain('py-2')
+    const [group, noTeam] = await screen.findAllByTestId('team-group')
+    // Two controls, each named for what it does. The count and "Open team" come
+    // with the mouse or the keyboard; where nothing hovers, the row's menu has them.
+    expect(within(group).getByTestId('team-group-header')).toHaveAttribute('aria-expanded', 'true')
+    const openTeam = within(group).getByTestId('team-group-open')
+    expect(openTeam).toHaveAccessibleName('Open team Triage')
+    for (const el of [openTeam, within(group).getByText('1 bot')]) {
+      expect(el).toHaveClass('hidden', 'group-hover/row:inline-flex', 'group-has-[:focus-visible]/row:inline-flex', '[@media(hover:none)]:hidden')
+    }
+    const menuButton = within(group).getByTestId('team-group-menu')
+    expect(menuButton).toHaveClass('hidden', '[@media(hover:none)]:flex')
+    expect(within(noTeam).queryByTestId('team-group-open')).toBeNull()
+    expect(within(noTeam).queryByTestId('team-group-menu')).toBeNull()
     // The team dialog, reached the way it still can be (the group header's
     // team view, then Edit): nothing changed -> Escape closes; a typed name ->
     // Escape is ignored.
-    fireEvent.click(header)
+    fireEvent.pointerDown(menuButton, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const item = await screen.findByRole('menuitem', { name: /Open team/ })
+    expect(item).toHaveTextContent('1 bot')
+    fireEvent.click(item)
     fireEvent.click(within(await screen.findByTestId('team-view')).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
     // A crewmate on the team being edited reads "On this team"; one on another
@@ -952,7 +956,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' }), row({ name: 'docs', slug: 'docs' })])
     await rosterRow('oncall')
-    fireEvent.click(screen.getByTestId('team-group-toggle'))
+    fireEvent.click(screen.getAllByTestId('team-group-header')[0])
     await waitFor(() => expect(within(screen.getByTestId('member-roster')).queryByText('oncall')).toBeNull())
     // The other group is untouched, and the fold is remembered by team id.
     expect(await rosterRow('docs')).toBeInTheDocument()
@@ -974,14 +978,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(navigateSpy).not.toHaveBeenCalledWith(expect.stringContaining('/capabilities'))
   })
 
-  it('the page header draws the same two-ghost brand mark as the nav rail, and both add entries a bare plus', async () => {
+  it('an empty roster has no header "+", and its add entry carries a bare plus', async () => {
     await renderPage([])
-    const roster = await screen.findByTestId('member-roster')
-    // The nav rail names this page with `CrewMemberMark` (surfaces/builtins),
-    // so the header that opens under that row must not switch to Lucide's
-    // person-pair `Users` — one glyph for one thing. The mark is a CSS mask
-    // over currentColor, so it is found by its test id, not an svg class.
-    expect(within(roster).getByTestId('crew-member-mark')).toBeInTheDocument()
+    await screen.findByTestId('member-roster')
     // On an empty roster the hero is the one create door: no header "+".
     expect(screen.queryByTestId('member-add')).toBeNull()
     // Every "add" entry carries a bare `Plus`, not `UserPlus`: the page

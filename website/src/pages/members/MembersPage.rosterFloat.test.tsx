@@ -3,7 +3,7 @@
  * page, so the list a hover shows is the element a press pins. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSidePanelCase } from '../../test/MembersPageSidePanelSetup'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../api/client'
 import { PANE_READY, renderPage, rosterRow, row } from '../../test/MembersPageTestUtils'
 import { FLOAT_CLOSE_MS, FLOAT_OPEN_MS } from './useRosterFloat'
@@ -14,6 +14,9 @@ vi.mock('../../guide/GuideContext', async (orig) => ({
   ...(await orig<typeof import('../../guide/GuideContext')>()),
   useGuide: () => (guideState.view ? { view: guideState.view } : null),
 }))
+
+// The other crews' section needs a tunnel; here only where it is drawn matters.
+vi.mock('./OtherCrewsBots', () => ({ default: ({ empty }: { empty?: React.ReactNode }) => empty ?? <li data-testid="other-crews-stub" /> }))
 
 beforeEach(() => {
   resetSidePanelCase()
@@ -55,8 +58,8 @@ describe('the one Bot list, floating', () => {
     expect(roster()).toBe(card)
     expect(card).not.toHaveAttribute('inert')
     expect(chip()).toHaveAttribute('aria-expanded', 'true')
-    // All the roster has is there: filters, the add menu, the sidebar button.
-    for (const id of ['member-filter-menu', 'member-add', 'member-roster-hide', 'member-search']) expect(card).toContainElement(screen.getByTestId(id))
+    // Compact: the sidebar button, the search and the two ways to add a Bot.
+    for (const id of ['member-roster-hide', 'member-search', 'member-compact-new', 'member-compact-import']) expect(card).toContainElement(screen.getByTestId(id))
     expect(screen.getAllByTestId('member-search')).toHaveLength(1)
     // The hover takes no focus from the chat.
     expect(card).not.toContainElement(document.activeElement as HTMLElement)
@@ -71,46 +74,44 @@ describe('the one Bot list, floating', () => {
     expect(card).toHaveAttribute('inert')
   })
 
-  it('a press that lands after the card came out still pins it, and the pin is kept', async () => {
+  it('a click on the chip that lands on the card just after it came out pins; later the same place is the search', async () => {
     await openChat()
+    chip().getBoundingClientRect = () => new DOMRect(80, 40, 100, 42)
     await hover()
-    // jsdom targets the element directly; the browser hit-tests the button’s overlay.
-    fireEvent.click(screen.getByRole('heading', { name: 'Bots' }))
+    const search = screen.getByTestId('member-search')
+    // Outside the chip's place it is an ordinary click.
+    fireEvent.click(search, { detail: 1, clientX: 300, clientY: 60 })
     expect(mode()).toBe('floating')
-    expect(screen.getByTestId('member-roster-hide')).toHaveClass('after:absolute', 'after:inset-0')
-    fireEvent.click(screen.getByTestId('member-roster-hide'))
+    await wait(500)
+    fireEvent.click(search, { detail: 1, clientX: 120, clientY: 60 })
+    expect(mode()).toBe('floating')
+    fireEvent.mouseLeave(roster())
+    await wait(FLOAT_CLOSE_MS + 20)
+    await hover()
+    fireEvent.click(search, { detail: 1, clientX: 120, clientY: 60 })
     expect(mode()).toBe('pinned')
     expect(localStorage.getItem('mc-members-roster-pinned')).toBe('1')
-    // Pinned, the title is a title.
-    fireEvent.click(screen.getByRole('heading', { name: 'Bots' }))
+  })
+
+  it('after a hide the mouse that rests on the chip is no hover until it has left once', async () => {
+    await openChat()
+    fireEvent.click(chip())
     expect(mode()).toBe('pinned')
-  })
-
-  it('an open menu holds it under a pointer that wandered off; once the menu is gone the pointer decides', async () => {
-    await openChat()
-    await hover()
-    fireEvent.pointerDown(screen.getByTestId('member-filter-menu'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    const menu = await screen.findByTestId('member-filters')
-    await waitFor(() => expect(menu).toHaveFocus())
-    fireEvent.mouseLeave(roster())
-    moveOut()
-    await wait(1000)
-    expect(mode()).toBe('floating')
-    // Escape is the menu's first.
-    fireEvent.keyDown(menu, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByTestId('member-filters')).toBeNull())
-    expect(mode()).toBe('floating')
-    act(() => { (document.activeElement as HTMLElement).blur() })
-    moveOut()
-    await wait(FLOAT_CLOSE_MS + 20)
+    fireEvent.click(screen.getByTestId('member-roster-hide'), { detail: 1 })
     expect(mode()).toBe('hidden')
+    await hover()
+    fireEvent.pointerMove(chip(), { pointerType: 'mouse' })
+    await hover()
+    expect(mode()).toBe('hidden')
+    moveOut()
+    await hover()
+    expect(mode()).toBe('floating')
   })
 
-  it('New bot from its + menu opens the dialog with the focus in it, the list still out behind it', async () => {
+  it('New bot opens the dialog with the focus in it, the list still out behind it', async () => {
     await openChat()
     await hover()
-    fireEvent.pointerDown(screen.getByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    fireEvent.click(await screen.findByTestId('member-add-crewmate'))
+    fireEvent.click(screen.getByTestId('member-compact-new'))
     const dialog = await screen.findByRole('dialog')
     await wait(300)
     expect(dialog).toContainElement(document.activeElement as HTMLElement)
@@ -120,7 +121,7 @@ describe('the one Bot list, floating', () => {
     expect(mode()).toBe('floating')
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(screen.getByTestId('member-add')).toHaveFocus()
+    expect(screen.getByTestId('member-compact-new')).toHaveFocus()
   })
 
   it('a row dragged out of the card keeps it', async () => {
@@ -232,12 +233,82 @@ describe('the one Bot list, floating', () => {
     expect(mode()).toBe('pinned')
   })
 
-  it('the team header opens the team, whose column stands on its own', async () => {
+  it('"Open team" in the pinned list opens the team, whose column stands on its own', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await openChat()
-    await hover()
-    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    fireEvent.click(chip())
+    fireEvent.click(await screen.findByTestId('team-group-open'))
     await screen.findByTestId('team-view')
     expect(mode()).toBe('pinned')
+  })
+})
+
+describe('the one Bot list, compact and full', () => {
+  const TEAM = 'abc123abc123'
+  const order = () => [...document.querySelectorAll<HTMLElement>('[data-member-row]')].map((el) => el.dataset.memberRow)
+  /** What one density alone draws stays mounted in the other, folded and out of reach. */
+  const reachable = (id: string) => { const el = screen.queryByTestId(id); return !!el && !el.closest('[inert]') }
+
+  async function openTeams() {
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: TEAM, name: 'Triage', members: ['research'] }] })
+    await openChat()
+    await screen.findAllByTestId('team-group')
+  }
+
+  it('hover draws the compact list, a pin the full one, on the same card and the same button', async () => {
+    await openTeams()
+    await hover()
+    const [card, button, search] = [roster(), screen.getByTestId('member-roster-hide'), screen.getByTestId('member-search')]
+    const compact = ['member-compact-new', 'member-compact-import']
+    const full = ['member-add', 'bots-pause-menu', 'member-count', 'team-group-open']
+    expect(screen.queryByTestId('member-filter-menu')).toBeNull()
+    expect(compact.map(reachable)).toEqual([true, true])
+    expect(full.map(reachable)).toEqual([false, false, false, false])
+    fireEvent.click(button)
+    expect(mode()).toBe('pinned')
+    expect([roster(), screen.getByTestId('member-roster-hide'), screen.getByTestId('member-search')]).toEqual([card, button, search])
+    expect(screen.getByTestId('member-filter-menu')).toBeVisible()
+    expect(compact.map(reachable)).toEqual([false, false])
+    expect(full.map(reachable)).toEqual([true, true, true, true])
+    expect(screen.getByTestId('member-count')).toHaveTextContent('2 bots')
+  })
+
+  it('saved filters and folded teams hide no Bot on hover and are back on a pin; the order is the same', async () => {
+    localStorage.setItem('mc-members-starred-only', '1')
+    localStorage.setItem('mc-members-teams-collapsed', JSON.stringify([TEAM]))
+    await openTeams()
+    await hover()
+    // The team's Bot leads, as its group does in the full list.
+    expect(order()).toEqual(['research', 'oncall'])
+    expect(screen.queryByTestId('member-filter-chips')).toBeNull()
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
+    expect(order()).toEqual([])
+    fireEvent.click(screen.getByTestId('member-filter-chip'))
+    expect(order()).toEqual(['oncall'])
+    fireEvent.click(screen.getAllByTestId('team-group-header')[0])
+    expect(order()).toEqual(['research', 'oncall'])
+  })
+
+  it("the Bots on other crews are in the full list, and on hover only for a search", async () => {
+    await openChat()
+    await hover()
+    expect(screen.queryByTestId('other-crews-stub')).toBeNull()
+    fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'res' } })
+    expect(screen.getByTestId('other-crews-stub')).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('member-search'), { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
+    expect(screen.getByTestId('other-crews-stub')).toBeInTheDocument()
+  })
+
+  it('the card is as tall as its rows and the add rows, without what is folded away', async () => {
+    await openChat()
+    const card = roster()
+    const list = card.querySelector('ul')!
+    Object.defineProperty(list, 'offsetParent', { value: card })
+    Object.defineProperties(list.lastElementChild!, { offsetTop: { value: 75 }, offsetHeight: { value: 30 } })
+    Object.defineProperty(card.querySelector('[data-roster-part="compact"] > *')!, 'scrollHeight', { value: 90 })
+    Object.defineProperty(within(card).getByTestId('member-count').closest('[data-roster-part="full"]')!, 'offsetHeight', { value: 42 })
+    await hover()
+    expect(card.style.getPropertyValue('--roster-need-h')).toBe('163px')
   })
 })

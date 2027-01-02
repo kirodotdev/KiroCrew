@@ -343,6 +343,8 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
+  // The full list: filters, team headers and labels are drawn in that one alone.
+  localStorage.setItem('mc-members-roster-pinned', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0

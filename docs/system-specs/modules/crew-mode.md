@@ -2185,13 +2185,11 @@ first, and its end delivers the report. A new report or wake starts a turn there
 it does without a kept one, and brings the kept one along. The restart drops the app
 wakes and notes that waited in memory, and a report the record had no room for.
 
-**Several Bots at once** (decision 2026-12-03). The Bots page count line carries one
-quiet menu trigger at its right end, the Pause icon and the text "Pause or resume
-bots" (that text truncates in a narrow column, never the count;
-`CrewBotsPauseMenu.tsx`, mounted from `MembersPageRoster.tsx`), drawn only when
+**Several Bots at once** (decision 2026-12-03). The pinned roster's header carries one
+dots menu at its right end, named "Pause or resume bots" (`CrewBotsPauseMenu.tsx`, mounted from `MembersPageRoster.tsx`), drawn only when
 the owner check answered owner
 (`useViewerIsNotOwner().owner`, so not while it loads or failed), never while the
-count line shows its dash, and only while the page lists a Bot (`shownMembers`;
+count beside the title reads a dash, and only while the page lists a Bot (`shownMembers`;
 `OtherCrewsBots` rows are never in it). Its items, **Pause bots…** (while a listed
 Bot is not paused) and **Resume bots…** (while one is), each open one dialog that
 re-reads `GET /api/members` (its own uncached query) and lists the listed Bots in
@@ -2216,7 +2214,7 @@ names there the root's own turn as well as a crew member's when the stop could n
 end it), and those it could not, with Close as its one action, and invalidates the
 roster and each touched key's worker-list query, as the card does. The list and the
 result come from the read the run started with, so a re-read meanwhile changes
-neither, and a dialog already open stays to its end when the count line goes to its
+neither, and a dialog already open stays to its end when the count goes to its
 dash (only the trigger goes). No new route, pause record or worker-list change backs it.
 
 A Bot created on the New Bot card owes a goal welcome (`kind: "goal"`).
@@ -2507,9 +2505,10 @@ row menu.
 The Bots page roster draws the same order: every starred Bot first, in
 `star_order`, under both sorts (`starredFirst` in
 `website/src/pages/members/rosterStarOrder.tsx`). A small Starred label, the
-Starred filter's own word (`StarredRowsLabel`), heads each group's starred rows,
-so under the Name sort the list says why it does not start at A. The Starred
-filter lists only starred rows, so it draws no label. The held order
+Starred filter's own word (`StarredRowsLabel`), heads a flat list's starred rows,
+so under the Name sort the list says why it does not start at A. Under a team
+header the star on each row says it, and the Starred filter lists only starred
+rows, so neither draws the label. The held order
 covers every row and the starred ones are drawn out of it, so a star or an
 unstar re-sorts no other row, and an unstarred Bot returns to its held place. At
 md and up a starred row drags among the starred rows of its own team group, and
@@ -2660,10 +2659,24 @@ a Bot conversation is open it has two modes at desktop width, named by the card'
 | `floating` | over the chat, out of the chip's own place; as tall as its rows need, at most 85% of the column, then it scrolls | hover, Tab onto the chip, ArrowDown, the "+N" unread pill |
 | `pinned` | a full-height column; the chat makes room | the same sidebar button, or a press on the chip |
 
-It is the same element throughout, so everything the roster has is in both modes:
-search, filters and sort, team headers, stars and their drag, channels, the
-Bots on the user's other crews, the pause menu and the "+" menu (New Bot, Import
-from file). Until this, hover showed a second, smaller list with its own rows,
+It is the same element throughout, in two densities (`rosterCompact`, decision
+2027-01-02). Put away or floating it is **compact**; pinned, in the phone drawer and
+beside a team view it is **full**:
+
+| | Compact | Full |
+|---|---|---|
+| Header | none; the sidebar button stands beside the search | the Sessions sidebar's: title, count, "+" menu, dots menu |
+| Bots | every listed Bot; saved filters and folds are kept and not used | the saved filters, sort and folds |
+| Teams | no headers; the order is the full list's, team by team | a header per team |
+| New Bot, Import from file | in words, under the rows, always in view | in the "+" menu |
+| Channels | rows over a hairline, no header | under a Channels header with New channel |
+| Bots on other crews | only the ones a search finds | their own section |
+| Filter menu, count, Pause bots… / Resume bots… | not drawn | drawn |
+
+The marks on a row (needs you, unread, paused, starred, working) are the same in both.
+What one density alone draws is a `RosterPart`: it stays mounted in the other at no
+height and opens or folds on the card's clock, so the search and the rows glide to
+their new place. Until this, hover showed a second, smaller list with its own rows,
 search and footer (#56353, built in #56391).
 
 `CrewmateSwitcher` is the chip: a closed Glass chip that stacks up to three
@@ -2688,21 +2701,24 @@ empty.
   starred row is being dragged, the pointer leaving does not take it away. A press
   outside does, and Escape does (the menu's or dialog's own Escape first), with the
   focus back on the chip. A drag released outside or focus leaving through the
-  chip also puts it away. Closing New Bot from the roster returns focus to "+".
+  chip also puts it away. Closing New Bot or Import returns focus to what opened it.
 - **Ending.** Picking another Bot, a channel or a team puts it away. A keyboard
   pick of another Bot returns focus to the chip. A press on the open Bot's
   row leaves it out, for the side panel's click and double-click. The desktop floating search ends when the card is
   put away; the phone drawer keeps its search. Filters and sort stay saved.
-- **Unread overflow.** "+N" opens the list with the focus in search, ignoring saved
-  filters and team folds for that opening so every Bot counted is listed.
-- **The press.** The card comes out over the chip, so a press that lands just after
-  hits the pin button's extended target over the title. The chip and the card never
-  both take a press: the one that is leaving is `inert` from the first frame.
+- **Unread overflow.** "+N" opens the list with the focus in search; the compact list
+  hides no Bot, so every Bot counted is listed.
+- **The press.** The card comes out over the chip, so for `CHIP_PRESS_MS` (400 ms) a
+  click on the chip's place still pins; later the same place is the button or the
+  search. The chip and the card never both take a press: the one that is leaving is
+  `inert` from the first frame.
+- **After a hide.** The sidebar button stands where the chip comes back, so the mouse
+  that pressed it rests on the chip. That is no hover until it has left once.
 - **A guide step** that waits for the roster (`members.roster`, revealed by
   `members.switcher`) asks for a press; hover, Tab and ArrowDown do not float the card for that step.
 
-The sidebar button (`member-roster-hide`) sits at the right end of the card's header in
-both modes and wears the app's panel glyphs: `roster_show` "Keep the roster open"
+The sidebar button (`member-roster-hide`) sits at the card's top left in both modes, at
+the Sessions sidebar toggle's place and size, and does not move between them. It wears the app's panel glyphs: `roster_show` "Keep the roster open"
 while floating, `roster_hide` "Hide the roster" while pinned. Each of the chip and the
 button goes away under its own press, so focus moves to what replaced it: the
 roster's search on pin, the chip on hide. The mode (`rosterPinned`) is kept per

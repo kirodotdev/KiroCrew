@@ -736,13 +736,13 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     await waitFor(() => expect(screen.queryByDisplayValue('Check the board')).toBeNull())
   })
 
-  it('asks before a team header row discards a draft', async () => {
+  it('asks before "Open team" discards a draft', async () => {
     // Opening a team clears the open crewmate, unmounting the card with the form in it.
     ;(api.teams.list as ReturnType<typeof vi.fn>).mockResolvedValue({
       teams: [{ id: 't1', name: 'Ops', members: ['oncall'] }],
     })
     await openDraft()
-    fireEvent.click(await screen.findByText('Ops'))
+    fireEvent.click(await screen.findByTestId('team-group-open'))
     await answer('Cancel')
     expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-oncall')
     expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
