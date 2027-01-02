@@ -48,7 +48,7 @@ export interface CrewmateRowBodyProps {
   automation: AutomationRecord | null
   /** The member's DM slot, for the face's working reaction. */
   slotKey: string
-  /** Face diameter: 36 on the roster. */
+  /** Face diameter: 32 on the roster. */
   size: number
   /** The surface the row sits on, for the presence dot's cut-out border:
    *  the page (`bg`) or a popover (`bg-elevated`). */

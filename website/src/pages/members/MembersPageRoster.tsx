@@ -1,8 +1,10 @@
 /**
  * The roster column and the roster state it renders. `MembersPageRosterColumn`
- * is the list card: its header and add menu, the count, the search and filter
- * menu, the filter chip, the notices, the team groups with their rows
- * (`MemberRow`, in MembersPageRosterRows.tsx) and the resize grip.
+ * is the list card in its two densities. Compact: the search, every row
+ * (`MemberRow`, in MembersPageRosterRows.tsx) and the add rows. Full: the header
+ * with the count, the "+" and dots menus, the search with its filter menu and
+ * chip, the team groups with their rows. Both have the sidebar button, the
+ * notices and the resize grip; what one alone draws is a `RosterPart`.
  * `useMembersPageRosterView` is the state behind it: live presence from the
  * slot frames, the open crewmate's projected record and DM identity, the
  * persisted filters and sort with the question they ask (`rosterFilterQuery`)
