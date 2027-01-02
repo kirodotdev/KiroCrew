@@ -773,5 +773,6 @@ def build_agent_fn(
                 logger.warning("workflow session lease release failed", exc_info=True)
             finally:
                 shared_nodes.forget(key)
+                shared_nodes.drop_origin(key, session_key)
 
     return agent_fn

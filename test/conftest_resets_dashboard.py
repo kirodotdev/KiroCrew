@@ -381,7 +381,11 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     # The last crews answer logged: left set, a test's first answer would log at DEBUG.
     _DASH + "handlers.relay_viewer": {"_last_crews_outcome": None},
     # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
-    "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
+    "kiro_crew.hook_scope": {
+        "_project_resolver": None,
+        "_root_resolver": None,
+        "_step_origin_resolver": None,
+    },
     # The store readers bound at first use, so a test's patched ``card_store_for``
     # is not the reader every later test on the worker gets.
     _DASH + "full_chat_waits": {"_READERS": None},

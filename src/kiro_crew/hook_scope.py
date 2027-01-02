@@ -56,6 +56,9 @@ _project_resolver: Callable[[str], str | None] | None = None
 #: The chat a session key was started from (a sub-agent's or a task step's), set
 #: with the project lookup; a session whose own key names no bot takes that chat's.
 _root_resolver: Callable[[str], str] | None = None
+#: The chat that started the workflow run a step's session serves, set with the
+#: project lookup: a step's worker key names no folder or bot of its own.
+_step_origin_resolver: Callable[[str], str] | None = None
 
 #: (hook id, session key) pairs whose miss was already logged, bounded.
 _LOGGED_MISSES: set[tuple[str, str]] = set()
@@ -83,12 +86,15 @@ def set_project_resolver(
     resolver: Callable[[str], str | None] | None,
     *,
     root: Callable[[str], str] | None = None,
+    step_origin: Callable[[str], str] | None = None,
 ) -> None:
-    """Register how a session key maps to its project directory and to the chat it
-    was started from (dashboard startup)."""
-    global _project_resolver, _root_resolver
+    """Register how a session key maps to its project directory, to the chat it was
+    started from, and for a workflow step to the chat that started its run
+    (dashboard startup)."""
+    global _project_resolver, _root_resolver, _step_origin_resolver
     _project_resolver = resolver
     _root_resolver = root
+    _step_origin_resolver = step_origin
 
 
 def is_scoped(hook: Any) -> bool:
@@ -284,9 +290,27 @@ def gating_scope_of(session_key: str) -> tuple[str, str] | None:
 
     The caller then counts every scoped hook, as with no session key: a call such a
     hook might cover asks once rather than being auto-approved past it.
+
+    A workflow step's session is judged as the chat that started its run, as its
+    hooks fire (:func:`_scope_lookup`): the session is projected before any fire, so
+    that chat is the one recorded for the step's key when the step opened it
+    (:func:`_step_origin`). Any other key, or a step with no record, is judged by
+    itself as before.
     """
-    member, project, known = _scope_lookup(session_key)
+    member, project, known = _scope_lookup(_step_origin(session_key) or session_key)
     return (member, project) if known else None
+
+
+def _step_origin(session_key: str) -> str:
+    """The chat that started the workflow run *session_key* is a step of, else ``""``."""
+    resolver = _step_origin_resolver
+    if resolver is None or not session_key:
+        return ""
+    try:
+        return str(resolver(session_key) or "")
+    except Exception:  # noqa: BLE001 - an unknown step is judged by its own key
+        logger.debug("hook scope: step lookup for %s failed", session_key, exc_info=True)
+        return ""
 
 
 def _root_for(session_key: str) -> str | None:

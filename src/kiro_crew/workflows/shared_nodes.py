@@ -57,6 +57,12 @@ KAS_SHARED_NODES_PER_PARENT = 8
 #: steps cannot both take the last place.
 _placed: dict[str, str] = {}
 
+#: Step session key -> the chat that started its run, for every step session being
+#: opened or in use: set before the session is opened, so its first projection reads
+#: it (``hook_scope.gating_scope_of``), and dropped when the step lets the session go.
+#: A named ``session=`` step's key names no run, so it is the only record of its chat.
+_origins: dict[str, str] = {}
+
 #: The model value that names no model (``acp.runtime_models.DEFAULT_MODEL``).
 _AUTO_MODEL = "auto"
 
@@ -74,6 +80,27 @@ def placed_count(parent_session_key: str) -> int:
 def is_placed(key: str) -> bool:
     """Whether step session *key* sits on its chat's process."""
     return key in _placed
+
+
+def note_origin(key: str, origin: str) -> None:
+    """Record *origin*, the chat that started the run, as step session *key*'s."""
+    if key and origin:
+        _origins[key] = origin
+
+
+def drop_origin(key: str, origin: str) -> None:
+    """Forget step session *key*'s chat *origin*, once the step lets the session go.
+
+    Left alone when another run's step recorded its own chat for the same key since
+    (two runs naming one ``session=``).
+    """
+    if _origins.get(key) == origin:
+        del _origins[key]
+
+
+def step_origin(key: str) -> str:
+    """The chat that started the run step session *key* serves, ``""`` when none is known."""
+    return _origins.get(key, "")
 
 
 def forget(key: str) -> None:
@@ -321,32 +348,38 @@ async def acquire_step_session(
     """
     from kiro_crew.subagent_backend_guards import judge_step_session
 
-    acquired = await _acquire_step_session(
-        sessions,
-        key,
-        parent_session_key=parent_session_key,
-        agent=agent,
-        model=model,
-        cwd=cwd,
-        extra_env=extra_env,
-        effort_kwargs=effort_kwargs,
-        backend_kwargs=backend_kwargs,
-        named=named,
-        memory_scope=memory_scope,
-        owning_app=owning_app,
-    )
-    await judge_step_session(
-        sessions,
-        key,
-        acquired[0],
-        agent=agent,
-        cwd=cwd,
-        origin_key=parent_session_key,
-        # A named session's conversation outlives the step: only its lease is returned.
-        opened=not named,
-        backend_kwargs=backend_kwargs,
-        on_notice=on_notice,
-    )
+    note_origin(key, parent_session_key)
+    try:
+        acquired = await _acquire_step_session(
+            sessions,
+            key,
+            parent_session_key=parent_session_key,
+            agent=agent,
+            model=model,
+            cwd=cwd,
+            extra_env=extra_env,
+            effort_kwargs=effort_kwargs,
+            backend_kwargs=backend_kwargs,
+            named=named,
+            memory_scope=memory_scope,
+            owning_app=owning_app,
+        )
+        await judge_step_session(
+            sessions,
+            key,
+            acquired[0],
+            agent=agent,
+            cwd=cwd,
+            origin_key=parent_session_key,
+            # A named session's conversation outlives the step: only its lease is returned.
+            opened=not named,
+            backend_kwargs=backend_kwargs,
+            on_notice=on_notice,
+        )
+    except BaseException:
+        # The caller's teardown, which drops the record, is not reached.
+        drop_origin(key, parent_session_key)
+        raise
     return acquired
 
 
