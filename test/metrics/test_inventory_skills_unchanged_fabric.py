@@ -10,6 +10,7 @@ So does a skill that one walk missed because its folder could not be listed for 
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import sys
@@ -19,11 +20,14 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import security
 from kiro_crew import skills as sk
 from kiro_crew import skills_discovery
 from kiro_crew.config.loader import config_dir
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics import inventory_skills_fabric as fabric
+from kiro_crew.platform.context import PlatformCompositionError
+from kiro_crew.platform.defaults import DefaultMcpToolingProvider
 from kiro_crew.skill_runtime import shared_walk
 from kiro_crew.skill_search_index import SkillSearchIndex
 from kiro_crew.testing.wait import default_timeout, wait_until
@@ -214,20 +218,155 @@ def test_an_odd_file_is_no_reason_to_walk_again(
     assert walks == ["walk", "store"]
 
 
-def test_a_change_in_an_edition_folder_that_replaced_another(
-    root: Path, walks: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture
+def edition(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Path]:
+    """The skill folders the edition names, at first one that holds one skill."""
+    named = [tmp_path / "edition"]
+    _skill(named[0] / "delta")
+    monkeypatch.setattr(DefaultMcpToolingProvider, "extra_skills", lambda self: list(named))
+    return named
+
+
+def test_an_edition_folder_that_stays_asks_the_path_resolver_nothing(
+    root: Path, walks: list[str], edition: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    edition = (tmp_path / "edition").resolve()
-    _skill(edition / "delta")
-    assert _reading() == 3
-    walks.clear()
-    monkeypatch.setattr(skills_discovery, "_read_edition_paths", lambda configured: [edition])
-    _reading()
+    """It stops its children after a minute, so one question at each reading starts them all."""
+    asked: list[str] = []
+    ask = security.paths._run_resolution_bounded
+
+    def asking(path: str, *args: object, **kwargs: object) -> object:
+        asked.append(path)
+        return ask(path, *args, **kwargs)
+
+    monkeypatch.setattr(security.paths, "_run_resolution_bounded", asking)
     assert _reading() == 4
+    assert asked, "the folder is screened when the loader takes it"
+    asked.clear()
+    walks.clear()
+    assert [_reading(), _reading()] == [4, 4]
+    assert (asked, walks) == ([], [])
+
+
+def _points_elsewhere(named: list[Path]) -> None:
+    named[0].unlink()
+    named[0].symlink_to(named[0].parent / "next", target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    "linked, change, count",
+    [
+        pytest.param(False, lambda named: named.append(named[0].parent / "next"), 5, id="one more"),
+        pytest.param(
+            False, lambda named: named.insert(0, named.pop().parent / "next"), 5, id="another"
+        ),
+        pytest.param(False, lambda named: named.clear(), 3, id="none"),
+        pytest.param(True, _points_elsewhere, 5, id="a link that leads elsewhere", marks=links),
+    ],
+)
+def test_an_edition_that_names_other_folders_is_walked_once_and_then_told(
+    root: Path,
+    walks: list[str],
+    edition: list[Path],
+    linked: bool,
+    change: Callable[[list[Path]], None],
+    count: int,
+) -> None:
+    for name in ("delta", "epsilon"):
+        _skill(edition[0].parent / "next" / name)
+    if linked:
+        edition[0].rename(edition[0].parent / "first")
+        edition[0].symlink_to(edition[0].parent / "first", target_is_directory=True)
+    assert _reading() == 4
+    walks.clear()
+    change(edition)
+    _reading()
+    assert [_reading(), _reading()] == [count] * 2
     assert walks == ["walk", "store"]
-    _skill(edition / "epsilon")
+
+
+def _configured_too(named: list[Path]) -> None:
+    settings = {"skills": {"extra_paths": [str(named[0])]}}
+    (config_dir() / "config.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(lambda named: named.append(named[0]), id="twice"),
+        pytest.param(lambda named: named.append(named[0].parent / "gone"), id="one that is gone"),
+        pytest.param(lambda named: named.append(Path("~") / named.pop().name), id="from the home"),
+        pytest.param(_configured_too, id="in the configuration too"),
+    ],
+)
+def test_the_way_an_edition_names_a_folder_is_no_reason_to_walk_again(
+    root: Path,
+    walks: list[str],
+    edition: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    name: Callable[[list[Path]], None],
+) -> None:
+    for home in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(home, str(edition[0].parent))
+    name(edition)
+    assert [_reading() for _ in range(3)] == [4] * 3
+    assert walks == ["walk", "store"]
+
+
+def test_a_folder_the_edition_named_before_it_was_there_is_found(
+    root: Path, edition: list[Path]
+) -> None:
+    late = edition[0].parent / "late"
+    edition.append(late)
+    assert _reading() == 4
+    _skill(late / "epsilon")
     _reading()
     assert _reading() == 5
+    _skill(late / "zeta")
+    _reading()
+    assert _reading() == 6
+
+
+def test_an_edition_folder_that_one_screening_refused_is_taken_at_the_next_reading(
+    root: Path, edition: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path resolver that does not answer in time counts as a refusal."""
+    folder, screen = edition.pop(), skills_discovery.is_sensitive_path
+    assert _reading() == 3
+    late = [True]
+    monkeypatch.setattr(
+        skills_discovery,
+        "is_sensitive_path",
+        lambda path: bool(late) and late.pop() or screen(path),
+    )
+    edition.append(folder)
+    _reading()
+    assert late == []
+    _reading()
+    assert _reading() == 4
+
+
+@pytest.mark.parametrize(
+    "error, built", [(OSError, ["walk", "store"]), (PlatformCompositionError, [])]
+)
+def test_an_edition_that_cannot_be_asked_is_left_to_mains_build(
+    root: Path, walks: list[str], edition: list[Path], error: type[Exception], built: list[str]
+) -> None:
+    """It keeps the folders it has, tells what is wrong, and the loader keeps its worker."""
+    assert _reading() == 4
+    worker = ig._skills_loader._catalog_worker
+
+    def fails(self: object) -> list[Path]:
+        raise error("no answer")
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(DefaultMcpToolingProvider, "extra_skills", fails)
+        walks.clear()
+        assert [_reading(), _reading()] == [4, 4]
+        assert walks == built * 2
+    _skill(edition[0] / "epsilon")
+    _reading()
+    assert _reading() == 5
+    assert ig._skills_loader._catalog_worker is worker and worker.is_alive()
 
 
 def test_an_app_that_is_switched_off_takes_its_skills_out_without_a_walk(

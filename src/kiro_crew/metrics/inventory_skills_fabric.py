@@ -18,6 +18,7 @@ from pathlib import Path
 from time import time as wall_clock
 from typing import Optional
 
+from kiro_crew.platform.context import current_context
 from kiro_crew.security import is_sensitive_resolved_path
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.skills_discovery import _skippable_skill_dir, _trusted_skill_roots, _within_any
@@ -58,12 +59,11 @@ class WalkOnChangeSkillsLoader(SkillsLoader):
         walked = self._walked
         with self._catalog_lock:
             held = self._iter_cache.get(project_key)
-        if self._refresh_edition_paths():  # as in the base loader: the new folders' walk is next
-            self._request_catalog_refresh(project_key)
-        elif (
+        if (
             walked is None
             or held is None
             or held[1] is not walked[0]  # the rows of that walk were thrown away
+            or self._edition_moved()
             or any(_mark(path) != mark for path, mark in walked[1].items())
         ):
             return super()._run_catalog_build(project_key, generation)
@@ -71,6 +71,20 @@ class WalkOnChangeSkillsLoader(SkillsLoader):
             entry = self._catalog_refreshes.pop(project_key, None)
         if entry is not None:
             entry[0].set()
+
+    def _edition_moved(self) -> bool:
+        """Whether the edition names other skill folders than this loader walks.
+
+        The build that follows screens them. This does not: the screening asks the path
+        resolver, and one question at each reading starts all its children anew.
+        """
+        try:
+            named = current_context().mcp_tooling.extra_skills()
+            folders = dict.fromkeys(Path(path).expanduser().resolve() for path in named)
+            found = [p for p in folders if p not in self._configured_extra_paths and p.is_dir()]
+        except Exception:  # noqa: BLE001 -- the build asks again, and tells what is wrong
+            return True
+        return found != self._edition_extra_paths
 
 
 def _marks(roots: Iterable[Path]) -> tuple[dict[str, _Mark], set[str]]:
