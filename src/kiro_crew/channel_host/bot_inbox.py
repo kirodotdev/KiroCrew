@@ -104,7 +104,8 @@ def foreign(address: str, event: dict[str, Any]) -> bool | None:
     wakes nobody. None when that cannot be told now, so it waits. An event with no
     ``owner`` is its address's, as before owners. The owner is not signed: removing it
     gives no more than an event without one; the signed address still decides which Bot it
-    may wake. Blocking."""
+    may wake, and a held text is handed over only for the owner its store kept at the send
+    (``remote_held_texts``), never for the one this event names. Blocking."""
     from kiro_crew.channel_host.bot_id import stale
 
     data = event.get("data")
@@ -365,6 +366,8 @@ class BotInbox(NoQuietTime):
                 "bot inbox: dropped delivery %s, not signed for it or for another Bot",
                 lease["delivery_id"],
             )
+            if signed is not None:
+                await _let_go(address, lease["event"], signed=True)  # before the ack
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
             )
@@ -432,7 +435,7 @@ class BotInbox(NoQuietTime):
         event this gateway did not sign for this very address is dropped: nothing reaches a
         Bot that its own thread did not ask for."""
         from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
-        from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
+        from kiro_crew.channel_host.wake_receiver import WakeReceiver, row_meta, wake_line
 
         event = message.event
         from kiro_crew.dashboard import webhook_wake_inbox_boot
@@ -470,7 +473,10 @@ class BotInbox(NoQuietTime):
         )
         # Outside text is read only into an untrusted wake signed for this address: a trusted
         # one shows its own fixed line.
-        held = None if (crew or listed) else await _held(thread.inbox, event)
+        # The chat reader's own read, for this Bot's address (``_Thread.inbox``).
+        held = (
+            None if (crew or listed) else await WakeReceiver._held(thread, event)  # type: ignore[arg-type]
+        )
         if held is held_text.WAIT:
             return NotNow("its text cannot be read yet")
         if held is held_text.GONE:
@@ -505,16 +511,6 @@ class BotInbox(NoQuietTime):
             # Its turn started (the thread's row holds the text now), or it ran already.
             await _let_go(thread.inbox, event, signed=True)
         return left
-
-
-async def _held(address: str, event: dict[str, Any]) -> held_text.Resolved:
-    """The held text *event* names: the one its look read, else read once now, off the loop."""
-    if held_text.held_of(event) is None or held_text.hands_over(event):
-        return None
-    read = held_text.given.get({}).get(str(event.get("id")))
-    if read is not None:
-        return read
-    return await asyncio.to_thread(held_text.resolve, event, address)
 
 
 async def _let_go(address: str, event: dict[str, Any], *, signed: bool | None = None) -> None:

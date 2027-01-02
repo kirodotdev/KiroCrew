@@ -8,8 +8,8 @@ Bot inbox and its batch look on a real inbox store. Only the turn itself is a st
 
 from __future__ import annotations
 
+import asyncio
 import json
-import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +31,8 @@ from test_remote_mcp_events_subscribe import (  # noqa: F401 - fixtures
     _remote_names,
 )
 
-from kiro_crew.channel_host import bot_id, held_text, inbox_worker, wake_batch
+from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.channel_host import bot_id, bot_inbox, held_text, inbox_worker, wake_batch
 from kiro_crew.channel_host.bot_inbox import BotInbox, _Thread, address_of
 from kiro_crew.dashboard.mcp_event_sink import signed_event
 from kiro_crew.events.api import Refused
@@ -40,6 +41,7 @@ from kiro_crew.mcp_gateway import remote_held_texts as rht
 from kiro_crew.mcp_gateway import resource_holder_http as rh
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
 
 BOT = address_of("momo")
@@ -135,24 +137,32 @@ async def server():
 @pytest_asyncio.fixture
 async def gw(tmp_path: Path, server: Any, owner: _Owner):
     inbox = _Inbox()
-    gateway = Gateway(tmp_path, server, inbox, owner_now=owner, poll_sleep=_quick_sleep)
+    kick = _Kick()
+    gateway = Gateway(tmp_path, server, inbox, owner_now=owner, poll_sleep=kick)
     gateway.inbox = inbox  # type: ignore[attr-defined]
+    gateway.kick = kick  # type: ignore[attr-defined]
     await gateway.start()
     yield gateway
     await gateway.stop()
 
 
-async def _quick_sleep(_secs: float) -> None:
-    import asyncio
+class _Kick:
+    """The poll loop's sleep: each wait lasts until the test logs the next event."""
 
-    await asyncio.sleep(0.01)  # flake-ok: a yield between poll rounds, not a barrier
+    def __init__(self) -> None:
+        self.event = asyncio.Event()
+
+    async def __call__(self, _secs: float) -> None:
+        await self.event.wait()
+        self.event.clear()
 
 
-def _emit(server: Any, event: str, event_id: str) -> None:
+def _emit(gw: Gateway, server: Any, event: str, event_id: str) -> None:
     if event == COMMENTS:
         server.emit_event(COMMENTS, ARGS, event_id)
     else:
         server.log_event(POLLED, ARGS, event_id)
+        gw.kick.event.set()  # type: ignore[attr-defined]
 
 
 # -- subscribe, one event, one turn -------------------------------------------
@@ -169,7 +179,7 @@ async def test_the_owners_turn_subscribes_the_bot_and_one_event_is_one_untrusted
     assert row["source"]["owner"] == OWNER and row["made_by"] == SESSION and row["to"] == BOT
     if event == COMMENTS:
         await async_wait_until(lambda: server.event_stream_count() == 1)
-    _emit(server, event, "ev-one")
+    _emit(gw, server, event, "ev-one")
     await async_wait_until(lambda: len(gw.inbox.to(BOT)) == 1)  # type: ignore[attr-defined]
     (sent,) = gw.inbox.to(BOT)  # type: ignore[attr-defined]
     # The inbox holds a fixed line and a reference only.
@@ -319,10 +329,14 @@ async def test_with_the_making_session_gone_the_row_polls_on_from_its_stored_spe
 # -- the Bot inbox: hand-over, let go, and the crash order --------------------
 
 
+#: The inbox store's wall time: fixed, as every wake here is due near it.
+_START = 1_800_000_000.0
+
+
 def _store(tmp_path: Path, late: float = 0.0) -> Any:
     """The Bot inbox store; *late*, seconds on its clock, so a dead reader's lease is over."""
-    clock = (lambda: time.time() + late) if late else time.time
-    return SqliteStore(tmp_path / "wakes.db", clock=clock).for_account("crew")
+    clock = ManualClock(start=_START + late, monotonic_start=_START + late)
+    return SqliteStore(tmp_path / "wakes.db", clock=clock.time).for_account("crew")
 
 
 async def _held_wakes(
@@ -393,11 +407,13 @@ async def test_a_gone_text_starts_no_turn_and_one_that_cannot_be_read_waits(
     assert await handler._receive(_thread(), Message("d1", "crew", gone)) is None
     assert lost == [gone["id"]] and turns.given == []
     # Its store not there yet: the row waits, never lost, never let go.
+    moved = tmp_path / "moved.db"
     held_text.unregister(rht.KIND, texts)
-    (tmp_path / "events" / rht.FILENAME).rename(tmp_path / "moved.db")
+    # Off the loop: on the event-loop thread the helper does not retry on Windows.
+    await asyncio.to_thread(rename_with_retry, tmp_path / "events" / rht.FILENAME, moved)
     answer = await handler._receive(_thread(), Message("d2", "crew", kept))
     assert answer is not None and "cannot be read yet" in answer.reason
-    (tmp_path / "moved.db").rename(tmp_path / "events" / rht.FILENAME)
+    await asyncio.to_thread(rename_with_retry, moved, tmp_path / "events" / rht.FILENAME)
     held_text.register(rht.KIND, texts)
     assert texts.count("evs_000000000001") == 1 and turns.given == []
 
@@ -406,17 +422,71 @@ async def test_a_gone_text_starts_no_turn_and_one_that_cannot_be_read_waits(
 async def test_a_row_for_another_bot_and_a_gone_bots_rows_let_their_texts_go(
     tmp_path: Path, owner: _Owner, turns: _Turns
 ) -> None:
-    texts, (first, second) = await _held_wakes(tmp_path, ["A", "B"])
+    texts, (first, second, third) = await _held_wakes(tmp_path, ["A", "B", "C"])
     owner.now = OTHER  # Another Bot adopted the slug.
     handler = _handler()
     assert await handler._receive(_thread(), Message("d1", "crew", first)) is None
-    assert turns.given == [] and texts.count("evs_000000000001") == 1
-    # The Bot is gone for good: every row is dropped, its text with it, before the ack.
+    assert turns.given == [] and texts.count("evs_000000000001") == 2
+    # Dropped at the first look, before any thread opens: its text goes too.
     port = _store(tmp_path)
     box = port.ensure(key=BOT)["address"]
     port.send(address=box, event=second)
+    assert await handler._first_signed(port, box, BOT) == bot_inbox._DROPPED
+    assert texts.count("evs_000000000001") == 1
+    # The Bot is gone for good: every row is dropped, its text with it, before the ack.
+    port.send(address=box, event=third)
     assert await handler._drop_all(port, box, BOT) is True
     assert texts.count("evs_000000000001") == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", ["stripped", "rewritten"])
+async def test_a_deleted_bots_text_never_reaches_the_bot_that_took_its_address(
+    tmp_path: Path, owner: _Owner, turns: _Turns, edit: str
+) -> None:
+    """The event's ``owner`` is not signed, so the text is handed over only for the
+    ``bot_id`` its store kept at the send: an inbox event whose owner was removed or set to
+    the new Bot's starts no turn, by the batch look or alone, and its text goes."""
+    lost: list[str] = []
+    texts, (event, again) = await _held_wakes(tmp_path, ["PREDECESSOR-1", "PREDECESSOR-2"], lost)
+    owner.now = OTHER  # Another Bot took the address.
+    for sent in (event, again):
+        if edit == "stripped":
+            del sent["data"]["owner"]
+        else:
+            sent["data"]["owner"] = OTHER
+        assert bot_inbox.foreign(BOT, sent) is False  # the event alone cannot tell
+    assert held_text.resolve(event, BOT) is held_text.GONE
+    port = _store(tmp_path)
+    box = port.ensure(key=BOT)["address"]
+    port.send(address=box, event=event)
+    handler = _handler()
+    thread = _thread()
+
+    async def take(message: Message) -> Any:
+        return await handler._receive(thread, message)
+
+    batcher = handler.batcher(thread)
+    while await batcher.dispatch(port, box, take):
+        pass
+    assert await handler._receive(thread, Message("d1", "crew", again)) is None
+    assert turns.given == [] and sorted(lost) == sorted([event["id"], again["id"]])
+    assert texts.count("evs_000000000001") == 0
+    # The Bot's own bot_id cannot be read now: the text waits, never lost.
+    owner.now = None  # type: ignore[assignment]
+    texts2, (later,) = await _held_wakes(tmp_path / "b", ["LATER"])
+    assert held_text.resolve(later, BOT) is held_text.WAIT
+
+
+def test_a_webhook_message_to_a_bot_is_never_foreign() -> None:
+    """A webhook message names a held text of its own kind and no owner: it is the Bot's."""
+    event = {
+        "id": "evt_w_1",
+        "type": "kiro.webhook.message",
+        "data": {held_text.HELD_KEY: held_text.reference("webhook", "evt_w_1")},
+    }
+    assert held_text.held_of(event) is not None
+    assert bot_inbox.foreign(BOT, event) is False
 
 
 class _Kill(BaseException):
@@ -478,3 +548,22 @@ async def test_a_kill_at_each_step_gives_one_turn_and_leaves_no_text(
     assert "THE-TEXT" in turns.given[0]["own_text"]
     assert texts.count("evs_000000000001") == 0
     assert again.backlog()["inboxes"][0]["waiting"] == 0
+
+
+def test_a_held_texts_file_an_earlier_build_made_gets_the_owner_column(tmp_path: Path) -> None:
+    """Its texts keep working for a chat; a Bot's text needs the owner this build keeps."""
+    import sqlite3
+
+    path = tmp_path / rht.FILENAME
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE held (ref TEXT PRIMARY KEY, row_id TEXT NOT NULL, address TEXT NOT NULL,"
+        " text TEXT NOT NULL, kept REAL NOT NULL, settled INTEGER NOT NULL DEFAULT 0);"
+        "INSERT INTO held(ref, row_id, address, text, kept) VALUES"
+        " ('evt_evs_1_a', 'evs_1', 'inbox:chat-a', 'old', 1.0);"
+    )
+    db.close()
+    texts = rht.EventHeldTexts(path)
+    assert texts.text("evt_evs_1_a", "inbox:chat-a") == "old"
+    texts.put("evt_evs_1_b", "evs_1", BOT, "new", OWNER)
+    assert texts.count("evs_1") == 2
