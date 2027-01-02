@@ -920,7 +920,7 @@ jobs:
       # cargo installs the pinned cargo-typify, which writes the Rust types and
       # formats them with rustfmt. Same toolchain action and pin as the
       # kc_native lane below.
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # default-branch tip 2026-10-16
         with:
           toolchain: stable
           components: rustfmt
@@ -1778,7 +1778,7 @@ jobs:
       # installs rustup first when the image has none. On the hosted image it
       # updates the preinstalled toolchain to the current `stable`, so both
       # images build with the same release.
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # default-branch tip 2026-10-16
         with:
           toolchain: stable
 
