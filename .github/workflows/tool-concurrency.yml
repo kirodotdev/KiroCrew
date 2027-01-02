@@ -223,6 +223,8 @@ jobs:
       # (main) and with the fix 2 prototype (fix2), timed at x1 and x20. Level 5 is
       # left out and the 20 MB pass makes fewer calls, to keep the job near an hour.
       - name: "Probe A: big recent chats, main and fix2"
+        # Run 3 measures the schema bump only; runs 53231861297 and 53232150971 have A.
+        if: false
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
@@ -259,8 +261,8 @@ jobs:
       # Question B: index lag after a gateway start on 1,000 and 5,000 chats with no
       # index, then after a restart, then after a schema bump; one search every 5 s.
       - name: "Probe B: index lag"
-        # Run 2 measures appends only; run 53231861297 has B.
-        if: false
+        # Run 3: the schema bump phase now waits until the index is back at the code's
+        # version, so the drop and rebuild are timed, not the old rows.
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew

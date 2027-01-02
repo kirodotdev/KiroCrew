@@ -103,16 +103,20 @@ def index_state(sessions: Path) -> dict:
 
 
 def wait_index(sessions: Path, timeline: Timeline, phase: str, limit: float, every: float,
-               started: float, search=None, search_every: float = 0.0) -> float | None:
+               started: float, search=None, search_every: float = 0.0,
+               version: int | None = None) -> float | None:
     """Sample until every target chat is fresh; returns seconds from *started*, or None.
-    With *search*, calls it every *search_every* seconds between samples."""
+    With *search*, calls it every *search_every* seconds between samples. With
+    *version*, the index must also be back at that ``user_version`` (after a schema
+    bump the old rows stay fresh until the new worker opens the index and drops them)."""
     deadline = time.monotonic() + limit
     next_search = time.monotonic()
     while time.monotonic() < deadline:
         state = index_state(sessions)
         elapsed = time.time() - started
         timeline.write(event="sample", phase=phase, since_start=round(elapsed, 2), **state)
-        if state["target"] and state["fresh_target"] >= state["target"]:
+        rebuilt = version is None or state.get("user_version") == version
+        if rebuilt and state["target"] and state["fresh_target"] >= state["target"]:
             timeline.write(event="caught_up", phase=phase, since_start=round(elapsed, 2), **state)
             return elapsed
         if search is not None and time.monotonic() >= next_search:
@@ -238,7 +242,8 @@ def part_b(args, gateway, client, work, timeline, started) -> None:
         # The count right after the restart, before any wait.
         timeline.write(event="after_restart", phase=phase, **index_state(sessions))
         wait_index(sessions, timeline, phase, args.lag_limit, args.sample_secs, restart_at,
-                   search_after, args.search_secs)
+                   search_after, args.search_secs,
+                   _INDEX_VERSION if phase == "schema_bump" else None)
 
 
 def main() -> int:
