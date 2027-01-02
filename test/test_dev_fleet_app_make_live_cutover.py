@@ -8,8 +8,10 @@ staged-cutover cancel.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import os
+import plistlib
 import sys
 import threading
 from pathlib import Path
@@ -132,6 +134,40 @@ def test_cutover_path_drops_the_venv_bin_of_the_checkout_it_replaces(monkeypatch
         AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
     )
     assert f"PATH='{expected}'" in launchd._render(wt, kcbin).splitlines()
+
+
+@_POSIX_ONLY
+def test_launchd_cutover_starts_the_target_directly_beside_a_usable_app(monkeypatch, tmp_path):
+    from kiro_crew.service import macos as svc_macos
+
+    bundle = tmp_path / "Applications" / "KiroCrew.app"
+    (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": f"example{svc_macos.APP_BUNDLE_ID_SUFFIX}",
+                "CFBundleExecutable": bundle.stem,
+                svc_macos.APP_SERVICE_SHIM_KEY: True,
+            }
+        )
+    )
+    app = bundle / "Contents" / "MacOS" / bundle.stem
+    app.parent.mkdir(parents=True)
+    app.write_text("#!/bin/sh\nexit 0\n")
+    app.chmod(0o755)
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    assert svc_macos.service_app_executable() == str(app)
+    backend = cutover_mod.gateway_service.LaunchdBackend(
+        AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
+    )
+    wt = tmp_path / "wt"
+    kcbin = wt / ".venv" / "bin" / "kirocrew"
+    assert backend._render(wt, kcbin) == svc_macos.render_live_program(
+        str(kcbin),
+        working_dir=str(wt),
+        path_prefix=cutover_mod.gateway_service.cutover_path(wt / ".venv" / "bin"),
+    )
+    assert str(app) not in backend.plan(wt, kcbin)["live_program_content"]
 
 
 @pytest.mark.asyncio
@@ -472,6 +508,90 @@ async def test_make_live_rolls_back_pointer_preserves_prior(monkeypatch, tmp_pat
 
 
 # --- make-live: concurrency single-flight lock ---
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_cutover_while_the_app_adoption_runs_is_refused_busy(monkeypatch, tmp_path):
+    """The gateway's start-up app adoption rewrites the launcher a cutover stages."""
+    from kiro_crew import cli_server
+    from kiro_crew.loop_lock import LoopBoundLock
+    from kiro_crew.service import macos as svc_macos
+    from kiro_crew.testing.wait import default_timeout
+
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    _stub_make_live(monkeypatch, wt, pointer_dir=tmp_path / "ptr")
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", LoopBoundLock())
+    entered: concurrent.futures.Future[None] = concurrent.futures.Future()
+    release = threading.Event()
+
+    def _adopt() -> bool:
+        entered.set_result(None)
+        release.wait(default_timeout())
+        return False
+
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+    adoption = asyncio.ensure_future(cli_server._adopt_app_launch_under_cutover_lock())
+    try:
+        await asyncio.wait_for(asyncio.wrap_future(entered), default_timeout())
+        res = await cutover_mod.make_live(str(wt), dry_run=False)
+    finally:
+        release.set()
+    await await_until(adoption, what="app adoption done")
+
+    assert res["ok"] is False and res["code"] == "busy", res
+
+
+async def _one_loop_step() -> None:
+    loop = asyncio.get_running_loop()
+    step = loop.create_future()
+    loop.call_soon(step.set_result, None)
+    await step
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_app_adoption_holds_the_lock_until_its_worker_ends(monkeypatch):
+    from kiro_crew import cli_server
+    from kiro_crew.loop_lock import LoopBoundLock
+    from kiro_crew.service import macos as svc_macos
+    from kiro_crew.testing.wait import default_timeout, until_parked
+
+    lock = LoopBoundLock()
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", lock)
+    entered: concurrent.futures.Future[None] = concurrent.futures.Future()
+    release = threading.Event()
+    order: list[str] = []
+
+    def _adopt() -> bool:
+        entered.set_result(None)
+        release.wait(default_timeout())
+        order.append("worker")
+        return False
+
+    async def _contender() -> None:
+        async with lock:
+            order.append("contender")
+
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+    before = asyncio.all_tasks()
+    adoption = asyncio.ensure_future(cli_server._adopt_app_launch_under_cutover_lock())
+    try:
+        await asyncio.wait_for(asyncio.wrap_future(entered), default_timeout())
+        adoption.cancel()
+        contender = asyncio.ensure_future(_contender())
+        await until_parked(lock)
+        for task in asyncio.all_tasks() - before - {contender}:
+            task.cancel()
+        await _one_loop_step()
+        assert lock.locked()
+    finally:
+        release.set()
+    await await_until(contender, what="contender done")
+
+    with pytest.raises(asyncio.CancelledError):
+        await adoption
+
+    assert order == ["worker", "contender"]
+
+
 @pytest.mark.asyncio
 @_POSIX_ONLY
 async def test_make_live_concurrent_second_call_busy(monkeypatch, tmp_path):
@@ -1198,6 +1318,79 @@ async def test_the_toolbox_launcher_counts_only_for_the_gateway_it_runs(
     monkeypatch.setattr(platform_compat, "process_executable_path", programs.get)
     svc = MagicMock(main_pid=AsyncMock(return_value=max(programs)))
     assert await cutover_mod._service_runs_this_process(svc) is runs_it
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ancestors", "app_argv1", "runs_it"),
+    [
+        (["APP"], "-e", True),
+        (["/opt/toolbox-exec", "APP"], "-e", True),
+        (["APP"], "--type=renderer", False),
+        (["APP"], None, False),
+        (["/opt/python3", "APP"], "-e", False),
+        (["/Applications/Other.app/Contents/MacOS/Other"], "-e", False),
+    ],
+)
+async def test_the_app_shim_counts_only_for_the_gateway_it_runs(
+    monkeypatch, tmp_path, ancestors, app_argv1, runs_it
+):
+    from kiro_crew.service import macos as svc_macos
+
+    bundle = tmp_path / "Family.app"
+    app = str(bundle / "Contents" / "MacOS" / "Family")
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    programs = {
+        pid: app if exe == "APP" else exe for pid, exe in enumerate(ancestors, os.getpid() + 1)
+    }
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid() + 1)
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: pid + 1)
+    monkeypatch.setattr(platform_compat, "process_executable_path", programs.get)
+    monkeypatch.setattr(
+        platform_compat,
+        "process_argv",
+        lambda pid: None if app_argv1 is None else [programs[pid], app_argv1, "shim"],
+    )
+    svc = MagicMock(main_pid=AsyncMock(return_value=max(programs)))
+    assert await cutover_mod._service_runs_this_process(svc) is runs_it
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_the_shim_of_a_symlinked_app_counts_for_the_gateway_it_runs(monkeypatch, tmp_path):
+    from kiro_crew.service import macos as svc_macos
+
+    real = tmp_path / "Volume" / "Family.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    (real / "Contents" / "MacOS" / "Family").write_text("")
+    bundle = tmp_path / "Applications" / "Family.app"
+    bundle.parent.mkdir()
+    bundle.symlink_to(real, target_is_directory=True)
+    app = str((real / "Contents" / "MacOS" / "Family").resolve())
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    shim = os.getpid() + 1
+    monkeypatch.setattr(os, "getppid", lambda: shim)
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: pid + 1)
+    monkeypatch.setattr(platform_compat, "process_executable_path", {shim: app}.get)
+    monkeypatch.setattr(platform_compat, "process_argv", lambda pid: [app, "-e", "shim"])
+    svc = MagicMock(main_pid=AsyncMock(return_value=shim))
+    assert await cutover_mod._service_runs_this_process(svc) is True
+
+
+def test_a_symlink_loop_at_another_app_path_does_not_hide_the_shim(monkeypatch, tmp_path):
+    from kiro_crew.service import gateway_identity
+    from kiro_crew.service import macos as svc_macos
+
+    loop = tmp_path / "Applications" / "Family.app"
+    loop.parent.mkdir()
+    loop.symlink_to(loop, target_is_directory=True)
+    real = tmp_path / "home" / "Applications" / "Family.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    app = str((real / "Contents" / "MacOS" / "Family").resolve())
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (loop, real))
+    monkeypatch.setattr(platform_compat, "process_argv", lambda pid: [app, "-e", "shim"])
+    assert gateway_identity._is_app_shim(4242, app) is True
+    assert gateway_identity._is_app_shim(4242, str(loop / "Contents" / "MacOS" / "Family")) is False
 
 
 @pytest.mark.asyncio

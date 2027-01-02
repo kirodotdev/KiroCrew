@@ -19194,7 +19194,9 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   `--user` unit or a current macOS LaunchAgent it can drive. The unit or agent must run
   THIS gateway: its main pid (systemd's `MainPID`, the launchd pid) is this process, or
   the Toolbox launcher (`toolbox-exec`) that runs it as its child with no other Python
-  process between. No other ancestor counts: one wrapper can start two gateways. Else
+  process between, or on macOS the family app's executable running the launchd
+  launcher's Node shim (its first argument `-e`), again with no Python process between.
+  No other ancestor counts: one wrapper can start two gateways. Else
   (`service/gateway_identity.py:is_this_gateway`) the status is `not_live_gateway` and the
   cutover is refused. Any running unit or agent is asked this first, one that needs a
   repair (`agent_restart_contract_outdated`, say) or whose unit file was removed included,
@@ -19232,7 +19234,10 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   gateway's interpreter, which is the venv `bin` of the checkout the cutover replaces, is
   left out too, so each cutover adds no entry. On macOS the launcher that the cutover
   writes for the LaunchAgent gets its `PATH` the same way (`gateway_backends.cutover_path`),
-  so the agent's own entries stay on it.
+  so the agent's own entries stay on it. That launcher starts the target directly, never
+  through an app, so a target of another release family or one without the app step runs
+  a job it recognizes; a target that has the step adds its own family's app at its first
+  start (`macos.adopt_app_launch`), and that applies from the start after.
 - **Foreground last resort**: when the manager probe reports one of `no_systemd` /
   `no_user_unit` / `no_launchd` / `no_agent` (nothing to drive at all, e.g. a
   terminal-launched gateway on a host whose per-user systemd cannot be used),
@@ -19271,8 +19276,11 @@ optional restart, any rollback) runs under a single module-level `asyncio.Lock`
 (`_MAKE_LIVE_LOCK`). Two concurrent cutovers would otherwise race on the shared pointer:
 one request's failure rollback could restore or delete the other's successful write. A
 second request that arrives while the lock is held is refused immediately with `busy`
-(fail-fast, **not** queued). The `dry_run` validation path mutates nothing and runs
-outside the lock. **Committed latch:** the restart returns immediately while it is still
+(fail-fast, **not** queued). The macOS service gateway's start-up app adoption
+(`cli_server._adopt_app_launch_under_cutover_lock`) also holds the lock while it may
+rewrite the launcher that a launchd cutover stages, so a cutover in that window answers
+`busy` and a restart there is refused `cutover_in_progress`. The `dry_run` validation
+path mutates nothing and runs outside the lock. **Committed latch:** the restart returns immediately while it is still
 pending, so a process-local `_MAKE_LIVE_COMMITTED` flag is set to `True`, before returning
 success and inside the lock, the moment a restart is scheduled. It is checked both at
 function entry and again after the lock is acquired (closing the entry-check-vs-acquire

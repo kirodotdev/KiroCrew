@@ -948,6 +948,26 @@ macOS it writes a launchd plist and needs no sudo. That plist is a per-user
 LaunchAgent, so on a Mac the gateway starts when you log in, not at boot; see
 [The gateway does not start after a reboot until someone logs in](macos-troubleshooting.md#the-gateway-does-not-start-after-a-reboot-until-someone-logs-in).
 
+When the app of the same release family is installed in `/Applications` or
+`~/Applications`, the agent starts the gateway through the app's own
+executable, run as Node (`ELECTRON_RUN_AS_NODE=1`). macOS then treats the app
+as the gateway's responsible process, so the access you gave the app to folders
+such as Documents and Desktop also covers the gateway and the agents it starts.
+A stable or insider install uses `KiroCrew.app`, a nightly install
+`KiroCrew Nightly.app` and an LTS install `KiroCrew LTS.app`. The lookup never
+falls back to another family's app. An app whose `Info.plist` does not set
+`KiroCrewServiceShim` to true (a build too old to recognize a gateway
+started through it), or one with no build this Mac can run, is skipped. On
+Apple silicon an Intel-only app counts only when Rosetta is installed.
+Without a usable app, the agent starts the gateway directly, as before, and
+an agent already starting through an app that stops qualifying goes back to
+the direct start by itself. Before each start through the app, the agent
+runs the app once as Node. If that run fails, for example because the app was
+replaced by a build this Mac can't run, the agent starts the gateway directly.
+An agent installed before this change switches
+over by itself: its next gateway start rewrites the launcher, and the start
+after that runs through the app.
+
 On a Linux host that systemd did not boot (no `/run/systemd/system`, as in a
 container whose PID 1 is something else, or WSL without systemd),
 `service install` refuses before anything is written, because no system unit

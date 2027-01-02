@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -43,6 +44,44 @@ STDERR_LOG = LOG_DIR / "gateway.err"
 #: See :func:`kiro_crew.service.common.launchd_live_program` for why the agent
 #: runs a generated launcher rather than the resolved binary.
 LIVE_PROGRAM = Path(launchd_live_program())
+APP_ROOTS = (Path("/Applications"), Path.home() / "Applications")
+
+
+def family_app_bundles(roots: tuple[Path, ...] = APP_ROOTS) -> tuple[Path, ...]:
+    from kiro_crew import release_channel
+    from kiro_crew.edition import is_lts
+
+    if is_lts():
+        name = "KiroCrew LTS.app"  # brand-ok -- product name
+    elif release_channel.channel() == "nightly":
+        name = "KiroCrew Nightly.app"
+    else:
+        name = "KiroCrew.app"
+    return tuple(root / name for root in roots)
+
+
+APP_BUNDLES = family_app_bundles()
+APP_BUNDLE_ID_SUFFIX = ".kiro.crew"
+APP_SERVICE_SHIM_KEY = "KiroCrewServiceShim"
+APP_GATEWAY_SHIM = (
+    'const { spawn } = require("child_process");'
+    " const env = { ...process.env };"
+    " delete env.ELECTRON_RUN_AS_NODE;"
+    " const [program, ...args] = process.argv.slice(1);"
+    ' const child = spawn(program, args, { stdio: "inherit", env });'
+    ' const forwarded = ["SIGTERM", "SIGINT", "SIGHUP"];'
+    " for (const sig of forwarded) process.on(sig, () => { child.kill(sig); });"
+    ' child.on("error", (err) => {'
+    " process.stderr.write(`kirocrew: could not start ${program}: ${err.message}\\n`);"
+    " process.exit(127); });"
+    ' child.on("exit", (code, signal) => {'
+    " if (signal) {"
+    " for (const sig of forwarded) process.removeAllListeners(sig);"
+    ' const signum = require("os").constants.signals[signal] || 0;'
+    " setTimeout(() => process.exit(128 + signum), 1000);"
+    " process.kill(process.pid, signal); return; }"
+    " process.exit(code === null ? 1 : code); });"
+)
 
 
 def _xml_escape(value: str) -> str:
@@ -202,8 +241,89 @@ def _sh_quote(raw: str) -> str:
     return "'" + raw.replace("'", "'\\''") + "'"
 
 
+def service_app_executable() -> str | None:
+    for bundle in APP_BUNDLES:
+        info = _plist_payload(bundle / "Contents" / "Info.plist")
+        if info is None:
+            continue
+        identifier = info.get("CFBundleIdentifier")
+        if not isinstance(identifier, str) or not identifier.endswith(APP_BUNDLE_ID_SUFFIX):
+            continue
+        if info.get(APP_SERVICE_SHIM_KEY) is not True:
+            continue
+        if not (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").is_dir():
+            continue
+        name = info.get("CFBundleExecutable")
+        if not isinstance(name, str) or not name or "/" in name:
+            continue
+        executable = bundle / "Contents" / "MacOS" / name
+        if _is_executable_file(executable) and _runs_on_this_mac(executable):
+            return str(executable)
+    return None
+
+
+_MACHO_CPU_TYPES = {"arm64": 0x0100000C, "x86_64": 0x01000007}
+_ROSETTA_RUNTIME = Path("/Library/Apple/usr/libexec/oah/libRosettaRuntime")
+
+
+def _sysctl_is_one(name: bytes) -> bool:
+    import ctypes
+
+    from kiro_crew.platform_compat_proctable import _darwin_sysctl_handle
+
+    libc = _darwin_sysctl_handle()
+    if libc is None:
+        return False
+    value = ctypes.c_int(0)
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    try:
+        result = libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0)
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return False
+    return result == 0 and value.value == 1
+
+
+def _host_cpu_types() -> set[int]:
+    import platform
+
+    if _sysctl_is_one(b"hw.optional.arm64") or _sysctl_is_one(b"sysctl.proc_translated"):
+        types = {_MACHO_CPU_TYPES["arm64"]}
+        if _ROSETTA_RUNTIME.is_file():
+            types.add(_MACHO_CPU_TYPES["x86_64"])
+        return types
+    native = _MACHO_CPU_TYPES.get(platform.machine())
+    return {native} if native is not None else set()
+
+
+def _runs_on_this_mac(executable: Path) -> bool:
+    import struct
+
+    try:
+        with executable.open("rb") as handle:
+            head = handle.read(8)
+            magic = head[:4]
+            if magic == b"\xcf\xfa\xed\xfe" and len(head) == 8:
+                cpu_types = [struct.unpack("<i", head[4:8])[0]]
+            elif magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") and len(head) == 8:
+                size = 20 if magic == b"\xca\xfe\xba\xbe" else 32
+                count = struct.unpack(">I", head[4:8])[0]
+                table = handle.read(size * min(count, 32))
+                cpu_types = [
+                    struct.unpack(">i", table[i : i + 4])[0]
+                    for i in range(0, len(table) - size + 1, size)
+                ]
+            elif magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+                return False
+            else:
+                return True
+    except OSError:
+        return False
+    return not _host_cpu_types().isdisjoint(cpu_types)
+
+
 def render_live_program(target_bin: str, *, working_dir: str | None = None,
-                        path_prefix: "list[str] | None" = None) -> str:
+                        path_prefix: "list[str] | None" = None,
+                        app_executable: str | None = None) -> str:
     """Render the launcher the agent executes (see LIVE_PROGRAM).
 
     With no *working_dir* this is a pass-through to *target_bin* — what a plain
@@ -226,8 +346,140 @@ def render_live_program(target_bin: str, *, working_dir: str | None = None,
     if path_prefix:
         lines.append(f"PATH={_sh_quote(':'.join(path_prefix))}")
         lines.append("export PATH")
+    if app_executable:
+        lines += [
+            f"if [ -x {_sh_quote(app_executable)} ]"
+            f" && ELECTRON_RUN_AS_NODE=1 {_sh_quote(app_executable)} -e 0; then",
+            "    ELECTRON_RUN_AS_NODE=1",
+            "    export ELECTRON_RUN_AS_NODE",
+            f"    exec {_sh_quote(app_executable)} -e {_sh_quote(APP_GATEWAY_SHIM)}"
+            f" {_sh_quote(target_bin)} \"$@\"",
+            "fi",
+        ]
     lines.append(f"exec {_sh_quote(target_bin)} \"$@\"")
     return "\n".join(lines) + "\n"
+
+
+def _app_hop(text: str) -> str | None:
+    import shlex
+
+    for line in text.splitlines():
+        if line.startswith("if [ -x "):
+            try:
+                words = shlex.split(line)
+            except ValueError:
+                return None
+            return words[3] if len(words) > 3 else None
+    return None
+
+
+class _Launcher(NamedTuple):
+    target_bin: str
+    working_dir: str | None
+    path_prefix: list[str] | None
+    app_executable: str | None
+
+
+def _parse_launcher(text: str) -> _Launcher | None:
+    import shlex
+
+    lines = text.splitlines()
+    exec_lines = [line for line in lines if line.startswith("exec ")]
+    if len(exec_lines) != 1:
+        return None
+    try:
+        argv = shlex.split(exec_lines[0])
+        cd = [shlex.split(line) for line in lines if line.startswith("cd ")]
+        path = [shlex.split(line) for line in lines if line.startswith("PATH=")]
+    except ValueError:
+        return None
+    if len(argv) != 3 or argv[2] != "$@" or len(cd) > 1 or len(path) > 1:
+        return None
+    working_dir = cd[0][1] if cd and len(cd[0]) > 1 else None
+    path_prefix = path[0][0][len("PATH="):].split(":") if path and path[0] else None
+    app = _app_hop(text)
+    for candidate in (None, app) if app else (None,):
+        parsed = _Launcher(argv[1], working_dir, path_prefix, candidate)
+        rendered = render_live_program(
+            parsed.target_bin,
+            working_dir=parsed.working_dir,
+            path_prefix=parsed.path_prefix,
+            app_executable=parsed.app_executable,
+        )
+        if rendered == text:
+            return parsed
+    return None
+
+
+def _plain_launcher(text: str) -> "tuple[str, str | None] | None":
+    parsed = _parse_launcher(text)
+    if parsed is None or parsed.working_dir or parsed.path_prefix:
+        return None
+    return parsed.target_bin, parsed.app_executable
+
+
+def adopt_app_launch() -> bool:
+    if LIVE_PROGRAM.is_symlink():
+        return False
+    try:
+        text = LIVE_PROGRAM.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    parsed = _parse_launcher(text)
+    if parsed is None:
+        return False
+    if not _runs_as_launchd_job(via_app=parsed.app_executable is not None):
+        return False
+    target = parsed.target_bin
+    app = service_app_executable()
+    if app == parsed.app_executable:
+        return False
+    current = parsed.app_executable
+    if (
+        app is None
+        and current is not None
+        and any(
+            Path(current).is_relative_to(bundle) and not _bundle_fully_read(bundle, current)
+            for bundle in APP_BUNDLES
+        )
+    ):
+        return False
+    write_live_program(
+        render_live_program(
+            target,
+            working_dir=parsed.working_dir,
+            path_prefix=parsed.path_prefix,
+            app_executable=app,
+        )
+    )
+    if app is None:
+        log.warning(
+            "Pointed the launchd launcher at %s directly instead of through %s: no "
+            "usable app of this install's family was found. Applies from the next "
+            "start of %s.",
+            target, parsed.app_executable, LAUNCHD_LABEL,
+        )
+        return True
+    log.warning(
+        "Pointed the launchd launcher at %s through %s, so macOS folder access "
+        "granted to the app covers the gateway from the next start of %s.",
+        target, app, LAUNCHD_LABEL,
+    )
+    return True
+
+
+def _bundle_fully_read(bundle: Path, executable: str) -> bool:
+    info = _plist_payload(bundle / "Contents" / "Info.plist")
+    return info is not None and Path(executable).is_file()
+
+
+def _runs_as_launchd_job(*, via_app: bool) -> bool:
+    from kiro_crew.service import gateway_identity
+
+    pids = gateway_identity._launchd_pids(selected=False)
+    if os.getpid() in pids or (via_app and os.getppid() in pids):
+        return True
+    return any(pid > 1 and gateway_identity.is_this_gateway(pid) for pid in pids)
 
 
 def write_live_program(contents: str, path: Path | None = None) -> None:
@@ -421,24 +673,17 @@ def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
     With ``only_dead`` a Toolbox launcher is rewritten only when its program cannot be
     executed. A symlinked launcher and a relative target are never rewritten.
     """
-    import shlex
-
     if LIVE_PROGRAM.is_symlink():
         return False
     try:
         text = LIVE_PROGRAM.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    exec_lines = [line for line in text.splitlines() if line.startswith("exec ")]
-    if len(exec_lines) != 1:
+    parsed = _plain_launcher(text)
+    if parsed is None:
         return False
-    try:
-        argv = shlex.split(exec_lines[0])
-    except ValueError:
-        return False
-    if len(argv) != 3 or argv[2] != "$@" or render_live_program(argv[1]) != text:
-        return False
-    if not os.path.isabs(argv[1]):
+    target, app = parsed
+    if not os.path.isabs(target):
         return False
     # Not service_exec_path: the version folder this launcher names is usually
     # already gone, which is the failure this heal exists for.
@@ -448,22 +693,22 @@ def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
     # installer's. Resolving paths to compare them would look at the disk for every
     # launcher, so one that spells the folder another way (a symlinked home) stays.
     # Only the program every version ships: an update brings no other file of that folder.
-    stable: str | None = argv[1]
-    if Path(argv[1]) == managed_venv_layout().legacy / "bin" / "kirocrew":
+    stable: str | None = target
+    if Path(target) == managed_venv_layout().legacy / "bin" / "kirocrew":
         # In place on purpose, as the Toolbox check below: a few lookups, only in the
         # installer's folder and the link beside it, which the service starts from.
-        stable = _legacy_through_link(argv[1])
-    if stable == argv[1]:
-        if only_dead and _is_executable_file(Path(argv[1])):
+        stable = _legacy_through_link(target)
+    if stable == target:
+        if only_dead and _is_executable_file(Path(target)):
             return False
-        stable = toolbox_launcher_for(argv[1])
+        stable = toolbox_launcher_for(target)
     if stable is None:
         return False
-    write_live_program(render_live_program(stable))
+    write_live_program(render_live_program(stable, app_executable=app))
     log.warning(
         "Repointed the launchd launcher at %s from %s to %s: an update leaves the old "
         "program behind or removes it, and the agent %s would not run the new version.",
-        LIVE_PROGRAM, argv[1], stable, LAUNCHD_LABEL,
+        LIVE_PROGRAM, target, stable, LAUNCHD_LABEL,
     )
     return True
 
@@ -522,7 +767,7 @@ def _bootout(*, wait: bool) -> bool:
 
 
 def _agent_runs(pid: int) -> bool:
-    """Whether *pid*, or the launcher that spawned it, is the loaded agent's process.
+    """Whether *pid*, or a non-Python launcher above it, is the loaded agent's process.
 
     Asked of launchd whether or not the plist is there, as :func:`install` boots
     out a job without one. Also True when launchd gives no clear answer, so that
@@ -533,6 +778,8 @@ def _agent_runs(pid: int) -> bool:
         if res.returncode == 0:
             job = _launchctl_print_value(res.stdout or "", "pid")
             if job in (str(pid), str(platform_compat.get_ppid(pid))):
+                return True
+            if job and job.isdigit() and platform_compat.is_exec_supervisor_of(int(job), pid):
                 return True
         elif not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
             return True
@@ -567,7 +814,7 @@ def install(*, headless: bool = False) -> None:
     # Write the launcher BEFORE loading: a loaded agent whose Program does not
     # exist fails to spawn and KeepAlive would retry it in a tight loop.
     target = service_exec_path(_legacy_through_link(kirocrew_bin()))
-    write_live_program(render_live_program(target))
+    write_live_program(render_live_program(target, app_executable=service_app_executable()))
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".

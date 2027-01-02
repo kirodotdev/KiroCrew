@@ -85,6 +85,21 @@ def test_a_unit_whose_wrapper_stays_the_parent_is_the_service(monkeypatch):
     assert gateway_identity.restart_hits_another_gateway() is True
 
 
+@pytest.mark.parametrize(("runs_this_gateway", "verdict"), [(True, "service"), (False, "other")])
+def test_a_launchd_job_the_app_runs_two_processes_up_is_the_service(
+    monkeypatch, runs_this_gateway, verdict
+):
+    job = 4240
+    monkeypatch.setattr(common, "current_platform", lambda: common.Platform.LAUNCHD)
+    monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [job])
+    monkeypatch.setattr(gateway_identity.os, "getpid", lambda: 4242)
+    monkeypatch.setattr(gateway_identity.os, "getppid", lambda: 4241)
+    monkeypatch.setattr(
+        gateway_identity, "is_this_gateway", lambda pid: runs_this_gateway and pid == job
+    )
+    assert gateway_identity.service_identity() == verdict
+
+
 @pytest.mark.parametrize(
     ("system", "hits_other"),
     [

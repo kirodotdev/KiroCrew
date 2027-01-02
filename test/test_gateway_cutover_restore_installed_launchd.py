@@ -315,6 +315,32 @@ async def test_an_installer_launcher_whose_program_is_gone_is_refused_before_cle
     assert _kills(calls) == []
 
 
+def test_an_installer_launcher_through_the_app_is_the_installers(host, tmp_path):
+    app = f"{tmp_path}/Applications/KiroCrew.app/Contents/MacOS/KiroCrew"
+    through_app = render_live_program(str(host["installed"]), app_executable=app)
+    assert installer_launcher.installer_bin(through_app) == str(host["installed"])
+    assert installer_launcher.is_installers(through_app) is True
+
+
+def test_an_installer_launcher_through_the_app_is_recorded_as_the_direct_launch(host, tmp_path):
+    app = f"{tmp_path}/Applications/KiroCrew.app/Contents/MacOS/KiroCrew"
+    through_app = render_live_program(str(host["installed"]), app_executable=app)
+    assert installer_launcher.record_first_cutover(host["launcher"], through_app) is True
+    assert json.loads(host["record"].read_text())["content"] == host["installer"]
+    assert installer_launcher.record_first_cutover(host["launcher"], through_app) is False
+
+
+def test_a_make_live_launcher_through_the_app_is_not_the_installers(host, tmp_path):
+    app = f"{tmp_path}/Applications/KiroCrew.app/Contents/MacOS/KiroCrew"
+    make_live = render_live_program(
+        str(host["installed"]),
+        working_dir=str(host["wt"]),
+        path_prefix=[str(host["wt"] / ".venv" / "bin")],
+        app_executable=app,
+    )
+    assert installer_launcher.installer_bin(make_live) is None
+
+
 def test_another_worktrees_launcher_is_not_the_installers(host, tmp_path):
     """A ``service install`` run from another worktree's venv renders the same shape
     and lies outside the pinned checkout, but it execs a checkout, not an install."""

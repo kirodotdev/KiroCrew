@@ -30,7 +30,7 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.service import live_target
-from kiro_crew.service.macos import render_live_program
+from kiro_crew.service.macos import _plain_launcher, render_live_program
 
 _FILENAME = "installer-launcher.json"
 _VERSION = 1
@@ -49,8 +49,9 @@ def installer_bin(content: str) -> str | None:
     """The binary *content* execs when it is exactly the installer's launcher, else None.
 
     The installer renders ``render_live_program(<bin>)`` with no working directory and
-    no PATH; a cutover always adds both. Re-rendering the parsed binary and comparing
-    the whole text rejects anything else, a Make Live launcher included.
+    no PATH, with or without the app step; a cutover always adds both. Re-rendering the
+    parsed binary and comparing the whole text rejects anything else, a Make Live
+    launcher included.
     """
     lines = content.splitlines()
     if not lines:
@@ -66,7 +67,8 @@ def installer_bin(content: str) -> str | None:
         return None
     if not os.path.isabs(target):
         return None
-    return target if render_live_program(target) == content else None
+    plain = _plain_launcher(content)
+    return target if plain is not None and plain[0] == target else None
 
 
 def _inside_a_checkout(binary: str) -> bool:
@@ -156,7 +158,7 @@ def is_installers(content: str | None) -> bool:
 
 
 def record_first_cutover(live_program: Path, current: str | None) -> bool:
-    """Record *current* as the installer's launcher. True when it was written.
+    """Record *current*, as its direct launch, as the installer's launcher. True when written.
 
     Only when *current* is the installer's rendering of a binary outside the pinned
     checkout (a worktree's own ``service install`` is not the installer's). A newer
@@ -172,16 +174,17 @@ def record_first_cutover(live_program: Path, current: str | None) -> bool:
     """
     if current is None or not is_installers(current):
         return False
+    direct = render_live_program(installer_bin(current) or "")
     path = record_path()
     try:
-        if json.loads(path.read_text(encoding="utf-8")).get("content") == current:
+        if json.loads(path.read_text(encoding="utf-8")).get("content") == direct:
             return False
     except (OSError, ValueError, AttributeError):
         pass
     # Outside the try: a staging directory the check refuses is not one to delete through.
     staging = live_target.ensure_staging_dir()
     try:
-        payload = {"version": _VERSION, "live_program": str(live_program), "content": current}
+        payload = {"version": _VERSION, "live_program": str(live_program), "content": direct}
         dest = staging / _FILENAME
         atomic_write(dest, json.dumps(payload, indent=2) + "\n", mode=0o600, restrict_to_owner=True)
         final = os.lstat(dest)

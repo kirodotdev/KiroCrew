@@ -209,15 +209,114 @@ def test_a_failed_launchd_launcher_repair_is_only_logged(
     assert "live-gateway launcher" in caplog.text
 
 
-def test_the_desktop_bundle_only_repoints_the_launchd_launcher(monkeypatch) -> None:
-    calls: list[tuple[dict[str, object], bool]] = []
+def test_the_desktop_bundle_restores_no_missing_launcher_but_adopts_the_app(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[object, bool]] = []
     monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
     monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
     monkeypatch.setattr(
         svc_macos, "ensure_live_program", lambda **kw: calls.append((kw, on_event_loop()))
     )
+    monkeypatch.setattr(
+        svc_macos, "adopt_app_launch", lambda: calls.append(("adopt", on_event_loop())) or False
+    )
     asyncio.run(cli_server._repair_launchd_launcher())
-    assert calls == [({"restore_missing": False}, False)]
+    assert calls == [({"restore_missing": False}, False), ("adopt", False)]
+
+
+@pytest.mark.parametrize("restore_allowed", [True, False])
+@pytest.mark.parametrize("adopted", [True, False])
+def test_a_launcher_moved_onto_the_app_restarts_nothing(
+    monkeypatch, adopted, restore_allowed
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
+    monkeypatch.setattr(svc_macos, "restart", lambda **kw: calls.append("restart") or True)
+    asyncio.run(cli_server._repair_launchd_launcher())
+    assert calls == ["ensure", "adopt"]
+
+
+def test_the_app_adoption_holds_the_make_live_lock(monkeypatch) -> None:
+    from kiro_crew.gateway_cutover import cutover
+    from kiro_crew.loop_lock import LoopBoundLock
+
+    monkeypatch.setattr(cutover, "_MAKE_LIVE_LOCK", LoopBoundLock())
+    seen: list[bool] = []
+
+    def _adopt() -> bool:
+        seen.append(cutover._MAKE_LIVE_LOCK.locked())
+        return False
+
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+    asyncio.run(cli_server._repair_launchd_launcher())
+    assert seen == [True]
+
+
+def test_a_cancelled_repair_waits_for_the_adoption_and_frees_the_lock(monkeypatch) -> None:
+    from kiro_crew.gateway_cutover import cutover
+    from kiro_crew.loop_lock import LoopBoundLock
+
+    monkeypatch.setattr(cutover, "_MAKE_LIVE_LOCK", LoopBoundLock())
+    release = threading.Event()
+    seen: list[bool] = []
+
+    async def scenario() -> tuple[bool, bool]:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+
+        def _adopt() -> bool:
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(default_timeout())
+            seen.append(cutover._MAKE_LIVE_LOCK.locked())
+            return False
+
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+        step = asyncio.create_task(cli_server._repair_launchd_launcher())
+        await await_until(entered, what="the adoption")
+        step.cancel()
+        loop.call_soon(release.set)
+        with pytest.raises(asyncio.CancelledError):
+            await step
+        return step.cancelled(), cutover._MAKE_LIVE_LOCK.locked()
+
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+    assert asyncio.run(scenario()) == (True, False)
+    assert seen == [True]
+
+
+def test_a_failed_app_adoption_is_only_logged(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+
+    def boom() -> bool:
+        raise OSError("read-only Application Support")
+
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", boom)
+    with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
+        asyncio.run(cli_server._repair_launchd_launcher())
+    assert any(
+        "rewrite the launchd live-gateway launcher" in r.getMessage() for r in caplog.records
+    )
+
+
+def test_a_failed_launcher_restore_still_adopts_the_app(monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+
+    def refuse(**_kwargs: object) -> None:
+        raise OSError("read-only Application Support")
+
+    monkeypatch.setattr(svc_macos, "ensure_live_program", refuse)
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or False)
+    asyncio.run(cli_server._repair_launchd_launcher())
+    assert calls == ["adopt"]
 
 
 def test_no_launcher_is_repaired_where_the_gateway_may_not(monkeypatch) -> None:

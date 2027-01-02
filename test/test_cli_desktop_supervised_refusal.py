@@ -9,6 +9,7 @@ print the remedy. A gateway not recognised as the app's keeps the existing path.
 from __future__ import annotations
 
 import contextlib
+import shlex
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +17,7 @@ import pytest
 
 from kiro_crew.gateway_lock import LockProbeError
 from kiro_crew.service.common import RestartReport
+from kiro_crew.service.macos import render_live_program
 
 # Pids no test signals: every process here is a patched probe.
 _GATEWAY = 2**22 + 31
@@ -26,6 +28,15 @@ _MAC_APP = "/Applications/Kiro Crew.app/Contents"
 _MAC_GATEWAY = f"{_MAC_APP}/Resources/backend-dist/bin/python3.12"
 _MAC_ELECTRON = f"{_MAC_APP}/MacOS/Kiro Crew"
 
+_SHIM_EXEC = next(
+    line
+    for line in render_live_program(
+        f"{_MAC_APP}/Resources/backend-dist/bin/kirocrew", app_executable=_MAC_ELECTRON
+    ).splitlines()
+    if line.lstrip().startswith(f"exec {shlex.quote(_MAC_ELECTRON)}")
+)
+_SHIM_ARGV = [*shlex.split(_SHIM_EXEC)[1:-1], "gateway", "--no-open"]
+
 _WIN_APP = r"C:\Users\u\AppData\Local\Programs\Kiro Crew"
 # Windows reports no executable path here, so the probes answer from the command line.
 _WIN_CMDLINES = {
@@ -34,10 +45,15 @@ _WIN_CMDLINES = {
 }
 
 
-def _probes(paths: dict[int, str], parents: dict[int, int], *, cmdlines=None):
-    """Patch the process probes to answer from *paths*, *parents* and *cmdlines*."""
+def _probes(paths: dict[int, str], parents: dict[int, int], *, cmdlines=None, argvs=None):
+    """Patch the process probes to answer from *paths*, *parents*, *cmdlines* and *argvs*."""
     cmdlines = cmdlines or {}
+    argvs = argvs or {}
     return [
+        patch(
+            "kiro_crew.cli_server.platform_compat.process_argv",
+            side_effect=lambda pid: argvs.get(pid),
+        ),
         patch(
             "kiro_crew.cli_server.platform_compat.process_executable_path",
             side_effect=lambda pid: paths.get(pid),
@@ -53,11 +69,11 @@ def _probes(paths: dict[int, str], parents: dict[int, int], *, cmdlines=None):
     ]
 
 
-def _supervisor(paths, parents, *, cmdlines=None):
+def _supervisor(paths, parents, *, cmdlines=None, argvs=None):
     from kiro_crew import cli_server
 
     with contextlib.ExitStack() as es:
-        for p in _probes(paths, parents, cmdlines=cmdlines):
+        for p in _probes(paths, parents, cmdlines=cmdlines, argvs=argvs):
             es.enter_context(p)
         return cli_server._desktop_supervisor_pid(_GATEWAY)
 
@@ -89,6 +105,20 @@ class TestDesktopSupervisorPid:
             _APP: _MAC_ELECTRON,
         }
         assert _supervisor(paths, {_GATEWAY: _SHIM, _SHIM: _APP}) == _APP
+
+    @pytest.mark.parametrize(
+        "argv",
+        [[_MAC_ELECTRON], [_MAC_ELECTRON, "-psn_0_123"], None],
+        ids=["gui", "gui-psn", "unreadable"],
+    )
+    def test_the_macos_gui_app_is_found(self, argv):
+        paths = {_GATEWAY: _MAC_GATEWAY, _APP: _MAC_ELECTRON}
+        assert _supervisor(paths, {_GATEWAY: _APP}, argvs={_APP: argv}) == _APP
+
+    def test_the_service_launchers_node_shim_is_not_the_app(self):
+        paths = {_GATEWAY: _MAC_GATEWAY, _APP: _MAC_ELECTRON}
+        argvs = {_APP: _SHIM_ARGV}
+        assert _supervisor(paths, {_GATEWAY: _APP, _APP: 1}, argvs=argvs) is None
 
     @pytest.mark.parametrize("ppid", [1, 0, -1])
     def test_a_gateway_the_app_left_behind_is_not_supervised(self, ppid):
@@ -123,7 +153,7 @@ class TestDesktopSupervisorPid:
         assert _supervisor(paths, parents) is None
 
 
-def _run(verb: str, *, owner, paths, parents, cli_port=None, listeners=()):
+def _run(verb: str, *, owner, paths, parents, cli_port=None, listeners=(), argvs=None):
     """Run ``_stop`` or ``_restart`` with the gateway probes patched.
 
     Returns ``(exit_code, mock_sel, listener_lookup)``. Without ``--port`` the
@@ -164,7 +194,7 @@ def _run(verb: str, *, owner, paths, parents, cli_port=None, listeners=()):
             "kiro_crew.cli_server._request_gateway_shutdown",
             side_effect=AssertionError("asked to shut down"),
         ),
-        *_probes(paths, parents),
+        *_probes(paths, parents, argvs=argvs),
     ]
     with contextlib.ExitStack() as es:
         for p in stack:
@@ -242,6 +272,22 @@ class TestRefusal:
         """``--port`` can name another home's gateway; the lock only names this home's."""
         code, mock_sel, lookup = _run(
             verb, owner=(_GATEWAY, True), cli_port=6776, listeners=listeners, **_SUPERVISED
+        )
+
+        assert lookup.call_count >= 2
+        assert "desktop app" not in capsys.readouterr().out
+        for call in mock_sel.log_api_access.call_args_list:
+            assert "desktop_app_supervised" not in call.kwargs["resources"]
+
+    @pytest.mark.parametrize("verb", ["stop", "restart"])
+    def test_a_service_gateway_under_the_node_shim_is_not_refused(self, capsys, verb):
+        code, mock_sel, lookup = _run(
+            verb,
+            owner=(_GATEWAY, True),
+            cli_port=5476,
+            listeners=[_GATEWAY],
+            argvs={_APP: _SHIM_ARGV},
+            **_SUPERVISED,
         )
 
         assert lookup.call_count >= 2
