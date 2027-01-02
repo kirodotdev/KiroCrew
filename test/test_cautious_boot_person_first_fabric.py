@@ -159,11 +159,11 @@ def _person_waits() -> Iterator[None]:
         cpu_lane.person_frame_close(turn)
 
 
-class _OwnerRequest(dict):
-    """The owner's dashboard call: an empty app claim and the local owner subject."""
+class _PageRequest(dict):
+    """A call from a dashboard page: the owner's own, unless it names another person."""
 
-    def __init__(self, state: _State) -> None:
-        super().__init__(app="", user="local-app")
+    def __init__(self, state: _State, user: str = "local-app") -> None:
+        super().__init__(app="", user=user)
         self.app = {"state": state}
 
 
@@ -207,6 +207,37 @@ async def test_a_held_round_reads_the_stored_names_once(start: _Start, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_names_that_wait_for_one_process_keep_no_place(start: _Start) -> None:
+    """Each waits until the one before it has answered; a server of its own goes past them."""
+    names = [f"alias{i}" for i in range(PROBE_MAX_CONCURRENCY)]
+    start.answer.clear()
+    start.run(*names, "other")
+    for row in start.servers[:-1]:
+        row.command = "/srv/the-same"
+    await async_wait_until(lambda: len(start.asked) == 2, describe=lambda: f"asked {start.asked}")
+    assert "other" in start.asked
+    start.answer.set()
+    await start.over()
+    assert sorted(start.asked) == [*names, "other"]
+
+
+@pytest.mark.asyncio
+async def test_behind_a_crash_loop_the_round_waits_out_its_pause(
+    start: _Start, monkeypatch
+) -> None:
+    paused: list[tuple[str, list[str]]] = []
+
+    async def _pause(what: str) -> None:
+        paused.append((what, list(start.asked)))
+
+    monkeypatch.setattr("kiro_crew.dashboard.cautious_boot.pause_before", _pause)
+    start.run("alpha")
+    await start.over()
+    assert paused == [("MCP server probe", [])]
+    assert start.asked == ["alpha"]
+
+
+@pytest.mark.asyncio
 async def test_a_server_no_start_has_heard_from_is_asked_at_once(start: _Start) -> None:
     """Also behind more held servers than may be asked at a time: they keep no place."""
     known = [f"known{i}" for i in range(PROBE_MAX_CONCURRENCY + 1)]
@@ -241,7 +272,7 @@ async def test_the_wait_ends_by_itself_and_only_once(start: _Start, monkeypatch)
     with _person_waits():
         start.run(*names)
         await start.over()
-    assert waited == [fabric.HELD_MAX_SECS, fabric.HELD_MAX_SECS - 4.0]
+    assert waited == [10.0, 6.0]
     assert sorted(start.asked) == names
 
 
@@ -281,10 +312,22 @@ async def test_an_opened_mcp_page_ends_the_wait(start: _Start) -> None:
     with _person_waits():
         start.run("alpha")
         await start.held(1)
-        answer = await mcp_mod.api_mcp_servers(_OwnerRequest(start.state))
+        answer = await mcp_mod.api_mcp_servers(_PageRequest(start.state))
         assert answer.status == 200
         await start.over()
     assert start.asked == ["alpha"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user, status", [("local-app", 200), ("a-guest", 403)])
+async def test_only_a_call_the_mcp_page_admits_wants_the_answers(
+    start: _Start, monkeypatch, user: str, status: int
+) -> None:
+    wanted: list[object] = []
+    monkeypatch.setattr(fabric, "readings_wanted", wanted.append)
+    answer = await mcp_mod.api_mcp_servers(_PageRequest(start.state, user))
+    assert answer.status == status
+    assert len(wanted) == (status == 200)
 
 
 @pytest.mark.asyncio
@@ -362,8 +405,26 @@ async def test_a_chat_a_person_just_made_counts_as_a_message_on_its_way(
     await api_chat_slot_create(_create(start.state, by_owner=True))
     start.run("alpha")
     await start.over()
-    assert waited == [fabric.NEW_CHAT_SECS]
+    assert waited == [3.0]
     assert start.asked == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_chats_made_one_after_another_hold_no_longer_than_a_person_does(
+    start: _Start, monkeypatch
+) -> None:
+    from kiro_crew.dashboard.chat import api_chat_slot_create
+
+    async def _another_chat(secs: float, *_also: object) -> None:
+        start.clock.now += min(secs, 2.0)
+        await api_chat_slot_create(_create(start.state, by_owner=True))
+
+    monkeypatch.setattr(cpu_lane, "window_change", _another_chat)
+    began = start.clock.now
+    await api_chat_slot_create(_create(start.state, by_owner=True))
+    start.run("alpha")
+    await start.over()
+    assert start.clock.now - began == 10.0
 
 
 @pytest.mark.asyncio
