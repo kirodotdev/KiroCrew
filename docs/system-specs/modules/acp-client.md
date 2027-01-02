@@ -8333,7 +8333,20 @@ and a failed install is an `AcpRuntimeError` naming the route, the cause and
 the next attempt finds the same host -- never a fallback to the relay, because a relay spawn
 after a bundle failure would make a bundle problem look like a kiro-cli one. The argv is `build_kas_bundle_argv`:
 `node --experimental-wasm-modules <acp-server.js> --transport=stdio
---auth=acp-callback --cloud-config-endpoint=<bff>`. The shared builder resolves
+--auth=acp-callback --cloud-config-endpoint=<bff>`. On Windows `--require
+<kas_utf8_shell.cjs>` follows `node`: the engine runs PowerShell 5.1, which writes the
+console code page, so the preload prefixes each `-Command` with UTF-8
+`[Console]::SetOut`/`SetError` writers. It leaves `[Console]::OutputEncoding` alone, so a
+native program piped inside the command is still decoded in the console page, and a pipeline
+that writes it to a file (`git cat-file ... | Set-Content`) keeps the same bytes as without the
+preload. The limit: a native program that prints UTF-8 and is piped into a cmdlet
+(`git log | Select-Object -First 5`) is decoded in the console page and then written as UTF-8,
+so on a single-byte page such as 437 its non-ASCII text reaches the agent mangled (`café` as
+`caf├⌐`), where without the preload the bytes came back unchanged. Setting
+`[Console]::OutputEncoding` instead fixes that case but re-decodes console-page output as
+UTF-8, which changes what such a pipeline writes to a file; the preload keeps file bytes
+unchanged and accepts the display limit. A native program not piped into a cmdlet writes to
+the engine's pipe directly and is not affected either way. The shared builder resolves
 `<bff>` from the launch environment for both the harness and diagnostic argv.
 `KIRO_AUTH_PORTAL_URL` selects gamma or beta when its trimmed, trailing-slash-free
 value is that stage's exact HTTPS portal; every other portal selects production.
