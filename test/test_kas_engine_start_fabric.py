@@ -571,8 +571,9 @@ def test_what_the_system_does_to_a_warm_up_is_not_noted_of_the_engine(gateway, m
         this_one, does = "step" if stores else "fs.existsSync(code)", _HANG
         change = _LIMIT, f"timeout: {this_one} && fs.existsSync({name}) ? 99 : 36_000"
     if change:
-        assert change[0] in edits.PRELOAD
-        monkeypatch.setattr(edits, "PRELOAD", edits.PRELOAD.replace(*change))
+        was, becomes = change
+        assert was in edits.PRELOAD
+        monkeypatch.setattr(edits, "PRELOAD", edits.PRELOAD.replace(was, becomes))
     if what != "not started":
         stop = f"if({_STORES if stores else _PROVES}&&there({name})){{{does}}}"
         _rewrite(gateway.server, "const about", stop + "const about")

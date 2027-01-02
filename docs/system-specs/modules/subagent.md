@@ -5586,6 +5586,10 @@ pool is full, as any other call does. Nothing is shared between the steps of two
 no start reads an older answer than it would alone. Pinned by `test_start_lane.py` and
 `test_start_lane_turns.py`.
 
+With the Runtime Fabric on the marks are set and no step takes a turn: the loop's default
+executor is the fabric's own (`enqueue_only_pool_fabric`), on which background steps give way
+to a person's turn and not to each other ([session](session.md#resource-budget-gateway-mode)).
+
 ### Hook Payload Metadata
 
 Three optional fields are passed to `ScriptHookStore.fire()` and the
