@@ -7481,7 +7481,8 @@ and the pool) and `test_computer_use_capture_windows_guards.py` (through
 
 A modern Windows app publishes transient popups — a tooltip, a flyout, a menu surface —
 as top-level windows carrying its own image name (WinUI spells them
-`Microsoft.UI.Content.PopupWindowSiteBridge`). They pass every other filter, so they
+`Microsoft.UI.Content.PopupWindowSiteBridge`, and the XAML that comes with Windows, as in
+Task Manager, `Xaml_WindowedPopupClass`). They pass every other filter, so they
 become a second `list_apps` entry indistinguishable by name from the real window, and
 `resolve_app` returns the first match.
 

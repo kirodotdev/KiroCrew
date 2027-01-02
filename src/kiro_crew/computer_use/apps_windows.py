@@ -68,7 +68,8 @@ _SHELL_CLASSES: frozenset[str] = frozenset(
 #: Class-name PREFIXES of a modern app's own transient popups — a tooltip, a flyout, a
 #: menu surface. Prefixes rather than exact names because WinUI spells them
 #: ``Microsoft.UI.Content.PopupWindowSiteBridge`` and the family keeps growing;
-#: matching the stem covers a sibling without another edit.
+#: matching the stem covers a sibling without another edit. The XAML that comes with
+#: Windows, as in Task Manager, has them in windows of ``Xaml_WindowedPopupClass``.
 #:
 #: These are NOT shell furniture: they belong to the target application, carry its
 #: image name, and pass every filter above. MS Paint was measured publishing a 97x52
@@ -82,6 +83,7 @@ _SHELL_CLASSES: frozenset[str] = frozenset(
 _TRANSIENT_CLASS_PREFIXES: tuple[str, ...] = (
     "Microsoft.UI.Content.Popup",
     "Windows.UI.Popups",
+    "Xaml_WindowedPopupClass",
 )
 
 
