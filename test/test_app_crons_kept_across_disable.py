@@ -22,7 +22,7 @@ from test_app_cron_hook_job import _hook_cron, _hook_manifest
 from test_app_cron_manifest_resync import APP as HOOK_APP
 from test_app_cron_manifest_resync import _run_scenario, home  # noqa: F401
 
-from kiro_crew.apps import bridges_crons, kept_app_crons
+from kiro_crew.apps import bridges_crons
 from kiro_crew.apps.bridges import (
     _deregister_crons,
     _register_crons,
@@ -30,7 +30,7 @@ from kiro_crew.apps.bridges import (
     register_app_crons_with_service,
 )
 from kiro_crew.apps.cron_sdk import CronSDK
-from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
+from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app, uninstall_app
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.cron import CronService
 
@@ -40,6 +40,13 @@ APP = "test-app"
 NAME = f"{APP}/refresh"
 REFRESH = {"name": "refresh", "every": 3600, "agent": "my-agent", "message": "go"}
 NIGHTLY = {"name": "nightly", "every": 7200, "agent": "my-agent", "message": "go"}
+
+
+def _kept():
+    """The record module, imported here so this file still collects without the change."""
+    from kiro_crew.apps import kept_app_crons
+
+    return kept_app_crons
 
 
 def _install(tmp_path, app_env, crons=(REFRESH,)) -> None:
@@ -100,7 +107,7 @@ async def test_disable_keeps_the_pause_the_store_holds(tmp_path, app_env) -> Non
         assert await cli.enable_job_async(job.id, False)
         assert _jobs(svc)[0].user_paused is False, "this service has not seen the pause"
         assert await deregister_app_crons_from_service(APP, svc) == 1
-    assert kept_app_crons.read(APP)[NAME]["paused"] is True
+    assert _kept().read(APP)[NAME]["paused"] is True
 
 
 @pytest.mark.asyncio
@@ -137,7 +144,7 @@ async def test_an_enable_rebuilds_a_job_its_cache_still_lists(tmp_path, app_env)
         await register_app_crons_with_service(APP, svc)
         back = await _stored(svc)
     assert [j.id for j in back] == [job.id]
-    assert kept_app_crons.read(APP) == {}
+    assert _kept().read(APP) == {}
 
 
 @pytest.mark.asyncio
@@ -145,7 +152,7 @@ async def test_an_unreadable_record_defers_the_rebuild(tmp_path, app_env) -> Non
     _install(tmp_path, app_env)
     async with _service(app_env) as svc:
         await _paused_then_disabled(svc)
-        path = kept_app_crons._path(APP)
+        path = _kept()._path(APP)
         path.write_text("{not json", encoding="utf-8")
         refused: list[str] = []
         assert await register_app_crons_with_service(APP, svc, refused) == []
@@ -159,10 +166,32 @@ async def test_a_record_from_another_install_is_not_used(tmp_path, app_env, monk
     _install(tmp_path, app_env)
     async with _service(app_env) as svc:
         job = await _paused_then_disabled(svc)
-        monkeypatch.setattr(kept_app_crons, "_installed_at", lambda _app: "a later install")
+        monkeypatch.setattr(_kept(), "_installed_at", lambda _app: "a later install")
         await register_app_crons_with_service(APP, svc)
         (back,) = _jobs(svc)
     assert back.id != job.id and back.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_an_uninstall_drops_the_record(tmp_path, app_env) -> None:
+    _install(tmp_path, app_env)
+    async with _service(app_env) as svc:
+        await _paused_then_disabled(svc)
+    assert _kept().read(APP)[NAME]["paused"] is True
+    assert (await asyncio.to_thread(uninstall_app, APP)).ok
+    assert not _kept()._path(APP).exists()
+
+
+@pytest.mark.asyncio
+async def test_an_apps_own_remove_all_removes_its_jobs_and_keeps_none(tmp_path, app_env) -> None:
+    _install(tmp_path, app_env)
+    async with _service(app_env) as svc:
+        own = CronSDK(APP, svc)  # the app's ctx.cron, not the manifest bridge's
+        assert getattr(own, "_removed_rows", "unset") is None, "an app's SDK collects no rows"
+        await own.add_job_async(f"{APP}/own", "go", every_secs=3600, agent="my-agent")
+        assert await own.remove_all_async() == 1
+        assert not await _stored(svc, f"{APP}/own")
+    assert _kept().read(APP) == {}
 
 
 @pytest.mark.asyncio
@@ -175,7 +204,7 @@ async def test_a_version_declaring_no_crons_drops_the_record(tmp_path, app_env) 
         manifest_path.write_text(json.dumps({**raw, "crons": []}), encoding="utf-8")
         _deregister_crons(APP)
         assert await register_app_crons_with_service(APP, svc) == []
-    assert kept_app_crons.read(APP) == {}
+    assert _kept().read(APP) == {}
 
 
 @pytest.mark.asyncio
@@ -188,7 +217,7 @@ async def test_disable_keeps_a_legacy_unstamped_manifest_job(tmp_path, app_env) 
         assert await svc.update_job_async(job.id, app_manifest_digest="")
         await CronSDK(APP, svc).add_job_async(f"{APP}/own", "go", every_secs=3600, agent="my-agent")
         assert await deregister_app_crons_from_service(APP, svc) == 2
-    kept = kept_app_crons.read(APP)
+    kept = _kept().read(APP)
     assert set(kept) == {NAME}
     assert (kept[NAME]["id"], kept[NAME]["paused"]) == (job.id, True)
 
