@@ -10,7 +10,8 @@ after another on one worker (``enqueue_only_pool_fabric``).
 The gateway rests while it has no work (``gateway_rest_fabric``) and no request came for
 :data:`TICK_SECS`. At work each loop keeps its own pace. At rest only a pause shorter than
 :data:`TICK_SECS` gets longer, and never longer than that: the two loops that look every 2 s,
-and the restart of an index writer that crashed. Nobody is there to miss it, and the one look
+the restart of an index writer that crashed, and the last stretch before a ping of the tool
+daemon. Nobody is there to miss it, and the one look
 a person could notice, at the configuration files, is taken at once when the rest ends.
 
 A loop whose looks stand for a time keeps its own pace, because two ticks can lie a few

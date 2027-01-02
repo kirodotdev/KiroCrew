@@ -22,7 +22,6 @@ import pytest
 
 from kiro_crew import security
 from kiro_crew import skills as sk
-from kiro_crew import skills_discovery
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import config_dir
 from kiro_crew.metrics import inventory_gauges as ig
@@ -331,11 +330,11 @@ def test_an_edition_folder_that_one_screening_refused_is_taken_at_the_next_readi
     root: Path, edition: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A path resolver that does not answer in time counts as a refusal."""
-    folder, screen = edition.pop(), skills_discovery.is_sensitive_path
+    folder, screen = edition.pop(), sk.is_sensitive_path
     assert _reading() == 3
     late = [True]
     monkeypatch.setattr(
-        skills_discovery,
+        sk,
         "is_sensitive_path",
         lambda path: bool(late) and late.pop() or screen(path),
     )
@@ -456,6 +455,74 @@ def test_a_folder_that_only_the_walk_could_not_list_is_walked_again(
     _skill(root / "delta")
     monkeypatch.setattr(sk, "_iter_skill_files", walked)
     assert [_reading(), _reading(), _reading()] == [3, count, 4]
+
+
+@links
+def test_a_link_that_could_not_be_looked_at_for_a_moment_is_looked_at_again(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both looks take it for a folder of its own, so the walk lists what lies outside."""
+    _skill(tmp_path / "outside" / "hidden")
+    (root / "out").symlink_to(tmp_path / "outside", target_is_directory=True)
+    lstat, unseen = os.lstat, [True]
+
+    def looked_at(path: str, **kwargs: object) -> os.stat_result:
+        if unseen and os.fspath(path) == str(root / "out"):
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return lstat(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "lstat", looked_at)
+    assert _reading() == 4
+    unseen.clear()
+    _reading()
+    assert _reading() == 3
+
+
+@links
+def test_a_link_to_a_file_that_cannot_be_read_hides_no_skill(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The walk never asks where a link to a file leads."""
+    (root / "notes").symlink_to(root / "alpha" / "SKILL.md")
+    readlink = os.readlink
+
+    def read(path: str, **kwargs: object) -> str:
+        if os.fspath(path) == str(root / "notes"):
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return readlink(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "readlink", read)
+    assert _reading() == 3
+    _skill(root / "delta")
+    _reading()
+    assert _reading() == 4
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="a mode keeps nobody out here",
+)
+def test_a_folder_that_can_be_listed_but_not_entered_is_told_as_a_walk_tells_it(
+    root: Path, closed: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk that missed it for a moment is not kept, though every other skill was found."""
+    walk, once = sk._iter_skill_files, [str(root / "alpha")]
+
+    def walked(base: Path, **kwargs: object) -> list[tuple[str, Path]]:
+        closed.update(once)
+        once.clear()
+        rows = walk(base, **kwargs)  # type: ignore[arg-type]
+        closed.clear()
+        return rows
+
+    (root / "alpha").chmod(0o400)
+    try:
+        monkeypatch.setattr(sk, "_iter_skill_files", walked)
+        assert _reading() == 2
+        _reading()
+        assert _reading() == len(walk(root)) == 3
+    finally:
+        (root / "alpha").chmod(0o700)
 
 
 def test_an_app_line_that_could_not_be_read_for_a_moment_is_read_again(

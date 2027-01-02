@@ -41,7 +41,7 @@ class WalkOnChangeSkillsLoader(SkillsLoader):
         marks, files = _marks((self._dir, *self._extra_paths))
         rows = super()._iter_uncached(project_key)
         settled = all(mark is None or max(mark[:2]) < newest for mark in marks.values())
-        found = {os.path.realpath(path) for _name, path, _within in rows}
+        found = {_leads_to(path)[0] for _name, path, _within in rows}
         self._walked = (rows, marks) if settled and files == found else None
         return rows
 
@@ -97,8 +97,10 @@ def _marks(roots: Iterable[Path]) -> tuple[dict[str, _Mark], set[str]]:
         todo = [str(root)]
         while todo:
             path = todo.pop()
-            marks[path] = _mark(path)
-            real = os.path.realpath(path)
+            real, followed = _leads_to(path)
+            # As if nothing were there, where that could not be read: the next reading
+            # sees that there is.
+            marks[path] = _mark(path) if followed else None
             if real in entered or not _within_any(real, allowed):
                 continue
             if is_sensitive_resolved_path(real):
@@ -114,12 +116,28 @@ def _marks(roots: Iterable[Path]) -> tuple[dict[str, _Mark], set[str]]:
                             entry.is_file(follow_symlinks=False) or _skippable_skill_dir(entry.name)
                         )
                     ]
-            except (NotADirectoryError, FileNotFoundError):
+            except OSError as err:
                 if os.path.basename(path) == "SKILL.md":
                     files.add(real)
-            except OSError:  # as if nothing were there: the next reading sees that there is
-                marks[path] = None
+                if not isinstance(err, (NotADirectoryError, FileNotFoundError)):
+                    marks[path] = None
     return marks, files
+
+
+def _leads_to(path: str | Path) -> tuple[str, bool]:
+    """Where *path* leads, and whether every link on its way could be read.
+
+    Python takes a name it cannot look at for a folder of that place, or raises when it
+    cannot read the link itself.
+    """
+    try:
+        return os.path.realpath(path, strict=True), True
+    except OSError:
+        pass
+    try:
+        return os.path.realpath(path), False
+    except OSError:
+        return str(path), False
 
 
 def _mark(path: str) -> _Mark:
