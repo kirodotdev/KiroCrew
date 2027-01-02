@@ -32,7 +32,9 @@ def schemas(remote: bool = False) -> list[dict[str, Any]]:
                 "subscription, as an untrusted turn that names the event as outside data "
                 "and repeats your `text`, the only part that instructs. Wrong arguments are "
                 "refused in the server's own words. The same subscription again "
-                "keeps it and replaces its text. For an MCP resource, use "
+                "keeps it and replaces its text; to change only the text of one, pass its "
+                "`id` and the `revision` list gave, and a stale revision is refused "
+                "(revision_conflict). For an MCP resource, use "
                 "resource_subscribe. Answers the subscription id, or a refusal with a reason."
             ),
             "inputSchema": {
@@ -56,6 +58,16 @@ def schemas(remote: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": 2000,
                         "description": "What to do when woken: carried by every wake.",
+                    },
+                    "id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "To update: the subscription id, as list gave it.",
+                    },
+                    "revision": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "With id: the revision list gave it.",
                     },
                     "to": {
                         "type": "string",
