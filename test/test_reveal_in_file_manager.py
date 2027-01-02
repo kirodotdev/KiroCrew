@@ -238,6 +238,7 @@ class TestRevealInFileManager:
             "calc.exe/x",
             "ms-settings:network/x",
             "/e,/root,C:/q/r",
+            "/e/root/x",
             "file:///C:/Windows/System32/calc.exe/x",
             "//127.0.0.2/share/a.txt",
             "//?/UNC/127.0.0.2/share/a.txt",
@@ -258,7 +259,7 @@ class TestRevealInFileManager:
 
         def isdir(path: str) -> bool:
             stat_ed.append(path)
-            return path == "C:/w/dir"
+            return path in ("C:/w/dir", "/e/root")
 
         with patch("sys.platform", "win32"), \
              patch.object(platform_compat, "IS_WINDOWS", True), \
@@ -268,6 +269,52 @@ class TestRevealInFileManager:
             assert platform_compat.reveal_in_file_manager(target) is False
         popen.assert_not_called()
         assert not [p for p in stat_ed if p.startswith("//")]
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "C:/w/a,b/file.txt",
+            "C:/w,x/a",
+            "C:/w,x/sub/file.txt",
+            "//wsl.localhost/Ubuntu/a,b/f.txt",
+        ],
+    )
+    def test_windows_declines_a_folder_with_a_comma(self, target: str) -> None:
+        stat_ed: list[str] = []
+
+        def isdir(path: str) -> bool:
+            stat_ed.append(path)
+            return True
+
+        with patch("sys.platform", "win32"), \
+             patch.object(platform_compat, "IS_WINDOWS", True), \
+             patch("os.path.isfile", return_value=True), \
+             patch("os.path.isdir", side_effect=isdir), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.reveal_in_file_manager(target) is False
+        popen.assert_not_called()
+        assert os.path.dirname(target) not in stat_ed
+
+    @pytest.mark.parametrize(
+        ("target", "folder"),
+        [
+            ("C:/w/ab/f,x.txt", "C:/w/ab"),
+            ("C:/w/ab/a,b", "C:/w/ab"),
+            ("C:/w/a b,c/file.txt", "C:/w/a b,c"),
+            ("C:/w/a\tb,c/file.txt", "C:/w/a\tb,c"),
+            ("C:/w x/a,b/file.txt", "C:/w x/a,b"),
+        ],
+    )
+    def test_windows_still_reveals_unless_the_folder_has_a_bare_comma(
+        self, target: str, folder: str
+    ) -> None:
+        with patch("sys.platform", "win32"), \
+             patch.object(platform_compat, "IS_WINDOWS", True), \
+             patch("os.path.isfile", return_value=True), \
+             patch("os.path.isdir", return_value=True), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.reveal_in_file_manager(target) is True
+        assert popen.call_args.args[0] == [r"C:\Windows\explorer.exe", folder]
 
     @pytest.mark.parametrize(
         ("target", "folder"),
