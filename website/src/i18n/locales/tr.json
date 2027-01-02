@@ -14615,7 +14615,7 @@
         "decisions_provider_label": "Karar modeli",
         "decisions_provider_measured": "231 açık soruyla, 10 çekirdekli bir CPU'da süre sınırı olmadan ölçüldü.",
         "decisions_provider_memory": "Yaklaşık {{peak}} bellek kullanır; {{total}} veya üzeri ile önerilir",
-        "decisions_provider_memory_cost": "{{name}} çalışırken, kararlar arasında bile yaklaşık {{peak}} belleği kullanımda tutar. Diğer oturumlara ve uygulamalara o kadar daha az bellek kalır: bellek azaldığında {{productName}} aynı anda daha az alt ajan çalıştırır ve bu makinedeki diğer yazılımlar yavaşlayabilir. Belleği boşaltmak için “Model yok” seçeneğini seçin.",
+        "decisions_provider_memory_cost": "{{name}} başlatılırken en fazla {{peak}} bellek kullanır. Bellek azaldığında {{productName}} aynı anda daha az alt ajan çalıştırır ve bu makinedeki diğer yazılımlar yavaşlayabilir. Belleği boşaltmak için “Model yok” seçeneğini seçin.",
         "decisions_provider_memory_unavailable": "Bu makinenin belleği okunamadı.",
         "decisions_provider_none": "Model yok",
         "decisions_provider_none_detail": "Hiçbir karar modeli çalışmaz ve hiçbirine bir şey gönderilmez. Bir izleme döngüsünün okuduklarının model sağlayıcınıza gittiği ve kararı onun verdiği durumlar dışında yerleşik kurallar karar verir.",

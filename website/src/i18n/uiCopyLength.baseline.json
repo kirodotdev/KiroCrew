@@ -53,7 +53,6 @@
     "pages.developer.featurePreviewsTab.decisions_compaction_desc",
     "pages.developer.featurePreviewsTab.decisions_history_desc",
     "pages.developer.featurePreviewsTab.decisions_memory_text_desc",
-    "pages.developer.featurePreviewsTab.decisions_provider_memory_cost",
     "pages.developer.featurePreviewsTab.decisions_provider_sagemaker_not_sending",
     "pages.hooksPage.hooks_run_shell_commands_on_chat_events_agentspa",
     "pages.membersPage.copy_intro",

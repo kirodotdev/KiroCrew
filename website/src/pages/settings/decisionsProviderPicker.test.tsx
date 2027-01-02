@@ -203,6 +203,11 @@ describe('recommendedPreset', () => {
     expect(recommendedPreset(all, 16)).toBe('jev')
   })
 
+  it('reads the GiB figure the gateway reports as GB before comparing it with a threshold', () => {
+    expect(recommendedPreset([PLUMB, LAYA], 56)).toBe('plumb-4b')
+    expect(recommendedPreset([PLUMB, LAYA], 54)).toBe('laya')
+  })
+
   it('falls back to hosted Jev below every threshold or when memory is unknown', () => {
     expect(recommendedPreset([PLUMB, LAYA], 16)).toBe('jev')
     expect(recommendedPreset([PLUMB, LAYA], undefined)).toBe('jev')
@@ -222,7 +227,7 @@ describe('DecisionsProviderPicker', () => {
   it('marks the model this machine is suited to, and the one in use', async () => {
     await renderPicker({ active: 'jev', memGb: 32 })
     const laya = (await screen.findByText('Laya')).closest('label') as HTMLElement
-    expect(laya.textContent).toMatch(/Recommended for this machine's 32\s*GB of memory/)
+    expect(laya.textContent).toMatch(/Recommended for this machine's 34\s*GB of memory/)
     const plumb = screen.getByText('Plumb-4B').closest('label') as HTMLElement
     expect(plumb.textContent).not.toMatch(/Recommended/)
     const jev = screen.getByText('Jev, hosted by TypeSafe').closest('label') as HTMLElement
@@ -246,10 +251,14 @@ describe('DecisionsProviderPicker', () => {
     await renderPicker()
     fireEvent.click(await screen.findByRole('radio', { name: /Plumb-4B/ }))
     expect(
-      screen.getByText(/Plumb-4B keeps about 15\s*GB of memory in use.*fewer subagents.*Pick No model to free it/),
+      screen.getByText(/Plumb-4B uses up to 15\s*GB of memory while it loads\. .*fewer subagents.*Pick No model to free it/),
     ).toBeTruthy()
+    expect(screen.queryByText(/between decisions/)).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /Laya/ }))
+    expect(screen.getByText(/Laya uses up to 6\s*GB of memory while it loads\. /)).toBeTruthy()
+    expect(screen.queryByText(/between decisions/)).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: /Jev, hosted/ }))
-    expect(screen.queryByText(/of memory in use/)).toBeNull()
+    expect(screen.queryByText(/of memory while it loads/)).toBeNull()
   })
 
   it('says a downloaded model only needs starting', async () => {

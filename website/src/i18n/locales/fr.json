@@ -14131,7 +14131,7 @@
         "decisions_desktop_app_text_to_local": "Ce texte part vers le modèle de décision choisi plus haut : {{model}}, sur l’ordinateur où tourne {{productName}}.",
         "decisions_desktop_app_text_to_server": "Ton propre serveur à l’adresse {{model}} reçoit ce texte.",
         "decisions_provider_download_note": "La première fois, {{productName}} télécharge {{size}} de fichiers du modèle et environ 1 Go de logiciels, puis démarre le modèle pour toi.",
-        "decisions_provider_memory_cost": "Tant qu’il tourne, {{name}} occupe environ {{peak}} de mémoire, même entre deux décisions. Les autres sessions et applis en ont d’autant moins : quand la mémoire manque, {{productName}} lance moins de sous-agents à la fois et les autres logiciels de cette machine peuvent ralentir. Choisis Aucun modèle pour la libérer.",
+        "decisions_provider_memory_cost": "{{name}} occupe jusqu’à {{peak}} de mémoire pendant son chargement. Quand la mémoire manque, {{productName}} lance moins de sous-agents à la fois et les autres logiciels de cette machine peuvent ralentir. Choisis Aucun modèle pour la libérer.",
         "decisions_provider_ready": "Téléchargé. {{productName}} le démarre quand tu cliques sur le bouton ci-dessous.",
         "decisions_provider_downloaded": "Téléchargé.",
         "decisions_provider_remove": "Supprimer le téléchargement de {{name}} ({{size}})",
