@@ -7,7 +7,7 @@ later. So this round asks no further server while a person waits for a first wor
 on where it was once that word is out. A chat just made counts as a message on its way, also
 one the page makes by itself: with no message behind it, it holds the round for
 :data:`NEW_CHAT_SECS`. A start with neither holds nothing, nor does one whose chats need the
-answers (:func:`chats_need_the_answers`).
+answers (:func:`~kiro_crew.agent_sdk.start_answers_fabric.chats_need_the_answers`).
 
 What ends the wait:
 
@@ -32,6 +32,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import cpu_lane, mcp_discovery, mcp_tool_names_store, shutdown_event
+from kiro_crew.agent_sdk.start_answers_fabric import chats_need_the_answers
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -103,19 +104,6 @@ class _Round:
             if process_shutdown_requested(self._sessions):
                 return False
         return True
-
-
-def chats_need_the_answers() -> bool:
-    """Whether a chat begun before the round is over can lack something for its life. BLOCKING.
-
-    On Kiro Agent a hook or a deny rule on one tool can do that. Another harness may mount a
-    server by what its last check since this start said (``acp.mcp_relay_launch``), so with one
-    in any role the start waits as it does with the switch off.
-    """
-    from kiro_crew.acp.fabric_kas_hook_coverage import a_rule_reads_tool_lists
-    from kiro_crew.agent_sdk.kas_bundle import kas_selected_for_every_role
-
-    return not kas_selected_for_every_role() or a_rule_reads_tool_lists()
 
 
 async def chats_can_do_without() -> bool:

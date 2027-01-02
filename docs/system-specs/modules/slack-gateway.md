@@ -126,7 +126,7 @@ it, and the background session and the warm pool start once the share pass is ap
 (`sessions_may_start`). The healthy-boot marker waits for the whole round, the hold included.
 
 A start holds nothing, and Slack connects behind the round, where a chat begun too early could
-lack something for its life (`chats_need_the_answers`):
+lack something for its life (`agent_sdk/start_answers_fabric.chats_need_the_answers`):
 
 - A configured role runs on a harness other than Kiro Agent
   (`kas_bundle.kas_selected_for_every_role`). Such a harness may mount a server by what its last
