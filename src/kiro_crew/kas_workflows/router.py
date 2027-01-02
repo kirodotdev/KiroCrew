@@ -1033,11 +1033,11 @@ class KasWorkflowRouter:
         standing: bool = True,
         still: Callable[[], bool] | None = None,
     ) -> None:
-        """Answer a held approval with one of the options it offered. A held limit's yes is
-        kept for the chat's session (``router_gate._remember_limits``) only from a press that
-        may give a *standing* answer (``session_approvals.owners_press``). *still*, a
-        teammate's press's admission, is asked under the runtime's write lock, right before
-        the frame is written."""
+        """Answer a held approval with one of the options it offered. Only a press that may give
+        a *standing* answer (``session_approvals.owners_press``) keeps a held limit's yes for the
+        chat's session (``router_gate._remember_limits``) and pins an allowed command's programs
+        (``router_gate._pin_allowed_programs``). *still*, a teammate's press's admission, is
+        asked under the runtime's write lock, right before the frame is written."""
         if key in self._answering:
             raise KasWorkflowError("That approval is already being answered.")
         self._answering.add(key)
@@ -1065,8 +1065,7 @@ class KasWorkflowRouter:
         wf = approval.workflow_id
         outside_before = self._outside_answers.get(wf, 0)
         if allowed:
-            # A person's allow meets every admission check again, as the sweep
-            # does: a rule added while the step waited still refuses it.
+            # A person's allow meets every admission check again: a rule added meanwhile refuses it.
             refusal, gate = await self._recheck_refusal(approval)
             if self._pending.get(key) is not approval:
                 raise KasWorkflowError("That approval is no longer waiting.")
@@ -1088,11 +1087,10 @@ class KasWorkflowRouter:
             limits = gate.limits if standing else ()
         sent_id = option_id
         if kind == "allow_always" and not approval.is_plan:
-            # Crew's Trust model (gap 21): a step's tool is only ever answered
-            # allow-ONCE in KAS, so no rule persists in KAS that would skip Crew's
-            # deny-rule screen. "Always" is Crew's own step grant, recorded only
-            # when the call has a grant key; one without (a command it could not
-            # read, or an input over its cap) is allowed this once and asks again.
+            # Crew's Trust model (gap 21): a step's tool is only ever answered allow-ONCE in KAS,
+            # so no rule persists in KAS that would skip Crew's deny-rule screen. "Always" is
+            # Crew's own step grant, recorded only when the call has a grant key; one without (a
+            # command it could not read, or an input over its cap) is allowed once, asks again.
             once = _allow_once(approval.options)
             if once is None:
                 # Left held: the person can still reject it.
@@ -1111,6 +1109,8 @@ class KasWorkflowRouter:
             )
         except Exception as exc:  # noqa: BLE001 -- an allow that cannot be logged is not sent
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
+        if allowed and standing:
+            await _r_gate._pin_allowed_programs(approval)
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
 

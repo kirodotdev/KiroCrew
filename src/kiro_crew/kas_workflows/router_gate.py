@@ -259,6 +259,25 @@ async def _names_granted(self: KasWorkflowRouter, command: str | None, event: An
     return True
 
 
+async def _pin_allowed_programs(approval: PendingApproval) -> None:
+    """Record the program files of the shell command a person allowed on a held step's card.
+
+    The chat card's witness (``name_grant.pin_human_approval``), so a later Trust call naming
+    the same files passes :func:`_names_granted`. Taken before the answer releases the step.
+    """
+    from kiro_crew.name_grant import pin_human_approval
+
+    command = _event_command(approval.gate_event)
+    if approval.is_plan or approval.command_unreadable or not command:
+        return
+    await asyncio.to_thread(
+        pin_human_approval,
+        command,
+        shell_loads_no_profile=getattr(approval.gate_event, "shell_loads_no_profile", False)
+        is True,
+    )
+
+
 _NOTE_SEVERITIES = frozenset({"info", "success", "warning", "error"})
 
 
