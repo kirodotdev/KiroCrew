@@ -318,6 +318,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    # Owner dashboard only, as the read above (handlers/bot_channel_list.py): the
+    # public Slack channels a Bot's own Slack connection is in, from its server.
+    ("GET", "/api/members/{slug}/channels/slack/joined"): RouteAccess(
+        "members.channels.read", UNSTABLE
+    ),
     ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
         "members.channels.write", UNSTABLE
     ),

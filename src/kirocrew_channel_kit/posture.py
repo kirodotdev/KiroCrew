@@ -3,7 +3,9 @@
 The host names the gate in ``CHANNEL_POSTURE_GATE``. This server starts it once
 with ``--serve`` and asks one JSON line per question: whether the signed-in
 workspace may be used, and, per tool call, whether a conversation may. No answer,
-a dead gate or anything but ``ok: true`` refuses: the gate fails closed.
+a dead gate or anything but ``ok: true`` refuses: the gate fails closed
+(:meth:`PostureGate.permits`). A caller that must tell a refusal from no answer
+asks :meth:`PostureGate.answer`.
 """
 
 from __future__ import annotations
@@ -47,9 +49,14 @@ class PostureGate:
         )
 
     def permits(self, ids: dict[str, str]) -> bool:
-        """Blocking: one question to the gate. Run it off the event loop."""
+        """Blocking: one question to the gate, yes only on its yes. Run it off the event loop."""
+        return self.answer(ids) is True
+
+    def answer(self, ids: dict[str, str]) -> bool | None:
+        """Blocking: the gate's yes (True) or no (False), or None when it gave no
+        answer: no gate, a gate that died, or a line that is not ``{"ok": <bool>}``."""
         if self.gate is None:
-            return False
+            return None
         with self._lock:
             try:
                 stale = time.monotonic() - self._started > REFRESH_S
@@ -66,8 +73,10 @@ class PostureGate:
                 verdict = json.loads(self._proc.stdout.readline() or b"null")
             except (OSError, ValueError):
                 self._proc = None
-                return False
-        return isinstance(verdict, dict) and verdict.get("ok") is True
+                return None
+        if not isinstance(verdict, dict) or not isinstance(verdict.get("ok"), bool):
+            return None
+        return verdict["ok"]
 
     def admit_account(self, ids: dict[str, str]) -> bool:
         """Blocking: whether the signed-in workspace may be used; kept when it may."""
@@ -78,6 +87,10 @@ class PostureGate:
 
     def conversation(self, conversation: str) -> bool:
         return self.permits({**self.account, CONVERSATION_LEAF: conversation})
+
+    def conversation_answer(self, conversation: str) -> bool | None:
+        """:meth:`conversation` as :meth:`answer` gives it: None for no answer."""
+        return self.answer({**self.account, CONVERSATION_LEAF: conversation})
 
     def exit_when_account_revoked(self, every: float = REFRESH_S) -> None:
         """Stop this server once the policy refuses its workspace twice in a row.
