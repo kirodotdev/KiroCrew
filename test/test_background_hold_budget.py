@@ -92,3 +92,23 @@ async def test_the_build_gate_does_not_hold_work_whose_budget_is_spent(gate, clo
     build_gate = cpu_lane._BackgroundGate()
     build_gate.people = 1
     assert await build_gate.enter() is False
+
+
+@pytest.mark.asyncio
+async def test_held_builds_and_held_calls_spend_the_same_budget(gate, clock, monkeypatch):
+    cpu_lane.set_priority(StartPriority.BACKGROUND)
+    loop, began = asyncio.get_running_loop(), clock[0]
+    at = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: at + clock[0] - began)  # the build gate's clock
+    build_gate = cpu_lane._BackgroundGate()
+    while gate.background_now() and clock[0] - began < 2 * cpu_lane.THREAD_HOLD_TOTAL_SECS:
+        build_gate.people = 1
+        build = asyncio.create_task(build_gate.enter())
+        while not (build_gate._waiters or build.done()):
+            await asyncio.sleep(0)
+        clock[0] += cpu_lane.THREAD_HOLD_MAX_SECS
+        build_gate.people = 0
+        build_gate._wake()
+        assert await build is True
+    assert clock[0] - began >= cpu_lane.THREAD_HOLD_TOTAL_SECS
+    assert not gate.background_now()
