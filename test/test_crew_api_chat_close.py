@@ -1818,7 +1818,9 @@ def test_the_routes_are_one_row_in_every_table() -> None:
         (names.CLOSE_PATH, close_mod.CLOSE_OPERATION),
         (names.REOPEN_PATH, close_mod.REOPEN_OPERATION),
     ):
-        assert ("POST", path) not in crew_api_auth.APP_SERVED_ROUTES
+        # An app closes its own chat (``crew_api_app_chats``); it never reopens one.
+        served = ("POST", path) in crew_api_auth.APP_SERVED_ROUTES
+        assert served == (path == names.CLOSE_PATH)
         assert route_access.ROUTES[("POST", path)].action == operation
         op = _PUBLIC["paths"][path]["post"]
         assert op["x-crew-available-to"] in ("owner", ["owner"])

@@ -76,7 +76,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -316,7 +316,9 @@ class SessionListingIndex:
         self._by_safe: dict[str, list[str]] = {}
         #: Stems whose last read failed; every listing re-reads them.
         self._retry: set[str] = set()
-        self._snapshot: list[dict] | None = None
+        #: The listing rows, sorted, and the same rows by canonical key; one value so
+        #: every place that drops the snapshot drops both.
+        self._snapshot: tuple[list[dict], dict[str, dict]] | None = None
         self._built = False
         #: The sum of ``size`` over ``_entries``.
         self._bytes = 0
@@ -361,6 +363,22 @@ class SessionListingIndex:
         rows, over, _listed, _complete = self._listing()
         return self._log.list_sessions() if over else rows
 
+    def rows_for_canons(self, canons: Collection[str]) -> list[dict]:
+        """The rows :meth:`list_sessions` holds for these canonical keys, as copies.
+
+        Brings the index as current as :meth:`list_sessions` does, then copies only
+        the rows asked for, so the copying costs the size of the ask and not of the
+        directory. A key with no transcript has no row. Over a bound it is the direct
+        scan, filtered: there the index holds no rows to look in.
+        """
+        rows, over, _listed, _complete = self._listing(canons)
+        if not over:
+            return rows
+        canon = self._log._canonical_key
+        return [
+            row for row in self._log.list_sessions() if canon(str(row.get("key", ""))) in canons
+        ]
+
     def list_sessions_status(self) -> tuple[list[dict], bool]:
         """:meth:`list_sessions` plus whether it is complete, both as the direct scan answers.
 
@@ -375,9 +393,13 @@ class SessionListingIndex:
             return self._log._catalog_projection.list_sessions_status()
         return (rows if listed else []), complete
 
-    def _listing(self) -> tuple[list[dict], bool, bool, bool]:
+    def _listing(
+        self, canons: Collection[str] | None = None
+    ) -> tuple[list[dict], bool, bool, bool]:
         """The indexed rows; whether the index is over a bound; whether the rows rest on a
-        successful read of the directory; and whether they are complete."""
+        successful read of the directory; and whether they are complete.
+
+        With *canons*, only the rows of those canonical keys."""
         with self._lock:
             if self._built:
                 # Before the journal replay and any scan: a change landing after this
@@ -409,7 +431,11 @@ class SessionListingIndex:
                 self._last_reconcile = now
             if self._snapshot is None:
                 self._snapshot = self._build_snapshot()
-            rows = [dict(row) for row in self._snapshot]
+            sorted_rows, by_canon = self._snapshot
+            if canons is None:
+                rows = [dict(row) for row in sorted_rows]
+            else:
+                rows = [dict(by_canon[c]) for c in canons if c in by_canon]
             # A failed directory read leaves a pass due; a failed stat or read leaves its
             # row to retry, and the listing is not complete while one waits.
             listed = self._built and not self._names_due and not self._rebuild_due
@@ -1093,8 +1119,11 @@ class SessionListingIndex:
         self._safe_of = safe_of
         self._by_safe = by_safe
 
-    def _build_snapshot(self) -> list[dict]:
-        """The scan's dedup and sort, over the indexed rows in directory order."""
+    def _build_snapshot(self) -> tuple[list[dict], dict[str, dict]]:
+        """The scan's dedup and sort, over the indexed rows in directory order.
+
+        The sorted rows, and the deduplicated rows by canonical key.
+        """
         by_canon: dict[str, dict] = {}
         for stem in self._order:
             entry = self._entries.get(stem)
@@ -1106,7 +1135,7 @@ class SessionListingIndex:
                 by_canon[entry.canon] = meta
         sessions = list(by_canon.values())
         sessions.sort(key=lambda s: s.get("modified", 0), reverse=True)
-        return sessions
+        return sessions, by_canon
 
 
 __all__ = ["RECONCILE_SECS", "SAVE_SECS", "SessionListingIndex"]

@@ -367,6 +367,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_last_seen_costs,
     _reset_live_requested_auto_clients,
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
@@ -406,6 +407,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
 from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
+from conftest_resets_background_pools import _reset_background_pools  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
@@ -682,6 +684,7 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _no_unreadable_host_processes,
     _reset_kept_tree_warnings,
     _reset_stripped_quarantine_trees,
 )

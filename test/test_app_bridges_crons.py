@@ -1029,6 +1029,35 @@ class TestCronServiceBridge:
         assert existing.enabled is False
         assert existing.user_paused is True
 
+    def test_judges_a_command_off_the_event_loop(self, tmp_path, app_env, monkeypatch):
+        """Enable and the gateway's start await this on the loop that serves every chat."""
+        import asyncio
+        from unittest.mock import MagicMock, patch
+
+        from kiro_crew import mcp_cron
+        from kiro_crew.apps.bridges import register_app_crons_with_service
+
+        on_loop: list[bool] = []
+
+        def vet(command):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(True)
+            except RuntimeError:
+                on_loop.append(False)
+            return "refused for the test"
+
+        monkeypatch.setattr(mcp_cron, "_vet_shell_command", vet)
+        job = {"name": "test-app/collect", "every": 60, "command": "python3 collect.py"}
+        self._write_app_crons(tmp_path, "test-app", [job])
+        sdk = MagicMock()
+        sdk.list_jobs.return_value = []
+        refused: list[str] = []
+        with patch("kiro_crew.apps.bridges.CronSDK", return_value=sdk):
+            assert _run(register_app_crons_with_service("test-app", MagicMock(), refused)) == []
+        assert on_loop == [False]
+        assert "refused for the test" in refused[0]
+
     def test_registers_command_type_cron(self, tmp_path, app_env, monkeypatch):
         """Apps declaring command-type crons get them registered as command jobs."""
         from unittest.mock import MagicMock, patch

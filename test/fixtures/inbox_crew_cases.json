@@ -1,0 +1,192 @@
+{
+  "_doc": "What the inbox lists for a conductor and its workers that wait on a tool approval. GET /api/notifications/inbox (notification_inbox._crew_waits) and the dashboard's bell (fleetSources, crewWaitingApprovals, buildInboxItems) must give every case. slots are slot list rows, approvals the live coordinator records, and conductor_mode false is an LTS build, which reads the crew_root stamp as absent. items is the whole list in any order: id is the gateway's id, which the bell joins on (serverIdsFor); workers is the count on a conductor's item; answerable is whether it is decided in place; open is the chat whose card decides it. dismissed names the waits already taken off the list, and dismisses what taking the conductor's item off names.",
+  "cases": [
+    {
+      "name": "two workers of an open conductor are one item that counts both",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w2", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [{"id": "crew-approval:lead", "workers": 2, "answerable": false, "open": "lead"}],
+      "dismisses": ["native:w1:r1:m1", "native:w2:r2:m2"]
+    },
+    {
+      "name": "a worker with two requests counts once",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls", "more": [{"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "pwd"}]}}
+      ],
+      "items": [{"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"}],
+      "dismisses": ["native:w1:r1:m1", "native:w1:r2:m2"]
+    },
+    {
+      "name": "a worker's own worker counts on the same conductor",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "created_by": "lead"},
+        {"key": "w1a", "crew_root": "lead", "created_by": "w1", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [{"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"}]
+    },
+    {
+      "name": "a closed conductor has no item, so each request is listed and leads to it",
+      "slots": [
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls", "more": [{"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "pwd"}]}}
+      ],
+      "items": [
+        {"id": "native:w1:r1:m1", "answerable": false, "open": "lead"},
+        {"id": "native:w1:r2:m2", "answerable": false, "open": "lead"}
+      ]
+    },
+    {
+      "name": "the conductor's own approval is an item of its own, answered in place",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true, "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r0", "request_mid": "m0", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [
+        {"id": "native:lead:r0:m0", "answerable": true, "open": "lead"},
+        {"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"}
+      ]
+    },
+    {
+      "name": "the conductor's own full-chat card stays beside its waiting worker",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true, "pending_approval": true, "needs_full_chat": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [
+        {"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"},
+        {"id": "chat:lead", "answerable": false, "open": "lead"}
+      ]
+    },
+    {
+      "name": "each conductor has its own item, and a plain chat keeps its request",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "lead2", "crew_mode_root": true},
+        {"key": "plain", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r3", "request_mid": "m3", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w2", "crew_root": "lead2", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [
+        {"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"},
+        {"id": "crew-approval:lead2", "workers": 1, "answerable": false, "open": "lead2"},
+        {"id": "native:plain:r3:m3", "answerable": true, "open": "plain"}
+      ]
+    },
+    {
+      "name": "a Bot's session is no crew worker: it keeps its request",
+      "slots": [
+        {"key": "member-scout", "mode": "member"},
+        {"key": "s1", "mate_root": "member-scout", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [{"id": "native:s1:r1:m1", "answerable": true, "open": "s1"}]
+    },
+    {
+      "name": "without conductor mode a worker is an ordinary chat",
+      "conductor_mode": false,
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w2", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "coordinator", "request_id": "cron:w2", "request_instance": "i2", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "approvals": [{"id": "cron:w2", "instance": "i2", "slot": "w2", "tool": "shell", "tool_input": "ls"}],
+      "items": [
+        {"id": "native:w1:r1:m1", "answerable": true, "open": "w1"},
+        {"id": "approval:cron:w2:i2", "answerable": true, "open": "w2"}
+      ]
+    },
+    {
+      "name": "the conductor's item says that the safety check flagged any request it counts",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls", "more": [{"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "pwd", "safety_flagged": "1"}]}}
+      ],
+      "items": [{"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead", "flagged": true}]
+    },
+    {
+      "name": "a worker's coordinator request counts as its own tool call does, and only there",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "coordinator", "request_id": "cron:w1", "request_instance": "i1", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w2", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "approvals": [{"id": "cron:w1", "instance": "i1", "slot": "w1", "tool": "shell", "tool_input": "ls"}],
+      "items": [{"id": "crew-approval:lead", "workers": 2, "answerable": false, "open": "lead"}],
+      "dismisses": ["approval:cron:w1:i1", "native:w2:r2:m2"]
+    },
+    {
+      "name": "a deny-rule override of a worker counts too",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "coordinator", "request_id": "cron:w1", "request_instance": "i1", "tool": "shell", "tool_input": "ls", "deny_override": "1"}}
+      ],
+      "approvals": [{"id": "cron:w1", "instance": "i1", "slot": "w1", "tool": "shell", "tool_input": "ls", "deny_override_rule": "ls"}],
+      "items": [{"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"}]
+    },
+    {
+      "name": "a worker whose row names no request counts, and is named by its chat",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "last_activity_ts": "2026-01-01T00:00:00+00:00"}
+      ],
+      "items": [{"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"}],
+      "dismisses": ["chat:w1@2026-01-01T00:00:00+00:00"]
+    },
+    {
+      "name": "no worker waits, so the conductor has no item",
+      "slots": [{"key": "lead", "crew_mode_root": true}, {"key": "w1", "crew_root": "lead", "running": true}],
+      "items": []
+    },
+    {
+      "name": "a Slack conductor the session list leaves out has no item, so its worker's request is listed",
+      "slots": [
+        {"key": "slack_1", "crew_mode_root": true, "slack_list_hidden": true},
+        {"key": "w1", "crew_root": "slack_1", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [{"id": "native:w1:r1:m1", "answerable": false, "open": "slack_1"}]
+    },
+    {
+      "name": "a card only the worker's chat draws stays an item beside the conductor's",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "needs_full_chat": true, "needs_input": true, "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "items": [
+        {"id": "crew-approval:lead", "workers": 1, "answerable": false, "open": "lead"},
+        {"id": "chat:w1", "answerable": false, "open": "w1"}
+      ]
+    },
+    {
+      "name": "a question only the worker's chat answers is that chat's item, and no approval",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "needs_full_chat": true, "pending_approval": true}
+      ],
+      "items": [
+        {"id": "chat:w1", "answerable": false, "open": "w1"}
+      ]
+    },
+    {
+      "name": "the conductor's item is off the list once every request it counts was taken off",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "dismissed": ["native:w1:r1:m1", "native:w2:r2:m2"],
+      "items": []
+    },
+    {
+      "name": "a request that began after the others were taken off lists the conductor again",
+      "slots": [
+        {"key": "lead", "crew_mode_root": true},
+        {"key": "w1", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r1", "request_mid": "m1", "tool": "shell", "tool_input": "ls"}},
+        {"key": "w2", "crew_root": "lead", "pending_approval": true, "pending_approval_info": {"origin": "native", "request_id": "r2", "request_mid": "m2", "tool": "shell", "tool_input": "ls"}}
+      ],
+      "dismissed": ["native:w1:r1:m1"],
+      "items": [{"id": "crew-approval:lead", "workers": 2, "answerable": false, "open": "lead"}]
+    }
+  ]
+}

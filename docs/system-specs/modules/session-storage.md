@@ -447,8 +447,11 @@ fails -- that unit stays live while its session stays in the batch. It is HELD: 
 `<uid>/held` beside the session's staging lists it, so the hold is released when that
 session is restored whole or its batch is emptied. Only emptying the batch the user selected removes its
 crew-log staging: the batch directory is agent-writable, so a batch missing from it
-approves nothing, and its staging is kept. `list_trash` adds the staged crew-log bytes
-to each batch.
+approves nothing, and its staging is kept. On Windows that removal is `_sweep_staged`: a file
+another process holds open does not keep the rest, and a junction is removed as a link, its
+target untouched. What stays is not retried; a last warning names its folder. `list_trash`
+adds the staged crew-log bytes to each batch. That size, the empty job's total and the bytes
+it reports as freed are one sum (`_tree_bytes`), without links and without what cannot be read.
 
 Staged batches live at `<data home>/trash/sessions/<batch id>/`, with each file
 kept under a `cli/` or `crew/` subdirectory. The two halves can share a filename,
@@ -590,7 +593,9 @@ path and the manifest already avoid this way.
 `test_a_directory_swapped_after_its_identity_check_is_not_removed` covers the
 interval, and `test_a_directory_is_removed_under_a_name_nothing_can_predict`
 covers the unguessable name; the first fails if the re-check goes, the second if
-the rename does.
+the rename does. A directory that already has a staging name is staged again under its
+original name with a new suffix, so a mount that fails the re-check every time (a WSL
+`/mnt/c` folder) keeps one leftover of a fixed length instead of a longer name per retry.
 
 A REFUSAL leaves the object under the staging name; only a matched identity is renamed
 back. Renaming back on a mismatch writes to a name the refusal has just proved is not

@@ -750,7 +750,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, slot: \"'_ChatSlot'\", coro: 'Any') -> 'Any'",
+        "(self, slot: \"'_ChatSlot'\", coro: 'Any', *, app_turn: 'bool' = False) -> 'Any'",
     ),
     "running_session_keys": ("function", False, False, "(self) -> 'frozenset[str]'"),
     "save_chat_pins": ("function", False, False, "(self) -> 'None'"),

@@ -32,13 +32,18 @@ function modeLabel(segment: (typeof JOB_MODES)[number]['segment']): string {
   }
 }
 
-function modeDesc(segment: (typeof JOB_MODES)[number]['segment']): string {
+function modeDesc(segment: (typeof JOB_MODES)[number]['segment'], botTrust?: boolean, botName = 'Bot'): string {
   switch (segment) {
     case 'trust_reads': return i18nT('components.jobForm.approval_reads_desc')
     case 'approve_for_me': return i18nT('components.jobForm.approval_afm_unavailable')
     case 'trust': return i18nT('components.jobForm.approval_trust_desc')
     case 'normal':
-    default: return i18nT('components.jobForm.approval_normal_desc')
+    default:
+      // An older gateway does not say: the text that covers both.
+      if (botTrust === undefined) return i18nT('components.jobForm.approval_normal_desc')
+      return botTrust
+        ? i18nT('components.jobForm.approval_normal_bot_trust_desc', { bot: botName })
+        : i18nT('components.jobForm.approval_normal_asks_desc')
   }
 }
 
@@ -53,6 +58,10 @@ interface Props {
   /** The job works in the owner's apps: it cannot be saved on Reads, and only the owner
    *  sets it on Trust. */
   routine?: boolean
+  /** On Normal the job runs unasked on its Bot's Trust (`CronJob.bot_trust`). */
+  botTrust?: boolean
+  /** That Bot's name, where the page knows it. */
+  botName?: string
   onChange: (value: string) => void
   style?: React.CSSProperties
 }
@@ -65,7 +74,7 @@ export default function JobApprovalSelect(props: Props) {
   )
 }
 
-function Select({ value, onChange, routine, style, trustHeld = false }: Props & { trustHeld?: boolean }) {
+function Select({ value, onChange, routine, botTrust, botName, style, trustHeld = false }: Props & { trustHeld?: boolean }) {
   // The modes the `approval_modes` policy refuses, read as the chat picker reads
   // them, and treated the same way: hidden, except the job's own current mode,
   // which stays as a disabled row saying why. The server refuses a new pick of a
@@ -85,7 +94,7 @@ function Select({ value, onChange, routine, style, trustHeld = false }: Props & 
         optionLabels={rows.map(m => modeLabel(m.segment))}
         optionIcons={rows.map(m => segmentIcon(m.segment))}
         optionSublines={rows.map(m =>
-          refused(m) ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : modeDesc(m.segment))}
+          refused(m) ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : modeDesc(m.segment, botTrust, botName))}
         optionDisabled={rows.map(m => m.value === 'approve_for_me' || refused(m) || (trustHeld && m.value === 'auto'))}
         wrapSublines
         // The closed field names the mode on one line; the list carries the descriptions.

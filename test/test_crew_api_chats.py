@@ -164,7 +164,8 @@ def _valid(body: Any) -> None:
 
 def test_the_route_is_one_row_in_every_table() -> None:
     assert chats.ROUTE_KEY in crew_api_auth.APP_SERVED_ROUTES
-    assert ROUTES[chats.ROUTE_KEY].scopes == frozenset({names.SCOPE})
+    # ``chats:write`` lists the chats its grant made (``crew_api_app_chats``).
+    assert ROUTES[chats.ROUTE_KEY].scopes == frozenset({names.SCOPE, "chats:write"})
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[PATH] == "crew_api.chats.list"
     assert route_access.ROUTES[chats.ROUTE_KEY].action == "crew_api.chats.list"
     assert names.SCOPE in la.SCOPES

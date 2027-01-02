@@ -49,6 +49,11 @@ _TOOL_CALL = json.dumps(
         "params": {"sessionId": "s", "update": {"sessionUpdate": "tool_call"}},
     }
 )
+_JOB_RUNS = {
+    "jsonrpc": "2.0",
+    "method": "_kiro/job/update",
+    "params": {"sessionId": "s", "id": "j1", "status": "running"},
+}
 # The server writes to a pipe of its own, as a stdio MCP server does, and detaches a
 # runner; the engine starts the shell command in a session of its own, as KAS does.
 _SERVER = """
@@ -197,6 +202,7 @@ async def _recorded(rt, proc, instance: str, cmd: int) -> asyncio.Task:
 @pytest.fixture
 def _quick(monkeypatch):
     monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))  # flake-ok: no wait bound
+    monkeypatch.setattr(tool_commands, "_SETTLE_SECS", 0.0)  # flake-ok: no wait bound
     # The registry writes after the exit stay off the host's pid files.
     monkeypatch.setattr(rt_mod, "_untrack_root_by_identity", MagicMock(return_value=True))
 
@@ -218,6 +224,47 @@ async def test_a_dead_engines_shell_command_is_ended_and_a_detached_runner_kept(
         await async_wait_until(lambda: reader.done())
         assert rt._dead
         assert _group_running(runner)
+    finally:
+        if reader is not None:
+            await _stop_reader(reader)
+        _reap_instance(instance)
+        _reap_session(cmd)
+        await finished(proc.wait(), "the engine reap")
+
+
+def _oom_score(pid: int) -> int:
+    with open(f"/proc/{pid}/oom_score_adj", encoding="ascii") as fh:
+        return int(fh.read())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_quick")
+async def test_the_kernel_takes_a_background_job_before_the_engine(tmp_path, monkeypatch):
+    """Once a job says it runs, the command and all below it are marked. They are not before,
+    and the engine, its server and a runner never are."""
+    own = _oom_score(os.getpid())
+    if own == 1000:
+        pytest.skip("this test run is marked itself, and every child inherits the mark")
+    instance = secrets.token_hex(8)
+    rt, _, _ = _make_runtime()
+    proc, cmd, runner = await _start_engine(tmp_path, instance)
+    reader = None
+    try:
+        reader = await _recorded(rt, proc, instance, cmd)
+        await finished(rt._tool_command_scan, "the scan after the call")
+        members = platform_compat.linux_session_members(cmd) or {}
+        assert len(members) >= 2  # the shell and its job
+        assert {_oom_score(pid) for pid in members} == {own}
+
+        # The job's command exists when it says so: that read waits for nothing.
+        monkeypatch.setattr(tool_commands, "_SETTLE_SECS", 3600.0)  # flake-ok: never elapses
+        tool_commands.note_frame(rt, _JOB_RUNS)
+        await finished(rt._tool_command_scan, "the scan after the job's start")
+        assert {_oom_score(pid) for pid in members} == {1000}
+        (server,) = (
+            stat.ppid for stat in [platform_compat.read_proc_stat(runner)] if stat is not None
+        )
+        assert [_oom_score(pid) for pid in (proc.pid, server, runner)] == [own] * 3
     finally:
         if reader is not None:
             await _stop_reader(reader)
@@ -357,17 +404,60 @@ async def test_a_member_the_vouch_cannot_reach_is_reported_left(tmp_path):
 async def test_a_frame_during_the_last_capture_restarts_the_scan(monkeypatch):
     """The command such a frame announces may start after that capture's read."""
     monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))  # flake-ok: no wait bound
+    monkeypatch.setattr(tool_commands, "_SETTLE_SECS", 0.0)  # flake-ok: no wait bound
     runtime = types.SimpleNamespace()
     captures: list[int] = []
 
-    async def capture(rt) -> None:
+    async def capture(rt, mark, again=frozenset()) -> set[int]:
         captures.append(len(captures))
         if len(captures) == 2:  # the last capture of the first pass
             tool_commands._wake_event(rt).set()
+        return set()
 
     monkeypatch.setattr(tool_commands, "_capture", capture)
     await finished(tool_commands._scan(runtime), "the scan")
     assert len(captures) == 4
+
+
+@pytest.mark.asyncio
+async def test_the_reads_mark_from_the_first_job_that_says_it_runs(monkeypatch):
+    """A later read can be the first to find the job's command, and a follow-up looks again
+    at each one marked since the last follow-up."""
+    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))  # flake-ok: no wait bound
+    monkeypatch.setattr(tool_commands, "_SETTLE_SECS", 0.0)  # flake-ok: no wait bound
+    runtime = types.SimpleNamespace()
+    reads: list[tuple[bool, set[int]]] = []
+
+    async def capture(rt, mark, again=frozenset()) -> set[int]:
+        reads.append((mark, set(again)))
+        if len(reads) == 2:  # a job starts during the last read after a call's frame
+            tool_commands._job_event(rt).set()
+        if len(reads) in (2, 4):  # and then another call
+            tool_commands._wake_event(rt).set()
+        return {len(reads)} if mark else set()  # named after the read that marked it
+
+    monkeypatch.setattr(tool_commands, "_capture", capture)
+    await finished(tool_commands._scan(runtime), "the scan")
+    assert reads == [
+        (False, set()),
+        (False, set()),
+        (True, set()),
+        (True, {3}),
+        (True, set()),
+        (True, {4, 5}),
+    ]
+
+
+@pytest.mark.parametrize("status,read", [("running", True), ("completed", False)])
+def test_a_job_frame_has_the_tree_read_only_when_the_job_runs(monkeypatch, status, read):
+    """A job's end starts no command."""
+    noted = MagicMock()
+    monkeypatch.setattr(tool_commands, "note_tool_call", noted)
+    runtime = types.SimpleNamespace()
+    params = {"sessionId": "s", "id": "j1", "status": status}
+    tool_commands.note_frame(runtime, {"method": "_kiro/job/update", "params": params})
+    assert noted.called is read
+    assert tool_commands._job_event(runtime).is_set() is read
 
 
 def test_only_tool_call_updates_start_a_scan():

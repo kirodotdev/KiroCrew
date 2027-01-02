@@ -59,13 +59,23 @@ _DESKTOP_USER_DATA_PARENTS = (".config", "Library/Application Support", "AppData
 
 #: Chromium's ``Network`` folder under the desktop app's ``userData`` holds its
 #: cookie jar, and so the persistent ``mc_token_<port>`` dashboard session cookie
-#: the gateway sets for the app. Only ``Network`` is fenced: the sibling ``logs``
-#: folder stays readable for ``kirocrew desktop``. The Windows rows follow ``APPDATA`` too
-#: (``_APPDATA_ANCHORED_LEAVES``); an ``XDG_CONFIG_HOME`` outside the home is not covered.
+#: the gateway sets for the app. The app turns on Chromium's move of a profile's network
+#: files into it (``website/electron/main.js``), on by default only on Windows. ``logs``
+#: beside it stays readable for ``kirocrew desktop``. The Windows rows follow ``APPDATA`` too
+#: (``_APPDATA_ANCHORED_LEAVES``); an ``XDG_CONFIG_HOME`` other than ``~/.config`` is not covered.
 _DESKTOP_COOKIE_DIRS = [
     f"{parent}/{name}/Network"
     for parent in _DESKTOP_USER_DATA_PARENTS
     for name in _DESKTOP_PACKAGE_NAMES
+]
+
+#: The cookie store and its journal directly in ``userData``, where Chromium keeps them
+#: on Linux and macOS until the app's launch moves them into ``Network``.
+_DESKTOP_PROFILE_COOKIE_FILES = [
+    f"{parent}/{name}/{leaf}"
+    for parent in (".config", "Library/Application Support")
+    for name in _DESKTOP_PACKAGE_NAMES
+    for leaf in ("Cookies", "Cookies-journal")
 ]
 
 #: GnuPG's Windows home and the desktop app's Windows cookie jars, re-anchored on Windows under
@@ -151,6 +161,7 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     # jar) open it directly + SEL-audited, not through this shared gate.
     ".midway",
     *_DESKTOP_COOKIE_DIRS,
+    *_DESKTOP_PROFILE_COOKIE_FILES,
     # kiro-cli / amazon-q auth stores hold the live SSO bearer token, read by
     # the dashboard credit pill via the audited kiro_usage_api._token_from_sqlite
     # helper. Classify the WHOLE data directories (not just data.sqlite3) so the

@@ -366,12 +366,12 @@
   function hostsField(el) { return !!rootOf(el) && Array.from(el.shadowRoot.querySelectorAll("*")).some(function (n) { return typedInto(n) || RC_EMB.test(n.tagName) || hostsField(n); }); }
   function ownName(el) {
     return ["name", "id", "autocomplete"].some(function (key) {
-      return !(key === "autocomplete" ? ["", "on", "off"] : [""]).includes(aria(el, key).trim());
+      return !(key[4] ? /^(on|off|)$/ : /^(input|textarea)$/.test(tagOf(el)) ? /^(value|input|field|)$/ : /^$/).test(aria(el, key).trim());
     });
   }
-  // Whether a custom element around *el* gives it its secret name: what is typed into takes it
-  // where it has no name of its own (a label is none), and a one-letter box always. A list to
-  // choose from does not.
+  // Whether a custom element around *el* gives it its secret name: what is typed into takes it where
+  // it has no name of its own (a label is none, nor on an input or textarea is one of
+  // `dom_census.EMPTY_NAMES`), and a one-letter box always. A list to choose from does not.
   function inShell(el) {
     if (!typedInto(el) || tagOf(el) === "select" || explicitRole(el) === "listbox" || (el.maxLength !== 1 && ownName(el))) return false;
     for (var n = boxParent(el); n; n = boxParent(n)) if (tagOf(n).includes("-") && secretNamed(n)) return true;
@@ -1334,25 +1334,25 @@
     activeField: function () {
       var active = deepActive();
       var hasFocus = !!(document.hasFocus && document.hasFocus());
-      // Nothing focused, or focus went into a same-origin frame with nothing
-      // focused inside it.
-      if (!active || (active === document.body && !active.isContentEditable) || frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", ref: active && assignRef(active), hasFocus: hasFocus };
+      var inside = insideSecretEditable(active);
+      // Nothing focused, or focus went into a same-origin frame with nothing focused inside it.
+      if (!active || (active === document.body && !active.isContentEditable) || frameDoc(active)) return { focused: false, password: false, asked: false, secret: inside, tag: "", ref: active && assignRef(active), hasFocus: hasFocus };
       // A cross-origin frame this page cannot see into (the gateway asks it).
-      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, secretish: insideSecretEditable(active), tag: "iframe", hasFocus: hasFocus };
+      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, secretish: inside, tag: "iframe", hasFocus: hasFocus };
       // A rich editor's own selection: `type` clears a non-empty one with a Delete
       // first, since some editors (Word on the web) keep only as many inserted
       // characters as the selection held. Text fields (input, textarea) replace
       // their selection on insert, so they never need it.
       var s = active.isContentEditable && plain(active).ownerDocument.getSelection();
-      var pw = inputType(active) === "password", sec = secretish(active) || insideSecretEditable(active);
+      var pw = inputType(active) === "password", sec = secretish(active) || inside;
       return {
         focused: true,
         password: pw,
         asked: asked(active),
         // A filled field `secretish` names (an OTP, a token) that is not a password
         // box: a select or copy chord there would carry its value somewhere the
-        // agent reads, as it would from an asked field.
-        secret: !pw && !!active.value && (NO_VALUE_TYPES.includes(inputType(active)) ? insideSecretEditable(active) : sec),
+        // agent reads, as it would from an asked field. So would any in a frame that a secret field holds.
+        secret: insideSecretEditable(active.ownerDocument) || !pw && !!active.value && (NO_VALUE_TYPES.includes(inputType(active)) ? inside : sec),
         // The same rule, filled or not: the turn replay keeps only the length of
         // what the agent types there.
         secretish: sec,

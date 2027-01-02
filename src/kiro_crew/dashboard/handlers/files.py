@@ -262,7 +262,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _classify_request_paths,
     _file_write_blocking,
     _holds_text,
-    _is_live_memory_store_file,
+    _is_live_store_file,
     _open_checked,
     _open_checked_file,
     _open_checked_file_once,
@@ -441,7 +441,6 @@ from kiro_crew.doc_parser import join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
-    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -677,6 +676,14 @@ def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811
     return _pkg.sel()
+
+
+def _library_and_task_store(home: Path) -> list[Path]:
+    """Both databases' files. Imported late: route setup must not load the task queue."""
+    from kiro_crew.snapshot import PRODUCT_TREE_DATABASES
+    from kiro_crew.taskq.store import TaskStore
+
+    return [*(home / rel for rel in PRODUCT_TREE_DATABASES), TaskStore.default_path(home)]
 
 
 def _audit_file_send(

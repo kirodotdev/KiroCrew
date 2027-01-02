@@ -11,6 +11,7 @@ and the mode-change sweep, which also runs every admission screen again.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -202,6 +203,77 @@ async def test_a_gate_that_raises_refuses_the_step():
     await async_wait_until(lambda: rt.responses)
     assert _sent(rt) == ["no"]
     assert audits[-1]["metadata"]["reason"] == "tool gate: the tool gate could not run"
+    # No rule judged the step, so the model must not read a policy's verdict.
+    told = str(rt.responses[-1])
+    assert "own checks of it failed to run" in told and "safety policy" not in told
+
+
+@pytest.mark.parametrize("broken", ("tool gate", "agent hooks", "governance", "saved hooks"))
+@pytest.mark.asyncio
+async def test_a_check_that_breaks_inside_the_gate_is_not_called_a_policy(monkeypatch, broken):
+    """The gate answers these itself, with no exception for the router to see."""
+    from kiro_crew import hooks as hooks_mod
+    from kiro_crew.agent_sdk import spec_hooks
+
+    def _raises(*_args, **_kwargs):
+        raise RuntimeError("gate down")
+
+    async def _unreadable(*_args, **_kwargs):
+        return SimpleNamespace(unreadable=True)
+
+    if broken == "tool gate":
+        monkeypatch.setattr(hooks_mod.HookManager, "on_tool_call", _raises)
+    elif broken == "governance":
+        unevaluated = hooks_mod.ToolHookResult.deny_policy(hooks_mod.GOVERNANCE_UNEVALUATED)
+        monkeypatch.setattr(hooks_mod.HookManager, "on_tool_call", lambda *_a, **_kw: unevaluated)
+    elif broken == "saved hooks":
+        monkeypatch.setattr(hooks_mod, "persisted_hook_store", _raises)
+    else:
+        monkeypatch.setattr(spec_hooks, "turn_spec_hooks", _unreadable)
+    router, rt, sink, _, _ = await _router("trust")
+    sink.on_step_request(3, "s0", PERM, _shell())
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert "own checks of it failed to run" in told and "safety policy" not in told
+
+
+@pytest.mark.parametrize("ended", ("timed out", "denied", "refused to run"))
+@pytest.mark.asyncio
+async def test_a_saved_hook_that_gave_no_verdict_is_not_called_a_policy(monkeypatch, ended):
+    """A hook's own deny, and a policy that refused to run it, stay one."""
+    from kiro_crew import hooks as hooks_mod
+
+    result = SimpleNamespace(
+        hook_name="lint",
+        exit_code=2 if ended == "denied" else -1,
+        pre_tool_blocks=True,
+        refused=ended == "refused to run",
+        failure_detail="Timed out after 5s",
+        stderr="no",
+    )
+
+    async def _fire(*_args, **_kwargs):
+        return [result]
+
+    monkeypatch.setattr(hooks_mod, "persisted_hook_store", lambda: SimpleNamespace(fire=_fire))
+    router, rt, sink, _, _ = await _router("trust")
+    sink.on_step_request(3, "s0", PERM, _shell())
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert ("own checks of it failed to run" in told) is (ended == "timed out")
+    assert ("safety policy" in told) is (ended != "timed out")
+
+
+@pytest.mark.asyncio
+async def test_a_command_too_long_to_screen_is_not_called_a_rules_verdict():
+    router, rt, sink, _, _ = await _router("trust", screen=policy.deny_reason)
+    sink.on_step_request(3, "s0", PERM, _shell("x" * (policy.MAX_SCREENED_COMMAND_CHARS + 1)))
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert "too long to screen" in told and "safety policy" not in told
 
 
 @pytest.mark.parametrize("screen", ("deny-rule", "input"))
@@ -683,6 +755,8 @@ async def test_a_plan_handoff_is_judged_on_its_frames_identity(monkeypatch):
     sink.on_step_request(1, "s0", PERM, plan)
     await async_wait_until(lambda: rt.responses)
     assert _sent(rt) == ["no"] and audits[-1]["metadata"]["reason"].startswith("identity: ")
+    # That check ran: the model must not read that it failed to, nor a policy's verdict.
+    assert "could not verify which tool the request is for" in str(rt.responses[-1])
     # With its frame it is held for the person ...
     await _ask_framed(sink, 2, _PLAN_FRAME, plan)
     await async_wait_until(lambda: router.approvals())

@@ -561,6 +561,21 @@ def is_windows_on_arm() -> bool:
     return IS_WINDOWS and platform.machine().casefold() in _WINDOWS_ARM_MACHINES
 
 
+def current_bundle_command(command: str) -> str:
+    """*command*, or the same file in the runtime this gateway runs from.
+
+    Only an absolute path to a missing file is looked up; see
+    :func:`kiro_crew.moved_bundle_command.moved_bundle_command` for the rule. Reads the
+    filesystem; never writes.
+    """
+    if not command or not os.path.isabs(command) or os.path.exists(command):
+        return command
+    # Imported here: every MCP helper loads this module at start, and few need the lookup.
+    from kiro_crew.moved_bundle_command import moved_bundle_command
+
+    return moved_bundle_command(command)
+
+
 _PYTHON_OPTIONS_WITH_VALUES: frozenset[str] = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 
 

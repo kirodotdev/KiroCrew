@@ -175,6 +175,10 @@ def _interactive_approval(
         def _by_host(approved: bool, cause: str = "") -> bool:
             if on_host_decision is not None:
                 on_host_decision(request_id, cause)
+            if not approved:
+                from kiro_crew.llm_helpers import note_host_declined
+
+                note_host_declined(cause)
             return approved
 
         def _by_mode(mode: str) -> bool:
@@ -922,10 +926,12 @@ def _interactive_approval(
                         shown.add_done_callback(held.discard)
 
                 if outcome == "expired":
-                    from kiro_crew.llm_helpers import note_approval_expired
-
-                    note_approval_expired()
                     return _by_host(False, DENY_CAUSE_APPROVAL_TIMEOUT)
+                if pending.answer_failed:
+                    # An Approve or Trust press that broke before it was carried out.
+                    from kiro_crew.deny_notice import DENY_CAUSE_ANSWER_FAILED
+
+                    return _by_host(False, DENY_CAUSE_ANSWER_FAILED)
                 return _by_person(outcome == "approved", said_here=_on_slack)
             except Exception:
                 logger.debug("Slack approval failed, falling back to dashboard", exc_info=True)
@@ -957,6 +963,12 @@ def _interactive_approval(
                         else lambda cause: on_host_decision(request_id, cause)
                     ),
                 )
+            waiting = asyncio.current_task()
+            if not approved and waiting is not None and waiting.cancelling():
+                # The wait answers ``False`` when its turn is cancelled: nobody said it.
+                from kiro_crew.deny_notice import DENY_CAUSE_TURN_ENDED
+
+                return _by_host(False, DENY_CAUSE_TURN_ENDED)
             return _by_person(approved)
         if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)
@@ -1035,6 +1047,8 @@ async def _heartbeat_approval(
         )
 
     from kiro_crew import person_ask
+    from kiro_crew.constants import DENY_CAUSE_AUDIT_UNAVAILABLE
+    from kiro_crew.llm_helpers import note_host_declined
 
     _person_term = await person_ask.needs_person(event)
     if _person_term:
@@ -1047,6 +1061,7 @@ async def _heartbeat_approval(
                 "SEL audit failed on heartbeat person-hold deny path — tool was still rejected",
                 exc_info=True,
             )
+        note_host_declined(why="only a person may approve this call, and a heartbeat has none")
         return False
 
     if _is_heartbeat_safe_tool(event):
@@ -1082,6 +1097,7 @@ async def _heartbeat_approval(
                         "tool was still rejected",
                         exc_info=True,
                     )
+                note_host_declined(why=f"a heartbeat cannot run this: {_ng_refusal.log_text}")
                 return False
         # Fail-closed: if SEL is down we cannot record the auto-approve
         # decision, and unattended sessions must not run tools without
@@ -1103,6 +1119,7 @@ async def _heartbeat_approval(
                 "denying tool to preserve audit-or-deny invariant",
                 exc_info=True,
             )
+            note_host_declined(DENY_CAUSE_AUDIT_UNAVAILABLE)
             return False
         return True
 
@@ -1141,4 +1158,11 @@ async def _heartbeat_approval(
             "Heartbeat blocked tool call: %s (not on the heartbeat allowlist)",
             safe_title or "<unknown>",
         )
+    note_host_declined(
+        why=(
+            "a heartbeat runs only tools it can identify, and this backend named none it can trust"
+            if untrusted
+            else "a heartbeat runs only its own read-only tools, and this call is not one of them"
+        )
+    )
     return False

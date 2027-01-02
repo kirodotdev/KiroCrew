@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Literal, Optional
 
@@ -336,12 +337,54 @@ def ensure_dev_dist_symlink() -> Optional[Path]:
         # symlink on POSIX; directory junction on non-admin Windows, where a
         # plain symlink needs SeCreateSymbolicLinkPrivilege and would fail with
         # WinError 1314 — leaving a source-tree gateway with no SPA bundle.
-        platform_compat.symlink_or_junction(str(source), str(tree_dist))
+        if unbuilt and platform_compat.IS_WINDOWS:
+            _link_unbuilt_dist(source, tree_dist)
+        else:
+            platform_compat.symlink_or_junction(str(source), str(tree_dist))
     except OSError as exc:
         logger.warning("Failed to link %s -> %s: %s", tree_dist, source, exc)
         return None
     logger.info("Linked frontend dist: %s -> %s", tree_dist, source)
     return None if unbuilt else source
+
+
+#: How long a start goes on trying to link an unbuilt ``website/dist`` on Windows while a
+#: build takes the junction's target away. Over ``IN_GAP_BUDGET_MS`` in publish-dist.mjs;
+#: a first build may try for longer, but waits up to 2 s between tries, and takes it once
+#: per try.
+_UNBUILT_LINK_BUDGET = 2.0
+
+
+def _link_unbuilt_dist(source: Path, link: Path) -> None:
+    """Link to a ``source`` that no build has made yet, on Windows.
+
+    A symlink may point at nothing. A junction, all an ordinary account may make, needs
+    its target while it is made and may dangle afterwards, so an empty directory stands in
+    for that moment and is removed again: what stays is the dangling link POSIX has. A
+    build publishing right then may take the stand-in away, more than once, until its tree
+    is in (``publish-dist.mjs``), so a missing target is tried again for a while. A ``source`` that is already there, or that a build has filled, is left alone.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        platform_compat.symlink_or_junction(str(source), str(link))
+        return
+    deadline = time.monotonic() + _UNBUILT_LINK_BUDGET
+    while True:
+        try:
+            source.mkdir()
+            made = True
+        except FileExistsError:
+            made = False
+        try:
+            platform_compat.symlink_or_junction(str(source), str(link))
+            return
+        except FileNotFoundError:
+            if time.monotonic() >= deadline:
+                raise
+        finally:
+            if made:
+                with contextlib.suppress(OSError):
+                    source.rmdir()
+        time.sleep(0.01)
 
 
 def _links_to_website_dist(link: Path, repo_root: Path) -> bool:

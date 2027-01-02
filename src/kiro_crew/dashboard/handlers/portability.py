@@ -28,6 +28,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.portability import (
+    DatabaseUnverified,
     apply_import_zip,
     is_agent_template_stem,
     manifest_is_memory_only,
@@ -322,6 +323,19 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
             include_sessions=include_sessions,
             memory_only=memory_only,
             include_agent_templates=include_agent_templates,
+        )
+    except DatabaseUnverified as e:
+        # A refusal the person can act on: the sentence names the database and what is in
+        # the way, by names inside the data home only.
+        logger.warning("Export refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.export",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"error": str(e), "code": "export_database_unverified"}, status=409
         )
     except Exception as e:
         logger.exception("Export planning failed")

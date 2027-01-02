@@ -27,6 +27,7 @@ from kiro_crew.hooks import (
     _share_of,
     is_unc_shape,
     unc_probe_allowed,
+    unc_root_refused,
     validate_file_path,
 )
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
@@ -188,6 +189,23 @@ def _share_as_drive(raw: str) -> str:
     if os.name == "nt" and is_unc_shape(raw) and not unc_probe_allowed(raw):
         return _drive_spelling(raw) or raw
     return raw
+
+
+def _wsl_share_without_drive(raw: str) -> bool:
+    r"""Whether *raw* is a WSL distro folder the project gate admits and the file gate refuses.
+
+    On Windows ``hooks.unc_root_refused`` admits ``\\wsl.localhost\<distro>\...`` and
+    ``\\wsl$\<distro>\...`` as a project, while ``validate_file_path`` refuses them as a
+    share unless a drive letter is linked to them (:func:`_share_as_drive`). Lexical:
+    nothing is opened, and a caller told ``True`` still may not read there.
+    """
+    if os.name != "nt" or unc_root_refused(raw) or unc_probe_allowed(raw):
+        return False
+    try:
+        text = ntpath.normpath(raw)
+    except ValueError:  # a NUL byte in the path
+        return False
+    return bool(_WSL_SHARE.fullmatch(text)) and _drive_spelling(raw) is None
 
 
 def _with_hint(refusal: str, hint: str) -> str:

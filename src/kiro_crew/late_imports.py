@@ -67,6 +67,7 @@ BEHIND_READY = (
     "kiro_crew.monitoring.controller",
     "kiro_crew.conductor_wake",
     "kiro_crew.dashboard.patrol_shadow",
+    "kiro_crew.channel_host.patrol_keep",
     "kiro_crew.crew_log.resolve",
     "kiro_crew.dashboard.handlers.remote_puller",
     "kiro_crew.dashboard.cloud_app_hosts_sweep",
@@ -105,12 +106,14 @@ END_OF_START = (
     "kiro_crew.slack.reconnect",
 )
 #: Every new agent process: its environment, in a gateway under a central policy, its
-#: sign-in, and the OAuth client of a connected MCP server.
+#: sign-in, the OAuth client of a connected MCP server, and the lookup of a server's
+#: command in the desktop app's current runtime.
 EACH_AGENT = (
     "kiro_crew.auth.bridge",
     "kiro_crew.auth.provider",
     "kiro_crew.connections.crew_oauth",
     "kiro_crew.connections.oauth_clients",
+    "kiro_crew.moved_bundle_command",
     "kiro_crew.platform.enterprise_policy_fetch",
 )
 #: The rest of a turn that runs while the files go: whether its next tool call may run, the

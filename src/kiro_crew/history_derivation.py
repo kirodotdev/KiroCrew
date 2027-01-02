@@ -76,7 +76,15 @@ def memory_mode_from_header_line(first_line: bytes) -> str | None:
         return None
     if not isinstance(data, dict) or data.get("_type") != "metadata":
         return None
-    mode = data.get("memory_mode")
+    return header_memory_mode(data.get("memory_mode"))
+
+
+def header_memory_mode(mode: object) -> str | None:
+    """A header's ``memory_mode`` value read by the rules of :func:`memory_mode_from_header_line`.
+
+    Unlike that function it does not see the line itself: a first line that parses
+    but is not a metadata object reaches here as an absent mode (persistent).
+    """
     if mode is None:
         return "persistent"
     if not isinstance(mode, str):
@@ -319,7 +327,7 @@ def derive_messages_chained(self: ConversationLog, key: str) -> list[dict]:
 
 
 def derive_messages_chained_full_with_keys(
-    self: ConversationLog, key: str
+    self: ConversationLog, key: str, *, withhold: bool = True
 ) -> tuple[list[dict], tuple[str, ...]]:
     """Return guarded full chained rows and the exact chain validated with them.
 
@@ -327,10 +335,13 @@ def derive_messages_chained_full_with_keys(
     chain is resolved, locked and validated exactly as it is for
     :meth:`derive_messages_chained_with_keys`, then only that settled set is
     read. Returning the settled keys lets a publication revalidate the same
-    chain after work derived from these rows is ready to commit.
+    chain after work derived from these rows is ready to commit. *withhold*
+    off is for a chat's own parties reading it back (an app's chat, read by
+    that app or the owner): a restricted line is then no refusal, and an
+    unreadable one still is.
     """
     return self._derive_settled_chain_rows(
-        key, lambda member: _governed_rows_with_rotated_head(self, member)
+        key, lambda member: _governed_rows_with_rotated_head(self, member), withhold=withhold
     )
 
 
@@ -347,7 +358,9 @@ def _read_messages_with_rotated_head(self: ConversationLog, key: str) -> list[di
 
 
 @contextlib.contextmanager
-def _settled_chain_hold(self: ConversationLog, key: str) -> Iterator[list[str] | None]:
+def _settled_chain_hold(
+    self: ConversationLog, key: str, *, withhold: bool = True
+) -> Iterator[list[str] | None]:
     """Resolve, lock, revalidate and withhold *key*'s chain; yield it inside the hold.
 
     Yields the chain the index settled on, or ``None`` when it knows no chain for
@@ -368,12 +381,19 @@ def _settled_chain_hold(self: ConversationLog, key: str) -> Iterator[list[str] |
             # verdict, so it is the retryable refusal.
             raise TranscriptBusy(f"transcript chain for {key!r} changed while it was being locked")
         for chained in settled:
-            self._withhold_if_restricted(chained)
+            if withhold:
+                self._withhold_if_restricted(chained)
+            elif not self.get_metadata_status(chained)[1]:
+                raise TranscriptBusy(f"transcript {chained!r} could not be read")
         yield settled_chain or None
 
 
 def _derive_settled_chain_rows(
-    self: ConversationLog, key: str, read_member_rows: Callable[[str], list[dict]]
+    self: ConversationLog,
+    key: str,
+    read_member_rows: Callable[[str], list[dict]],
+    *,
+    withhold: bool = True,
 ) -> tuple[list[dict], tuple[str, ...]]:
     """Resolve, lock, revalidate and withhold *key*'s chain, then read it.
 
@@ -382,7 +402,7 @@ def _derive_settled_chain_rows(
     *read_member_rows*, called once per settled member, in chain order, after
     every member's line has been validated inside the hold.
     """
-    with self._settled_chain_hold(key) as settled_chain:
+    with self._settled_chain_hold(key, withhold=withhold) as settled_chain:
         if not settled_chain:
             # Preserve read_messages_chained's shared-cache identity when the
             # index knows no chain for this key.
@@ -394,7 +414,11 @@ def _derive_settled_chain_rows(
 
 
 def derive_within_chain(
-    self: ConversationLog, key: str, read: Callable[[tuple[str, ...]], _T]
+    self: ConversationLog,
+    key: str,
+    read: Callable[[tuple[str, ...]], _T],
+    *,
+    withhold: bool = True,
 ) -> _T:
     """``read(validated)``, run under the same fence as :meth:`derive_messages_chained_full_with_keys`.
 
@@ -403,8 +427,9 @@ def derive_within_chain(
     restricted or unreadable line is refused before *read* runs, and *read* runs
     while the chain is still locked. *validated* is the chain those checks covered,
     so a reader that resolves the chain again can refuse one that grew.
+    *withhold* is :meth:`derive_messages_chained_full_with_keys`'s.
     """
-    with self._settled_chain_hold(key) as settled_chain:
+    with self._settled_chain_hold(key, withhold=withhold) as settled_chain:
         return read(tuple(settled_chain or [key]))
 
 

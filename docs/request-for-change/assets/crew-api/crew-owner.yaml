@@ -78,6 +78,8 @@ tags:
   description: Waiting questions without a dashboard (proposed amendment, 2026-12-23)
 - name: cards
   description: Change cards without a dashboard (proposed amendment, 2026-12-18)
+- name: decision-cards
+  description: The cards a Bot asks its owner with, without a dashboard (amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change)
 - name: settings
   description: Gateway-wide settings without a dashboard (proposed amendment, 2026-12-23)
 - name: artifacts
@@ -721,6 +723,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -742,7 +746,9 @@ paths:
         gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the
         owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner''s credential is required;
         authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
-        receive 403 owner_only.'
+        receive 403 owner_only.
+        Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.'
   /v1/crew/owner/bots/{slug}/restart:
     post:
       operationId: post_v1_crew_owner_bots_slug_restart
@@ -790,6 +796,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -837,7 +845,9 @@ paths:
         the gateway has not brought back after it started again, is 409 bot_state_unknown; the client tries again
         later. A Bot its owner paused stays paused, its queue held. The host owner''s credential is required;
         authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
-        receive 403 owner_only.'
+        receive 403 owner_only.
+        Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.'
   /v1/crew/owner/bots/{slug}/mcp-servers:
     get:
       operationId: get_v1_crew_owner_bots_slug_mcp_servers
@@ -1832,7 +1842,8 @@ paths:
 
         Accepted amendment, 2026-12-22. `kind` may also be `owner_remote`: a credential for the owner''s own program
         on another machine. It is made only by a request made directly on this machine; any other is 403 owner_only.
-        `scopes` are of `responses:write`, `approvals:answer`, `bots:manage` and `owner:read`.
+        `scopes` are of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` and `bots:restart`. `bots:restart` is given only together with
+        `bots:manage`; without it the create is 400.
         `expires_in_days` is 30 when left out and at most 90; `bots` and `chat_titles` are 400.
         Changing `bots`, `entitlements` or `workspace_roots` of such a grant is 422 capability_unavailable: it keeps no such list, and may use every Bot (accepted amendment, 2026-12-22). Its token is honoured on the entry port only, on a fixed list of routes by scope, Owner
         routes included; every other route is 403 owner_only.'
@@ -2957,6 +2968,354 @@ paths:
         dashboard: a later one gets 409 question_already_resolved. The answer is not in this response, in a later read
         or in an event. The response is Cache-Control: no-store. The host owner''s credential is required; Shared Crew
         teammates, app tokens and loopback internal callers receive 403 owner_only.'
+  /v1/crew/owner/decision-cards:
+    get:
+      operationId: get_v1_crew_owner_decision_cards
+      summary: List the decision cards that wait for an answer
+      tags:
+      - decision-cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: after
+        in: query
+        required: false
+        description: Start after this card id. It must be in the list.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      responses:
+        '200':
+          description: 'The open cards'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerDecisionCardList'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '422':
+          description: 'capability_unavailable: the decision_cards Feature Preview is off'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: decision-cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/decision_cards.py (DecisionCardStore)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The decision cards of every Bot that wait for an answer, oldest first. A card is listed whether or not its Bot''s chat is open. These are not the change cards of /v1/crew/owner/cards, and a tool approval is never among them. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.'
+  /v1/crew/owner/decision-cards/{card_id}:
+    get:
+      operationId: get_v1_crew_owner_decision_cards_card_id
+      summary: Read one decision card, with its page and its drawings
+      tags:
+      - decision-cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: card_id
+        in: path
+        required: true
+        description: The card's id, the id of its row in the list.
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+      responses:
+        '200':
+          description: 'The card'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerDecisionCardDetail'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          description: 'decision_card_not_found: no open card has that id; a draft counts as none'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '409':
+          description: 'decision_card_answering: the card''s answer is being sent or waits in the chat''s queue'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '422':
+          description: 'capability_unavailable: the decision_cards Feature Preview is off'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: decision-cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/decision_cards_gate.py (page_reply)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One open card with everything a client needs to draw it. A card that was answered, withdrawn or has expired is 404; the answer stays in the chat (crew.decision_card of its item). Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.'
+  /v1/crew/owner/decision-cards/{card_id}/pictures/{name}:
+    get:
+      operationId: get_v1_crew_owner_decision_cards_card_id_pictures_name
+      summary: Read one picture of a decision card
+      tags:
+      - decision-cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: card_id
+        in: path
+        required: true
+        description: The card's id, the id of its row in the list.
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+      - name: name
+        in: path
+        required: true
+        description: A name of the card's images or answer_pictures.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 'The picture'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          description: 'decision_card_not_found: no open card has that id; a draft counts as none'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '409':
+          description: 'decision_card_answering: the card''s answer is being sent or waits in the chat''s queue'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '422':
+          description: 'capability_unavailable: the decision_cards Feature Preview is off'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: decision-cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/decision_card_images.py
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A picture file the open card names. Any other name is 404. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.'
+  /v1/crew/owner/decision-cards/{card_id}/answer:
+    post:
+      operationId: post_v1_crew_owner_decision_cards_card_id_answer
+      summary: Answer a decision card
+      tags:
+      - decision-cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: card_id
+        in: path
+        required: true
+        description: The card's id, the id of its row in the list.
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerDecisionCardAnswer'
+      responses:
+        '200':
+          description: 'The answer is saved. It says nothing of what the Bot does with it.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerDecisionCardAnswered'
+        '400':
+          description: 'invalid_request: the body does not fit. decision_answer_invalid: the card has no such answer. decision_final_unconfirmed: the answer is final and confirm_final is not true. Nothing was sent and the card stays open.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          description: 'decision_card_not_found: no open card has that id; a draft counts as none'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '409':
+          description: 'decision_card_answering: an answer to this card is being sent. decision_card_answered: the chat has another answer to it.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          description: 'unsupported_media_type: the body is not declared as JSON'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '422':
+          description: 'capability_unavailable: the decision_cards Feature Preview is off'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: decision-cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - POST /api/chat with origin "decision_card"
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. Sends the answer as the dashboard does, as a message in the Bot''s own chat, which is opened first when it is not open. The first answer wins, from here or from the dashboard. The same answer sent again for the same open_id is 200 with already true and sends nothing, while the gateway has the answer among the chat''s loaded messages or in its queue; later it is 404. So a client that got no reply sends the same body again; Idempotency-Key is not read. An answer is never the answer to a tool approval, a permission prompt or a question. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.'
   /v1/crew/owner/cards:
     get:
       operationId: get_v1_crew_owner_cards
@@ -5249,6 +5608,293 @@ components:
           type: object
           description: 'accept on a form only: the fields'' values, keyed by name.'
           additionalProperties: true
+    OwnerDecisionCard:
+      type: object
+      required:
+      - id
+      - object
+      - open_id
+      - chat
+      - bot
+      - kind
+      - title
+      - answers
+      - has_page
+      - created_at
+      - expires_at
+      description: Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+      properties:
+        id:
+          type: string
+        object:
+          const: decision_card
+        open_id:
+          type: string
+          description: Names this open of the card. A Bot that opens the card again gives it another one.
+        chat:
+          type: string
+          pattern: ^chat_
+          description: The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+        bot:
+          type: string
+        kind:
+          type: string
+          description: Open set.
+        title:
+          type: string
+          description: The question.
+        subtitle:
+          type: string
+        answers:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerDecisionCardChoice'
+        chart:
+          type: object
+          additionalProperties: true
+          description: 'type and the rows or values to draw: checks, changes, scale or timeline. Open set.'
+        big:
+          type: object
+          additionalProperties: true
+          description: 'One number before and after: name, now and to.'
+        images:
+          type: array
+          items:
+            type: object
+            required:
+            - name
+            - width
+            - height
+            properties:
+              name:
+                type: string
+                description: Read it at the card's pictures route.
+              width:
+                type: integer
+              height:
+                type: integer
+              caption:
+                type: string
+        look:
+          type: object
+          additionalProperties: true
+          description: 'The card''s colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif)
+            when the Bot set them.'
+        has_page:
+          type: boolean
+        created_at:
+          $ref: ./components.yaml#/components/schemas/Timestamp
+        expires_at:
+          $ref: ./components.yaml#/components/schemas/Timestamp
+    OwnerDecisionCardDetail:
+      type: object
+      required:
+      - id
+      - object
+      - open_id
+      - chat
+      - bot
+      - kind
+      - title
+      - answers
+      - has_page
+      - created_at
+      - expires_at
+      description: Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+      properties:
+        id:
+          type: string
+        object:
+          const: decision_card
+        open_id:
+          type: string
+          description: Names this open of the card. A Bot that opens the card again gives it another one.
+        chat:
+          type: string
+          pattern: ^chat_
+          description: The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+        bot:
+          type: string
+        kind:
+          type: string
+          description: Open set.
+        title:
+          type: string
+          description: The question.
+        subtitle:
+          type: string
+        answers:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerDecisionCardChoice'
+        chart:
+          type: object
+          additionalProperties: true
+          description: 'type and the rows or values to draw: checks, changes, scale or timeline. Open set.'
+        big:
+          type: object
+          additionalProperties: true
+          description: 'One number before and after: name, now and to.'
+        images:
+          type: array
+          items:
+            type: object
+            required:
+            - name
+            - width
+            - height
+            properties:
+              name:
+                type: string
+                description: Read it at the card's pictures route.
+              width:
+                type: integer
+              height:
+                type: integer
+              caption:
+                type: string
+        look:
+          type: object
+          additionalProperties: true
+          description: 'The card''s colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif)
+            when the Bot set them.'
+        has_page:
+          type: boolean
+        created_at:
+          $ref: ./components.yaml#/components/schemas/Timestamp
+        expires_at:
+          $ref: ./components.yaml#/components/schemas/Timestamp
+        page:
+          type: object
+          required:
+          - html
+          - drawn
+          properties:
+            html:
+              type: string
+              description: A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load
+                from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or
+                leave it out and say that the card has a page that is not shown.
+            drawn:
+              type: boolean
+              description: Whether it is a drawing and not only text.
+        art:
+          type: string
+          description: An SVG drawn behind the card. Show it as an image, never as markup of the client's own page.
+        answer_pictures:
+          type: object
+          description: The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a
+            data_url to show as an image.
+          additionalProperties:
+            type: object
+            properties:
+              name:
+                type: string
+              data_url:
+                type: string
+    OwnerDecisionCardChoice:
+      type: object
+      required:
+      - id
+      - label
+      - recommended
+      - final
+      - has_picture
+      description: Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        recommended:
+          type: boolean
+        final:
+          type: boolean
+          description: It cannot be taken back. Ask the person once more, then send it with confirm_final.
+        has_picture:
+          type: boolean
+        effect:
+          type: string
+        hint:
+          type: string
+    OwnerDecisionCardList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerDecisionCard'
+        first_id:
+          type:
+          - string
+          - 'null'
+        last_id:
+          type:
+          - string
+          - 'null'
+        has_more:
+          type: boolean
+    OwnerDecisionCardAnswer:
+      type: object
+      required:
+      - chat
+      - open_id
+      - action
+      additionalProperties: false
+      properties:
+        chat:
+          type: string
+          pattern: ^chat_
+          description: As the card gave it.
+        open_id:
+          type: string
+          description: As the card gave it.
+        action:
+          enum:
+          - choose
+          - reply
+          - decline
+          description: choose takes answer_id, reply takes text, decline is no answer.
+        answer_id:
+          type: string
+          description: choose only.
+        text:
+          type: string
+          description: 'reply only: the person''s own words.'
+        confirm_final:
+          type: boolean
+          default: false
+          description: True only after the person confirmed an answer marked final in a step of its own.
+        when_busy:
+          enum:
+          - steer
+          - queue
+          default: steer
+          description: While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's
+            queue otherwise. queue always waits.
+    OwnerDecisionCardAnswered:
+      type: object
+      required:
+      - object
+      - card_id
+      - state
+      - already
+      properties:
+        object:
+          const: decision_card.answer
+        card_id:
+          type: string
+        state:
+          const: answered
+        already:
+          type: boolean
+          description: Whether the chat had this answer before the request.
     OwnerCardList:
       type: object
       required:
@@ -6530,7 +7176,7 @@ components:
           minItems: 1
           uniqueItems: true
           items:
-            enum: [responses:write, approvals:answer, bots:manage, owner:read]
+            enum: [responses:write, approvals:answer, bots:manage, owner:read, bots:restart]
         expires_in_days:
           type: integer
           minimum: 1

@@ -1092,6 +1092,14 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # a first terminal frame with no output still reads as one.
                 if _of_this_call and (_out or "output" not in _meta):
                     _meta["output"] = _out
+                    if getattr(slot, "_app_rows_end", False):
+                        # An output that lands once the app's part of the turn ended (an
+                        # answer the owner gave after a steer) is no app's either.
+                        from kiro_crew.dashboard.crew_api_app_chats import (
+                            OUTPUT_AFTER_STEER_META_KEY,
+                        )
+
+                        _meta[OUTPUT_AFTER_STEER_META_KEY] = True
         # Tell open clients about the app flag as well as storing it.
         # `chat.mcpApps` is a BOUNDED cache, so a session that opens
         # many apps evicts the oldest payload while its row is still

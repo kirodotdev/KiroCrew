@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401 -- fixtures by name
@@ -1546,7 +1546,11 @@ async def test_a_card_that_leads_to_no_run_holds_nothing(tmp_path, ends):
 
 @pytest.mark.asyncio
 async def test_a_yes_that_cannot_be_kept_is_not_sent_and_the_agent_is_told(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import chat_runner
+
     monkeypatch.setattr(card_control, "MAX_WAITING", 0)
+    steer = AsyncMock(return_value=True)
+    monkeypatch.setattr(chat_runner, "_steer_policy_notice", steer)
     sent, rows, rejected = [], [], []
     await _card(
         tmp_path,
@@ -1560,6 +1564,32 @@ async def test_a_yes_that_cannot_be_kept_is_not_sent_and_the_agent_is_told(tmp_p
     )
     assert sent == [] and rejected == [("req-1",)]
     assert len(rows) == 1 and rows[0].endswith(computer_card.NO_ROOM)
+    assert steer.await_args.kwargs["cause"] == "answer_failed", "the person said yes"
+
+
+@pytest.mark.asyncio
+async def test_the_recovery_of_a_yes_that_cannot_be_kept_blames_no_policy(monkeypatch):
+    """A notice that never arrived leaves the recovery to tell the agent, with the same cause."""
+    import dashboard_approval_helpers as h
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.state import build_refusal_recovery_prompt
+
+    monkeypatch.setattr(chat_runner, "_steer_policy_notice", AsyncMock(return_value=False))
+    turn = SimpleNamespace(
+        client=AsyncMock(),
+        state=Mock(),
+        slot=h._make_slot(),
+        session_key="s",
+        _refusal_notices=[],
+        _refusal_reasons=[],
+        _refusal_causes={},
+    )
+    await chat_runner._refuse_overridden_call(
+        turn, _event(h, ARGS), computer_card.NO_ROOM, why="approval_not_kept"
+    )
+    told = build_refusal_recovery_prompt(turn._refusal_reasons, causes=turn._refusal_causes)
+    assert computer_card.NO_ROOM in told and "not judged by a safety policy" in told
 
 
 def test_a_late_yes_never_presses_anything():

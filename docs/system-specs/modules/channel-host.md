@@ -35,20 +35,39 @@ Bot messaging keeps its own `guard.py` and `posture.py` for now.
 
 Part of [#51563](https://github.com/kirodotdev/KiroCrew/issues/51563). One process per
 WeCom AI bot (智能机器人), on the kit, under its own Feature Preview `wecom_v2`
-(off by default; needs `mcp_events`). One-to-one chats only: each Bot's own WeCom
-AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged.
+(off by default; needs `mcp_events`). Each Bot's own WeCom AI bot: its one-to-one
+chats and the groups it lists reach the Bot's own chat as events, as a Slack
+channel's do. The built-in WeCom channel is unchanged.
 
 - **Connection.** The built-in channel's own client (`kiro_crew.wecom.client.WeComClient`),
   unchanged: subscribe with the Bot ID and Secret, ping, back off 1 to 30 s on a
   drop, media upload and decrypt. The server imports it lazily, as the Slack server
   imports the scrub.
-- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`). A
-  group's message (or one of no known chat type) is refused in the server before
-  anything is fetched, kept or queued (`dropped_group`); a tool that names anything
-  but `u:<user id>` is refused.
+- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`); a
+  group is its WeCom `chatid`. The host hands the server the Bot's
+  `allow_conversations` as `CHANNEL_GROUP_LISTS`: a group it does not list is
+  refused before anything is fetched, kept or queued, and its id is logged once
+  (`dropped_unlisted_group`, `group`, never a text; capped at 200), which is how an
+  owner finds the id to list. An empty list is one-to-one chats only
+  (`settings.GROUPS_NEED_LIST`, `BotSpec.listens_in`), and the host asks the list
+  again at delivery (`boot.takes`), so a group delisted while a message waited
+  starts nothing. A message of no known chat type is refused (`dropped_chat_type`).
+  WeCom hands the bot a group's message only when it @mentions the bot, and only
+  text or text with pictures. It sends its AI assistant's calls and its channels'
+  (频道) posts as group messages too, with `compat_info` (`source` `ai_assistant` or
+  `channel`): a group message that carries `compat_info` is dropped before anything
+  is kept, even from a listed group under a listed id (`dropped_compat`, with the
+  source; `WeComInbound.compat_source`). A group's message reaches the Bot's own
+  chat naming its sender and group (`[<server>:<chatid>] <user id>: ...`); nothing
+  routes a reply: the Bot answers where it chooses with `send_message`, which takes
+  `u:<user id>` or a listed group (`chat_type` 2) and refuses anything else.
 - **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
   never admits one, a DM restored from the inbox after a restart included (the
-  server drops `*` from every sender set), and the Bots page refuses `*` for WeCom. WeCom sends a plain
+  server keeps `*` apart from the ids), and the Bots page adds no `*` for WeCom (`bot_channels.build_entry`: a `*` the saved list did not already hold is refused, whether sent in a new list, a replacement list or `add_senders`, since the page lists no groups and cannot say whom it reaches; one written in `config.json` is kept on other edits and may be removed). In
+  a listed group a sender is heard by id, or by a `*` written in `config.json`, which
+  admits everyone in that group (`Inbox(hears=...)`, so a restored event is judged
+  the same way, and one kept from a group no longer listed is heard by no one). A group sender no rule hears is logged once and never shown on the
+  Bots page, whose **Add** would let them into one-to-one chats too. WeCom sends a plain
   user id only when the company's super admin created the AI bot, otherwise a
   coded one, so the server logs each sender it drops once (`dropped_sender`, with
   the id), capped at 200, and keeps the last `REFUSED_SHOWN` (5) distinct ones of
@@ -74,10 +93,13 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   - *From WeCom.* Only on an entry with `CHANNEL_REAL=1`, whose server dials
     `wss://openws.work.weixin.qq.com` and no other address over verified TLS and signs in
     with the AI bot's own secret. A proxy only tunnels that connection.
-  - *Who.* `from.userid`, which WeCom writes; the sender does not choose it. Only a
-    one-to-one message counts. A group's is refused before the queue, and so are the
-    calls that WeCom's AI assistant makes for a person and the posts of its channels
-    (频道), because WeCom sends both as `chattype: group`.
+  - *Who.* `from.userid`, which WeCom writes; the sender does not choose it. A
+    one-to-one message counts, and so does one in a listed group, as in a listed Slack
+    channel ([decision](../../decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md)): a sender written in `allow_senders`, or under `*`
+    everyone in that group (`boot.admits`, `BotSpec.lists_channel`); a one-to-one chat
+    under `*` never. The calls that WeCom's AI assistant makes for a person and the
+    posts of its channels (频道) are refused before the queue, because WeCom sends both
+    as `chattype: group`.
   - *Live.* `PushQueue.add` marks what this process took off the socket, and
     `Inbox._live` keeps the mark in memory only, across a socket reconnect. A message
     read back from `inbox-<hash>.json` after the server or Kiro Crew restarts is not
@@ -1315,7 +1337,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
   governance failing closed: a refusal there is the call's and takes the refusal
   path, and a check that could not be evaluated only keeps the grant away. Not for a
-  call a Bot limit holds or an organisation's `ask` rule names. A yes is an approval
+  call a Bot limit holds or an organisation's `ask` rule names, and never in a local
+  grant's chat (`crew_api_app_turn.grant_of`): its channel reply waits for the owner
+  like every other call it makes. A yes is an approval
   that still fires the PreToolUse hooks and writes an `auto_approved` audit row with
   `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a verified
   MCP identity and trusted, unredacted arguments (read through the harness
@@ -2047,6 +2071,25 @@ it keeps; the time lives in cron instead of the inbox store.
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **A minute missed at a start.** With `channel_servers.missed_minute_at_start` on (off by
+  default, read from the boot's own record, `dev_switches_at_start`), the engine's first start
+  in a process works out, once, on a worker after the engine has started (so a local schedule
+  reads the host's zone), the latest cron minute of each enabled chat schedule (not a loop, a
+  quiet-time or a stop schedule, nor one of a chat that is gone) that began less than 10 minutes
+  before the gateway's boot and no later than that count, after the job was made, after its last
+  run ended and after it was last turned from off to on (`CronJob.enabled_at`, written in the
+  same save as `enabled` by `_enable_job_locked`, so every route that turns a job on counts), and that the engine's own `is_due` would run at that minute (a backoff, a skip date, a
+  spring-forward minute of the occurrence that already ran)
+  (`scheduling/missed_minutes.py`). That minute is owed for 10 minutes after the boot: the
+  engine's tick asks only whether the job still owes it. With the switch on, every scheduled fire
+  of a chat's cron schedule names its event by the latest matching minute at or before the fire
+  (`scheduled_minute`), so a late tick's catch-up and a later start's owed minute are one event,
+  and the minute is dropped once that event is claimed, found ended, or refused at a scheduled
+  fire. A Run now neither takes nor drops it, refused or not. A schedule whose time changed since
+  the start owes nothing, nor one turned from off to on after it (`Owed.owes` reads the job's
+  `enabled_at`). A kill or a second start in the window sends the same id again, or finds it
+  ended.
+  Off, a first tick catches up no minute and a fire names its event as before.
 - **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
   "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
   milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a
@@ -2226,9 +2269,11 @@ restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ### A conductor patrol wake handed over in process (`channel_host/patrol_wake.py`)
 
-This is step 6H of #59689: the conductor patrol can run on the Event side. A patrol wake never
-goes through the inbox above. An older build's Receiver would start an untrusted turn for an event it
-cannot verify, so the wake waits only in the Event runner's own outbox. The runner hands it over in
+Part of #59689. A patrol wake never goes through the inbox above. An older build's Receiver would
+start an untrusted turn for an event it cannot verify, so the wake waits only in the Event side's
+own outbox (`events/patrol_outbox.py`). Its one sender is the patrol's keeper
+(`channel_host/patrol_keep.py`, with `channel_servers.patrol_wake_outbox` on; see
+[monitor-architecture](monitor-architecture.md) "A patrol wake kept on disk"), which hands it over in
 process with `patrol_wake.hand`, which delivers it through the patrol's own turn starter,
 `GatewayOrchestrator._fire_dashboard_nudge(loop, briefs=...)`. So the turn is today's: the same
 `nudge` row, text, cycle header, crew/member admission (`_dashboard_mode_admits`), and steer into a
@@ -2258,7 +2303,8 @@ Around the fire, `hand` checks, in order:
      empty.
 
 **The sent mark.** The sender keeps a durable mark per charge (`patrol_wake.SentMark`), and `hand`
-takes it as an argument. The mark is written at the turn's last gate before the model (the completion
+takes it as an argument. The keeper keeps it on the wake's outbox row (`PatrolOutbox.mark`), naming
+the charge's loop and fingerprint. The mark is written at the turn's last gate before the model (the completion
 hook's authorization, before `begin_turn`) and before a steer starts:
 1. The mark is written and waited for.
 2. Then checks 1 to 3 run again, since a stop can land during the write.
@@ -2281,8 +2327,9 @@ A floor on a busy conductor, and a chat still restoring, never reach the gate an
 
 A charge with a mark is not sent again, with one exception below. When a start finds a mark and no
 saved row or runnable queue entry for it (a kill between the mark and the row), `hand` answers
-`marked_unseen`. The sender then settles the charge and reads the current board once, at once, which
-charges anything still unanswered afresh with its own briefs.
+`marked_unseen`. The sender then settles the charge and owes one plain patrol turn at once, in which
+the conductor reads the board (the kernel already counts those items as reported, so a board read
+alone would be quiet).
 
 Known limits:
 - **The one exception to "not sent again".** A late steer acknowledgment can make the same briefs
@@ -2290,7 +2337,7 @@ Known limits:
   acknowledgment deadline: the steer answers unavailable and the mark is cleared, though the model may
   have the text.
 - **A cancel during the steer's retraction wait** leaves a mark on a wake not sent. The next
-  hand-over answers `marked_unseen`, and the board read covers it.
+  hand-over answers `marked_unseen`, and the plain patrol turn after it covers it.
 
 With `briefs` given, the fire answers the typed `MonitorDispatchResult`. An idle turn counts as
 dispatched only once it started. Its row is written at acceptance, as an owed final turn's is
@@ -2313,8 +2360,8 @@ reset, an older run's entry still waiting in the queue can stand in for a new ch
 and its text points the conductor at `work_ledger_read`.
 
 The wake itself (`PatrolWake`, `Fingerprint`) is plain data in `events/patrol_wake_record.py`, so the
-Event side can keep it without importing the gateway's side. Nothing in this build hands a wake over
-yet. Tests: `test/test_patrol_wake.py`.
+Event side can keep it without importing the gateway's side. Tests: `test/test_patrol_wake.py`
+(the one sender is pinned there), `test/test_patrol_keep.py`.
 
 ## Tool approvals
 
@@ -2663,12 +2710,22 @@ or background job holds the chat, or at the next apply. The read's `live` says a
 host runs. Its `proves_live` comes from
 `proof_channel.proves_live()` (the same answer that gives a server its channel at each
 start: yes on Linux, macOS and Windows). The WeCom
-Trust notes in the dialog and Permissions page appear only when it is true and
-the connection is valid, not denied, held or refused, and has neither a changed
-Bot ID nor rejected credentials. A new connection still shows the dialog note;
-waiting for a restart does not hide either note. A missing `proves_live` hides
-both WeCom notes. Any Slack connection shows the Permissions page's Slack note. Each
-non-refused connection then has its own Restart button, `POST
+Trust notes in the dialog, beside **Add**, in the Channels tab's Add person dialog and
+on the Permissions page appear only when
+it is true and the connection is valid, not denied, held or refused, and has neither a
+changed Bot ID nor rejected credentials. A `preview_off` hold counts as waiting for a
+restart once the current WeCom preview and MCP events are on. The dialog, Add
+person and **Add** notes also require that preview now; the Permissions note does not, since a running
+connection keeps running until a restart. The dialog judges the latest row with the
+same `entry` (or the row it opened with if none matches) as a save of what is typed
+would leave it: a typed Bot ID or Secret answers rejected credentials, a typed Bot ID
+also a changed or already used one. Its form edits still use the row it opened with.
+The Permissions page leaves out a connection whose row says `real: false` (no
+`CHANNEL_REAL=1`), since its messages always ask. A new connection
+still shows the dialog note. Waiting for a restart does
+not hide the notes. A missing `proves_live` hides every WeCom note. Any Slack
+connection shows the Permissions page's Slack note. Each non-refused connection
+then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name
 through the apply and its result. Entries sharing that connection restart together.
@@ -2822,16 +2879,17 @@ the base on.
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
-  (`channel_servers.webhook_inbox`), then "Keep a chat's Loop check-ins running through a restart"
-  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
-  on the quiet-time schedule). Its line says that turning it off changes new ones only. The
-  guide says what a Loop check-in is (the chat waking itself when quiet), that moved ones run
-  on, that running ones move at the next restart and that only plain check-ins move (not PR,
+  (`channel_servers.webhook_inbox`), then "Keep a chat's loops running through a restart"
+  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain loops on the
+  quiet-time schedule), named as the Loop popover names them (Start loop). Its line says what
+  off does: a restart can pause a new loop until the person presses Resume loop; the guide adds that loops that already switched keep running. The guide says what a
+  loop is (the chat waking itself when quiet), that running ones switch at the next restart
+  and that only plain loops switch (not PR,
   gated, judged, work-ledger, patrol or channel loops);
   the config description adds that a wake has the rights of the turn that set it. It is the
   owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
-  the owner-only notice. A change card for it asks for the widening acknowledgement either
-  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps check-ins waking through restarts, off
+  an owner-only notice that names the loops switch below it. A change card for it asks for the widening acknowledgement either
+  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps loops waking through restarts, off
   gives new ones the old engine's rights. No name says "restart", and rows 3 and 4 differ in their first words. While a
   switch shows a tag, the group says once "A tag on a switch says how it changes at the
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the

@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import { RESERVED_SCOPE_CLASSES } from './themeHooks'
 
 /**
  * What mermaid's sanitizer strips from a diagram's HTML labels. `securityLevel:
@@ -52,3 +53,17 @@ DOMPurify.addHook('uponSanitizeAttribute', (_node, data, config) => {
   if (!(config as Record<string, unknown> | undefined)?.KIROCREW_MERMAID_LABELS) return
   if (valueCanFetch(data.attrValue)) data.keepAttr = false
 })
+
+/** A diagram's SVG without the reserved scope classes. A `classDef` name becomes
+ *  a node class, and mermaid's final DOMPurify pass does not carry the config above. */
+export function stripReservedClasses(root: ParentNode): boolean {
+  let changed = false
+  for (const el of root.querySelectorAll('[class]')) {
+    const all = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean)
+    const kept = all.filter(c => !RESERVED_SCOPE_CLASSES.has(c))
+    if (kept.length === all.length) continue
+    el.setAttribute('class', kept.join(' '))
+    changed = true
+  }
+  return changed
+}
