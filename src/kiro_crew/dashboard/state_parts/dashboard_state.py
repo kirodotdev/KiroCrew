@@ -918,6 +918,7 @@ class DashboardState:
         self._boot_resume_held: list[str] = []
         # Set once the boot's resume has ended: no run waits on a chat still held.
         self._boot_resume_settled: bool = False
+        self._bulk_title_run: Any = None
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart
