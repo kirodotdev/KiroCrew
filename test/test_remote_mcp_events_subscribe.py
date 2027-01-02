@@ -104,6 +104,7 @@ class Gateway:
         *,
         remote_on: bool = True,
         vault: Optional[_Vault] = None,
+        owner_now: Any = None,
         **remote_kw: Any,
     ) -> None:
         from kiro_crew.dashboard import mcp_event_sink
@@ -121,7 +122,9 @@ class Gateway:
             return inbox.send(address=address, event=event)
 
         send = rht.holding_sender(to_inbox, signed_event, self.texts, self.events)
-        self.source = McpSource(self.events, build_event=signed_event, async_send=send)
+        # *owner_now*: the bot_id at a Bot's address now (``bot_rows.OwnerNow``).
+        owners = {"owner_now": owner_now} if owner_now is not None else {}
+        self.source = McpSource(self.events, build_event=signed_event, async_send=send, **owners)
         self.live = True
         #: The two remote switches, read live as the gateway reads them.
         self.remote_on = remote_on
@@ -1298,19 +1301,19 @@ def test_a_provider_s_remote_names_come_from_its_own_session(
 
 
 @pytest.mark.asyncio
-async def test_a_bot_cannot_subscribe_to_a_remote_server_s_events(
+async def test_a_bots_own_thread_subscribes_the_bot_to_a_remote_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """From a Bot's own thread, ``to=bot`` on a remote server is refused before any row:
-    Bot-owned remote rows are not built yet. The chat itself may still subscribe."""
+    """From a Bot's own thread, ``to=bot`` on a remote server reaches the source with the
+    Bot's ``bot_id`` as owner, as on a local server; no ``bot_not_supported`` refusal."""
     from types import SimpleNamespace
 
     from kiro_crew.dashboard import mcp_event_sink
 
-    made: list[str] = []
+    made: list[tuple[str, str]] = []
 
-    async def subscribe(_session: str, to: str, *_a: Any, **_k: Any) -> dict[str, Any]:
-        made.append(to)
+    async def subscribe(_session: str, to: str, *_a: Any, **k: Any) -> dict[str, Any]:
+        made.append((to, k.get("owner", "")))
         return {"id": "evs_1", "started": True, "mode": "push"}
 
     async def names(_session: str) -> frozenset[str]:
@@ -1319,18 +1322,19 @@ async def test_a_bot_cannot_subscribe_to_a_remote_server_s_events(
     async def target(_state: Any, _chat: Any, body: dict[str, Any]) -> tuple[str, str]:
         return ("bot:helper" if body.get("to") == "bot" else CHAT), ""
 
+    async def caller_owner(to: str, **_k: Any) -> str:
+        return "bot_0123" if to.startswith("bot:") else ""
+
     monkeypatch.setattr(mcp_event_sink, "_target", target)
+    monkeypatch.setattr(mcp_event_sink, "caller_owner", caller_owner)
     monkeypatch.setattr(mcp_event_sink, "_resource_key_held", lambda *_a: "")
     found = SimpleNamespace(
         servers=lambda: frozenset(),
         remote=SimpleNamespace(names=names),
-        source=SimpleNamespace(subscribe=subscribe),
+        source=SimpleNamespace(subscribe=subscribe, owns_rows=lambda _to: False),
     )
     chat = SimpleNamespace(inbox=CHAT)
     body = {"server": SERVER, "event": COMMENTS, "arguments": ARGS, "text": "read it", "to": "bot"}
     answer = await mcp_event_sink._subscribe(found, SESSION, chat, body, ("", ""))
-    assert answer.startswith("Refused (bot_not_supported)")
-    assert made == []
-    del body["to"]
-    await mcp_event_sink._subscribe(found, SESSION, chat, body, ("", ""))
-    assert made == [CHAT]
+    assert answer.startswith("Subscribed.") and "this Bot's own thread" in answer
+    assert made == [("bot:helper", "bot_0123")]

@@ -611,12 +611,6 @@ async def _subscribe(
     to, refused = await _target(state, chat, body)
     if to is None:
         return refused
-    if to != chat.inbox and _remote_of(found) is not None:
-        if server in await _remote_of(found).names(session_key):
-            return (
-                f"Refused (bot_not_supported): {server!r} is a remote MCP server, and a Bot "
-                "cannot subscribe to a remote server's events yet; subscribe this chat."
-            )
     try:
         held = await found.source.subscribe(
             session_key,
