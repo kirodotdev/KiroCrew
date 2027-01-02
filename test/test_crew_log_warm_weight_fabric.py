@@ -31,6 +31,8 @@ class _Cell(NamedTuple):
 class _Sessions:
     ceiling = sessions.SESSION_FOLD_CACHE_BYTES_ENV
     held = sessions._session_memos
+    place = (sessions, "_session_memos")
+    guard = sessions._session_memo_guard
     forget = staticmethod(sessions.forget_session_folds)
 
     @staticmethod
@@ -41,6 +43,8 @@ class _Sessions:
 class _Slots:
     ceiling = slots.SLOT_FOLD_CACHE_BYTES_ENV
     held = slots._slot_memos
+    place = (slots, "_slot_memos")
+    guard = slots._slot_memo_guard
     forget = staticmethod(slots.forget_slot_folds)
 
     @staticmethod
@@ -93,6 +97,20 @@ def test_a_store_weighs_only_the_cells_it_moves(table, runtime_fabric_on):
     table.keep("c-new", _Cell(1, weighed))
     assert len(table.held) == 201
     assert len(weighed) < 10
+
+
+def test_a_store_holds_the_guard_of_its_own_table(table, runtime_fabric_on, monkeypatch):
+    """Other threads read that table and drop cells from it under that guard."""
+    guarded: "list[bool]" = []
+
+    class Table(dict):
+        def __setitem__(self, key: Any, cell: Any) -> None:
+            guarded.append(table.guard.locked())
+            super().__setitem__(key, cell)
+
+    monkeypatch.setattr(*table.place, Table())
+    table.keep("a", _Cell(1, []))
+    assert guarded == [True]
 
 
 def test_the_room_a_dropped_cell_leaves_is_free_again(table, runtime_fabric_on, monkeypatch):
