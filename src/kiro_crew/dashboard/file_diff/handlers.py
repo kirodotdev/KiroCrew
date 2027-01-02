@@ -175,12 +175,13 @@ def _same_file(target: str) -> Callable[[str], bool]:
     mapped to the same share or to a folder above it. The diff routes admit a
     share under a mapped drive in the drive's spelling (:func:`admit_path`), so
     both sides are compared by one lexical identity: the drive letter replaced by
-    the share it is mapped to, in lower case. Nothing is resolved, so no share is
-    touched. Blocking: reads the drive table once.
+    the share it is mapped to, in lower case. Inside a WSL distro names differ by
+    case, so there they are kept as written (:func:`_comparable`). Nothing is
+    resolved, so no share is touched. Blocking: reads the drive table once.
     """
     if not _files().platform_compat.IS_WINDOWS:
         return lambda recorded: recorded == target
-    from kiro_crew.dashboard.chat_folders_paths import _mapped_drives
+    from kiro_crew.dashboard.chat_folders_paths import _comparable, _mapped_drives
 
     roots = {
         letter.upper(): ntpath.normpath(remote).rstrip("\\")
@@ -197,6 +198,9 @@ def _same_file(target: str) -> Callable[[str], bool]:
         root = roots.get(text[:2].upper()) if text[1:2] == ":" else None
         if root:
             text = root + text[2:]
+        # Only a share names a host: in ``C:\x\wsl$`` that name is a folder's.
+        if text[:2] == "\\\\":
+            return "\\".join(_comparable(text.split("\\")))
         return ntpath.normcase(text)
 
     want = identity(target)
