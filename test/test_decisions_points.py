@@ -28,7 +28,7 @@ from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
 from kiro_crew.decisions.points import skills_select as sel
 from kiro_crew.decisions.types import Answer
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 
 class _FakeLoader:
@@ -433,9 +433,10 @@ def enabled(monkeypatch):
     monkeypatch.setattr(core, "is_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(core, "timeout_secs", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(sel, "WAIT_MARGIN_SECS", 0.0)
-    # The longest wait the point allows: the answer comes at once, and a shorter one
-    # only fails a loaded host. A test that waits for the expiry sets its own.
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", sel.MAX_WAIT_SECS)
+    # Only a hang runs into this: the answer comes as soon as the loop's thread runs. A
+    # test that waits for the expiry sets its own.
+    for bound in ("MIN_WAIT_SECS", "MAX_WAIT_SECS"):
+        monkeypatch.setattr(sel, bound, default_timeout())
 
 
 def test_a_pick_is_returned_to_the_caller(bg_loop, enabled, monkeypatch):
@@ -656,7 +657,7 @@ def test_an_expired_budget_cancels_the_call_and_keeps_the_baseline(bg_loop, enab
         return _answers("review")  # pragma: no cover - the sleep is cancelled
 
     monkeypatch.setattr(core, "decide", _slow)
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)  # flake-ok: this wait has to run out
     waits = _record_select_waits(monkeypatch, lambda: observed.get("started"))
     loader = _loader(("review", {"triggers": "code review"}))
     picked = sel.selected_skills(loader, "review this", None, session_key="s", loop=bg_loop)

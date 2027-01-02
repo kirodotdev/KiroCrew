@@ -21,6 +21,7 @@ from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import outcomes as _outcomes
 from kiro_crew.decisions.points import memory_recall as mr
 from kiro_crew.decisions.types import Answer
+from kiro_crew.testing.wait import default_timeout
 from kiro_crew.vector_memory import EPISODIC_BLOCK_TEXT_CHARS, _kept_episodes
 
 
@@ -79,9 +80,10 @@ def enabled(monkeypatch):
     monkeypatch.setattr(mr.core, "is_enabled", lambda *a, **k: True)
     monkeypatch.setattr(mr.core, "timeout_secs", lambda *a, **k: 0.0)
     monkeypatch.setattr(mr, "WAIT_MARGIN_SECS", 0.0)
-    # The longest wait the point allows: the answer comes at once, and a shorter one
-    # only fails a loaded host. A test that waits for the expiry sets its own.
-    monkeypatch.setattr(mr, "MIN_WAIT_SECS", mr.MAX_WAIT_SECS)
+    # Only a hang runs into this: the answer comes as soon as the loop's thread runs. A
+    # test that waits for the expiry sets its own.
+    for bound in ("MIN_WAIT_SECS", "MAX_WAIT_SECS"):
+        monkeypatch.setattr(mr, bound, default_timeout())
 
 
 def _kept(candidates, *, loop, monkeypatch, answers, session_key="s", owner_turn=True):
