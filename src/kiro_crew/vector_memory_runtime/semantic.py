@@ -10,6 +10,7 @@ member consolidation joins it; ``write_value`` validates and routes into it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -1180,16 +1181,35 @@ def semantic_scoring_set(store: VectorMemoryStore) -> _SemanticScoringSet | None
     if lock.held_by_current_thread():
         with lock:
             return _scoring_set_locked(store)
-    with store._semantic_scoring_build_lock:
+    import time as _probe_time  # throwaway probe
+
+    from kiro_crew.embeddings import work_phase as _probe_phase
+
+    _probe_t0 = _probe_time.monotonic()
+    with _probe_phase("scoring_wait"):
+        store._semantic_scoring_build_lock.acquire()
+    _probe_waited = _probe_time.monotonic() - _probe_t0
+    with contextlib.ExitStack() as _probe_stack:
+        _probe_stack.callback(store._semantic_scoring_build_lock.release)
         with lock:
             answered, value, version = _lookup_resident(store)
             if answered:
+                if _probe_waited > 0.3:
+                    logger.warning("probe: scoring set waited %.2fs, then resident", _probe_waited)
                 return value
             if store.db.in_transaction:
                 return _scoring_set_locked(store)
             generation = store._semantic_scoring_generation
-        rows = store._fetch_all_locked(_SCORING_SELECT, scan="semantic")
-        read = [dict(raw) for raw in rows]
+        _probe_t1 = _probe_time.monotonic()
+        with _probe_phase("scoring_build"):
+            rows = store._fetch_all_locked(_SCORING_SELECT, scan="semantic")
+            read = [dict(raw) for raw in rows]
+        logger.warning(
+            "probe: scoring set built %d rows in %.2fs after waiting %.2fs",
+            len(read),
+            _probe_time.monotonic() - _probe_t1,
+            _probe_waited,
+        )
         with lock:
             if (
                 store._semantic_scoring_generation != generation

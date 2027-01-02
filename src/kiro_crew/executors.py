@@ -1622,7 +1622,11 @@ async def run_with_recall_deadline(awaitable: Awaitable[_T]) -> _T:
     try:
         try:
             timeout = max(0.0, work.deadline - time.monotonic())
-            return await asyncio.wait_for(awaitable, timeout=timeout)
+            answer = await asyncio.wait_for(awaitable, timeout=timeout)
+            if inherited is None and time.monotonic() - now > 1.0:
+                # Throwaway probe: the phases of a slow recall that answered.
+                logger.warning("probe: memory recall answered in %s", work.phase_report())
+            return answer
         except ScanAbandoned as exc:
             # The scan saw this deadline pass before wait_for did: the same timeout.
             raise asyncio.TimeoutError(str(exc)) from exc

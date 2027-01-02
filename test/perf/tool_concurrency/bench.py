@@ -541,12 +541,27 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
-    _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    index_dir = gateway.home / "memory_stores" / args.store / "memory.db.index"
+    warm_at = time.time()
+    index_before = (index_dir / "current").is_file()
+    warm = _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
         # Time no recall while the gateway still builds its index: the single calls
         # would be the gateway's own answers, not the recall children's.
-        await_index_saved(gateway.home / "memory_stores" / args.store / "memory.db.index")
+        await_index_saved(index_dir)
+        # Throwaway probe: the cold round, as rows, and when the index was saved.
+        cold = {
+            "tool": tool,
+            "cold_round": max(levels),
+            "warm_at": warm_at,
+            "index_before_warm": index_before,
+            "index_saved_after_s": round(time.time() - warm_at, 1),
+            "failures": sum(not row["ok"] for row in warm),
+            "calls": [{k: row.get(k) for k in ("ms", "ok", "reason", "started")} for row in warm],
+        }
+        report["rows"].append(cold)
+        print(json.dumps({k: v for k, v in cold.items() if k != "calls"}), flush=True)
     shapes = args.shapes.split(",")
     for shape in shapes:
         for level in levels:
@@ -599,6 +614,14 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 line["recall_gateway_fallbacks"] = (
                     _gateway_answered(gateway.home / "gateway.log") - fallbacks_before
                 )
+                # Throwaway probe: the gateway log (its "Memory recall timed out in
+                # <phases>" lines) beside --out, and when each failed call started.
+                shutil.copyfile(gateway.home / "gateway.log", args.out.with_suffix(".gateway.log"))
+                line["failed_calls"] = [
+                    {k: row.get(k) for k in ("ms", "reason", "started")}
+                    for row in rows
+                    if not row["ok"]
+                ]
             report["rows"].append(line)
             print(json.dumps(line), flush=True)
 

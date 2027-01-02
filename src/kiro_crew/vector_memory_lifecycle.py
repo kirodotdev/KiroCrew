@@ -126,9 +126,27 @@ class StoreDbLock:
                 acquired = self._lock.acquire(True, timeout)
         if acquired:
             self._local.depth = getattr(self._local, "depth", 0) + 1
+            if self._local.depth == 1:
+                self._local.t0 = _monotonic()  # throwaway probe
         return acquired
 
     def release(self) -> None:
+        if self._local.depth == 1:
+            # Throwaway probe: name a long holder, with the frames that hold the lock.
+            held = _monotonic() - getattr(self._local, "t0", _monotonic())
+            if held > 0.3:
+                frame, sites = sys._getframe(1), []
+                while frame is not None and len(sites) < 5:
+                    name = frame.f_code.co_filename
+                    if "kiro_crew" in name and "vector_memory_lifecycle" not in name:
+                        sites.append(f"{Path(name).stem}:{frame.f_code.co_name}:{frame.f_lineno}")
+                    frame = frame.f_back
+                logger.warning(
+                    "probe: store lock held %.2fs by %s at %s",
+                    held,
+                    threading.current_thread().name,
+                    " < ".join(sites),
+                )
         self._lock.release()
         self._local.depth -= 1
 
