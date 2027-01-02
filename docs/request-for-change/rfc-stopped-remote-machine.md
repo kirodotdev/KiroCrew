@@ -360,7 +360,7 @@ For such a row:
   `failing || cloudStopped || awaitingSignin`, with the sign-in hint as the last
   arm. `machineStopped` joins the condition and gets its own arm right after
   `failing` (the two never hold together). It renders `TunnelErrorWhy`, and
-  `tunnelErrorSummary` gets one new case: "This crew's machine is stopped. Start
+  `tunnelErrorSummary` gets one new case: "The remote machine is stopped. Start
   it, then Connect."
 - The raw proxy line stays in the details. `RawTunnelError` labels its toggle
   with `show_aws_error`, which fits only the SSM code. So it takes an optional
