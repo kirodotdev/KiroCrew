@@ -32,6 +32,8 @@ const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
 const LOOPS = { name: /Keep a chat's loops running through a restart/ }
 const CLAIM = { name: /Recheck scheduled messages that wait/ }
+const LISTEN = { name: /^Slack listening rules/ }
+const LISTEN_EFFECT = "On: a Bot with listening rules hears only what they allow. Off: it hears nobody; its saved rules are kept."
 const WAKE = { name: /Keep waiting messages with the chat's scheduled wake-ups/ }
 const MISSED = { name: /Send a recurring message missed while Kiro Crew was stopped/ }
 const PATROL = { name: /Resend work reports cut off by a Kiro Crew restart/ }
@@ -51,6 +53,7 @@ const RESTART_NOTE = /A tag on a switch says how it changes at the next restart\
 const ALL_OFF = {
   'channel_servers.webhook_inbox': false,
   'channel_servers.loops_on_schedule': false,
+  'channel_servers.slack_listen_rules': false,
   'channel_servers.wake_policy_at_claim': false,
   'channel_servers.webhook_wake_inbox': false,
   'channel_servers.missed_minute_at_start': false,
@@ -98,6 +101,7 @@ describe('DevSwitchesSection', () => {
       [DURABLE, 'mcp_gateway.resource_subscriptions.event_service'],
       [INBOX, 'channel_servers.webhook_inbox'],
       [LOOPS, 'channel_servers.loops_on_schedule'],
+      [LISTEN, 'channel_servers.slack_listen_rules'],
       [CLAIM, 'channel_servers.wake_policy_at_claim'],
       [MISSED, 'channel_servers.missed_minute_at_start'],
       [PATROL, 'channel_servers.patrol_wake_outbox'],
@@ -371,6 +375,43 @@ describe('DevSwitchesSection', () => {
     // The loops row's notice names the one switch it holds.
     expect(screen.getByText("Only this Crew's owner can change the loops switch below.")).toBeInTheDocument()
     expect(screen.getByRole('switch', WAKE).closest('fieldset')).toBeDisabled()
+    expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
+  })
+
+  it('draws the Slack listening rules row off by default, says what it does, and tags a change for the restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const listen = await screen.findByRole('switch', LISTEN)
+    expect(listen).toHaveAttribute('aria-checked', 'false')
+    expect(rowOf(listen)).toHaveAttribute('data-setting-key', 'channel_servers.slack_listen_rules')
+    expect(areaOf(listen).textContent).toContain(LISTEN_EFFECT)
+    expect(within(areaOf(listen)).queryByTestId('restart-required-badge')).toBeNull()
+    cleanup()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { slack_listen_rules: true } })
+    wrap(<DevSwitchesSection />)
+    const saved = await screen.findByRole('switch', LISTEN)
+    await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
+  })
+
+  it('on an LTS build leaves the Slack listening rules row live: it needs no schedule or inbox', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const listen = await screen.findByRole('switch', LISTEN)
+    await waitFor(() => expect(listen).not.toHaveAttribute('aria-disabled'))
+    expect(areaOf(listen).textContent).toContain(LISTEN_EFFECT)
+    expect(within(areaOf(listen)).queryByText(/Not in this edition/)).toBeNull()
+    fireEvent.click(listen)
+    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('channel_servers.slack_listen_rules', true))
+  })
+
+  it("keeps the Slack listening rules row the owner's: a teammate reads it held, the other rows stay theirs", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const listen = await screen.findByRole('switch', LISTEN)
+    await waitFor(() => expect(listen.closest('fieldset')).toBeDisabled())
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
   })
 

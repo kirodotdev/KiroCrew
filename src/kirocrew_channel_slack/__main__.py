@@ -36,6 +36,10 @@ def bundled_binary(env: Mapping[str, str] | None = None) -> Path | None:
     env = os.environ if env is None else env
     if os.name != "posix" or env.get("SLACK_RUST_SERVER") != "1":
         return None
+    if env.get("CHANNEL_LISTEN"):
+        # The Rust build reads the sender lists only, which a bot under listening
+        # rules keeps empty: it would hear nobody.
+        return None
     if BUNDLED_BINARY.is_file() and os.access(BUNDLED_BINARY, os.X_OK):
         return BUNDLED_BINARY
     return None

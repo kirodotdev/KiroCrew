@@ -21,6 +21,7 @@ pytestmark = pytest.mark.integration
 _KEYS = (
     "channel_servers.webhook_inbox",
     "channel_servers.loops_on_schedule",
+    "channel_servers.slack_listen_rules",
     "channel_servers.wake_policy_at_claim",
     "channel_servers.webhook_wake_inbox",
     "channel_servers.missed_minute_at_start",

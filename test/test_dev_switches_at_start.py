@@ -13,6 +13,7 @@ from kiro_crew.dashboard import dev_switches_at_start
 RESTART_OFF = {
     "channel_servers.webhook_inbox": False,
     "channel_servers.loops_on_schedule": False,
+    "channel_servers.slack_listen_rules": False,
     "channel_servers.wake_policy_at_claim": False,
     "channel_servers.webhook_wake_inbox": False,
     "channel_servers.missed_minute_at_start": False,
@@ -52,6 +53,16 @@ def test_started_on_reads_the_start_value_and_is_off_before_boot() -> None:
     assert dev_switches_at_start.started_on(key) is True
     dev_switches_at_start.record(KiroCrewConfig())
     assert dev_switches_at_start.started_on(key) is False
+
+
+def test_the_slack_listen_rules_switch_records_its_start_value() -> None:
+    cfg = KiroCrewConfig()
+    cfg.channel_servers.slack_listen_rules = True
+    dev_switches_at_start.record(cfg)
+    assert dev_switches_at_start.at_start() == {
+        **RESTART_OFF,
+        "channel_servers.slack_listen_rules": True,
+    }
 
 
 def test_remote_only_start_starts_the_service_alone(monkeypatch: pytest.MonkeyPatch) -> None:
