@@ -161,10 +161,11 @@ async def test_a_session_whose_engine_was_sent_no_start_agent_parks(tmp_path, mo
 
 @pytest.mark.asyncio
 async def test_a_load_that_registers_no_start_agent_is_not_resumed_in_it(tmp_path, monkeypatch):
-    """The agent's last server is gone: the engine would resume the session in its own mode."""
+    """The agent's last server is gone: the engine would resume the session in its own mode.
+    It resumes it in the agent, and is asked for no second switch to it."""
     chat = await _Chat(tmp_path, monkeypatch, "first").open()
     await chat.change()
-    assert chat.steps() == _RELOAD
+    assert chat.steps() == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
     assert chat.wire.resumed_in == [_AGENT]
 
 

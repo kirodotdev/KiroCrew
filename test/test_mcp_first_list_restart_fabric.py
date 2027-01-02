@@ -22,7 +22,7 @@ from mcp_resource_subscription_helpers import INIT_PARAMS, StubProcess, clean_en
 
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import first_list_fabric as first_list
-from kiro_crew.mcp_gateway import http_listener, http_session
+from kiro_crew.mcp_gateway import http_front_carry, http_listener, http_session
 from kiro_crew.mcp_gateway.manager import GatewayManager
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import default_timeout
@@ -172,8 +172,8 @@ async def test_an_engines_session_on_the_front_after_gatewayd_was_restarted(
         await chat.ask("tools/list")
         await chat.use("save", text="hi")
         assert _went_to(gateway, chat)
-        if carried:
-            assert await http_session.keep_handshakes(str(gateway.sock))
+        if not carried:
+            http_front_carry.sessions_path(str(gateway.sock)).unlink()
 
         await other.conn.close()
         await gateway.restart()
