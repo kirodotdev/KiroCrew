@@ -18,11 +18,20 @@ line), or when its ratio
 is above 3 AND its p95(20) is above 3 times the p95(20) of ``nothing_to_do``. That
 tool does no work, so its time at 20 callers is what every call pays on this runner.
 
+``memory_recall`` and ``local_knowledge_search`` are judged by a fixed line instead
+(``FIXED_LINE_MS``): p95(20) above 4,800 ms and 4,400 ms. Both turn each question into
+a vector on the one shared model, about 110 ms each and 3 at a time on the 4-core
+runner, so the last of 20 waits about 2.4 s and 2.2 s with perfect code; the ratio line
+cannot be met there. Each fixed line is twice that floor. A time in ms holds for this
+runner size only: on other hardware the floor moves and the two lines must be measured
+again. Timeouts still turn them red.
+
 ``known_slow.txt`` lists the tools known to be over the line. With ``--gate`` the exit
 status is 1 on any timeout, on a harness error, or on a tool over the line that the
 list does not name. A listed tool is printed as "take it off" only when it is under the
-line AND its p95(20) is under 3 times that of ``nothing_to_do`` in every run: a slow
-single call can shrink the ratio without the tool being any faster under load.
+line AND, in every run, its p95(20) is under 3 times that of ``nothing_to_do`` (a slow
+single call can shrink the ratio without the tool being any faster under load), or, for
+a tool with a fixed line, under that line.
 """
 
 from __future__ import annotations
@@ -36,6 +45,10 @@ from typing import Any
 LIMIT = 3.0
 #: The tool whose time at 20 callers sets the floor of the runner.
 BASELINE = "nothing_to_do"
+#: Tools judged by p95 x20 alone, in ms: twice the floor the one shared embedding model
+#: sets on the 4-core runner (about 2.4 s and 2.2 s for the last of 20). Replaces both
+#: ratio conditions for these tools; timeouts still count. Valid for 4 cores only.
+FIXED_LINE_MS = {"memory_recall": 4800.0, "local_knowledge_search": 4400.0}
 KNOWN_SLOW = Path(__file__).with_name("known_slow.txt")
 #: Reasons that mean the caller waited and gave up, not that the tool said no.
 TIMEOUT_WORDS = ("timeout", "timed out", "no answer within", "server busy")
@@ -102,13 +115,23 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         )
         failures = sum(row.get("failures", 0) for found in levels.values() for row in found)
         load = max(row.get("load1", 0) for found in levels.values() for row in found)
-        over = None if ratio is None or floor is None else ratio > LIMIT and twenty > floor
+        fixed = FIXED_LINE_MS.get(tool)
+        if fixed is not None:
+            over = None if twenty is None else twenty > fixed
+        else:
+            over = None if ratio is None or floor is None else ratio > LIMIT and twenty > floor
         if timeouts or first_try:
             over = True
         if timeouts or first_try or (over and tool not in listed):
             red.append(tool)
         fast_in_every_run = all(
-            tool in run and BASELINE in run and run[tool] <= LIMIT * run[BASELINE] for run in runs
+            tool in run
+            and (
+                run[tool] <= fixed
+                if fixed is not None
+                else BASELINE in run and run[tool] <= LIMIT * run[BASELINE]
+            )
+            for run in runs
         )
         if tool in listed and over is False and fast_in_every_run:
             take_off.append(tool)
@@ -149,7 +172,12 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         f"Runs: {len(results)}. Cores: {sorted({str(r.get('cpus', '?')) for r in results})}. "
         f"Load at start: {[r.get('load_at_start') for r in results]}.",
         f"Over the line: a timeout, a first-try timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
-        f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Times in ms; each cell is the "
+        f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Two tools have a fixed line "
+        "instead of those two ratios: "
+        + " ".join(f"{tool}: p95 x20 above {line:,.0f} ms." for tool, line in FIXED_LINE_MS.items())
+        + " Those two fixed lines are twice the floor the one shared embedding model sets "
+        "on the 4-core runner (the last of 20 waits about 2.4 s and 2.2 s); a time in ms "
+        "holds for this runner size only. Times in ms; each cell is the "
         "median of the runs. No-vector notices count the calls whose answer said it had "
         "no vector; an older target's recalls send no notice (its searches do), so for "
         "recalls there only the estimate counts. "

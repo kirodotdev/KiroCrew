@@ -165,6 +165,67 @@ def test_a_first_call_that_failed_is_marked_and_never_judged(summary):
     assert "| 200-200 | 120000 (3 failed) | 2.0x |" in text
 
 
+FIXED = [("memory_recall", 4800), ("local_knowledge_search", 4400)]
+
+
+@pytest.mark.parametrize("tool, line", FIXED)
+@pytest.mark.parametrize("step, over", [(-1, False), (0, False), (1, True)])
+def test_a_fixed_line_tool_is_over_only_above_its_own_line(summary, tool, line, step, over):
+    # x1 of 100 ms makes the ratio far above 3 and x20 is far above 3x the baseline:
+    # only the fixed line decides.
+    text, red, _ = summary.table([_result(_rows(tool, 100, line + step))], set())
+    assert red == ([tool] if over else [])
+    row = next(row for row in text.splitlines() if row.startswith(f"| {tool} |"))
+    assert ("| **yes** |" if over else "| no |") in row
+
+
+def test_the_table_names_each_fixed_line_and_its_limit(summary):
+    text, _, _ = summary.table([_result()], set())
+    assert "memory_recall: p95 x20 above 4,800 ms." in text
+    assert "local_knowledge_search: p95 x20 above 4,400 ms." in text
+    assert "holds for this runner size only" in text
+
+
+@pytest.mark.parametrize("tool, line", FIXED)
+def test_a_timeout_under_the_fixed_line_is_red(summary, tool, line):
+    rows = _rows(tool, 100, line - 1000, failures=1, reasons=["timed out after 60 s"])
+    _, red, take_off = summary.table([_result(rows)], {tool})
+    assert red == [tool] and take_off == []
+    first_try = _rows(tool, 100, line - 1000)
+    first_try[-1]["first_try_timeouts"] = 1
+    _, red, _ = summary.table([_result(first_try)], {tool})
+    assert red == [tool]
+
+
+@pytest.mark.parametrize("line", [line for _, line in FIXED])
+def test_another_tool_with_the_same_numbers_keeps_the_ratio_rule(summary, line):
+    _, red, _ = summary.table([_result(_rows("other_tool", 100, line - 1))], set())
+    assert red == ["other_tool"]
+
+
+@pytest.mark.parametrize("tool, line", FIXED)
+def test_take_it_off_reads_the_fixed_line_both_ways(summary, tool, line):
+    # Under the line but far over 3x the baseline: still take it off.
+    _, red, take_off = summary.table([_result(_rows(tool, 100, line - 100))], {tool})
+    assert red == [] and take_off == [tool]
+    _, red, take_off = summary.table([_result(_rows(tool, 100, line + 1))], {tool})
+    assert red == [] and take_off == []
+
+
+@pytest.mark.parametrize("tool, line", FIXED)
+def test_the_fixed_line_reads_the_median_and_take_it_off_every_run(summary, tool, line):
+    runs = [_result(_rows(tool, 100, line + step)) for step in (-800, -300, 200)]
+    text, red, take_off = summary.table(runs, set())
+    assert red == [] and take_off == []
+    row = next(row for row in text.splitlines() if row.startswith(f"| {tool} |"))
+    assert "| no |" in row
+    _, _, take_off = summary.table(runs, {tool})
+    assert take_off == []
+    under = [_result(_rows(tool, 100, line - step)) for step in (800, 300, 1)]
+    _, _, take_off = summary.table(under, {tool})
+    assert take_off == [tool]
+
+
 def test_the_repo_list_names_real_bench_tools(summary):
     listed = summary.known_slow()
     assert listed and all(name.isidentifier() for name in listed)
