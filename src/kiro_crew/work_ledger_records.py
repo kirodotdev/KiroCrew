@@ -23,6 +23,7 @@ from kiro_crew.work_vocab import (
     WORK_ITEM_STATES,
     WORK_MAX_ARTIFACT_VALUE_CHARS,
     WORK_MAX_DEPTH_DEFAULT,
+    WORK_MAX_WAKE_REF_CHARS,
     WORK_VERDICTS,
     WORK_WORKER_STATUSES,
     coerce_ask,
@@ -573,6 +574,10 @@ class WorkItem:
     #: (:mod:`kiro_crew.worker_guidance`). Server-owned, set once at create. Rides
     #: no crew-log entry: a rebuild keeps the cache's.
     guidance: dict[str, str] | None = None
+    #: The ref of the owner's wake this item's work is for, or ``None``. Server-owned,
+    #: set once at create (:mod:`kiro_crew.dashboard.wake_lineage`), never a model's
+    #: value. Serialized only when set.
+    wake_ref: str | None = None
     schema: int = SCHEMA_VERSION
     #: When the crew log first held this item whole (its recorded create, or the
     #: baseline its first recorded mutation carried). Empty until then: the write
@@ -603,6 +608,8 @@ class WorkItem:
             out["deliverables"] = [dict(row) for row in self.deliverables]
         if self.guidance:
             out["guidance"] = dict(self.guidance)
+        if self.wake_ref:
+            out["wake_ref"] = self.wake_ref
         return out
 
     def _base_dict(self) -> dict[str, Any]:
@@ -681,6 +688,7 @@ class WorkItem:
             discussion=coerce_discussion(raw.get("discussion")),
             deliverables=coerce_deliverables(raw.get("deliverables")),
             guidance=coerce_guidance(raw.get("guidance")),
+            wake_ref=_as_str(raw.get("wake_ref"))[:WORK_MAX_WAKE_REF_CHARS] or None,
             recorded_at=_as_str(raw.get("recorded_at")),
             schema=_as_int(raw.get("schema"), SCHEMA_VERSION),
         )

@@ -454,6 +454,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             turn._queued_entries,
         )
         slot._running_turn = turn
+        # deferred: that module's imports lead back here.
+        from kiro_crew.dashboard import wake_lineage
+
+        wake_lineage.note_patrol_turn(state, slot)
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         # A job's wake Kiro Crew started itself counts as one KAS started.

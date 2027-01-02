@@ -111,7 +111,7 @@ def _ensure(key: str, depth: int, parent_item: str | None) -> work_ledger.Conduc
     return work_ledger.ensure_conductor(key, depth=depth, parent_item=parent_item)
 
 
-def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
+def _write(key: str, action: str, cleaned: dict[str, Any], wake_ref: str = "") -> dict[str, Any]:
     """Route one validated action to the store call that owns it."""
     if action == "destroy":
         # Reached only from the hub's own close of a retired peer slot.
@@ -188,4 +188,5 @@ def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
         new_goal=cleaned.get("new_goal"),
         pending_wake_at=cleaned.get("pending_wake_at"),
         guidance=cleaned.get("guidance") if action == "create" else None,
+        wake_ref=wake_ref,
     )

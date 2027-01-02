@@ -4,6 +4,7 @@ the same states sharing what an entry leaves alone, charged by each value's own 
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 
 import pytest
 from test_crew_log_slot_fold_copy_state import _SMALL_LIMITS, SLOT, _json, _sequence
@@ -99,10 +100,13 @@ def test_on_the_shared_board_is_mains_board_and_its_totals_are_exact(
     seed, runtime_fabric_on, monkeypatch
 ) -> None:
     """Cold, then tail by tail, over creates, closes, entries parked for an item not made
-    yet, and new generations."""
+    yet, and new generations. Each entry names a wake of the owner's."""
     for attr, value in _SMALL_LIMITS["work"][1].items():
         monkeypatch.setattr(projection_work, attr, value)
-    events = _sequence("work", seed, 160)
+    events = [
+        _Ordinal(n, replace(entry, data={**entry.data, "wake_ref": f"wake-{n % 5}"}))
+        for n, entry, _ in _sequence("work", seed, 160)
+    ]
     registry, folds = _slot_registry(("work",), SLOT)
     main = _SlotFold(_FOLDS["work"], SLOT).init()
     handed: list[tuple[dict, str]] = []
@@ -120,6 +124,7 @@ def test_on_the_shared_board_is_mains_board_and_its_totals_are_exact(
             assert _json(held) == snapshot, f"a handed-out board moved at seq {end}"
         handed.append((state, _json(state)))
         parked += bool(main["parked"])
+        assert set(main["wake_refs"]) == set(main["items"])
     assert parked
 
 

@@ -1626,6 +1626,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # named there is the unit's own header slot, never a caller-supplied value,
         # and the relay writes nothing to the store.
         "crew_log/work_relay.py",
+        # Which of the owner's wakes a Bot's turn works for: reads the bindings of live
+        # sessions and the items of the Bot's own board, each named by the gateway's own
+        # slots and never by a request, and writes nothing to the store.
+        "dashboard/wake_lineage.py",
         # The slot-retention paths (the open-tab restore budget and the idle sweep) ask
         # ONE yes or no, ``worker_holds_open_item``, of the slot the gateway itself is
         # about to leave without a tab: no request, no supplied key, nothing written.

@@ -32,7 +32,7 @@ _WHOLE_OVERHEAD_BYTES = 512
 _WHOLE_SIZE_FACTOR = 4
 
 #: The containers ``_work_rows`` counts beside each item's event lines.
-_COUNTED = ("items", "parked", "order", "closed", "tombstones")
+_COUNTED = ("items", "parked", "order", "closed", "tombstones", "wake_refs")
 
 
 class Board(dict[str, Any]):
@@ -75,7 +75,7 @@ def _share(state: dict[str, Any]) -> Board:
     if not isinstance(state, Board):
         return _weighed(projection_work._work_copy(state))
     grown = Board(state)
-    for key in ("items", "parked", "forgotten", "tombstones"):
+    for key in ("items", "parked", "forgotten", "tombstones", "wake_refs"):
         grown[key] = dict(state[key])
     for key in ("order", "closed"):
         grown[key] = list(state[key])

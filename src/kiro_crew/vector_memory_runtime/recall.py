@@ -116,6 +116,10 @@ def check_recall_query(store: VectorMemoryStore, query: _RecallQuery | None) -> 
             raise _RecallSpaceChanged
 
 
+#: ``recall_notice`` on a recall that wanted the question's vector and got none.
+WORDS_ONLY_NOTICE = "Vector path unavailable; keyword results only."
+
+
 def recall(
     store: VectorMemoryStore,
     query_text: str,
@@ -143,11 +147,8 @@ def recall(
         generation = store._space_generation
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
-    vector = (
-        store._try_embed(query_text, query_priority(), query=True)
-        if query_text.strip() and cap > 0 and store.embed_fn
-        else None
-    )
+    wanted = bool(query_text.strip() and cap > 0 and store.embed_fn)
+    vector = store._try_embed(query_text, query_priority(), query=True) if wanted else None
     enter_work_phase("search")
 
     def attempt(query: _RecallQuery) -> dict:
@@ -164,12 +165,19 @@ def recall(
                 recency_boost=recency_boost,
             )
 
+    used = vector  # the vector of the attempt whose result is returned
     try:
-        return attempt(_RecallQuery(vector, generation, signature, filters))
+        result = attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return attempt(_RecallQuery(None, None, None, filters))
+        used = None
+        result = attempt(_RecallQuery(None, None, None, filters))
+    if wanted and used is None:
+        # The agent's note, worded as local_knowledge_search's; never shown to the person.
+        current = result.get("recall_notice")
+        result["recall_notice"] = f"{current} {WORDS_ONLY_NOTICE}" if current else WORDS_ONLY_NOTICE
+    return result
 
 
 def _versioned(evidence: dict, row: dict, secret: bytes | None) -> dict:

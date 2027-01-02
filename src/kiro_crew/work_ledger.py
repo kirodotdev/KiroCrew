@@ -118,6 +118,7 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
     )
     from kiro_crew.crew_log.store_units import destination_reads
 
+    folded_refs: dict[str, str] = {}
     with ExitStack() as held:
         held.enter_context(conductor_lock(slot_key, create=True))
         present = _stored_item_ids(slot_key)
@@ -161,8 +162,13 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
                     if other not in extra_slots:
                         extra_slots.append(other)
                 store.record_held_listing_slots((slot_key, *extra_slots))
+                # The state too, for the one thing it holds apart from the board it
+                # renders: the wake each item is for.
                 folded = read_slot_projection(
-                    slot_key, WORK_FOLD_NAME, also_slots=extra_slots
+                    slot_key,
+                    WORK_FOLD_NAME,
+                    also_slots=extra_slots,
+                    on_state=lambda state: folded_refs.update(state["wake_refs"]),
                 ).value
                 store.refuse_lost_listed_units()
         except store.ListedUnitUnreadable as exc:
@@ -187,6 +193,9 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         fold_items = [
             _stored_view(raw) for raw in (folded.get("items") or ()) if isinstance(raw, dict)
         ]
+        for raw in fold_items:
+            if ref := folded_refs.get(str(raw.get("item_id"))):
+                raw["wake_ref"] = ref
         omitted = folded.get("omitted")
         ceiling = WORK_ITEM_LIMIT
         from kiro_crew import edition_locks
@@ -644,6 +653,9 @@ def _rebuild_locked(
         if cached_item is not None and cached_item.guidance and not item.guidance:
             # No entry carries it, so the cache's record is kept (WorkItem.guidance).
             item.guidance = dict(cached_item.guidance)
+        if cached_item is not None and not item.wake_ref:
+            # A carry an older build wrote holds the board without its refs.
+            item.wake_ref = raw["wake_ref"] = cached_item.wake_ref
         parsed = (WorkEvent.from_dict(entry) for entry in raw.get("events") or ())
         events = [event for event in parsed if event is not None][-MAX_EVENTS_PER_ITEM:]
         # Every lock these writes need is held by the caller for the whole rebuild
@@ -780,6 +792,7 @@ def _reconcile_bindings(
     open one; the open one is where the worker is routed, whatever the create order.
     """
     wanted: dict[str, str] = {}
+    wake_refs: dict[str, Any] = {}
     named: dict[str, set[str]] = {}
     live: set[str] = set()
     for raw in folded_items:
@@ -790,6 +803,7 @@ def _reconcile_bindings(
         item_id = raw.get("item_id")
         if isinstance(worker, str) and worker and isinstance(item_id, str) and item_id in kept:
             named.setdefault(worker, set()).add(item_id)
+            wake_refs[item_id] = raw.get("wake_ref")
             if raw.get("state") not in TERMINAL_ITEM_STATES:
                 wanted[worker] = item_id
                 live.add(worker)
@@ -809,8 +823,10 @@ def _reconcile_bindings(
                 # this board's item was terminal or unreadable at the time; writing
                 # over it would route that board's worker to this one's item.
                 continue
-            if current != (slot_key, item_id):
-                _write_binding(worker, slot_key, item_id)
+            ref = wake_refs[item_id] or ""
+            # A binding an older build wrote names the item and not its wake.
+            if current != (slot_key, item_id) or (ref and read_binding_wake(worker) != ref):
+                _write_binding(worker, slot_key, item_id, ref)
     root = bindings_dir()
     if not root.is_dir():
         return
@@ -1340,6 +1356,8 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     create_bound_item,
     ensure_conductor,
     read_binding,
+    read_binding_wake,
+    read_bound_wake,
     read_work_brief,
     worker_holds_open_item,
 )
@@ -1401,6 +1419,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_MAX_DEPTH_SETTING,
         WORK_MAX_INSTANCE_ID_CHARS,
         WORK_MAX_PEER_SLOT_CHARS,
+        WORK_MAX_WAKE_REF_CHARS,
         WORK_REASON_STATUSES,
         WORK_STORED_ITEM_LIMIT,
         WORK_VERDICTS,

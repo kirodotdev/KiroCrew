@@ -29,7 +29,7 @@ from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.crew_log import projection, slot_prime
 from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
-from kiro_crew.crew_log.projection_catalogue import Projection
+from kiro_crew.crew_log.projection_kernel import Checkpoint
 from kiro_crew.crew_log.schema import Entry
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 
@@ -60,12 +60,16 @@ def _turn(credits: float | None) -> Entry:
     return _entry("turn/completed", body)
 
 
-def _fold(entries: list[Entry]) -> dict[str, Any]:
+def _state(entries: list[Entry]) -> Checkpoint:
     state = projection.initial("workstreams")
     bind = projection._FOLDS["workstreams"].bind_slot
     assert bind is not None
     bind(state.state, CONDUCTOR)
-    return projection.projection_of(projection.advance(state, entries)).value
+    return projection.advance(state, entries)
+
+
+def _fold(entries: list[Entry]) -> dict[str, Any]:
+    return projection.projection_of(_state(entries)).value
 
 
 def _board(*charges: tuple[str, float | None]) -> list[Entry]:
@@ -131,19 +135,26 @@ def test_a_malformed_value_is_not_reported() -> None:
 def test_the_get_route_carries_the_spend_line(_floor_monkeypatch) -> None:
     _seed()
     slug = _bind(ORDINARY)
-    value = _fold(_board((WORKER_A, 2.5), (WORKER_B, 1.25)))
+    state = _state(_board((WORKER_A, 2.5), (WORKER_B, 1.25)))
     asked: list[tuple[str, str, bool]] = []
 
-    def read(slot: str, name: str, *, cold: bool = True, **_kw: Any) -> Projection:
+    def read(slot: str, name: str, *, cold: bool = True, **_kw: Any) -> tuple[Checkpoint, int]:
         asked.append((slot, name, cold))
-        return Projection(name=name, seq=1, value=value)
+        return state, 1
 
-    _floor_monkeypatch.setattr(projection, "read_slot_projection", read)
+    _floor_monkeypatch.setattr(projection, "read_slot_state", read)
     status, body = _owner(FakeState(), "GET", f"/api/members/{slug}/goals?member={ORDINARY}")
     assert status == 200, body
-    assert body["spend"] == {"status": "reported", "credits": 3.75, "partial": False}
-    # The request path never folds cold, and reads the fold the Bot's pages read.
-    assert [(name, cold) for _slot, name, cold in asked] == [("workstreams", False)]
+    assert body["spend"] == {
+        "status": "reported",
+        "credits": 3.75,
+        "partial": False,
+        "wakes": [],
+        "wakes_omitted": 0,
+    }
+    # The request path never folds cold, and reads the fold the Bot's pages read: for who may
+    # still run, and after that for the figures, so "runs no more" never has older figures.
+    assert [(name, cold) for _slot, name, cold in asked] == [("workstreams", False)] * 2
     assert slug in asked[0][0]
 
 
@@ -152,14 +163,14 @@ def test_a_cold_slot_reads_pending_and_asks_for_a_prime(_floor_monkeypatch) -> N
     slug = _bind(ORDINARY)
     primed: list[tuple[str, str]] = []
 
-    def read(slot: str, name: str, **_kw: Any) -> Projection:
+    def read(slot: str, name: str, **_kw: Any) -> tuple[Checkpoint, int]:
         raise projection.SlotFoldNotReady(slot, name)
 
     def schedule(slot: str, name: str, *, for_reader: bool = False) -> bool:
         primed.append((name, str(for_reader)))
         return True
 
-    _floor_monkeypatch.setattr(projection, "read_slot_projection", read)
+    _floor_monkeypatch.setattr(projection, "read_slot_state", read)
     _floor_monkeypatch.setattr(slot_prime, "schedule", schedule)
     status, body = _owner(FakeState(), "GET", f"/api/members/{slug}/goals?member={ORDINARY}")
     assert status == 200, body
@@ -172,10 +183,10 @@ def test_an_unreadable_fold_leaves_the_line_out(_floor_monkeypatch) -> None:
     _seed()
     slug = _bind(ORDINARY)
 
-    def read(*_a: Any, **_kw: Any) -> Projection:
+    def read(*_a: Any, **_kw: Any) -> tuple[Checkpoint, int]:
         raise OSError("disk")
 
-    _floor_monkeypatch.setattr(projection, "read_slot_projection", read)
+    _floor_monkeypatch.setattr(projection, "read_slot_state", read)
     status, body = _owner(FakeState(), "GET", f"/api/members/{slug}/goals?member={ORDINARY}")
     assert status == 200, body
     assert body["spend"] is None
@@ -185,10 +196,10 @@ def test_a_write_does_not_read_the_fold(_floor_monkeypatch) -> None:
     _seed()
     slug = _slug(ORDINARY)
 
-    def read(*_a: Any, **_kw: Any) -> Projection:
+    def read(*_a: Any, **_kw: Any) -> tuple[Checkpoint, int]:
         raise AssertionError("a goal write must not read the crew log")
 
-    _floor_monkeypatch.setattr(projection, "read_slot_projection", read)
+    _floor_monkeypatch.setattr(projection, "read_slot_state", read)
     status, body = _owner(
         FakeState(),
         "PUT",
@@ -212,11 +223,11 @@ def test_spend_is_shown_only_to_the_bot_the_thread_is_bound_to(_floor_monkeypatc
     assert _slug("Scout!") == slug
     asked: list[str] = []
 
-    def read(slot: str, name: str, **_kw: Any) -> Projection:
+    def read(slot: str, name: str, **_kw: Any) -> tuple[Checkpoint, int]:
         asked.append(name)
-        return Projection(name=name, seq=1, value=_fold(_board((WORKER_A, 2.5))))
+        return _state(_board((WORKER_A, 2.5))), 1
 
-    _floor_monkeypatch.setattr(projection, "read_slot_projection", read)
+    _floor_monkeypatch.setattr(projection, "read_slot_state", read)
     path = f"/api/members/{slug}/goals?member="
     status, body = _owner(FakeState(), "GET", path + "Scout!")
     assert status == 200, body
@@ -239,11 +250,11 @@ def test_a_bot_with_no_thread_reads_nothing(_floor_monkeypatch) -> None:
     slug = _slug(ORDINARY)
     asked: list[str] = []
 
-    def read(slot: str, name: str, **_kw: Any) -> Projection:
+    def read(slot: str, name: str, **_kw: Any) -> tuple[Checkpoint, int]:
         asked.append(name)
-        return Projection(name=name, seq=1, value={})
+        return _state([]), 1
 
-    _floor_monkeypatch.setattr(projection, "read_slot_projection", read)
+    _floor_monkeypatch.setattr(projection, "read_slot_state", read)
     status, body = _owner(FakeState(), "GET", f"/api/members/{slug}/goals?member={ORDINARY}")
     assert status == 200, body
     assert body["spend"] is None
