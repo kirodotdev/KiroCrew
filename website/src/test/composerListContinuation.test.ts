@@ -272,6 +272,82 @@ describe('ordinal increment', () => {
   })
 })
 
+/** Letters `a` to `zz` for 1 to 702. */
+function letters(n: number): string {
+  const first = Math.floor((n - 1) / 26)
+  return (first ? String.fromCharCode(96 + first) : '') + String.fromCharCode(97 + ((n - 1) % 26))
+}
+
+/** `1. p` and the lettered items `a.` to the one numbered `count`, each at indent 3. */
+function chain(count: number, delimiter = '.'): string {
+  const items = Array.from({ length: count }, (_, i) => `   ${letters(i + 1)}${delimiter} x`)
+  return [`1${delimiter} p`, ...items].join('\n')
+}
+
+describe('lettered items', () => {
+  it.each([
+    [chain(1), `${chain(1)}\n   b. `],
+    [chain(26), `${chain(26)}\n   aa. `],
+    [chain(52), `${chain(52)}\n   ba. `],
+    [chain(701), `${chain(701)}\n   zz. `],
+    [chain(702), `${chain(702)}\n   zz. `],
+    [chain(2, ')'), `${chain(2, ')')}\n   c) `],
+    ['1. p\n\ta. x', '1. p\n\ta. x\n\tb. '],
+    ['1. p\n   a. [ ] x', '1. p\n   a. [ ] x\n   b. [ ] '],
+  ])('continues the last item of %j', (input, expected) => {
+    expect(breakAt(`${input}|`)).toBe(expected)
+  })
+
+  it('renumbers the lettered items below a new one', () => {
+    expect(breakAt('1. p\n   a. x|\n   b. y\n   c. z')).toBe('1. p\n   a. x\n   b. \n   c. y\n   d. z')
+    expect(breakAt(`${chain(24)}\n   y. x|\n   z. y\n   aa. z`)).toBe(`${chain(24)}\n   y. x\n   z. \n   aa. y\n   ab. z`)
+  })
+
+  it('stops at a lettered item off the count', () => {
+    expect(breakAt('1. p\n   a. x|\n   b. y\n   f. z')).toBe('1. p\n   a. x\n   b. \n   c. y\n   f. z')
+  })
+
+  it('ends the list on an empty item and closes the gap', () => {
+    expect(breakAt('1. p\n   a. x\n   b. |\n   c. y')).toBe('1. p\n   a. x\n\n   b. y')
+  })
+
+  it('does not treat unindented or longer words as markers', () => {
+    expect(breakAt('a. x|')).toBe('a. x\n')
+    expect(breakAt('A. Smith|')).toBe('A. Smith\n')
+    expect(breakAt('1. p\n  abc. x|')).toBe('1. p\n  abc. x\n')
+    expect(breakAt('1. p\n  e.g. x|')).toBe('1. p\n  e.g. x\n')
+    expect(breakAt('1. p\n  a.b|')).toBe('1. p\n  a.b\n')
+  })
+
+  // Two-letter words that look like markers, with a list above and with none.
+  it.each(['ok. thanks', 'no. 5 is it', 'vs. the rest', 'id. 7', 'eg. this', 'ii. only', 'b. second'])(
+    'does not treat the prose line %j as an item', line => {
+      expect(breakAt(`1. foo\n   ${line}|`)).toBe(`1. foo\n   ${line}\n`)
+      expect(breakAt(`Intro:\n  ${line}|`)).toBe(`Intro:\n  ${line}\n`)
+    },
+  )
+
+  it('does not treat a lettered line in a fence with no list above as an item', () => {
+    expect(breakAt('```\n  ab. x|')).toBe('```\n  ab. x\n')
+  })
+
+  it('does not count a prose line as the parent of a lettered line', () => {
+    expect(breakAt('Intro:\n  ok. thanks\n    a. x|')).toBe('Intro:\n  ok. thanks\n    a. x\n')
+  })
+
+  it('keeps counting digits as before, whatever is above', () => {
+    expect(breakAt('Intro\n  3. x|')).toBe('Intro\n  3. x\n  4. ')
+  })
+
+  it('Backspace at the text start removes the marker', () => {
+    expect(backspaceAt('1. p\n   a. x\n   b. |x')[0]).toBe('1. p\n   a. x\n   x')
+  })
+
+  it('Backspace after a prose line that looks like a marker deletes one character', () => {
+    expect(backspaceAt('1. p\n   ok. |x')[0]).toBe('1. p\n   ok.x')
+  })
+})
+
 // Backspace at the `|` in `marked`, the way the composer would; returns the
 // value and the caret after it.
 function backspaceAt(marked: string): [string, number] {
