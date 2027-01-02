@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 
 # KAS enters its refresh buffer at now + this margin; a delivered token must beat it.
 REFRESH_MARGIN_SECS = 180
+#: ``KasToken.extra`` key of a random id made at each sign-in (not from any credential).
+#: Refreshes copy ``extra``, so it names one sign-in across a rotated refresh token.
+LOGIN_NONCE_EXTRA_KEY = "login_nonce"
 
 # Identity kinds, in the order KAS/kiro-cli resolve them when several are stored.
 # External IdP wins, then Builder ID, then social (auth/mod.rs UnifiedBearerResolver).
@@ -63,6 +66,11 @@ _REFUSED_LOCK = threading.Lock()
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def new_login_nonce() -> str:
+    """A fresh :data:`LOGIN_NONCE_EXTRA_KEY` value."""
+    return secrets.token_hex(8)
 
 
 class SocialProvider(enum.Enum):
