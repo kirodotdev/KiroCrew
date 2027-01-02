@@ -686,6 +686,10 @@ export const listChats = <ThrowOnError extends boolean = false>(options?: Option
  */
 export const createChat = <ThrowOnError extends boolean = false>(options?: Options<CreateChatData, ThrowOnError>): RequestResult<CreateChatResponses, CreateChatErrors, ThrowOnError> => (options?.client ?? client).post<CreateChatResponses, CreateChatErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -720,6 +724,10 @@ export const updateChat = <ThrowOnError extends boolean = false>(options: Option
  */
 export const cancelChatTurn = <ThrowOnError extends boolean = false>(options: Options<CancelChatTurnData, ThrowOnError>): RequestResult<CancelChatTurnResponses, CancelChatTurnErrors, ThrowOnError> => (options.client ?? client).post<CancelChatTurnResponses, CancelChatTurnErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -739,6 +747,10 @@ export const cancelChatTurn = <ThrowOnError extends boolean = false>(options: Op
  */
 export const closeChat = <ThrowOnError extends boolean = false>(options: Options<CloseChatData, ThrowOnError>): RequestResult<CloseChatResponses, CloseChatErrors, ThrowOnError> => (options.client ?? client).post<CloseChatResponses, CloseChatErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -750,10 +762,14 @@ export const closeChat = <ThrowOnError extends boolean = false>(options: Options
 /**
  * Read one chat's messages and tool calls, paged
  *
- * Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. Once a grant can hold chats:write, which none can yet, that scope serves it to an app, on its own chat only (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, except an app's own chat, read by that app (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change), is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest; an app reading its own chat, which sends no such event, reads again after that turn's stream ends (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting. Amendment, 2026-12-23, accepted on 2026-12-25: (9) A Shared Crew teammate reads the items of any chat GET /v1/crew/chats lists to them. Each saved row is redacted on its own, whatever the owner's setting. Of the crew fields of an mcp_call they get tool_call_id and ts; the fields that carry what the engine said of the call are null. A teammate is given no tool arguments or output: on every mcp_call they read arguments is empty and output is null, which does not mean that the call had none. Its name is the tool's recorded name, or tool when none was recorded, never the title of the call, and a refused call has the error refused with no reason, because the title of a shell call is its command. So a teammate reads which tool was called and whether the call was refused, not its arguments, command or refusal reason; the dashboard shows them more. Any other text of an mcp_call that holds the gateway's cut mark, tool_call_id included, is given as that mark alone. The chat's stream is not served to them: while a turn runs they read the items again for its reply once it has ended. With chats:write, an app gets only the items of the turns it started, on its own chat, whatever its memory setting. The Bot has the whole chat, so a reply may repeat what the owner wrote there (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
+ * Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. chats:write serves it to an app, on its own chat only (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, except an app's own chat, read by that app (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change), is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest; an app reading its own chat, which sends no such event, reads again after that turn's stream ends (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting. Amendment, 2026-12-23, accepted on 2026-12-25: (9) A Shared Crew teammate reads the items of any chat GET /v1/crew/chats lists to them. Each saved row is redacted on its own, whatever the owner's setting. Of the crew fields of an mcp_call they get tool_call_id and ts; the fields that carry what the engine said of the call are null. A teammate is given no tool arguments or output: on every mcp_call they read arguments is empty and output is null, which does not mean that the call had none. Its name is the tool's recorded name, or tool when none was recorded, never the title of the call, and a refused call has the error refused with no reason, because the title of a shell call is its command. So a teammate reads which tool was called and whether the call was refused, not its arguments, command or refusal reason; the dashboard shows them more. Any other text of an mcp_call that holds the gateway's cut mark, tool_call_id included, is given as that mark alone. The chat's stream is not served to them: while a turn runs they read the items again for its reply once it has ended. With chats:write, an app gets only the items of the turns it started, on its own chat, whatever its memory setting. The Bot has the whole chat, so a reply may repeat what the owner wrote there (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
  */
 export const listChatItems = <ThrowOnError extends boolean = false>(options: Options<ListChatItemsData, ThrowOnError>): RequestResult<ListChatItemsResponses, ListChatItemsErrors, ThrowOnError> => (options.client ?? client).get<ListChatItemsResponses, ListChatItemsErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -769,6 +785,10 @@ export const listChatItems = <ThrowOnError extends boolean = false>(options: Opt
  */
 export const createChatMessage = <ThrowOnError extends boolean = false>(options: Options<CreateChatMessageData, ThrowOnError>): RequestResult<CreateChatMessageResponses, CreateChatMessageErrors, ThrowOnError> => (options.client ?? client).post<CreateChatMessageResponses, CreateChatMessageErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -788,6 +808,10 @@ export const createChatMessage = <ThrowOnError extends boolean = false>(options:
  */
 export const listQueuedChatMessages = <ThrowOnError extends boolean = false>(options: Options<ListQueuedChatMessagesData, ThrowOnError>): RequestResult<ListQueuedChatMessagesResponses, ListQueuedChatMessagesErrors, ThrowOnError> => (options.client ?? client).get<ListQueuedChatMessagesResponses, ListQueuedChatMessagesErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -803,6 +827,10 @@ export const listQueuedChatMessages = <ThrowOnError extends boolean = false>(opt
  */
 export const deleteQueuedChatMessage = <ThrowOnError extends boolean = false>(options: Options<DeleteQueuedChatMessageData, ThrowOnError>): RequestResult<DeleteQueuedChatMessageResponses, DeleteQueuedChatMessageErrors, ThrowOnError> => (options.client ?? client).delete<DeleteQueuedChatMessageResponses, DeleteQueuedChatMessageErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -818,6 +846,10 @@ export const deleteQueuedChatMessage = <ThrowOnError extends boolean = false>(op
  */
 export const runQueuedChatMessage = <ThrowOnError extends boolean = false>(options: Options<RunQueuedChatMessageData, ThrowOnError>): RequestResult<RunQueuedChatMessageResponses, RunQueuedChatMessageErrors, ThrowOnError> => (options.client ?? client).post<RunQueuedChatMessageResponses, RunQueuedChatMessageErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -848,6 +880,10 @@ export const reopenChat = <ThrowOnError extends boolean = false>(options: Option
  */
 export const getChatStream = <ThrowOnError extends boolean = false>(options: Options<GetChatStreamData, ThrowOnError, GetChatStreamResponse>): Promise<ServerSentEventsResult<GetChatStreamResponses>> => (options.client ?? client).sse.get<GetChatStreamResponses, GetChatStreamErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'

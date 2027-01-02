@@ -4,7 +4,7 @@
   "src/components/FileRenderers.tsx": 1,
   "src/components/ProjectPicker.tsx": 1,
   "src/components/TipCard.tsx": 1,
-  "src/components/WebPreviewPanel.tsx": 1,
+  "src/components/WebPreviewPanelView.tsx": 1,
   "src/components/appstore/InstallFromSpaceDialog.tsx": 1,
   "src/components/markdown/ImgWithFallback.tsx": 1,
   "src/components/usePaneRelayCapability.ts": 1,

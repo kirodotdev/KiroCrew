@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_HEAD = (
+_START = (
     "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n"
-    "SETLOCAL\r\nCALL :find_dp0\r\n\r\n"
+    "SETLOCAL\r\nCALL :find_dp0\r\n"
+)
+_HEAD = (
+    f"{_START}\r\n"
     'IF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n'
     '  SET "_prog=node"\r\n'
 )
@@ -19,6 +22,9 @@ NPM_CMD_SHIMS = {
     "cmd-shim-9": f'{_HEAD})\r\n\r\n{_TAIL}{_PATHEXT.replace("SET", "set")} & '
     '"%_prog%"  "%dp0%\\{}" %*\r\n',
 }
+
+#: What npm writes for a bin that is a Windows program.
+NPM_PROGRAM_SHIM = f'{_START}"%dp0%\\{{}}"   %*\r\n'
 
 #: The form yarn 1, pnpm and npm 6 write; pnpm sets ``NODE_PATH`` first.
 OTHER_CMD_SHIM = (
@@ -34,7 +40,7 @@ OTHER_CMD_SHIM = (
 def write_npm_cmd_shim(shim: Path, script: str, version: str = "cmd-shim-8") -> Path:
     """Write *shim* as npm would for *script*, a path relative to the shim's folder."""
     shim.parent.mkdir(parents=True, exist_ok=True)
-    text = {**NPM_CMD_SHIMS, "other": OTHER_CMD_SHIM}[version]
+    text = {**NPM_CMD_SHIMS, "program": NPM_PROGRAM_SHIM, "other": OTHER_CMD_SHIM}[version]
     text = text.replace("{}", script.replace("/", "\\"))
     shim.write_bytes(text.encode("utf-8"))
     return shim

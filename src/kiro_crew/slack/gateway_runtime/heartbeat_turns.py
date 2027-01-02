@@ -228,6 +228,8 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 is_new,
                 # Unattended: no user reads a heartbeat turn live.
                 interactive=False,
+                # Its approvals refuse a sub-agent (``tool_policy._is_heartbeat_safe_tool``).
+                can_split=False,
                 prompt_agent=charter_agent,
                 memory_store=_memory_store,
                 needs_reinjection=_needs_reinjection,

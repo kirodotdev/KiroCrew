@@ -97,6 +97,9 @@ class ResultTurn:
     #: Whether the request can still start its one more attempt: a Stop pressed between
     #: the two then stops something, though no turn runs (:func:`claim_stop`).
     may_ask_again: bool = True
+    #: The engine cancelled the request's turn and it was continued once: that was its one
+    #: more attempt.
+    cancel_continued: bool = False
     #: Whether such a Stop was taken: no attempt starts and no result is kept after it.
     stopped: bool = False
     #: The number of the call :attr:`result` came with (:func:`submit`).

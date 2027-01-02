@@ -45,6 +45,7 @@ TURN_TIMED_OUT: Final = "The turn reached its time limit."
 
 #: Process-local key on a queued continuation of the capped request's own turn.
 _OWN_CONTINUATION_KEY: Final = "_credit_cap_own_continuation"
+_CANCEL_CONTINUATION_KEY: Final = "_engine_cancel_continuation"
 
 
 def begin(slot: Any, cap: float | None) -> None:
@@ -65,10 +66,17 @@ def counts(slot: Any, started_by_request: bool, entries: tuple[dict[str, Any], .
     """
     if getattr(slot, "_max_credits", None) is None:
         return False
-    return started_by_request or (
-        bool(entries)
-        and all(e.get(_OWN_CONTINUATION_KEY) and not (e.get("edit_rev") or 0) > 0 for e in entries)
-    )
+    return _runs_request(started_by_request, entries)
+
+
+def _runs_request(started_by_request: bool, entries: tuple[dict[str, Any], ...]) -> bool:
+    """Whether a turn is an API request's own, with or without a cap."""
+    return started_by_request or _all_marked(entries, _OWN_CONTINUATION_KEY)
+
+
+def _all_marked(entries: tuple[dict[str, Any], ...], key: str) -> bool:
+    """Whether every drained entry carries *key*. One the owner edited is their message."""
+    return bool(entries) and all(e.get(key) and not (e.get("edit_rev") or 0) > 0 for e in entries)
 
 
 def started(turn: Any, started_by_request: bool, entries: tuple[dict[str, Any], ...]) -> bool:
@@ -81,6 +89,7 @@ def started(turn: Any, started_by_request: bool, entries: tuple[dict[str, Any], 
     # circular import: the structured output module reaches back to the turn runner.
     from kiro_crew.dashboard.crew_api_structured_output import turn_of
 
+    turn._runs_request = _runs_request(started_by_request, entries)
     own = counts(turn.slot, started_by_request, entries)
     if own:
         from kiro_crew.dashboard.state import row_mid  # circular import
@@ -107,7 +116,9 @@ def note_billed(turn: Any, credits: float) -> None:
 
 def mark_continuation(turn: Any, queue_id: str) -> None:
     """Mark the entry *queue_id* that *turn* queued as the request's own, when *turn* is."""
-    if not getattr(turn, "_counts_to_cap", False):
+    if not (
+        getattr(turn, "_counts_to_cap", False) or getattr(turn, "_runs_request", False) is True
+    ):
         return
     for item in turn.slot._queue:
         if item.get("id") == queue_id:
@@ -120,14 +131,44 @@ def reached(slot: Any) -> bool:
     return cap is not None and credits_reached(slot._request_credits, cap)
 
 
+def mark_cancel_continuation(turn: Any, queue_id: str) -> None:
+    """Only this queued continuation spends the engine-cancel retry."""
+    # circular import: the structured output module reaches back to the turn runner.
+    from kiro_crew.dashboard.crew_api_structured_output import turn_of
+
+    for entry in turn.slot._queue:
+        if entry.get("id") == queue_id:
+            entry[_CANCEL_CONTINUATION_KEY] = True
+            data = turn_of(turn.slot)
+            if data is not None and getattr(turn, "_runs_request", False) is True:
+                data.cancel_continued = True
+            break
+
+
+def is_cancel_continuation(entries: tuple[dict, ...]) -> bool:
+    """An edited entry, or a batch with another message, is a new request."""
+    return _all_marked(entries, _CANCEL_CONTINUATION_KEY)
+
+
+def cancel_continued(turn: Any) -> bool:
+    """Whether *turn* is the one continuation of a turn the engine cancelled.
+
+    However it ends, no other automatic prompt may follow it: the recoveries of a turn
+    that ended by itself ask this, and those of an error or a refusal ask
+    :func:`ends_on_error`. The drained entries decide this once as the turn opens.
+    """
+    return getattr(turn, "_continues_cancelled", False) is True
+
+
 def ends_on_error(turn: Any) -> bool:
-    """Whether *turn* ends on its first error: it is a capped request's own.
+    """Whether *turn* ends on its first error: it is a capped request's own, or the one
+    continuation of a turn the engine cancelled.
 
     Asked at the front of every recovery from an error or a refusal, before a notice, a
     wait, a rewind, a model swap or a queue entry. A session the error broke is
     still reset, and a conversation the engine refuses is still discarded.
     """
-    return getattr(turn, "_counts_to_cap", False) is True
+    return getattr(turn, "_counts_to_cap", False) is True or cancel_continued(turn)
 
 
 def is_no_failure(slot: Any, row: dict[str, Any]) -> bool:
@@ -204,7 +245,7 @@ def refuse_spent(turn: Any) -> bool:
     Asked at admission, before the turn takes a session. A request that failed keeps its
     error as the answer; one that spent the cap is ``budget_exceeded``.
     """
-    if not ends_on_error(turn):
+    if not getattr(turn, "_counts_to_cap", False):
         return False
     slot = turn.slot
     if not slot._request_error and reached(slot):

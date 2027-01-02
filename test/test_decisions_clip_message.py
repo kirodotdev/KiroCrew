@@ -1,4 +1,4 @@
-"""What four decision points send of a new message longer than their cap."""
+"""What the decision points send of a new message longer than their cap."""
 
 from __future__ import annotations
 
@@ -6,7 +6,13 @@ import pytest
 from credential_cut_cases import CJK, CUT_CORPUS, spans_of
 
 from kiro_crew.decisions import points
-from kiro_crew.decisions.points import memory_recall, message_steer, model_route, skills_select
+from kiro_crew.decisions.points import (
+    memory_recall,
+    message_steer,
+    model_route,
+    skills_select,
+    work_size,
+)
 
 CAP = 2000
 JOIN = " \u2026 "
@@ -23,8 +29,9 @@ POINT_EXCERPTS = [
     lambda text: memory_recall.build_state(text, [{"key": "a", "snippet": "s"}])["message"],
     lambda text: model_route.build_state(text)["message"],
     lambda text: message_steer.build_state(text)["message"],
+    lambda text: work_size.build_state(text)["message"],
 ]
-POINTS = ["skills.select", "memory.recall", "model.route", "message.steer"]
+POINTS = ["skills.select", "memory.recall", "model.route", "message.steer", "work.size"]
 EXCERPTS = pytest.mark.parametrize("excerpt", POINT_EXCERPTS, ids=POINTS)
 
 

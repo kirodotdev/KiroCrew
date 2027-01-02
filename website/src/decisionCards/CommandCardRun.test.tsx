@@ -69,8 +69,8 @@ describe('a command to run oneself, in the tray', () => {
 
   it('is told as a reply\'s text, never as the gateway\'s record, and has no approval choice', () => {
     draw()
-    expect(screen.getByTestId('command-card-run')).toHaveTextContent('For you to run, from slot-1')
-    expect(screen.getByTestId('command-card-written')).toHaveTextContent('Command from a reply in the chat “slot-1”')
+    expect(screen.getByTestId('command-card-run')).toHaveTextContent('For you to run, from Untitled session')
+    expect(screen.getByTestId('command-card-written')).toHaveTextContent('Command from a reply in the chat “Untitled session”')
     expect(screen.queryByTestId('command-card-locked')).toBeNull()
     expect([...document.querySelectorAll('[data-decision-actions] button')].map(b => b.textContent)).toEqual(['Copy', 'Run in terminal'])
   })

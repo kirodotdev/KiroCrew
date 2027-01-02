@@ -1119,6 +1119,17 @@ def _redact_degrades() -> int:
     return count
 
 
+def judging_state() -> tuple[int, int, int]:
+    """What a verdict on a text depends on besides the text, for a caller that keeps one.
+
+    Read it before the text is judged, and keep the verdict only if it reads the same
+    after: a changed :func:`_redact_degrades` means the baseline may have answered.
+    """
+    from kiro_crew import redaction_seams
+
+    return governance_generation(), redaction_seams.generation(), _redact_degrades()
+
+
 #: Wide-encoding projections :func:`binary_content_is_flagged` scans beside its
 #: ``latin-1`` pass, each as ``(pattern, offset, stride)``.
 #:

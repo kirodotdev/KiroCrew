@@ -952,7 +952,8 @@ def test_the_route_is_one_row_in_every_table() -> None:
     public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
     op = public["paths"][names.PATH]["post"]
     assert op["operationId"] == names.CREATE_OPERATION_ID
-    assert op["x-crew-available-to"] in ("owner", ["owner"])
+    assert op["x-crew-available-to"] == ["owner", "app"]
+    assert op["x-crew-scope"] == "chats:write"
     assert "requestBody" not in op
 
 

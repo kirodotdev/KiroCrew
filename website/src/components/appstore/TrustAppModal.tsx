@@ -42,7 +42,7 @@ import TrustAppDesktopBox from './TrustAppDesktopBox'
 import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
-import { CrewApiScopeList, crewApiInstallEntries, reachesTickedBots } from './crewApiScopes'
+import { CARD_BOXES_KEY, CrewApiScopeList, TICKED_ONLY_SCOPES, crewApiInstallEntries, reachesTickedBots, withTickedScopes } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
 import { appHostCost } from '../../utils/appHostCost'
@@ -127,6 +127,10 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   githubCli?: string[]
   /** The `permissions.crewApi` scopes: what its installed grant may call on the Crew API. */
   crewApi?: string[]
+  /** The `crewApi` scopes the owner already gave (the App row's `crewApiGrant.approved`).
+   * Where the dialog has no box to tick, a `TICKED_ONLY_SCOPES` scope not in it is listed
+   * as not given; left undefined (not known), none is. `crewApiGivenOf` builds it. */
+  crewApiGiven?: string[]
   /** The `permissions.awsCli` operations: the AWS commands it runs with the person's AWS profiles. */
   awsCli?: string[]
   /** The `permissions.workflows` ids: the workflows it ships and runs as itself. */
@@ -362,8 +366,14 @@ export function retryFailureCode(e: unknown): string {
  * gate before cloning — so `open()` takes an optional per-refusal retry: which
  * action to resume is a property of the refusal, not of the hook. The retry
  * travels WITH the target in one state object, so a confirm can never pair an
- * app with the wrong action.
+ * app with the wrong action. The retry is also told which unticked-by-default Crew
+ * API scopes the owner ticked (`TrustChoices`), so an install gives only those.
  */
+export interface TrustChoices {
+  /** The `TICKED_ONLY_SCOPES` the owner ticked in the dialog. */
+  crewApiTicked: string[]
+}
+
 export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
   // This hook mutates trust through `api.trustApp` / `api.untrustApp` directly
   // rather than a `useMutation`, so nothing invalidates the queries that render
@@ -380,8 +390,13 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
 
   const [gate, setGate] = useState<{
     app: TrustAppTarget
-    retry: (name: string) => Promise<void>
+    retry: (name: string, choices?: TrustChoices) => Promise<void>
   } | null>(null)
+  // The unticked-by-default Crew API scopes the owner ticked; every open starts with none.
+  const [crewApiTicked, setCrewApiTicked] = useState<string[]>([])
+  const tickCrewApi = useCallback((scope: string, on: boolean) => {
+    setCrewApiTicked(now => on ? [...now.filter(s => s !== scope), scope] : now.filter(s => s !== scope))
+  }, [])
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   // The server's reason for the failure, shown under the generic headline. Reset
@@ -398,7 +413,8 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
   // Settings to "check and remove it" would send them after nothing.
   const [granted, setGranted] = useState(false)
 
-  const open = useCallback((app: TrustAppTarget, retry?: (name: string) => Promise<void>) => {
+  const open = useCallback((app: TrustAppTarget, retry?: (name: string, choices?: TrustChoices) => Promise<void>) => {
+    setCrewApiTicked([])
     const credentialFree = credentialFreeRepository(app.trustRepository)
     // `trustRepository` is a server-owned opaque consent proof.  A client-side
     // rewrite would authorize a coordinate the user was not shown and the server
@@ -416,7 +432,8 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     }
     setGate({
       app: { ...app, trustRepository: credentialFree },
-      retry: retry ?? retryEnable,
+      // The default retry takes the name alone: the page's enable reads its own options.
+      retry: retry ?? (name => retryEnable(name)),
     })
     setPending(false)
     setFailed(false)
@@ -459,7 +476,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
         grantLanded = true
         setGranted(true)
       }
-      await gate.retry(gate.app.name)
+      await gate.retry(gate.app.name, { crewApiTicked })
       refreshTrustViews()
       setGate(null)
     } catch (failure) {
@@ -532,7 +549,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     } finally {
       setPending(false)
     }
-  }, [gate, pending, granted, refreshTrustViews])
+  }, [gate, pending, granted, refreshTrustViews, crewApiTicked])
 
   return {
     target: gate?.app ?? null,
@@ -544,6 +561,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     open,
     cancel,
     confirm,
+    crewApiTicks: { ticked: crewApiTicked, onTick: tickCrewApi },
   }
 }
 
@@ -576,15 +594,20 @@ export function hostApiPaths(name: string, api: unknown): string[] {
  * them back (`grantsConsent`). The gateway counts a built-in's owner-held entry approved
  * only where the row's dialog lists it and this names it, and on a fresh install
  * approves `permissions.hosts`, `permissions.crewApi` and each owner action only where
- * this names it.
+ * this names it. A `TICKED_ONLY_SCOPES` scope is named only when *crewApiTicked* holds it;
+ * `CARD_BOXES_KEY` names each one the dialog showed a box for, so the gateway gives the
+ * ticked ones and records the others as not given. With no *crewApiTicked* the dialog
+ * showed no box, and those scopes wait on the App's page.
  */
-export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown; crewApi?: unknown; members?: unknown } | undefined, ownerActions?: unknown): Record<string, string[]> {
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown; crewApi?: unknown; members?: unknown } | undefined, ownerActions?: unknown, crewApiTicked?: readonly string[]): Record<string, string[]> {
   const crewApi = Array.isArray(permissions?.crewApi) ? permissions.crewApi.filter((s): s is string => typeof s === 'string') : []
+  const entries = crewApiInstallEntries(crewApi, permissions?.members === true)
   return {
     pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
     api: hostApiPaths(name, permissions?.api),
     hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
-    crewApi: crewApiInstallEntries(crewApi, permissions?.members === true),
+    crewApi: withTickedScopes(entries, crewApiTicked ?? []),
+    [CARD_BOXES_KEY]: crewApiTicked ? entries.filter(scope => TICKED_ONLY_SCOPES.includes(scope)) : [],
     ownerActions: declaredOwnerActions(ownerActions).map(action => action.entry),
   }
 }
@@ -816,7 +839,7 @@ function terminalCopy(state: TerminalState, app: string, path: TrustPath): {
 }
 
 export default function TrustAppModal({
-  app, pending, failed, detail = '', detailCode = '', granted, onCancel, onConfirm,
+  app, pending, failed, detail = '', detailCode = '', granted, onCancel, onConfirm, crewApiTicks,
 }: {
   /** The app awaiting consent; `null` keeps the modal closed. */
   app: TrustAppTarget | null
@@ -839,6 +862,9 @@ export default function TrustAppModal({
   granted: boolean
   onCancel: () => void
   onConfirm: () => void
+  /** The boxes of the unticked-by-default Crew API scopes (`useTrustGate().crewApiTicks`).
+   * Without it those scopes are listed with no box, as on a page that passes no choice. */
+  crewApiTicks?: { ticked: readonly string[]; onTick: (scope: string, on: boolean) => void }
 }) {
   const name = app ? (app.displayName || app.name) : ''
   // Only the verbs the gateway knows; anything else in a manifest grants nothing.
@@ -854,6 +880,10 @@ export default function TrustAppModal({
   const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
+  // No box to tick here (an enable, an update): a scope given only by a tick is not given
+  // unless the owner already gave it. A dialog not told what was given lists none as not given.
+  const given = app?.crewApiGiven
+  const crewApiNotGiven = crewApiTicks || !given ? [] : crewApi.filter(scope => TICKED_ONLY_SCOPES.includes(scope) && !given.includes(scope))
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
@@ -1206,8 +1236,8 @@ export default function TrustAppModal({
                 <Terminal size={14} className="shrink-0" />
                 <span>{i18nT('components.appstore.trustAppModal.crew_api_heading')}</span>
               </div>
-              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" />
-              <p className="text-muted leading-relaxed">{i18nT(reachesTickedBots(crewApi) ? 'components.appstore.trustAppModal.crew_api_note' : 'components.appstore.trustAppModal.crew_api_note_own')}</p>
+              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" ticks={crewApiTicks} notGiven={crewApiNotGiven} locked={pending} />
+              <p className={`text-muted leading-relaxed ${crewApiTicks || crewApiNotGiven.length ? 'mt-1.5' : 'mt-0.5'}`}>{i18nT(reachesTickedBots(crewApi) ? 'components.appstore.trustAppModal.crew_api_note' : 'components.appstore.trustAppModal.crew_api_note_own')}</p>
             </div>
           )}
           {/* `permissions.workflows`: every workflow the app ships and runs as itself, by id. */}

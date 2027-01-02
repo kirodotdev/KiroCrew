@@ -11,7 +11,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_active_run_id``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_last_activity``, ``_orphan_steers``, ``_orphan_steers_process``,
 ``_permission_options``, ``_steer_answers``, ``_steer_turn``, ``_steering_waiter_map``,
-``_steers_awaiting_echo``, ``_turn_permission_denied``.
+``_steers_awaiting_echo``, ``_stray_cancel``, ``_turn_permission_denied``.
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_background_launches``,
 ``_batch_window``, ``_last_stop_reason``, ``_permission_gate_events``, ``_process``,
@@ -95,6 +95,7 @@ from kiro_crew.acp.types import (
     steering_outcome,
     wrap_user_message,
 )
+from kiro_crew.acp.types_stop import open_cancel_doubt
 from kiro_crew.agent_sdk.backend_cards import LINE_MID_TURN_STEER, card_for
 from kiro_crew.agent_sdk.backends import (  # noqa: F401 -- callers import the pins here
     ACP_BACKEND_CLAUDE,
@@ -581,6 +582,7 @@ async def stream_command(
     """
     timeout = await _effective_prompt_timeout_async(timeout)
     self._cancelled = False
+    open_cancel_doubt(self)
     async with launch_tuning.switch_barrier(self):
         await self.ensure_ready()
 
@@ -1708,6 +1710,7 @@ async def _write_steer_cancel(self: AcpClient) -> None:
     """Send ``session/cancel`` for a loop a steer started; best effort."""
     if not self._process or not self._process.stdin:
         return
+    self._stray_cancel = True  # it can still reach the next turn
     data = transport_framing.encode_frame(
         {"jsonrpc": "2.0", "method": METHOD_CANCEL, "params": {"sessionId": self._session_id}}
     )

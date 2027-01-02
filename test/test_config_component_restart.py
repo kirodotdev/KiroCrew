@@ -437,6 +437,7 @@ async def _settled(owner: _Gateway) -> None:
             asyncio.gather(*owner._background_tasks, return_exceptions=True),
             timeout=default_timeout(),
         )
+        await asyncio.sleep(0)  # let the discard callbacks run
 
 
 @pytest.mark.asyncio

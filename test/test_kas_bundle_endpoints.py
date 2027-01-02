@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.acp import kas_bundle
+from kiro_crew.acp import kas_bundle, kas_engine_output
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.base import SpawnContext
+from kiro_crew.acp.kas_key_preload import with_preload
 from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.agent_sdk.kas_bundle import bundle_spawn_argv
 
@@ -49,7 +50,7 @@ def test_stage_defaults_reach_the_shared_builder_and_diagnostics(
         monkeypatch.setenv("KIRO_AUTH_PORTAL_URL", portal)
     argv = build_kas_bundle_argv(str(bundle.node_bin), str(bundle.acp_server), environ=environ)
     assert argv[-1] == f"--cloud-config-endpoint={expected}"
-    assert bundle_spawn_argv(bundle) == argv
+    assert bundle_spawn_argv(bundle) == with_preload(argv, str(kas_engine_output.preload_path()))
 
 
 @pytest.mark.parametrize(

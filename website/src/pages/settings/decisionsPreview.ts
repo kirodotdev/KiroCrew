@@ -94,6 +94,9 @@ export const DECISIONS_BROWSER_STEP_POINT = 'browser.step'
 /** The point that picks the next step of a short desktop task (Computer Use). */
 export const DECISIONS_COMPUTER_TASK_POINT = 'computer.task'
 
+/** The point that says whether a request has parts that can run at the same time. */
+export const DECISIONS_WORK_SIZE_POINT = 'work.size'
+
 /**
  * Config path of the sampling share. One of the six `decisions.*` values the config
  * PATCH accepts, beside the three `model_route` tiers and the two `nudge_wake` keys;

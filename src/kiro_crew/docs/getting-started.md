@@ -128,6 +128,16 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
+A **Work account** (your company's own sign-in, such as Okta or Microsoft) can
+also sign in by code on another computer: enter your work e-mail or Kiro start
+URL (`https://kiro.dev/start/K-…`), open the page shown on any computer, and
+enter the code. In a terminal:
+`kirocrew kas login --provider external_idp --email <you@company.com>` (or
+`--start-url <url>`; only the e-mail's domain is sent). When your company's
+sign-in service does not offer codes, the sign-in says so: sign in from a
+browser on the gateway host, or ask your admin to turn on device code sign-in
+for the Kiro app.
+
 **AWS GovCloud (US).** Kiro Crew supports Kiro profiles in `us-gov-west-1` and
 `us-gov-east-1`. On the **Kiro account** tab pick **Company SSO** (IAM Identity Center) and enter:
 

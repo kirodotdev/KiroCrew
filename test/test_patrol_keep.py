@@ -159,6 +159,13 @@ def _disk(home: Path) -> dict:
     return next(row for row in rows if row["id"] == "loop-patrol")
 
 
+async def _disk_read(home: Path) -> dict:
+    """The stored row, read through a poll only until the read succeeds: the tick's
+    record write can still be replacing the file when the tick returns, which Windows
+    refuses a read for a moment. The caller asserts on that first readable row."""
+    return await async_wait_until(lambda: _disk(home), timeout=FALLBACK_TIMEOUT_SECS, off_loop=True)
+
+
 async def _stop(*services: AutoNudgeService) -> None:
     for svc in services:
         svc.stop()
@@ -258,7 +265,7 @@ async def test_on_a_wake_is_kept_handed_over_and_written_back(tmp_path, monkeypa
     loop = svc._loops["loop-patrol"]
     assert loop.cycle_count == 3
     assert loop.monitor is not None and loop.monitor.poll_in_flight is False
-    row = _disk(tmp_path)
+    row = await _disk_read(tmp_path)
     assert row["cycle_count"] == 3 and row["monitor"]["poll_in_flight"] is False
     assert "inflight_cycle" not in row
     assert PatrolOutbox(store_path(tmp_path)).get("loop-patrol") is None
@@ -323,7 +330,7 @@ async def test_on_a_wake_kept_back_is_sent_again_as_the_same_entry(
     box = PatrolOutbox(store_path(tmp_path))
     kept = box.get("loop-patrol")
     assert kept is not None and chat.turns == []
-    assert _disk(tmp_path)["monitor"]["poll_in_flight"] is True
+    assert (await _disk_read(tmp_path))["monitor"]["poll_in_flight"] is True
     await _tick(svc)
     assert gate == ["loop-patrol"]
     assert handed[0] == handed[1] == kept
@@ -342,7 +349,7 @@ async def test_on_a_stale_wake_is_dropped_and_the_marker_gives_the_fallback(
     svc._patrol_keep._hand = AsyncMock(return_value=OUT.STALE)
     await _tick(svc)
     assert PatrolOutbox(store_path(tmp_path)).get("loop-patrol") is None
-    assert _disk(tmp_path)["monitor"]["poll_in_flight"] is True
+    assert (await _disk_read(tmp_path))["monitor"]["poll_in_flight"] is True
     assert svc._patrol_keep._owed == {}
     await _stop(svc)
 
@@ -376,7 +383,7 @@ async def test_on_a_person_message_keeps_the_kept_wake(tmp_path, monkeypatch) ->
     chat.busy = False
     await _tick(svc)
     assert [w.briefs for w in chat.turns] == [BRIEFS]
-    assert _disk(tmp_path)["monitor"]["poll_in_flight"] is False
+    assert (await _disk_read(tmp_path))["monitor"]["poll_in_flight"] is False
     await _stop(svc)
 
 
@@ -542,7 +549,7 @@ async def test_a_kept_wake_then_a_start_with_the_switch_on_sends_it_with_its_bri
     await _tick(on)
     assert gate == []
     assert [w.briefs for w in again.turns] == [BRIEFS]
-    assert _disk(tmp_path)["cycle_count"] == 3
+    assert (await _disk_read(tmp_path))["cycle_count"] == 3
     await _stop(on)
 
 

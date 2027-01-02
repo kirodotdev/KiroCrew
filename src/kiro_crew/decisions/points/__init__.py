@@ -8,8 +8,9 @@ composer has always defaulted to. ``model.route`` answers how hard a chat turn i
 and maps that tier to a model id, and a refusal keeps the model the session was
 already on. ``memory.recall`` decides which of the memories vector similarity
 recalled are worth their place in the prompt, and a refusal injects the similarity
-top-k unchanged. Each adapter's refusal is the shipped behaviour, never a third
-outcome.
+top-k unchanged. ``work.size`` answers whether a request has parts that can run at
+the same time, and a refusal leaves the agent to size it alone. Each adapter's
+refusal is the shipped behaviour, never a third outcome.
 
 The core package owns transport, sampling and diagnostic logging.
 
@@ -28,13 +29,18 @@ today ``compaction_keep.redacted`` and ``memory_recall.scrubbed`` -- calls it, a
 a second spelling of that coercion would be a second answer to what ``None``
 sends.
 
+:func:`runs_a_loop` and :func:`wait_budget` are here because every point that is asked from a
+worker thread, or that bounds a run of requests, waits by the same rule.
+
 Nothing here imports an adapter: the shared helpers are below the points, so a
 broken adapter cannot make another one unimportable.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import decisions as core
@@ -120,6 +126,35 @@ def as_text(text: object) -> str:
     if text is None:
         return ""
     return str(text)
+
+
+def runs_a_loop() -> bool:
+    """Whether the calling thread is itself running an event loop.
+
+    Positive identity, not a probe of the target loop: blocking this thread on a
+    cross-thread future is only safe when this thread has no loop of its own to
+    starve, and that holds for the executor worker production actually uses.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def wait_budget(*, margin: float, floor: float, ceiling: float) -> float:
+    """How long a point may wait: the provider's own budget plus *margin*, clamped.
+
+    *floor* is the answer for a budget that cannot be read or is not finite. Never raises.
+    """
+    try:
+        budget = float(core.timeout_secs()) + margin
+    except Exception:
+        logger.debug("decisions: provider budget unreadable", exc_info=True)
+        return floor
+    if not math.isfinite(budget):
+        return floor
+    return min(max(budget, floor), ceiling)
 
 
 def history_budget() -> int:

@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 
 import kiro_crew.executors as ex
+from kiro_crew.start_lane import StartLanePool
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 
@@ -799,6 +800,8 @@ async def test_configure_default_executor_installs_named_pool() -> None:
     assert thread_name.startswith(
         "mc-default"
     ), f"Expected thread name starting with 'mc-default', got {thread_name!r}"
+    # Starting helpers take turns with their steps on it.
+    assert isinstance(loop._default_executor, StartLanePool)
 
 
 @pytest.mark.asyncio

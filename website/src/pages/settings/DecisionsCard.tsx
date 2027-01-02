@@ -447,6 +447,7 @@ export function DecisionsCard() {
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
     'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_point_computer_task'),
+    'work.size': i18nT('pages.developer.featurePreviewsTab.decisions_point_work_size'),
   }
   const POINT_WHAT: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_what_skills_select'),
@@ -461,6 +462,7 @@ export function DecisionsCard() {
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
     'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_what_computer_task'),
+    'work.size': i18nT('pages.developer.featurePreviewsTab.decisions_what_work_size'),
   }
   const STATUS_WORD: Record<string, string> = {
     [POINT_ACTIVE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_active'),

@@ -60,7 +60,6 @@ import asyncio
 import concurrent.futures
 import importlib
 import logging
-import math
 import time
 import uuid
 from collections.abc import Collection
@@ -75,6 +74,8 @@ from kiro_crew.decisions.local_models import is_loopback_endpoint
 from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history, clip_message
 from kiro_crew.decisions.points import history_budget as _history_budget
 from kiro_crew.decisions.points import prior_turns as _prior_turns
+from kiro_crew.decisions.points import runs_a_loop
+from kiro_crew.decisions.points import wait_budget as _shared_wait_budget
 from kiro_crew.decisions.types import Answer, Choice, Question
 from kiro_crew.frontmatter import user_only
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
@@ -211,7 +212,7 @@ def selected_skills(
         # refusal.
         if loop is None or loop.is_closed() or not loop.is_running():
             return None
-        if _this_thread_runs_a_loop():
+        if runs_a_loop():
             return None
         if not core.is_enabled(POINT, session_key=session_key):
             return None
@@ -835,25 +836,4 @@ def _max_triggered(skills_loader: Any) -> int:
 
 def _wait_budget() -> float:
     """How long the caller's thread may wait, clamped into a sane window."""
-    try:
-        budget = float(core.timeout_secs()) + WAIT_MARGIN_SECS
-    except Exception:
-        logger.debug("skills.select: provider budget unreadable", exc_info=True)
-        return MIN_WAIT_SECS
-    if not math.isfinite(budget):
-        return MIN_WAIT_SECS
-    return min(max(budget, MIN_WAIT_SECS), MAX_WAIT_SECS)
-
-
-def _this_thread_runs_a_loop() -> bool:
-    """Whether the calling thread is itself running an event loop.
-
-    Positive identity, not a probe of the target loop: blocking this thread on a
-    cross-thread future is only safe when this thread has no loop of its own to
-    starve — and that holds for the executor worker production actually uses.
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
+    return _shared_wait_budget(margin=WAIT_MARGIN_SECS, floor=MIN_WAIT_SECS, ceiling=MAX_WAIT_SECS)

@@ -567,6 +567,9 @@ class AcpClient:
         # once per probe attempt). Dedupe so the user sees one banner per server.
         self._oauth_emitted_servers: set[str] = set()
         self._cancelled = False
+        # Something sent in this turn can have cancelled it (``types_stop.engine_cancelled``).
+        self._cancel_doubt = False
+        self._stray_cancel = False
         self._cancel_ts: float = 0.0
         # Cooperative-cancel read-grace for the CURRENT cancel. Defaults to the
         # module floor but is raised to the caller's ack budget by

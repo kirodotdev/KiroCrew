@@ -428,8 +428,9 @@ A test that waits for a child's signal file has the same race on the read side.
 rename's own handle (or a scanner's) can still refuse an open with
 `PermissionError` (errno 13, a sharing violation). Never wait on `exists()` and
 then read: make the read the predicate,
-`await async_wait_until(lambda: path.read_text(...), ignoring=(PermissionError,), off_loop=True)`
-(`test_runtime_cleanup_windows.py` `wait_for_file`).
+`await async_wait_until(lambda: path.read_text(...), ignoring=(FileNotFoundError,), off_loop=True)`.
+On Windows the wait helpers take the refused read as "not yet" by themselves (see
+"A file another process renames into place" below).
 
 The write side has the same rule: `replace_with_retry` is one attempt on the loop
 thread, so a synchronous helper that ends in a session-file rename
@@ -828,10 +829,26 @@ Three checks hold the line:
 
 - **Reader (tests).** Never wait on `p.exists` and then read `p`. Make the read the
   predicate:
-  `text = wait_until(lambda: p.read_text(encoding="utf-8"), ignoring=(FileNotFoundError, PermissionError))`,
+  `text = wait_until(lambda: p.read_text(encoding="utf-8"), ignoring=(FileNotFoundError,))`,
   or `await async_wait_until(p.read_text, off_loop=True, ignoring=...)` in a coroutine.
   An empty file reads as falsy and keeps the wait going. The flake-pattern ratchet
   counts the old shape as K23.
+- **Reader (polls).** On Windows `wait_until` and `async_wait_until` take an
+  `[Errno 13]` `PermissionError` from the predicate as "not yet" (a refusal the code
+  raises itself, with no errno, still propagates), also one a product reader wraps
+  in its own error with `raise StoreUnreadable(...) from exc` (an error raised with
+  no `from` while handling one still propagates); at the deadline it is the
+  failure's `__cause__`. So a poll of a file the code replaces needs no
+  `ignoring=(PermissionError,)`, and a new predicate cannot forget it. Two main reds
+  had this shape: a predicate read, on the loop, a file a worker thread was replacing
+  (`test_remote_release.py` on 2027-01-01 with a plain `read_text`,
+  `test_event_watch_service.py` on 2026-12-31 through `read_bytes_with_retry`, whose
+  retry is off on the loop). On POSIX the error still propagates at once. A read
+  outside a poll, a bare `assert p.read_text() == ...` right after the code wrote
+  `p`, gets no such help: read it through a poll (`test_patrol_keep.py` `_disk_read`,
+  where a debounced record write can still be replacing the file after the awaited
+  step returns), or open it with `platform_compat.open_file_for_shared_read`
+  (`test_remote_git_proxy.py`, 2026-12-14).
 - **Writer (product code).** Rename through `kiro_crew.atomic_write.replace_with_retry`
   (`rename_with_retry` for a move that must not overwrite). `test/test_bare_rename_ratchet.py`
   fails a change that adds a bare `os.replace` / `os.rename` / one-argument
@@ -6421,6 +6438,13 @@ while pending := [t for t in tasks if not t.done()]:
 
 The second form leaves out a task that failed before the wait started, so its exception
 never reaches the test. Prefer the first.
+
+A `drain()` that lives in `src/` and that tests await follows the same rule.
+`change_card_channel_posts.drain` had the WRONG form, so
+`test_change_card_channel_slack.py` and `test_change_card_channel_discord.py` each hung
+on macOS shards, inside an `asyncio.wait_for(posts.drain(), 30)` that never fired (#63912,
+fixed in #64038). A task that leaves the set in its own `finally`, before it is done, needs
+no extra yield.
 
 `kiro_crew.testing.wait.await_until(asyncio.gather(*tasks))` also yields: it waits
 through `asyncio.wait`.

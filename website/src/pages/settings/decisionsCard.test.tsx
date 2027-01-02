@@ -459,6 +459,7 @@ describe('Decisions preview card', () => {
       expect.stringContaining('Quiet check-ins: wake or skip'),
       expect.stringContaining('Browser steps: pick and check'),
       expect.stringContaining('Desktop: short tasks done fast'),
+      expect.stringContaining('One job or several parts'),
     ])
     expect(screen.getByText(/what the decision model decides while this is on/i)).toBeInTheDocument()
   })
@@ -670,8 +671,8 @@ describe('Decisions preview card', () => {
 
     // End and Home are the ends of the PROJECTED list, whatever the gateway sent.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'End' })
-    await waitFor(() => expect(openPanel()).toBe('Desktop: short tasks done fast'))
-    fireEvent.keyDown(pointRow('Desktop: short tasks done fast'), {
+    await waitFor(() => expect(openPanel()).toBe('One job or several parts'))
+    fireEvent.keyDown(pointRow('One job or several parts'), {
       key: 'Home',
     })
     await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))

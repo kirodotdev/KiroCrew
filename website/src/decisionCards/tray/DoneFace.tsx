@@ -18,9 +18,10 @@ import { ANSWER_DELAY_MS, SENT_LINE_DELAY_MS, TEXT_IN_MS, TEXT_RISE_PX } from '.
 /** *declined*: the owner will not answer, so a grey bin comes in where the tick would draw itself;
  *  *refused*: a command answered with no, where a cross does; *over*: its request was over before the answer, so
  *  *answer* says that and nothing says it was sent. *receipt*: what the answer covers and until when.
+ *  *chatNote*: which chat that is for, never cut off with a long receipt.
  *  It names the answer itself, so it stands in place of both lines. *own*: a command the owner runs
  *  themselves, so nothing went to a Bot. */
-export function DoneFace({ answer, botName, reduced, declined = false, refused = false, over = false, own = false, receipt }: { answer: string; botName: string; reduced: boolean; declined?: boolean; refused?: boolean; over?: boolean; own?: boolean; receipt?: ReactNode }) {
+export function DoneFace({ answer, botName, reduced, declined = false, refused = false, over = false, own = false, receipt, chatNote }: { answer: string; botName: string; reduced: boolean; declined?: boolean; refused?: boolean; over?: boolean; own?: boolean; receipt?: ReactNode; chatNote?: string }) {
   const { t } = useTranslation()
   const tick = useRef<HTMLSpanElement>(null)
   // Drawn by the card (`TrayCard`), on the same clock as the old content's fade-out, so
@@ -58,6 +59,7 @@ export function DoneFace({ answer, botName, reduced, declined = false, refused =
         <motion.b {...rise(ANSWER_DELAY_MS)} className={`${receipt ? 'text-[15px] leading-[1.8] line-clamp-6 [&_span]:box-decoration-clone' : over ? 'text-[15px] leading-[1.45] line-clamp-5' : 'text-[20px] leading-[1.25] line-clamp-2'} font-semibold text-text [overflow-wrap:anywhere]`}>
           {receipt ?? answer}
         </motion.b>
+        {chatNote && <motion.span {...rise(ANSWER_DELAY_MS)} data-testid="decision-done-chat" className="mt-1 max-w-full text-[13px] leading-[1.4] text-muted [overflow-wrap:anywhere]">{chatNote}</motion.span>}
         {!over && !own && !receipt && (
           <motion.span {...rise(SENT_LINE_DELAY_MS)} className="mt-[3px] max-w-full text-[13px] text-muted [overflow-wrap:anywhere]">
             {t('decisionCards.sent_to', { name: botName })}

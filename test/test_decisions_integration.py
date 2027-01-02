@@ -34,6 +34,7 @@ from test_decisions_points import _record_select_waits
 
 from kiro_crew import decisions as core
 from kiro_crew.decisions.points import skills_select as sel
+from kiro_crew.decisions.points import work_size
 from kiro_crew.decisions.types import Answer
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
@@ -72,6 +73,12 @@ def tree(tmp_path):
     _write_skill(root, BASELINE, triggers="zebra, giraffe", description="animal work")
     _write_skill(root, WIDENED, triggers="quarterly invoice", description="billing")
     return root
+
+
+@pytest.fixture(autouse=True)
+def _only_skills_select(_floor_monkeypatch):
+    """The same message asks ``work.size`` too: off here, so every call counted is this point's."""
+    _floor_monkeypatch.setattr(work_size, "estimate", lambda *_args, **_kwargs: None)
 
 
 @pytest.fixture(autouse=True)

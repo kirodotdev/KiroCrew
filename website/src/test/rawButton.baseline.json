@@ -177,7 +177,7 @@
   "src/components/VoiceSpeedControl.tsx": 1,
   "src/components/VoiceStatusBar.tsx": 6,
   "src/components/WebAppArtifactCard.tsx": 5,
-  "src/components/WebPreviewPanel.tsx": 10,
+  "src/components/WebPreviewPanelView.tsx": 10,
   "src/components/WebPreviewPanelNativeSurface.tsx": 7,
   "src/components/WeekGrid.tsx": 2,
   "src/components/WelcomeView.tsx": 1,

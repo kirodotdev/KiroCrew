@@ -43,7 +43,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.launch import AcpNodeMissing
-from kiro_crew.acp.npm_windows_shim import shim_script
+from kiro_crew.acp.npm_windows_shim import shim_node, shim_script
 from kiro_crew.constants import format_node_version, parse_node_version
 
 __all__ = [
@@ -242,29 +242,21 @@ def _too_old_issue(
 def _windows_npm_node(pi_bin: str, search_path: str, pathext: str, label: str) -> PiNodeChoice:
     """The Node and script npm's ``.cmd`` shim *pi_bin* would run, each by full path.
 
-    The ``node.exe`` beside the shim, as the shim asks first, else the ``node`` on
-    *search_path*. With neither, the shim could only find one in the project folder, so
-    the launch is refused (:class:`~kiro_crew.acp.launch.AcpNodeMissing`). Anything but
-    npm's own shim is left as it is.
-
-    PATH is read as ``cmd.exe`` reads it: a folder may be quoted, and *pathext* orders
-    the suffixes, less the ``.JS`` npm's shim takes out. A relative folder would name one
-    in the project, so it is skipped.
+    With no Node (:func:`~kiro_crew.acp.npm_windows_shim.shim_node`), the shim could only
+    find one in the project folder, so the launch is refused
+    (:class:`~kiro_crew.acp.launch.AcpNodeMissing`). Anything but npm's own shim is left
+    as it is.
     """
     script = shim_script(pi_bin, npm_only=True)
     if script is None:
         return PiNodeChoice()
-    candidates = [os.path.join(os.path.dirname(pi_bin), "node.exe")]
-    suffixes = (pathext or ".EXE;.BAT;.CMD").lower().split(";")
-    for folder in filter(os.path.isabs, (p.strip('"') for p in search_path.split(os.pathsep))):
-        candidates += (os.path.join(folder, _NODE + s) for s in suffixes if s not in ("", ".js"))
-    node = next(filter(os.path.isfile, candidates), None)
+    node = shim_node(pi_bin, search_path, pathext)
     if node is None:
         raise AcpNodeMissing(
             f"{label} needs Node.js, but none is on the session's PATH. Install Node.js, "
             "then start a new chat."
         )
-    return PiNodeChoice(argv=(os.path.abspath(node), script))
+    return PiNodeChoice(argv=(node, script))
 
 
 def choose_pi_node(

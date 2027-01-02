@@ -453,6 +453,22 @@ def _unattended_tool_words(tool: str) -> str:
     return f"{tool} ({words})"
 
 
+def not_given_lines(
+    manifest: AppManifest,
+    header: str = "  Not given: waits for you on the app's page in the dashboard:",
+) -> list[str]:
+    """The lines naming the ``crewApi`` scopes an install from the terminal leaves not
+    given: it shows no box to tick, so each ``TICKED_ONLY_SCOPES`` scope the app asks for
+    waits for the owner on the app's page. None when there is none. *header*: the
+    first line, for a summary that does not know whether the owner gave them since."""
+    from kiro_crew.apps.crew_api_grant import TICKED_ONLY_SCOPES, crew_api_grant_entries
+
+    asked = crew_api_grant_entries(manifest.permissions)["crewApi"]
+    if not (not_given := [s for s in asked if s in TICKED_ONLY_SCOPES]):
+        return []
+    return [header] + [f"             {scope}" for scope in not_given]
+
+
 def format_permissions_summary(manifest: AppManifest) -> str:
     """Format a human-readable permissions summary for display during install."""
     perms = manifest.permissions
@@ -517,12 +533,21 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             the app gets their redacted output, never your token:")
         lines.extend(f"             {command}" for command in perms.githubCli)
     if perms.crewApi:
-        from kiro_crew.apps.crew_api_grant import installed_scopes, unattended_tools
+        from kiro_crew.apps.crew_api_grant import (
+            TICKED_ONLY_SCOPES,
+            installed_scopes,
+            unattended_tools,
+        )
 
-        if crew_scopes := installed_scopes(perms.crewApi):
+        every_scope = installed_scopes(perms.crewApi)
+        if crew_scopes := [s for s in every_scope if s not in TICKED_ONLY_SCOPES]:
             lines.append("  Crew API:  calls the Crew API as itself with these scopes, from its")
             lines.append("             backend; it reaches only what its own grant made:")
             lines.extend(f"             {scope}" for scope in crew_scopes)
+        # Shown for an app already installed too, whose owner may have given them since.
+        lines.extend(
+            not_given_lines(manifest, "  Optional:  given only once you tick it on the app's page:")
+        )
         if crew_tools := unattended_tools(perms.crewApi):
             where = " and in work it gives its own Bots" if perms.members else ""
             lines.append(f"  Unasked:   in the chats it starts{where},")
@@ -530,8 +555,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             lines.append("             every other call follows your usual approval rules:")
             lines.extend(f"             {_unattended_tool_words(tool)}" for tool in crew_tools)
             if perms.members:
-                lines.append("             Its Bots' work does so only once you have approved that")
-                lines.append("             for them; the app's page shows what still waits.")
+                lines.append("             In work it gives its own Bots, it does so only once")
+                lines.append("             you have approved that too;")
+                lines.append("             the app's page shows what still waits.")
     if perms.awsCli:
         lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
         lines.append("             that costs money runs only after you confirm that service")

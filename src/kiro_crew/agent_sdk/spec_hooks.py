@@ -1061,17 +1061,16 @@ def _user_dir_origin(agents_dir: Path) -> str:
     (``agent_spec_format.spec_suffix``), so a ``Foo.JSON`` link a case-insensitive
     filesystem serves as ``foo.json`` counts too.
     """
-    from kiro_crew.agent_spec_format import spec_suffix
+    from kiro_crew.agent_spec_format import is_agent_spec_name
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
         root = agents_dir.resolve(strict=True)
         if root != kiro_agents_dir().resolve(strict=True):
             return "project"  # only the kiro agents tree is sealed read-only
-        for entry in agents_dir.iterdir():
-            if spec_suffix(entry) is None:
-                continue
-            if entry.is_symlink():
+        # The directory read says which entries are links, so no entry costs a stat.
+        with os.scandir(agents_dir) as entries:
+            if any(is_agent_spec_name(entry.name) and entry.is_symlink() for entry in entries):
                 return "project"
     except OSError:
         return "project"

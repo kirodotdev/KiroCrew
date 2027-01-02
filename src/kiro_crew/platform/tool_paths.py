@@ -510,10 +510,11 @@ def is_document_writing_tool(tool_name: str | None, mcp_server_name: str | None)
 #: ``content`` into the knowledge library as the document body. The spawn tools
 #: hand their brief to a sub-agent MODEL as its prompt: ``spawn_run``'s
 #: ``task`` and each ``tasks`` entry (a prompt string, or an object's
-#: ``task``), ``spawn_continue``'s ``task``, ``spawn_steer``'s ``message`` and
-#: each ``spawn_sub_agents`` ``agents`` entry's ``prompt``. The host runs none
-#: of that text; whatever the sub-agent then runs is its own tool call and
-#: goes through its own deny gate.
+#: ``task``), ``spawn_continue``'s ``task``, ``spawn_steer``'s ``message``,
+#: each ``spawn_sub_agents`` ``agents`` entry's ``prompt``, and the
+#: ``shared_brief`` that ``spawn_run`` and ``spawn_sub_agents`` add to each of
+#: their prompts. The host runs none of that text; whatever the sub-agent then
+#: runs is its own tool call and goes through its own deny gate.
 #:
 #: The same holds for the other core tools whose field is a prompt for a
 #: model or text for a person, never a command line:
@@ -555,10 +556,12 @@ def is_document_writing_tool(tool_name: str | None, mcp_server_name: str | None)
 MCP_DOCUMENT_BODY_FIELDS: Mapping[tuple[str, str], frozenset[str]] = MappingProxyType(
     {
         ("kirocrew-core", "knowledge_add_document"): frozenset({"content"}),
-        ("kirocrew-core", "spawn_run"): frozenset({"task", "tasks[]", "tasks[].task"}),
+        ("kirocrew-core", "spawn_run"): frozenset(
+            {"task", "tasks[]", "tasks[].task", "shared_brief"}
+        ),
         ("kirocrew-core", "spawn_continue"): frozenset({"task"}),
         ("kirocrew-core", "spawn_steer"): frozenset({"message"}),
-        ("kirocrew-core", "spawn_sub_agents"): frozenset({"agents[].prompt"}),
+        ("kirocrew-core", "spawn_sub_agents"): frozenset({"agents[].prompt", "shared_brief"}),
         ("kirocrew-cron", "cron_add"): frozenset({"message"}),
         ("kirocrew-core", "send_message"): frozenset({"text", "title"}),
         ("kirocrew-core", "update_message"): frozenset({"text"}),
