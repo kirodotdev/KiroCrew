@@ -257,11 +257,27 @@ def _remote_forget() -> int:
     return 0
 
 
+def _unreadable_state(exc: Exception, as_json: bool, action: str) -> int:
+    """Report state that could not be read or saved the way ``forget`` and ``off`` do.
+
+    One line on stderr, or ``{"ok": false, "error": ...}`` for ``--json``, and exit 2,
+    so a caller can tell it from exit 1 (no such computer) and from a crash.
+    """
+    if as_json:
+        _print({"ok": False, "error": str(exc)})
+    else:
+        print(f"could not {action}: {exc}", file=sys.stderr)
+    return 2
+
+
 def _remote_devices(as_json: bool) -> int:
     from kiro_crew.connected_computers.devices import DeviceRegistry
-    from kiro_crew.connected_computers.vault_doc import open_vault
+    from kiro_crew.connected_computers.vault_doc import VaultDocError, open_vault
 
-    rows = [r.public() for r in DeviceRegistry(open_vault()).list()]
+    try:
+        rows = [r.public() for r in DeviceRegistry(open_vault()).list()]
+    except VaultDocError as exc:
+        return _unreadable_state(exc, as_json, "list the enrolled computers")
     if as_json:
         _print({"devices": rows})
     else:
@@ -272,10 +288,13 @@ def _remote_devices(as_json: bool) -> int:
 
 def _remote_end(device_id: str, *, remove: bool) -> int:
     from kiro_crew.connected_computers.devices import DeviceRegistry
-    from kiro_crew.connected_computers.vault_doc import open_vault
+    from kiro_crew.connected_computers.vault_doc import VaultDocError, open_vault
 
-    registry = DeviceRegistry(open_vault())
-    record = (registry.remove if remove else registry.revoke)(device_id)
+    try:
+        registry = DeviceRegistry(open_vault())
+        record = (registry.remove if remove else registry.revoke)(device_id)
+    except VaultDocError as exc:
+        return _unreadable_state(exc, False, f"{'remove' if remove else 'revoke'} {device_id!r}")
     if record is None:
         print(f"no computer {device_id!r} is enrolled here", file=sys.stderr)
         return 1
@@ -292,7 +311,12 @@ def _store() -> Any:
 
 
 def _local_status(as_json: bool) -> int:
-    rows = [g.public() for g in _store().list()]
+    from kiro_crew.connected_computers.vault_doc import VaultDocError
+
+    try:
+        rows = [g.public() for g in _store().list()]
+    except VaultDocError as exc:
+        return _unreadable_state(exc, as_json, "list this computer's grants")
     if as_json:
         _print({"grants": rows})
     else:
@@ -369,9 +393,14 @@ def _local_reset_protection() -> int:
     if input("Type reset to continue, anything else to cancel: ").strip() != "reset":
         print("Cancelled; nothing changed.")
         return 1
-    store = _store()
-    with as_caller("cli"):
-        ended = store.reset_protection()
+    from kiro_crew.connected_computers.vault_doc import VaultDocError
+
+    try:
+        store = _store()
+        with as_caller("cli"):
+            ended = store.reset_protection()
+    except VaultDocError as exc:
+        return _unreadable_state(exc, False, "reset protection")
     print(f"Turned off {len(ended)} grant(s) and reset protection. Nothing was deleted.")
     return 0
 
