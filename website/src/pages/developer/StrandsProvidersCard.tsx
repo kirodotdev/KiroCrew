@@ -432,11 +432,8 @@ function EntryEditor({
         // Read-only while the save runs: it already took the key typed before it.
         readOnly={busy}
       />
-      {keyDetached && (
-        <p className="m-0 text-xs text-muted" data-testid="strands-provider-key-detached-note">
-          Enter a key for this provider. Your previous key stays saved.
-        </p>
-      )}
+
+
       {wireTakesBaseUrl(wire) && (
         <div className="flex flex-col gap-1" data-testid="strands-provider-headers">
           <div className="flex items-center gap-1.5">

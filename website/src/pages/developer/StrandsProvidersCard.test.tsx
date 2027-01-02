@@ -477,7 +477,6 @@ describe('StrandsProvidersCard', () => {
     expect(within(editor).queryByRole('button', { name: /Undo/i })).toBeNull()
     expect((within(editor).getByLabelText('Base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com')
     expect((within(editor).getByLabelText('API key') as HTMLInputElement).value).toBe('')
-    expect(within(editor).getByTestId('strands-provider-key-detached-note').textContent).toContain('Your previous key stays saved.')
     fireEvent.change(within(editor).getByLabelText('API key'), { target: { value: 'sk-deepseek-new' } })
     fireEvent.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(config.agent.strands_providers![0].base_url).toBe('https://api.deepseek.com'))
