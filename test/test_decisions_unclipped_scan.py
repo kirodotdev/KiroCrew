@@ -168,31 +168,48 @@ def test_a_long_description_with_no_key_is_cut_at_the_cap():
     assert rows == [{"key": "k", "description": description[: cap - 1] + "\u2026"}]
 
 
-#: A short vendor key: the gate's own spelling reads it, and the redactors leave it.
+#: A plain vendor key: the prefix and one run. The rule table reads it, so the redactors
+#: mask it before any cut is reached, and the gate refuses the request either way.
 _SHORT_KEY = "sk-" + "a1B2c3D4e5" * 3
 
-
-def test_the_redactors_leave_the_short_key_that_the_gate_reads():
-    assert _SHORT_KEY in recall_mod.scrubbed(_SHORT_KEY, 100)
-    assert _SHORT_KEY in keep_mod.redacted(_SHORT_KEY, None)
-    assert gate_mod.scrub_reason("", [], unclipped=_SHORT_KEY) == gate_mod.ERROR_SCRUBBED_CREDENTIAL
-
-
-def test_a_key_the_memory_clip_after_redaction_would_halve_is_cut_off_whole():
-    assert recall_mod.scrubbed("w " * 25 + _SHORT_KEY + " tail", 60) == "w " * 25 + "\u2026"
-    assert recall_mod.scrubbed("w " * 100, 60) == "w " * 29 + "w\u2026", "a long text is clipped"
-
-
-#: Keys the redactors leave that are longer than a window of 91 characters.
+#: Keys the redactors leave, and longer than a window of 91 characters. Their run stops at
+#: a separator well inside them, so no row's body reaches its floor: the gate's own
+#: spellings are still the only thing that names these, which is what they are here for.
 _LONG_KEYS = [
     "sk-ant-oat01-" + ("a1B2c3D4e5" * 10)[:95],
     "sk-ant-sid02-" + ("a1B2c3D4e5" * 12)[:118],
 ]
 
 
+def test_the_plain_key_is_masked_and_the_gate_reads_the_keys_left_to_it():
+    assert _SHORT_KEY not in recall_mod.scrubbed(_SHORT_KEY, 100)
+    assert _SHORT_KEY not in keep_mod.redacted(_SHORT_KEY, None)
+    assert gate_mod.scrub_reason("", [], unclipped=_SHORT_KEY) == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+    for key in _LONG_KEYS:
+        assert key in recall_mod.scrubbed(key, 200), "the redactors leave this key"
+        assert key in keep_mod.redacted(key, None), "the redactors leave this key"
+        assert gate_mod.scrub_reason("", [], unclipped=key) == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+
+
+def test_a_key_the_memory_clip_after_redaction_would_halve_keeps_no_part_of_it():
+    scrubbed = recall_mod.scrubbed("w " * 25 + _SHORT_KEY + " tail", 60)
+    assert _no_part_of(_SHORT_KEY, scrubbed), scrubbed
+    assert recall_mod.scrubbed("w " * 100, 60) == "w " * 29 + "w\u2026", "a long text is clipped"
+
+
+def _no_part_of(key: str, text: str) -> bool:
+    """Whether *text* holds no readable stretch of *key*'s body.
+
+    The cut keeps no part of a key the redactors leave; a key they mask is replaced, and
+    the tag may sit where the cut would have been. Either way nothing of the body reads.
+    """
+    body = key[3:]
+    return all(body[i : i + 8] not in text for i in range(max(1, len(body) - 7)))
+
+
 @pytest.mark.parametrize("key", [_SHORT_KEY, *_LONG_KEYS])
 def test_no_compaction_cut_keeps_part_of_a_key(key):
-    assert keep_mod.redacted("w " * 25 + key + " tail", 60) == "w " * 25 + "\u2026"
+    assert _no_part_of(key, keep_mod.redacted("w " * 25 + key + " tail", 60))
     assert keep_mod.redacted("w " * 100, 60) == "w " * 29 + "w\u2026", "a long text is clipped"
     for text in ("w " * 15 + key + " y" * 100, "w " * 100 + key + " y" * 15):
         for share in (0.2, 0.3, 0.5, 0.7):
@@ -205,10 +222,10 @@ def test_no_compaction_cut_keeps_part_of_a_key(key):
 def test_a_stored_criterion_cut_inside_a_key_keeps_no_part_of_it(key):
     cap = wake_mod.MAX_CRITERION_CHARS
     text = ("w " * cap)[: cap - 20] + key + " end"
-    kept = ("w " * cap)[: cap - 20] + "\u2026"
-    assert judge_mod.criteria_of({"wake_when": text, "quiet_when": text}) == (kept, kept)
+    wake_when, quiet_when = judge_mod.criteria_of({"wake_when": text, "quiet_when": text})
+    assert _no_part_of(key, wake_when) and _no_part_of(key, quiet_when)
     spec = store_loader.scrubbed_judge_spec({"wake_when": text})
-    assert spec == {"wake_when": kept}
+    assert _no_part_of(key, spec["wake_when"])
 
 
 # A few places inside every key of the corpus, at each point that cuts text the gate is
@@ -279,13 +296,15 @@ def test_a_memory_the_clip_leaves_nothing_of_is_not_asked_about_and_is_kept():
     assert recall_mod.surviving_rows(rows, screened, []) == [rows[0]]
 
 
-# Vendor keys the redactors leave whole and only the gate's scan reads.
-_LEFT_KEYS = [_SHORT_KEY] + [
+# Vendor keys the redactors leave whole and only the gate's scan reads. The plain form of
+# the first prefix is not among them: the rule table reads that one, and
+# ``test_the_plain_key_is_masked_and_the_gate_reads_the_keys_left_to_it`` holds it.
+_LEFT_KEYS = [
     prefix + ("a1B2c3D4e5" * 12)[:120] for prefix in ("sk-ant-", "github_pat_", "glpat-", "npm_")
 ]
 
 
-@pytest.mark.parametrize("key", _LEFT_KEYS, ids=["sk", "sk-ant", "github_pat", "glpat", "npm"])
+@pytest.mark.parametrize("key", _LEFT_KEYS, ids=["sk-ant", "github_pat", "glpat", "npm"])
 def test_a_memory_snippet_cut_inside_a_key_the_redactors_leave_sends_no_part_of_it(key):
     cap = recall_mod.MAX_SNIPPET_CHARS
     assert recall_mod.scrubbed(key, len(key)) == key, "the redactors read this key"
