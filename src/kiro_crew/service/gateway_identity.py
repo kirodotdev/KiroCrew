@@ -71,6 +71,28 @@ def _identity(*, selected: bool) -> Identity:
     return judge(pids, {os.getpid(), os.getppid()})
 
 
+def service_runs_pid(pid: int) -> bool:
+    """Whether every running kirocrew unit's main pid is *pid* or its launcher.
+
+    ``service_identity`` for another process: the proof ``service disable`` asks
+    that the gateway whose data home it marks is the one it stops. Anything not
+    proven (no unit pid read, a query that failed) is False.
+    """
+    from kiro_crew.service import common
+
+    plat = common.current_platform()
+    try:
+        if plat == common.Platform.SYSTEMD:
+            pids = _systemd_main_pids(False)
+        elif plat == common.Platform.LAUNCHD:
+            pids = _launchd_pids(every_domain=True)
+        else:
+            return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return judge(pids, {pid, platform_compat.get_ppid(pid)}) == "service"
+
+
 def is_this_gateway(main_pid: int) -> bool:
     """Whether a unit or agent whose main process is *main_pid* runs this gateway.
 
@@ -148,7 +170,7 @@ def _systemd_main_pids(selected: bool) -> list[int]:
     return pids
 
 
-def _launchd_pids(selected: bool) -> list[int]:
+def _launchd_pids(selected: bool = False, *, every_domain: bool = False) -> list[int]:
     """``pid`` of the agent in the one domain ``macos.restart()`` would kickstart.
 
     The same walk as that restart: the domains in its order, skipping one that
@@ -156,6 +178,10 @@ def _launchd_pids(selected: bool) -> list[int]:
     A job in a later domain is never restarted, so it does not count. A domain
     whose ``print`` fails ends the walk with nothing read, as ``restart()``
     would refuse there. With *selected*, an agent whose pid is not read is a 0.
+
+    ``every_domain`` reads every domain ``service disable`` boots out instead:
+    a loaded job with no ``pid`` (a ``gui/<uid>`` copy that exited beside a
+    running ``user/<uid>`` one) does not end the walk.
     """
     from kiro_crew.pod import launchd as pod_launchd
     from kiro_crew.service import macos
@@ -169,6 +195,7 @@ def _launchd_pids(selected: bool) -> list[int]:
     launchctl = platform_compat.trusted_system_bin("launchctl")
     if launchctl is None:
         return unread
+    pids: list[int] = []
     for domain in macos._legacy_domains():
         try:
             res = subprocess.run(
@@ -186,8 +213,11 @@ def _launchd_pids(selected: bool) -> list[int]:
         if res.returncode != 0:
             return unread
         pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
-        return [pid] if pid else unread
-    return []
+        if not every_domain:
+            return [pid] if pid else unread
+        if pid:
+            pids.append(pid)
+    return pids
 
 
 def _as_pid(raw: str) -> int:

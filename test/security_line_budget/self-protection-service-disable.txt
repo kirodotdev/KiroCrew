@@ -1,0 +1,2 @@
++44
+The self-protection-service-disable floor: kirocrew service disable stops this gateway and keeps it down at boot or login, so an agent shell is refused it like stop and service uninstall, while its help forms alone (the help flag in any position) stay allowed. One matcher in argv_floor_self_service with its help forms kept local, using the shared subcommand matcher's words hook, plus floor wiring, exports and refusal text.

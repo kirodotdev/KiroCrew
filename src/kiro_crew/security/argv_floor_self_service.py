@@ -18,7 +18,12 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 
 from . import shell_normalizer as _shell_normalizer
-from .argv_floor_self import _self_cli_operands, _self_floor_can_fire, _self_subcommand_frames
+from .argv_floor_self import (
+    _matches_self_subcommand,
+    _self_cli_operands,
+    _self_floor_can_fire,
+    _self_subcommand_frames,
+)
 from .shell_normalizer import _argv_programs, _data_consumer_exempt
 
 #: The service managers whose verbs this floor reads.
@@ -202,3 +207,29 @@ def _is_self_service_manager_stop(text_lower: str) -> bool:
             ):
                 return True
     return False
+
+
+def _is_self_service_disable(text_lower: str) -> bool:
+    """``kirocrew service disable`` behind interposed shell dressing.
+
+    It stops the gateway's service and keeps it from starting at boot or login,
+    so it belongs with the stop family, beside ``service uninstall``. Its help forms
+    alone (``service``, ``disable`` and ``--help`` or ``-h`` in any order, nothing
+    else) stop nothing and are allowed, per invocation: a refused invocation beside it in the
+    same command is still refused. Kept here because ``argv_floor_self`` is at its
+    line cap.
+    """
+    # The help words in any order (`service disable --help`, `service --help disable`,
+    # `--help service disable`): argparse prints a help and exits before any action.
+    # Nothing else may ride along, so a help flag beside another word is still refused.
+    help_flags = ("--help", "-h")
+
+    def is_help_form(words: "list[str]") -> bool:
+        rest = [w for w in words if w not in help_flags]
+        return rest == ["service", "disable"] and len(rest) < len(words)
+
+    def stops_service(words: "list[str]") -> bool:
+        operands = [w for w in words if w and not w.startswith("-")]
+        return operands[:2] == ["service", "disable"] and not is_help_form(words)
+
+    return _matches_self_subcommand(text_lower, ("service", "disable"), stops_service)
