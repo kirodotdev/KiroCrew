@@ -106,7 +106,7 @@ def warn_if_channel_uncredentialed(
     )
 
 
-def warn_if_wecom_uncredentialed(cfg_enabled: bool, bot_id: str, secret: str) -> None:
+def warn_if_wecom_uncredentialed(cfg_enabled: bool, wecom_bot_id: str, secret: str) -> None:
     """WeCom-shaped wrapper over :func:`warn_if_channel_uncredentialed`.
 
     Preserves the public contract (pinned by
@@ -121,7 +121,7 @@ def warn_if_wecom_uncredentialed(cfg_enabled: bool, bot_id: str, secret: str) ->
         "wecom",
         "WeCom",
         cfg_enabled,
-        (("WECOM_BOT_ID", bool(bot_id)), ("WECOM_SECRET", bool(secret))),
+        (("WECOM_BOT_ID", bool(wecom_bot_id)), ("WECOM_SECRET", bool(secret))),
     )
 
 
@@ -154,7 +154,7 @@ async def maybe_start_wecom(orch: "GatewayOrchestrator") -> "WeComClient | None"
         )
         wecom_cfg = _wecom_section(orch)
         client = WeComClient(
-            bot_id=orch._wecom_bot_id,
+            wecom_bot_id=orch._wecom_bot_id,
             secret=orch._wecom_secret,
             ws_url=wecom_cfg.ws_url,
             proxy=proxy,

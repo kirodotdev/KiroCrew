@@ -53,7 +53,7 @@ def _clean_team_registry(_floor_monkeypatch: pytest.MonkeyPatch):
         "_allowed_team_ids",
         "_allowlist_configured",
         "_configured_ids",
-        "_validated_self_bot_id",
+        "_validated_self_slack_bot_id",
         "_validated_self_user_id",
     ):
         if hasattr(enterprise, name):

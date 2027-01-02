@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from kiro_crew.security import audit_injection_dropped, contains_injection, redact
-from kiro_crew.slack.enterprise import validated_self_bot_id
+from kiro_crew.slack.enterprise import validated_self_slack_bot_id
 from kiro_crew.slack.events_block_text import _SLACK_BLOCK_FALLBACKS, _extract_blocks_text
 
 if TYPE_CHECKING:
@@ -169,17 +169,17 @@ def _ts(value: object) -> float:
         return 0.0
 
 
-def _is_own(msg: dict, own_bot_id: str) -> bool:
-    return bool(own_bot_id) and msg.get("bot_id") == own_bot_id
+def _is_own(msg: dict, own_slack_bot_id: str) -> bool:
+    return bool(own_slack_bot_id) and msg.get("bot_id") == own_slack_bot_id
 
 
-def _author(msg: dict, own_bot_id: str) -> str:
+def _author(msg: dict, own_slack_bot_id: str) -> str:
     """Who posted *msg*, at most :data:`AUTHOR_CAP` characters."""
-    return _author_name(msg, own_bot_id)[:AUTHOR_CAP]
+    return _author_name(msg, own_slack_bot_id)[:AUTHOR_CAP]
 
 
-def _author_name(msg: dict, own_bot_id: str) -> str:
-    if _is_own(msg, own_bot_id):
+def _author_name(msg: dict, own_slack_bot_id: str) -> str:
+    if _is_own(msg, own_slack_bot_id):
         return "you (this app)"
     if msg.get("bot_id"):
         profile = msg.get("bot_profile") or {}
@@ -213,7 +213,7 @@ def _body(msg: dict) -> str:
 
 def _line(
     msg: dict,
-    own_bot_id: str,
+    own_slack_bot_id: str,
     *,
     session_key: str,
     channel: str,
@@ -227,7 +227,7 @@ def _line(
     text = redact(_body(msg)).strip() or "[no text]"
     if len(text) > text_cap:
         text = text[:text_cap] + "…[truncated]"
-    line = f"[{when}] {redact(_author(msg, own_bot_id))}: {text}"
+    line = f"[{when}] {redact(_author(msg, own_slack_bot_id))}: {text}"
     # Screened as one string: the author name is as attacker-settable as the text.
     if contains_injection(line):
         audit_injection_dropped(
@@ -286,7 +286,7 @@ async def replies_since_last_turn(
     # message, so an empty answer is the client's swallowed failure, not a thread.
     if not msgs:
         return _NOT_READ
-    own = validated_self_bot_id()
+    own = validated_self_slack_bot_id()
     floor = max(_ts(thread_ts), _ts(since))
     ceiling = _ts(msg_ts)
     replies = [m for m in msgs or [] if isinstance(m, dict) and floor < _ts(m.get("ts")) < ceiling]
@@ -376,7 +376,7 @@ async def channel_messages_before(
     spoken.sort(key=lambda m: _ts(m.get("ts")))
     if not spoken:
         return None
-    own = validated_self_bot_id()
+    own = validated_self_slack_bot_id()
     omitted = max(0, len(spoken) - CHANNEL_MAX_MESSAGES)
     kept: list[str] = []
     used = len(_omitted_channel_header(len(spoken)).encode("utf-8")) + 1

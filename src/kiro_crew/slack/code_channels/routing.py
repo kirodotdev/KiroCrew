@@ -101,10 +101,10 @@ def _self_user_id() -> str:
     return validated_self_user_id()
 
 
-def _self_bot_id() -> str:
-    from kiro_crew.slack.enterprise import validated_self_bot_id
+def _self_slack_bot_id() -> str:
+    from kiro_crew.slack.enterprise import validated_self_slack_bot_id
 
-    return validated_self_bot_id()
+    return validated_self_slack_bot_id()
 
 
 #: The Slack client the message being dispatched was read with (:func:`dispatch`).
@@ -614,7 +614,7 @@ def _opened_a_channel(event: dict[str, Any]) -> bool:
     """Whether this very message already decided to open a code channel."""
     route = store().get_route(
         session_id_for(
-            _self_bot_id(),
+            _self_slack_bot_id(),
             str(event.get("team") or ""),
             str(event.get("channel") or ""),
             str(event.get("ts") or ""),
@@ -1087,7 +1087,7 @@ async def _wait_for_creation(
     # The binding's team is the one its creator keyed the barrier with; an event
     # from a shared or Grid sender can name another.
     team = str((binding.team_id if binding is not None else "") or event.get("team") or "")
-    sid = session_id_for(_self_bot_id(), team, origin_channel, origin_ts)
+    sid = session_id_for(_self_slack_bot_id(), team, origin_channel, origin_ts)
     pending = _creating.get(sid)
     if pending is not None:
         try:
@@ -1538,7 +1538,7 @@ async def maybe_open_code_channel(
     if state is None or client is None or not clean_text.strip():
         return False
 
-    session_id = session_id_for(_self_bot_id(), team_id, channel, msg_ts)
+    session_id = session_id_for(_self_slack_bot_id(), team_id, channel, msg_ts)
     route = store().get_route(session_id)
     if (route is None or not route.decision) and new_channel_refusal():
         # No channel could be opened for it (see below): skip the classifier.

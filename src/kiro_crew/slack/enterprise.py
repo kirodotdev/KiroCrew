@@ -44,7 +44,7 @@ _validated_enterprise_id: str = ""
 # was unavailable — the admission then fails CLOSED (trusts nobody), because
 # a trust feature without verifiable self identity cannot apply its
 # self-exclusion.
-_validated_self_bot_id: str = ""
+_validated_self_slack_bot_id: str = ""
 
 # The gateway's own Slack USER id (``auth.test`` ``user_id``), the id a human
 # writes as ``<@U…>`` to address this bot. Empty when auth.test was unavailable;
@@ -475,7 +475,7 @@ def validate_enterprise(
         _revalidation_hold = (
             _allowlist_configured,
             frozenset(_allowed_team_ids),
-            _validated_self_bot_id,
+            _validated_self_slack_bot_id,
             _validated_self_user_id,
         )
         try:
@@ -513,7 +513,7 @@ def _validate_enterprise_unheld(
     another edition implements against a different allowlist source.
     """
     global _validated_team_id, _validated_enterprise_id, _allowed_team_ids
-    global _allowlist_configured, _validated_self_bot_id, _configured_ids
+    global _allowlist_configured, _validated_self_slack_bot_id, _configured_ids
     global _validated_self_user_id
 
     # Clear stale state before re-validating.
@@ -521,7 +521,7 @@ def _validate_enterprise_unheld(
     _validated_enterprise_id = ""
     _allowed_team_ids = set()
     _allowlist_configured = False
-    _validated_self_bot_id = ""
+    _validated_self_slack_bot_id = ""
     _validated_self_user_id = ""
     _configured_ids = set()
 
@@ -631,7 +631,7 @@ def _validate_enterprise_unheld(
     # the trusted-bot admission can refuse the gateway's own id (self-reply
     # loop guard). str() defends against a non-string field in a degraded
     # response.
-    _validated_self_bot_id = str(resp.get("bot_id") or "")
+    _validated_self_slack_bot_id = str(resp.get("bot_id") or "")
     _validated_self_user_id = str(resp.get("user_id") or "")
     degraded = _load_allowed_team_ids()
     if extra and degraded:
@@ -783,7 +783,7 @@ def note_workspace_connected(connected: bool) -> None:
     _workspace_connected = connected is True
 
 
-def validated_self_bot_id() -> str:
+def validated_self_slack_bot_id() -> str:
     """The gateway's own bot_id from startup ``auth.test`` ("" when unavailable).
 
     Zero-cost in-memory read.  Consulted by the trusted-bot admission so the
@@ -795,7 +795,7 @@ def validated_self_bot_id() -> str:
     validation takes for an allowlist with unverifiable workspace identity.
     """
     held = _revalidation_hold
-    return held[2] if held is not None else _validated_self_bot_id
+    return held[2] if held is not None else _validated_self_slack_bot_id
 
 
 def validated_self_user_id() -> str:
@@ -814,17 +814,17 @@ def set_validated_self_identity(bot_id: str = "", user_id: str = "") -> None:
 
     An edition whose :class:`~kiro_crew.platform.interfaces.SlackEnterpriseGate`
     replaces :func:`validate_enterprise` never runs this module's own caching, so
-    :func:`validated_self_bot_id` stays empty and the trusted-bot admission refuses
+    :func:`validated_self_slack_bot_id` stays empty and the trusted-bot admission refuses
     every listed peer bot. Such a gate calls this with no arguments before it
     re-validates, so a failed re-validation cannot keep a stale identity, and with
     the ``auth.test`` ``bot_id``/``user_id`` once the workspace is verified.
     """
-    global _validated_self_bot_id, _validated_self_user_id
-    _validated_self_bot_id = str(bot_id or "")
+    global _validated_self_slack_bot_id, _validated_self_user_id
+    _validated_self_slack_bot_id = str(bot_id or "")
     _validated_self_user_id = str(user_id or "")
 
 
-def trusted_bot_admission(bot_id: str, trusted_ids: Container[str]) -> tuple[bool, str]:
+def trusted_bot_admission(slack_bot_id: str, trusted_ids: Container[str]) -> tuple[bool, str]:
     """Decide whether a bot-authored event is admitted, and why it is not.
 
     Returns ``(from_trusted_bot, deny_error)``.  ``deny_error`` is non-empty
@@ -842,7 +842,7 @@ def trusted_bot_admission(bot_id: str, trusted_ids: Container[str]) -> tuple[boo
       admitting it would make every reply re-enter as fresh input, a self-reply
       loop.
     - **Unverified self identity fails closed.** When startup ``auth.test`` did
-      not run or failed, :func:`validated_self_bot_id` is empty and the
+      not run or failed, :func:`validated_self_slack_bot_id` is empty and the
       self-exclusion above cannot be applied, so nobody is trusted — the same
       posture enterprise validation takes for an allow-list it cannot bind to a
       verified workspace.
@@ -857,16 +857,19 @@ def trusted_bot_admission(bot_id: str, trusted_ids: Container[str]) -> tuple[boo
     Loop bounding (the per-thread trusted-bot turn cap) is the dispatch layer's
     job; this decides admissibility only.
     """
-    self_bot_id = validated_self_bot_id()
-    is_own_bot = bool(bot_id) and bot_id == self_bot_id
+    self_slack_bot_id = validated_self_slack_bot_id()
+    is_own_bot = bool(slack_bot_id) and slack_bot_id == self_slack_bot_id
     from_trusted_bot = (
-        bool(bot_id) and bool(self_bot_id) and not is_own_bot and bot_id in trusted_ids
+        bool(slack_bot_id)
+        and bool(self_slack_bot_id)
+        and not is_own_bot
+        and slack_bot_id in trusted_ids
     )
-    if not bot_id or from_trusted_bot:
+    if not slack_bot_id or from_trusted_bot:
         return from_trusted_bot, ""
-    if is_own_bot and bot_id in trusted_ids:
+    if is_own_bot and slack_bot_id in trusted_ids:
         return False, "own_bot_id_never_trusted"
-    if not self_bot_id and bot_id in trusted_ids:
+    if not self_slack_bot_id and slack_bot_id in trusted_ids:
         return False, "trusted_bot_requires_verified_self_id"
     return False, "untrusted_bot"
 

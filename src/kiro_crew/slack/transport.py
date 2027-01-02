@@ -198,16 +198,16 @@ class SlackTransport(MessagingTransport):
         #   eaten by the subtype gate below.
         # Loop bounding (the per-thread trusted-bot turn cap) is the
         # dispatch layer's job; this transport decides admissibility only.
-        bot_id = event.get("bot_id") or ""
+        slack_bot_id = event.get("bot_id") or ""
         # READ TIMING: the transport passes its CONSTRUCTOR SNAPSHOT, matching
         # its `allowed_users` pattern — a transport's admission set is fixed for
         # its lifetime, so a live edit needs a reconstruction. The event gate
         # deliberately passes the live config instead; the predicate takes the
         # set as an argument precisely so each site owns that choice.
-        from_trusted_bot, deny_error = trusted_bot_admission(bot_id, self._trusted_bot_ids)
+        from_trusted_bot, deny_error = trusted_bot_admission(slack_bot_id, self._trusted_bot_ids)
         if deny_error:
             sel().log_api_access(
-                caller=bot_id,
+                caller=slack_bot_id,
                 operation="slack_transport.receive",
                 outcome="denied",
                 source="slack",
@@ -229,7 +229,7 @@ class SlackTransport(MessagingTransport):
         # a guarantee that nothing checks.
         msg = InboundMessage(
             channel_type="slack",
-            user_id=event.get("user") or (bot_id if from_trusted_bot else ""),
+            user_id=event.get("user") or (slack_bot_id if from_trusted_bot else ""),
             conversation_id=event.get("channel") or "",
             text=event.get("text") or "",
             thread_id=event.get("thread_ts") or event.get("ts"),

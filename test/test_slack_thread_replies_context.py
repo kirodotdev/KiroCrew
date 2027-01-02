@@ -130,7 +130,7 @@ def _replies_block(prompt: str) -> str:
 @pytest.fixture(autouse=True)
 def _fresh_watermarks(monkeypatch):
     monkeypatch.setattr(thread_replies, "_last_turn", type(thread_replies._last_turn)())
-    monkeypatch.setattr(thread_replies, "validated_self_bot_id", lambda: _OWN_BOT)
+    monkeypatch.setattr(thread_replies, "validated_self_slack_bot_id", lambda: _OWN_BOT)
 
 
 @pytest.fixture

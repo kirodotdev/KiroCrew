@@ -154,7 +154,7 @@ class _HistorySlack:
 async def test_an_adopted_channel_starts_from_its_record_and_messages(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(thread_replies, "validated_self_bot_id", lambda: _OWN_BOT)
+    monkeypatch.setattr(thread_replies, "validated_self_slack_bot_id", lambda: _OWN_BOT)
     seeded: list[str] = []
     monkeypatch.setattr(routing, "_queue_seed_context", lambda _b, f: seeded.append(f) or True)
     history = _HistorySlack(env)
@@ -311,7 +311,7 @@ def transport_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(transport_dispatch, "_hydrate_conv_flags", lambda *a, **k: None)
     monkeypatch.setattr(transport_dispatch, "_thread_agents", {})
     monkeypatch.setattr(transport_dispatch, "_is_slack_restricted", lambda _key: False)
-    monkeypatch.setattr(thread_replies, "validated_self_bot_id", lambda: _OWN_BOT)
+    monkeypatch.setattr(thread_replies, "validated_self_slack_bot_id", lambda: _OWN_BOT)
 
 
 async def _no_op(*_a: Any, **_k: Any) -> None:
@@ -465,7 +465,7 @@ class TestJoinedChannelOrdinaryPath:
 
 class TestChannelMessagesBefore:
     def _read(self, messages, monkeypatch) -> str | None:
-        monkeypatch.setattr(thread_replies, "validated_self_bot_id", lambda: _OWN_BOT)
+        monkeypatch.setattr(thread_replies, "validated_self_slack_bot_id", lambda: _OWN_BOT)
 
         class _S:
             async def fetch_channel_messages(self, channel, *, latest, limit):

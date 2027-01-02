@@ -1324,7 +1324,7 @@ class TestOnEventDispatch:
             "text": "hi",
             "team": "T1",
         }
-        with patch("kiro_crew.slack.enterprise.validated_self_bot_id", return_value="B_SELF"):
+        with patch("kiro_crew.slack.enterprise.validated_self_slack_bot_id", return_value="B_SELF"):
             with _real_route() as route:
                 await on_event(_client(), _req("events_api", {"event": event}))
         route.assert_awaited_once()
@@ -1359,7 +1359,7 @@ class TestOnEventDispatch:
         orch._cfg.slack.trusted_bot_ids = {bot_id}
         on_event = await _install_on_event(orch, ev.SeenCache())
         event = {"type": "message", "bot_id": bot_id, "channel": "C1", "text": "hi", "team": "T1"}
-        with patch("kiro_crew.slack.enterprise.validated_self_bot_id", return_value=self_id):
+        with patch("kiro_crew.slack.enterprise.validated_self_slack_bot_id", return_value=self_id):
             with patch("kiro_crew.slack.events._route_message", new_callable=AsyncMock) as route:
                 await on_event(_client(), _req("events_api", {"event": event}))
         route.assert_not_called()
@@ -1382,7 +1382,7 @@ class TestOnEventDispatch:
             "text": "hi",
             "team": "T1",
         }
-        with patch("kiro_crew.slack.enterprise.validated_self_bot_id", return_value="B_SELF"):
+        with patch("kiro_crew.slack.enterprise.validated_self_slack_bot_id", return_value="B_SELF"):
             with _real_route() as route:
                 await on_event(_client(), _req("events_api", {"event": event}))
         route.assert_awaited_once()
@@ -1430,7 +1430,7 @@ class TestOnEventDispatch:
             "text": "hi",
             "team": "T1",
         }
-        with patch("kiro_crew.slack.enterprise.validated_self_bot_id", return_value="B_SELF"):
+        with patch("kiro_crew.slack.enterprise.validated_self_slack_bot_id", return_value="B_SELF"):
             with patch("kiro_crew.slack.events._route_message", new_callable=AsyncMock) as route:
                 await on_event(client, _req("events_api", {"event": event}))
         route.assert_not_called()

@@ -68,7 +68,7 @@ async def api_wecom_config_get(request: web.Request) -> web.Response:
     )
 
     cfg, creds = await load_channel_config()
-    bot_id = creds.get(CRED_WECOM_BOT_ID, "")
+    wecom_bot_id = creds.get(CRED_WECOM_BOT_ID, "")
     secret = creds.get(CRED_WECOM_SECRET, "")
     wc = cfg.wecom
     userids = [
@@ -86,7 +86,7 @@ async def api_wecom_config_get(request: web.Request) -> web.Response:
             # allow-list is empty (the owner fallback still needs a userid
             # entry to match on).
             "configured": bool(
-                bot_id and secret and wc.enabled and (userids or wc.allow_all_users)
+                wecom_bot_id and secret and wc.enabled and (userids or wc.allow_all_users)
             ),
             # Remote sessions get a read-only view: config edits (PUT) are
             # loopback-only, so the UI disables all inputs and hides Save.
@@ -95,8 +95,8 @@ async def api_wecom_config_get(request: web.Request) -> web.Response:
             "bot_token_set": bool(secret),
             "bot_token_preview": _mask_secret(secret),
             # Second credential slot = WECOM_BOT_ID.
-            "bot_id_set": bool(bot_id),
-            "bot_id_preview": _mask_secret(bot_id),
+            "bot_id_set": bool(wecom_bot_id),
+            "bot_id_preview": _mask_secret(wecom_bot_id),
             "enabled": bool(wc.enabled),
             # Explicit opt-in: every org member may DM the bot (allow-list
             # bypassed). Never inferred from an empty allow-list.

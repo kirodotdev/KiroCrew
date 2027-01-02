@@ -265,8 +265,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     tokens = {n: env.get(n, "") for n in _TOKEN_NAMES}
     if env.get("WECOM_ENV_FILE"):
         tokens.update(read_env_file(Path(env["WECOM_ENV_FILE"]), _TOKEN_NAMES))
-    bot_secret, bot_id = tokens["WECOM_BOT_SECRET"], env.get("WECOM_BOT_ID", "")
-    if not bot_secret or not bot_id:
+    bot_secret, wecom_bot_id = tokens["WECOM_BOT_SECRET"], env.get("WECOM_BOT_ID", "")
+    if not bot_secret or not wecom_bot_id:
         raise SystemExit("WECOM_BOT_ID and WECOM_BOT_SECRET must be set (env or WECOM_ENV_FILE)")
     url = _vet_url(env.get("WECOM_WS_URL", ""), real)
     # Real WeCom always asks the policy's posture; a fake run asks it when the host
@@ -276,7 +276,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         if real or env.get("CHANNEL_POSTURE_GATE")
         else None
     )
-    if posture is not None and not posture.admit_account({BOT_LEAF: bot_id}):
+    if posture is not None and not posture.admit_account({BOT_LEAF: wecom_bot_id}):
         # The administrator's channels.posture.wecom ceiling names the AI bots this
         # channel may sign in as; this one is not among them.
         raise SystemExit("this WeCom bot is not permitted by the channels policy")
@@ -339,9 +339,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # One entry per WeCom bot id (``bot_channels.entry_name``): its state folder and the
     # host's cursor are that bot id's own. The inbox file is named by the bot id too, so
     # a hand-written entry that changes its bot id never hands one bot's messages to
-    # another (``bot_channels.bot_id_tag``, the same hash).
-    bot_id_tag = hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:8]
-    inbox_file = state_dir / f"inbox-{bot_id_tag}.json" if state_dir else None
+    # another (``bot_channels.wecom_bot_id_tag``, the same hash).
+    wecom_bot_id_tag = hashlib.sha256(wecom_bot_id.encode("utf-8")).hexdigest()[:8]
+    inbox_file = state_dir / f"inbox-{wecom_bot_id_tag}.json" if state_dir else None
     # This process's own memory, never the disk: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = media_store.MemoryStore(file_max)
@@ -381,12 +381,14 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             saved = None
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise InboxUnreadable("account") from exc
-        other_inbox = any(p.name != f"inbox-{bot_id_tag}.json" for p in folder.glob("inbox-*.json"))
-        if other_inbox or (saved is not None and saved != bot_id_tag):
+        other_inbox = any(
+            p.name != f"inbox-{wecom_bot_id_tag}.json" for p in folder.glob("inbox-*.json")
+        )
+        if other_inbox or (saved is not None and saved != wecom_bot_id_tag):
             raise BotIdChanged(folder.name)
         if saved is None:
             try:
-                atomic_write(path, json.dumps({"bot_id_tag": bot_id_tag}))
+                atomic_write(path, json.dumps({"bot_id_tag": wecom_bot_id_tag}))
             except OSError as exc:
                 raise InboxUnreadable("account") from exc
 
@@ -545,7 +547,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         return len(data)
 
     fetching = anyio.Lock()
-    client = WeComClient(bot_id=bot_id, secret=bot_secret, ws_url=url, on_message=on_message)
+    client = WeComClient(
+        wecom_bot_id=wecom_bot_id, secret=bot_secret, ws_url=url, on_message=on_message
+    )
 
     #: The state status.json holds now, and the pending "cannot reach" mark.
     shown = {"state": ""}
@@ -711,7 +715,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         lifespan=lifespan,
         middleware=[Guard(keys, schemas, posting)],
         # The account each event names is the AI bot's Bot ID.
-        extensions=[events_extension(InboxSource(inbox, bot_id), keys, secret)],
+        extensions=[events_extension(InboxSource(inbox, wecom_bot_id), keys, secret)],
     )
 
     async def push(conversation: str, text: str) -> None:

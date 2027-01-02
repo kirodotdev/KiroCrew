@@ -195,22 +195,22 @@ BOT_ID_TAG_CHARS = 8
 NAME_MAX = 64
 
 
-def entry_name(kind: str, slug: str, bot_id: str = "") -> str:
+def entry_name(kind: str, slug: str, wecom_bot_id: str = "") -> str:
     """The entry name for Bot *slug* on *kind*. A WeCom entry's ends with a short hash
     of its Bot ID: another Bot ID is another entry, with its own state folder, inbox
     and host cursor, and coming back to a Bot ID finds its own again. A long name is
     cut before the hash; the entry is found by the Bot it is given to
     (:func:`own_entry`), never by its name."""
     base = server_name(kind, slug)
-    if not bot_id:
+    if not wecom_bot_id:
         return base
-    tag = bot_id_tag(bot_id)
+    tag = wecom_bot_id_tag(wecom_bot_id)
     return f"{base[: NAME_MAX - len(tag) - 1]}-{tag}"
 
 
-def bot_id_tag(bot_id: str) -> str:
-    """The short hash of WeCom *bot_id* an entry's name and its inbox file carry."""
-    return hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:BOT_ID_TAG_CHARS]
+def wecom_bot_id_tag(wecom_bot_id: str) -> str:
+    """The short hash of WeCom *wecom_bot_id* an entry's name and its inbox file carry."""
+    return hashlib.sha256(wecom_bot_id.encode("utf-8")).hexdigest()[:BOT_ID_TAG_CHARS]
 
 
 def own_grant(raw: Any, kind: str, slug: str) -> bool:

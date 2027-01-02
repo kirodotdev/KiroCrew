@@ -118,10 +118,10 @@ def test_self_identity_cached_from_auth_test_and_reset_on_failure(tmp_path):
     _write_allowlist(tmp_path, [])
     with _install_fake_slack_sdk(resp):
         assert enterprise.validate_enterprise("xoxb-token") is True
-    assert enterprise.validated_self_bot_id() == "B_SELF"
+    assert enterprise.validated_self_slack_bot_id() == "B_SELF"
     with _install_fake_slack_sdk(raise_exc=True):
         enterprise.validate_enterprise("xoxb-token")
-    assert enterprise.validated_self_bot_id() == ""
+    assert enterprise.validated_self_slack_bot_id() == ""
 
 
 def test_self_user_id_cached_from_auth_test_and_reset_on_failure(tmp_path):
@@ -154,7 +154,7 @@ def test_set_validated_self_identity_records_and_clears():
     """
     try:
         enterprise.set_validated_self_identity(bot_id="B_SELF", user_id="U_SELF")
-        assert enterprise.validated_self_bot_id() == "B_SELF"
+        assert enterprise.validated_self_slack_bot_id() == "B_SELF"
         assert enterprise.validated_self_user_id() == "U_SELF"
         assert enterprise.trusted_bot_admission("B_PEER", {"B_PEER"}) == (True, "")
         assert enterprise.trusted_bot_admission("B_SELF", {"B_SELF"}) == (
@@ -162,14 +162,14 @@ def test_set_validated_self_identity_records_and_clears():
             "own_bot_id_never_trusted",
         )
         enterprise.set_validated_self_identity()
-        assert enterprise.validated_self_bot_id() == ""
+        assert enterprise.validated_self_slack_bot_id() == ""
         assert enterprise.validated_self_user_id() == ""
         assert enterprise.trusted_bot_admission("B_PEER", {"B_PEER"}) == (
             False,
             "trusted_bot_requires_verified_self_id",
         )
     finally:
-        enterprise._validated_self_bot_id = ""
+        enterprise._validated_self_slack_bot_id = ""
         enterprise._validated_self_user_id = ""
 
 
@@ -898,17 +898,17 @@ class TestTrustedBotAdmission:
     """
 
     def test_a_human_event_is_not_a_bot_and_is_never_denied(self):
-        enterprise._validated_self_bot_id = "B_SELF"
+        enterprise._validated_self_slack_bot_id = "B_SELF"
 
         assert enterprise.trusted_bot_admission("", {"B_PEER"}) == (False, "")
 
     def test_an_allowlisted_peer_bot_is_admitted(self):
-        enterprise._validated_self_bot_id = "B_SELF"
+        enterprise._validated_self_slack_bot_id = "B_SELF"
 
         assert enterprise.trusted_bot_admission("B_PEER", {"B_PEER"}) == (True, "")
 
     def test_an_unlisted_bot_is_denied_as_untrusted(self):
-        enterprise._validated_self_bot_id = "B_SELF"
+        enterprise._validated_self_slack_bot_id = "B_SELF"
 
         assert enterprise.trusted_bot_admission("B_OTHER", {"B_PEER"}) == (
             False,
@@ -917,7 +917,7 @@ class TestTrustedBotAdmission:
 
     def test_an_empty_allowlist_admits_nobody(self):
         """Deny by default: the feature unconfigured drops every bot event."""
-        enterprise._validated_self_bot_id = "B_SELF"
+        enterprise._validated_self_slack_bot_id = "B_SELF"
 
         assert enterprise.trusted_bot_admission("B_PEER", frozenset()) == (
             False,
@@ -926,7 +926,7 @@ class TestTrustedBotAdmission:
 
     def test_our_own_bot_id_is_never_trusted_even_when_listed(self):
         """Admitting our own id makes every reply re-enter as fresh input."""
-        enterprise._validated_self_bot_id = "B_SELF"
+        enterprise._validated_self_slack_bot_id = "B_SELF"
 
         assert enterprise.trusted_bot_admission("B_SELF", {"B_SELF", "B_PEER"}) == (
             False,
@@ -936,7 +936,7 @@ class TestTrustedBotAdmission:
     def test_an_unverified_self_id_fails_closed(self):
         """auth.test unavailable -> the self-exclusion cannot be applied, so a
         configured trust feature trusts nobody rather than trusting on faith."""
-        enterprise._validated_self_bot_id = ""
+        enterprise._validated_self_slack_bot_id = ""
 
         assert enterprise.trusted_bot_admission("B_PEER", {"B_PEER"}) == (
             False,
@@ -948,7 +948,7 @@ class TestTrustedBotAdmission:
         `untrusted_bot`: the two need different operator action (fix auth.test
         vs. fix the allowlist), and the reason string is what the audit line
         carries."""
-        enterprise._validated_self_bot_id = ""
+        enterprise._validated_self_slack_bot_id = ""
 
         assert enterprise.trusted_bot_admission("B_STRANGER", {"B_PEER"})[1] == "untrusted_bot"
         assert (
@@ -960,7 +960,7 @@ class TestTrustedBotAdmission:
         """The predicate never reads config: the event gate passes the live set
         and the transport passes a constructor snapshot, and that difference is
         the wiring's business, not the rule's."""
-        enterprise._validated_self_bot_id = "B_SELF"
+        enterprise._validated_self_slack_bot_id = "B_SELF"
         live = {"B_PEER"}
 
         assert enterprise.trusted_bot_admission("B_PEER", live) == (True, "")
@@ -1173,7 +1173,9 @@ def test_revalidation_keeps_the_bot_identity_while_it_probes(tmp_path):
             pass
 
         def auth_test(self):
-            seen.append((enterprise.validated_self_bot_id(), enterprise.validated_self_user_id()))
+            seen.append(
+                (enterprise.validated_self_slack_bot_id(), enterprise.validated_self_user_id())
+            )
             return resp
 
     web_mod.WebClient = _ProbingWebClient
@@ -1181,7 +1183,10 @@ def test_revalidation_keeps_the_bot_identity_while_it_probes(tmp_path):
     with patched_sys_modules({"slack_sdk": mod, "slack_sdk.web": web_mod}):
         assert enterprise.validate_enterprise("xoxb-token") is True
     assert seen == [("B1", "U1")]
-    assert (enterprise.validated_self_bot_id(), enterprise.validated_self_user_id()) == ("B1", "U1")
+    assert (enterprise.validated_self_slack_bot_id(), enterprise.validated_self_user_id()) == (
+        "B1",
+        "U1",
+    )
 
 
 def test_a_validation_holds_the_state_lock_a_reload_takes(tmp_path):

@@ -115,7 +115,7 @@ def test_the_server_hears_wecom_s_answer_and_the_built_in_health_is_main_s() -> 
         await fake.start()
         healthy: list[bool] = []
         answers: list[bool] = []
-        client = WeComClient(bot_id=BOT_ID, secret=SECRET, ws_url=fake.url, on_message=None)
+        client = WeComClient(wecom_bot_id=BOT_ID, secret=SECRET, ws_url=fake.url, on_message=None)
         client.on_status = lambda ok, reason: healthy.append(ok)
         client.on_subscribe_answer = answers.append
         try:
@@ -260,11 +260,11 @@ def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
     damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Unreadable, or read but without its highest id (never taken for 0).
-    from kiro_crew.bot_channels import bot_id_tag
+    from kiro_crew.bot_channels import wecom_bot_id_tag
 
     monkeypatch.setattr(wecom_server, "INBOX_RETRY_S", 0.05)  # flake-ok: polled below
     state = tmp_path / "servers" / "wecom-momo"
-    inbox = state / f"inbox-{bot_id_tag(BOT_ID)}.json"
+    inbox = state / f"inbox-{wecom_bot_id_tag(BOT_ID)}.json"
     inbox.parent.mkdir(parents=True)
     inbox.write_text(damage, encoding="utf-8")
     status_path = state / wecom_server.STATUS_FILE
@@ -323,12 +323,12 @@ def test_a_dm_with_no_msgid_is_named_by_its_request_id(tmp_path: Path) -> None:
 
 
 def test_a_cursor_past_the_feed_neither_drops_nor_skips_a_dm(tmp_path: Path) -> None:
-    from kiro_crew.bot_channels import bot_id_tag
+    from kiro_crew.bot_channels import wecom_bot_id_tag
 
     state = tmp_path / "servers" / "wecom-momo"
     state.mkdir(parents=True)
     # Saved ahead of the feed: the next DM is numbered 6, well under 99.
-    (state / f"inbox-{bot_id_tag(BOT_ID)}.json").write_text(
+    (state / f"inbox-{wecom_bot_id_tag(BOT_ID)}.json").write_text(
         json.dumps({"fetched": 5, "acked": {"momo": 99}, "pending": []}), encoding="utf-8"
     )
 

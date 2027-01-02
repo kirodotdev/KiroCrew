@@ -55,7 +55,7 @@ def _webex() -> _Case:
 
 def _wecom() -> _Case:
     client = wecom_client.WeComClient(
-        bot_id="b", secret="s", ws_url="wss://example.invalid", proxy=""
+        wecom_bot_id="b", secret="s", ws_url="wss://example.invalid", proxy=""
     )
     return client, wecom_client, "_connect_and_serve", lambda c: c._run_loop(), 30.0, 30.0
 

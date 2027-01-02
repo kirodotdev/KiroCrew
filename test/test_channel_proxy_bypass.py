@@ -179,7 +179,7 @@ async def test_webex_paths_honour_no_proxy(monkeypatch, tmp_path, no_proxy, expe
 async def test_wecom_paths_honour_no_proxy(monkeypatch, no_proxy, expected):
     monkeypatch.setenv("NO_PROXY", no_proxy)
     client = WeComClient(
-        bot_id="b", secret="s", ws_url="wss://openws.work.weixin.qq.com", proxy=_PROXY
+        wecom_bot_id="b", secret="s", ws_url="wss://openws.work.weixin.qq.com", proxy=_PROXY
     )
     session = _Session()
     client._session = session  # type: ignore[assignment]
@@ -385,7 +385,10 @@ async def test_a_real_session_goes_direct_for_a_no_proxy_host(monkeypatch, no_pr
     async with TestServer(proxy_app) as proxy, TestServer(destination_app) as destination:
         monkeypatch.setenv("NO_PROXY", no_proxy)
         client = WeComClient(
-            bot_id="b", secret="s", ws_url="wss://openws.invalid", proxy=str(proxy.make_url(""))
+            wecom_bot_id="b",
+            secret="s",
+            ws_url="wss://openws.invalid",
+            proxy=str(proxy.make_url("")),
         )
         delivered = await asyncio.wait_for(
             client.send_reply(str(destination.make_url("/reply")), "hi"), 30

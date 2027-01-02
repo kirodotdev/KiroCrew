@@ -1339,17 +1339,17 @@ class RealSlackClient(SlackClientOps):
         text = self._message_text(message)
         if not text:
             return None
-        bot_id = str(message.get("bot_id") or "")
+        slack_bot_id = str(message.get("bot_id") or "")
         bot_profile = message.get("bot_profile")
         bot_name = ""
-        if bot_id:
+        if slack_bot_id:
             if isinstance(bot_profile, dict):
                 bot_name = str(bot_profile.get("name") or "")
             bot_name = bot_name or str(message.get("username") or "")
         return {
             "text": text,
             "user": str(message.get("user") or ""),
-            "bot_id": bot_id,
+            "bot_id": slack_bot_id,
             "bot_name": bot_name,
         }
 

@@ -54,7 +54,7 @@ class _FakeWS:
 
 @pytest.fixture
 def client() -> WeComClient:
-    return WeComClient(bot_id="bot-x", secret="sec-x", ws_url="wss://example.invalid/ws")
+    return WeComClient(wecom_bot_id="bot-x", secret="sec-x", ws_url="wss://example.invalid/ws")
 
 
 @pytest.fixture

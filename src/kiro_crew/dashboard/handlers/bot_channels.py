@@ -451,7 +451,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         return _refuse(exc.code, str(exc))
     # Asked under the config lock (``_mutate_entry``); the tokens stored for it are
     # dropped again when it is refused.
-    typed_bot_id = str(parsed["tokens"].get("bot_id") or "") if kind == "wecom" else ""
+    typed_wecom_bot_id = str(parsed["tokens"].get("bot_id") or "") if kind == "wecom" else ""
     ct = bot_channels.channel_type(kind)
     rev = secrets_mod.token_hex(6)
     now = time.time()
@@ -493,7 +493,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             build,
             cfg,
             creating=creating,
-            wecom_bot_id=typed_bot_id,
+            wecom_bot_id=typed_wecom_bot_id,
             seen=_seen_entry(body.get("entry")),
         )
     )
