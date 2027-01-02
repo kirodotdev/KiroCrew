@@ -205,8 +205,8 @@ def test_the_summary_counts_only_tests_that_reached_an_outcome_as_run(tmp_path):
     assert "2 tests passed or failed with the switch on; 1 more errored" in LANE.render(verdict)
 
 
-def test_a_setup_error_is_explained_only_in_a_file_whose_fixture_differs(tmp_path):
-    (path,) = LANE.SETUP_REDS
+@pytest.mark.parametrize("path", sorted(LANE.SETUP_REDS))
+def test_a_setup_error_is_explained_only_in_a_file_whose_fixture_differs(tmp_path, path):
     assert any(line.path == path for line in LANE.load_ledger())
     held = f"{path}::test_x"
     verdict = LANE.compare(_report(tmp_path, {held: "error"}, ON), _ledger(held), pytest_exit=1)

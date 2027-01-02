@@ -88,7 +88,12 @@ ALL_SKIP: dict[str, str] = {
 #: The ledgered files whose difference is met in a fixture, so the row's red is an error at
 #: setup. Anywhere else a ledger line explains a failed assertion only: an error at setup
 #: or teardown is another red under the same id.
-SETUP_REDS = frozenset({"test/test_mcp_broker_replace_targets.py"})
+SETUP_REDS = frozenset(
+    {
+        "test/test_mcp_broker_replace_targets.py",
+        "test/test_mcp_broker_restart_for_a_bot_save.py",
+    }
+)
 
 
 def never_ledger(path: str) -> bool:

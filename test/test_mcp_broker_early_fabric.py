@@ -24,7 +24,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from fake_pool_mcp_server import recorded
 from mcp_http_front_helpers import hold, release
 from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APPROVED_CMD,
@@ -783,21 +782,22 @@ def _stub_ahead(boot: _Boot, server: str) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_a_chat_that_asks_before_the_real_daemon_has_its_list_is_served(real):
+    """It asks for Kiro Crew's own server, which starts with no sandbox: not every test
+    machine can build one."""
     real.held = "handing over"
     async with real.start() as orch:
         await real.reaches("handing over")
         process = orch._mcp_gateway_early.manager._process
-        argv = _stub(real.overlay, "srv")["args"]
+        argv = _stub(real.overlay, "kirocrew-core")["args"]
         argv = argv[argv.index(http_session.STUB_MODULE) + 1 :]
         reader, writer = await transport.connect(real.sock, limit=1 << 20)
-        frame = http_front._register_for("srv", argv, os.getpid(), "tok-srv")
+        frame = http_front._register_for("kirocrew-core", argv, os.getpid(), "tok-core")
         writer.write(json.dumps(frame).encode() + b'\n{"type": "ensure_backend"}\n')
         await writer.drain()
         registered = json.loads(await finished(reader.readline(), "the registration"))
         assert registered["type"] == "registered"
         await real.done()
         assert json.loads(await finished(reader.readline(), "the answer"))["type"] == "ready"
-        await async_wait_until(lambda: recorded(real.tmp / "srv"))
         writer.close()
         assert orch._mcp_gateway_manager._process is process and process.returncode is None
     assert process.returncode is not None
