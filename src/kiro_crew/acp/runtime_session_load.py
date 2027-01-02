@@ -12,8 +12,8 @@ Instance fields written: ``_load_replay_frames``, ``_parked_copies``, ``_session
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_agent_version``, ``_can_load_session``, ``_crew_agent``, ``_expect_mcp_reports``,
-``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_host_auth``, ``_kas_sign_in_not_renewed``,
+``_extra_env``, ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``,
+``_initialized``, ``_kas_host_auth``, ``_kas_sign_in_not_renewed``,
 ``_kas_served_token_digest``, ``_kas_telemetry_sent``, ``_mcp_gateway_overlay``,
 ``_mcp_switched_off``, ``_model``, ``_open_mcp_report``, ``_park_in_start_agent``, ``_pid``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
@@ -641,14 +641,16 @@ async def load_session(
         kas_workflow_start = await kas_chat.workflow_start(
             self, session_key, kas_agents, active_agent
         )
-        if kas_workflow_start.names:
-            attach_kas_custom_agents(
-                load_params,
-                kas_chat.with_workflow_tools(kas_agents, active_agent),
-                memory_mode=kas_memory_mode,
-            )
-        else:
-            attach_kas_custom_agents(load_params, kas_agents, memory_mode=kas_memory_mode)
+        attach_kas_custom_agents(
+            load_params,
+            (
+                kas_chat.with_workflow_tools(kas_agents, active_agent)
+                if kas_workflow_start.names
+                else kas_agents
+            ),
+            memory_mode=kas_memory_mode,
+            approve_for_me=kas_approve_for_me.wants_on(getattr(self, "_extra_env", None)),
+        )
         if kas_chat.is_chat_session_key(session_key):
             # A chat's load states the setting, on or off: KAS applies a stated value
             # over the one it saved, which after a gateway restart could be an earlier

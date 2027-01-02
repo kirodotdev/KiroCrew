@@ -1261,8 +1261,11 @@ def _afm_turn(
     by: str = "classifier",
     flagged: str = "",
     allow: tuple[str, ...] = (),
+    fields: dict[str, Any] | None = None,
     **slot: Any,
 ):
+    """One turn whose agent makes one call, with Kiro Agent's verdict *by*; *fields* are
+    further fields of its permission request."""
     import asyncio
 
     from turn_harness import UNANSWERED, Do, SlotSpec, TurnScript, run_turn
@@ -1295,6 +1298,7 @@ def _afm_turn(
         tool_name=tool_name,
         kas_auto_approval=by,
         kas_flagged=flagged,
+        **(fields or {}),
     )
     done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
     return asyncio.run(

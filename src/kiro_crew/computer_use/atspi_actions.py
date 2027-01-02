@@ -14,6 +14,11 @@ Rules that hold in every call here:
 - **Nothing is re-sent.** A write that is not answered in time may still happen, so
   it raises :data:`ERR_WRITE_UNCONFIRMED` and the caller must re-read before trying
   again. A refused write raises the refusal; nothing falls back to another route.
+- **Firefox and web pages get the time to show a write.** Any other app changes the
+  control before it answers, so the first read after the answer is final. Firefox and a page
+  of Chromium answer first, and the tree follows with the next frame. A control there
+  (``late``, from :func:`shows_late`) is read again for up to :data:`READBACK_SETTLE_SECS`,
+  and one that still reads as before is no proof that nothing was written.
 - **Typing that removed a selection says so.** Once :func:`insert_text` has removed
   a selection to type over it, every failure after that (refused, unanswered, a
   dropped bus, uncounted, none, short or miscounted) names the removed text
@@ -34,6 +39,7 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TypeVar
 
 from kiro_crew.computer_use.atspi_tree import (
     CALL_TIMEOUT_SECS,
@@ -68,6 +74,7 @@ from kiro_crew.computer_use.types import (
     SCROLL_LEFT,
     SCROLL_RIGHT,
     SCROLL_UP,
+    SURFACE_WEB,
     ComputerUseError,
 )
 from kiro_crew.dbus_client import DBusConnectionLost, DBusError, DBusRemoteError, DBusTimeout
@@ -144,12 +151,25 @@ SCROLL_SEARCH_CHILDREN = 60
 SCROLL_SEARCH_NODES = 300
 #: The most named scroll actions one call sends.
 MAX_NAMED_SCROLLS = 10
+#: Toolkits whose tree follows a write with their next frame, by lowercased name. An app that did
+#: not give its name may be one of them.
+LATE_TOOLKITS = frozenset({"gecko", ""})
+#: How long such an app is asked again for a write that it accepted, and how often. Firefox shows
+#: one within 17 ms, and within 350 ms in a page of 3,000 rows. A page whose script runs for longer
+#: shows it afterwards, which no call waits for.
+READBACK_SETTLE_SECS = 0.5
+READBACK_POLL_SECS = 0.005
 #: A readback within this of the old value counts as unchanged.
 _VALUE_EPSILON = 1e-9
 #: How much longer than the requested text a readback may be and still be read.
 _READBACK_SLACK = 16
+#: The same where a write can show late, and where the text from before it is compared as well.
+#: Firefox gives this much in 2 ms, and a D-Bus message holds five times as much.
+_LATE_READBACK_SLACK = 1 << 16
 #: The error name a reply of the wrong shape is reported under.
 _UNEXPECTED_REPLY = "local.UnexpectedReply"
+
+_T = TypeVar("_T")
 
 # ---------------------------------------------------------------------------
 # Texts
@@ -236,11 +256,14 @@ class InsertResult:
 
     ``removed`` is how many characters of a selection ``DeleteText`` took out first,
     so a result with ``removed`` set changed the field even when nothing went in.
+    ``unseen`` is an accepted text that did not show in time: it may be in the field all the
+    same.
     """
 
     inserted: int
     expected: int
     removed: int = 0
+    unseen: bool = False
 
 
 @dataclass(frozen=True)
@@ -446,6 +469,7 @@ def grab_focus(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     refuse_secure: bool = False,
+    late: bool = False,
 ) -> bool:
     """``Component.GrabFocus``, then wait up to :data:`FOCUS_SETTLE_SECS` for FOCUSED.
 
@@ -460,9 +484,12 @@ def grab_focus(
     default, even when it already has focus or its window does not, and the next key
     or text would replace all of it. So where ``node`` has Text, its caret and
     selection are read before the grab and again once the wait for FOCUSED ends,
-    whether or not it showed; a selection the grab changed is put back
-    (:func:`_put_back`) with its caret and read once more, and one still there raises
-    :data:`ERR_FOCUS_SELECTED_TEXT`. Marks that cannot be read raise
+    whether or not it showed; a selection the grab changed, as one does in a page that
+    selects a field's text on focus, is put back (:func:`_put_back`) with its caret and
+    read again (:func:`_read_back`), and one still there raises
+    :data:`ERR_FOCUS_SELECTED_TEXT`. Where that can take a wait, one more read has to show
+    the focus after it: a page that took it away meanwhile and gives it back would select
+    the text again. Marks that cannot be read raise
     :data:`ERR_FOCUS_MARKS_UNREAD`, before the grab when they are the first ones. A
     selection the user or the model made is kept, so typing still replaces it, and an
     element that vanished or turned secure is not written.
@@ -476,19 +503,35 @@ def grab_focus(
         client.call(ref, IFACE_COMPONENT, "GrabFocus", deadline=deadline)
     except DBusRemoteError:
         return False
-    last = _focus_shows(
-        client,
-        ref,
-        toolkit=toolkit,
-        deadline=deadline,
-        clock=clock,
-        sleep=sleep,
-        refuse_secure=refuse_secure,
-    )
+
+    def shown(wait: float) -> Node | None:
+        return _focus_shows(
+            client,
+            ref,
+            toolkit=toolkit,
+            deadline=deadline,
+            wait=wait,
+            clock=clock,
+            sleep=sleep,
+            refuse_secure=refuse_secure,
+        )
+
+    last = shown(FOCUS_SETTLE_SECS)
+    if kept is not None and last is not None and not last.secure:
+        put_back = _keep_marks(
+            client,
+            ref,
+            kept,
+            index=index,
+            app_label=app_label,
+            deadline=deadline,
+            late=late,
+            sleep=sleep,
+        )
+        if put_back and late:
+            last = shown(0.0)
     if last is None or (refuse_secure and last.secure):
         return False
-    if kept is not None and not last.secure:
-        _keep_marks(client, ref, kept, index=index, app_label=app_label, deadline=deadline)
     return STATE_FOCUSED in last.states
 
 
@@ -498,16 +541,17 @@ def _focus_shows(
     *,
     toolkit: tuple[str, str],
     deadline: float,
+    wait: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     refuse_secure: bool,
 ) -> Node | None:
-    """Read ``ref`` until it shows FOCUSED, for at most :data:`FOCUS_SETTLE_SECS`.
+    """Read ``ref`` until it shows FOCUSED, for at most ``wait`` seconds and at least once.
 
     The last read, or ``None`` when the element is gone. With ``refuse_secure`` a read
     that shows it secure ends the wait.
     """
-    settle = min(deadline, clock() + FOCUS_SETTLE_SECS)
+    settle = min(deadline, clock() + wait)
     while True:
         try:
             node = client.read_node(ref, toolkit=toolkit, deadline=deadline)
@@ -575,6 +619,58 @@ def _float_prop(client: AtspiClient, ref: Ref, interface: str, name: str, deadli
     return float(value)
 
 
+def _text_in(client: AtspiClient, ref: Ref, start: int, end: int, deadline: float) -> str:
+    """The characters of a text from *start* to *end*, where -1 is its own end."""
+    reply = client.call(ref, IFACE_TEXT, "GetText", "ii", (start, end), deadline=deadline)
+    if len(reply) != 1 or not isinstance(reply[0], str):
+        raise DBusRemoteError(_UNEXPECTED_REPLY)
+    return reply[0]
+
+
+def shows_late(toolkit: tuple[str, str], surface: str) -> bool:
+    """Whether a control can read as before although the app has accepted a write to it.
+
+    In Firefox it can, and in any web page: Chromium's show a caret a moment later, and a script
+    can write a field back.
+    """
+    return surface == SURFACE_WEB or toolkit[0].strip().lower() in LATE_TOOLKITS
+
+
+def _before(read: Callable[[], _T], app_label: str) -> _T | None:
+    """What *read* says before a write, ``None`` when the app refuses to say."""
+    try:
+        return read()
+    except DBusTimeout:
+        raise AtspiAppUnresponsive(app_label) from None
+    except DBusRemoteError:
+        return None
+
+
+def _read_back(
+    client: AtspiClient,
+    read: Callable[[], _T],
+    fits: Callable[[_T], bool],
+    *,
+    late: bool,
+    deadline: float,
+    sleep: Callable[[float], None],
+) -> _T:
+    """What *read* says after a write: its first answer that *fits*, or the last one.
+
+    A control that can show the write ``late`` is asked again until :data:`READBACK_SETTLE_SECS`
+    have passed, and any other one is asked once. An answer that an app takes its time for is
+    waited for like any other, which bounds the whole by one call more.
+    """
+    until = min(deadline, client.clock() + READBACK_SETTLE_SECS)
+    now = read()
+    while late and not fits(now):
+        sleep(READBACK_POLL_SECS)
+        if client.clock() >= until:
+            break
+        now = read()
+    return now
+
+
 def _first_selection(
     client: AtspiClient, ref: Ref, deadline: float
 ) -> tuple[int, tuple[int, int] | None]:
@@ -592,23 +688,6 @@ def _first_selection(
     if len(span) != 2 or type(span[0]) is not int or type(span[1]) is not int:
         raise DBusRemoteError(_UNEXPECTED_REPLY)
     return count[0], (min(span[0], span[1]), max(span[0], span[1]))
-
-
-def _selected_span(
-    client: AtspiClient, ref: Ref, before: int, deadline: float
-) -> tuple[int, int] | None:
-    """The first selection as ``(start, end)`` inside ``[0, before]``, or ``None``.
-
-    A typed key replaces the selection, so typing through EditableText must remove it
-    first. Raises ``DBusTimeout`` or ``DBusRemoteError`` when the selection cannot be
-    read or its reply is malformed, so nothing is typed blind.
-    """
-    _count, span = _first_selection(client, ref, deadline)
-    if span is None:
-        return None
-    start = max(0, min(span[0], before))
-    end = min(before, span[1])
-    return (start, end) if start < end else None
 
 
 def _read_marks(client: AtspiClient, ref: Ref, deadline: float) -> _TextMarks:
@@ -658,18 +737,45 @@ def _keep_marks(
     index: int,
     app_label: str,
     deadline: float,
-) -> None:
-    """Put back a selection the focus grab changed, with its caret, or refuse before any key."""
+    late: bool,
+    sleep: Callable[[float], None],
+) -> bool:
+    """Put back a selection the focus grab changed, with its caret, or refuse before any key.
+
+    Whether there was one to put back.
+    """
     now = _marks_or_refuse(client, ref, index=index, app_label=app_label, deadline=deadline)
     if not kept.reselected_in(now):
-        return
+        return False
     try:
         _put_back(client, ref, kept, now, deadline)
-        again: _TextMarks | None = _read_marks(client, ref, deadline)
+        again: _TextMarks | None = _read_back(
+            client,
+            lambda: _read_marks(client, ref, deadline),
+            kept.kept_in,
+            late=late,
+            deadline=deadline,
+            sleep=sleep,
+        )
     except DBusRemoteError:
         again = None
     if again is None or not kept.kept_in(again):
         raise ComputerUseError(ERR_FOCUS_SELECTED_TEXT.format(index=index, app=app_label))
+    return True
+
+
+def _untyped_break(text: str, there: str, kept: bool) -> bool:
+    """Whether *there*, a field from where *text* goes in to its end, has a line break not typed.
+
+    An editable box of a page shows one of its own while it is empty and behind a last one, and
+    the first text that is typed at it takes its place. A plain field adds none and keeps the one
+    that stood at its end (*kept*), before the text or behind it. A page can write other letters
+    than were typed, so only the places of the line breaks are compared.
+    """
+    text, there = ("".join("\n" if char == "\n" else "x" for char in s) for s in (text, there))
+    if kept:
+        return there.endswith("\n") or there == "\n" + text[: len(there) - 1]
+    return f"\n{there}".endswith("\n\n") and not text.startswith(there)
 
 
 def insert_text(
@@ -682,31 +788,84 @@ def insert_text(
     index: int,
     app_label: str,
     deadline: float,
+    late: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> InsertResult:
     """Type ``text`` through EditableText as a key press would; count what arrived.
 
     A selection is replaced: ``DeleteText`` removes it and the text goes in at its
     start. With no selection the text goes in at ``CaretOffset`` when that is inside
     the text, else at the end. ``CharacterCount`` is read before and after, and the
-    difference plus what the selection held is what reached the field. Nothing is
-    typed when the count or the selection cannot be read first.
+    difference plus what the selection held is what reached the field. One that can show it
+    ``late`` is read until all of it has (:func:`_read_back`), and where the text goes to the
+    end of such a field, a line break that was not typed is not counted
+    (:func:`_untyped_break`). Nothing is typed when the count, the selection or a text that
+    the count depends on cannot be read first.
 
     Once ``DeleteText`` has removed a selection, the field has changed: an insert
-    that is then refused, unanswered, cut by a dropped bus or uncounted raises a
-    refusal naming the removal (:data:`ERR_SELECTION_REMOVED`), and the result
+    that is then refused, unanswered, cut by a dropped bus, uncounted or unseen raises
+    a refusal naming the removal (:data:`ERR_SELECTION_REMOVED`), and the result
     carries ``removed`` for :func:`short_insert_refusal`. The removed text is not put
     back.
     """
     length = insert_length(text, toolkit[0])
     if length is None:
         raise ComputerUseError(ERR_TEXT_UNITS_UNKNOWN.format(app=app_label, index=index))
+
+    def count() -> int:
+        return _int_prop(client, ref, IFACE_TEXT, "CharacterCount", deadline)
+
+    def shown(start: int, end: int) -> str:
+        return _text_in(client, ref, start, end, deadline)
+
     try:
-        before = _int_prop(client, ref, IFACE_TEXT, "CharacterCount", deadline)
+        before = count()
         caret = _int_prop(client, ref, IFACE_TEXT, "CaretOffset", deadline)
-        selected = _selected_span(client, ref, before, deadline)
+        marked = _first_selection(client, ref, deadline)[1]
+        start, end = (min(max(at, 0), before) for at in marked or (0, 0))
+        selected = (start, end) if start < end else None
+        if selected is not None:
+            position = start
+        elif 0 <= caret <= before:
+            position = caret
+        else:
+            position = before
+        removed = end - start
+        expected, left = _expected_count(text, toolkit[0]), before - removed
+        behind = left - position
+        # A last line break that stays right before or behind the text. It is left out of the
+        # count before and after, since in a box of a page it can be the box's own, which the
+        # text takes the place of.
+        beside = behind == 1 or (behind == 0 and not removed)
+        kept = late and before > 0 and beside and shown(before - 1, before) == "\n"
+        # What the field shows where the text goes, until it shows the text.
+        place = (position, min(before, position + expected))
+        old = shown(*place) if late and removed else ""
     except (DBusTimeout, DBusRemoteError):
         raise ComputerUseError(ERR_TEXT_LENGTH_UNREAD.format(index=index, app=app_label)) from None
-    removed = 0
+    to_the_end = late and behind <= kept
+    if kept:
+        left -= 1
+
+    def arrived() -> int:
+        """How many of the typed characters the field shows."""
+        # A page shows its new text before it shows the selection gone, and one that selects its
+        # text after each edit can show a selection with the same ends for good. So the text in
+        # its place has to read as before too, and the count. The count is asked last, so that a
+        # change which was seen in the other two is in it.
+        same = (
+            late
+            and removed > 0
+            and _first_selection(client, ref, deadline)[1] == marked
+            and shown(*place) == old
+        )
+        now = count()
+        if same and now == before:
+            return 0
+        if to_the_end and _untyped_break(text, shown(left, now), kept):
+            now -= 1
+        return now - left
+
     if selected is not None:
         try:
             reply = client.call(
@@ -718,13 +877,6 @@ def insert_text(
             raise ComputerUseError(ERR_TEXT_REFUSED.format(app=app_label, index=index)) from None
         if reply != (True,):
             raise ComputerUseError(ERR_TEXT_REFUSED.format(app=app_label, index=index))
-        removed = selected[1] - selected[0]
-    if selected is not None:
-        position = selected[0]
-    elif 0 <= caret <= before:
-        position = caret
-    else:
-        position = before
     try:
         accepted = _insert(client, ref, position, text, length, deadline)
     except (DBusTimeout, DBusConnectionLost) as exc:
@@ -739,18 +891,24 @@ def insert_text(
             raise _removed(app_label, index, removed, REMOVED_THEN_REFUSED)
         raise ComputerUseError(ERR_TEXT_REFUSED.format(app=app_label, index=index))
     try:
-        after = _int_prop(client, ref, IFACE_TEXT, "CharacterCount", deadline)
+        inserted = _read_back(
+            client,
+            arrived,
+            lambda now: now == expected,
+            late=late,
+            deadline=deadline,
+            sleep=sleep,
+        )
     except (DBusTimeout, DBusRemoteError, DBusConnectionLost) as exc:
         if removed:
             raise _removed(app_label, index, removed, REMOVED_THEN_UNCOUNTED) from None
         if isinstance(exc, DBusConnectionLost):
             raise
         raise _unconfirmed(app_label, VERB_TYPING) from None
-    return InsertResult(
-        inserted=after - before + removed,
-        expected=_expected_count(text, toolkit[0]),
-        removed=removed,
-    )
+    unseen = late and inserted == 0
+    if unseen and removed:
+        raise _removed(app_label, index, removed, REMOVED_THEN_UNCONFIRMED)
+    return InsertResult(inserted, expected, removed, unseen)
 
 
 def _insert(
@@ -809,6 +967,16 @@ def short_insert_refusal(result: InsertResult, *, index: int, app_label: str) ->
     )
 
 
+def _box_shows(there: str, value: str) -> bool:
+    """Whether *there* is how an editable box of a page shows *value*.
+
+    It has a line break of its own behind a last one, and a no-break space where a plain one
+    would not show, such as at the end of a line and behind another one.
+    """
+    there, value = there.replace("\xa0", " "), value.replace("\xa0", " ")
+    return there == value or (value.endswith("\n") and there == value + "\n")
+
+
 def set_text(
     client: AtspiClient,
     ref: Ref,
@@ -817,8 +985,34 @@ def set_text(
     index: int,
     app_label: str,
     deadline: float,
-) -> bool:
-    """``SetTextContents(value)``, then whether the field reads back exactly ``value``."""
+    late: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool | None:
+    """``SetTextContents(value)``, then whether the field reads back exactly ``value``.
+
+    One that can show it ``late`` may have it in the form of a box too (:func:`_box_shows`),
+    unless it held that form before. ``None`` when such a one read as before in the end, or did
+    not say what it held before or after.
+    """
+    most = _utf16_units(value) + (_LATE_READBACK_SLACK if late else _READBACK_SLACK)
+
+    def held() -> str | int:
+        """The text of the field, or its length alone when that is far too long."""
+        count = _int_prop(client, ref, IFACE_TEXT, "CharacterCount", deadline)
+        if not 0 <= count <= most:
+            return count
+        # A page can write a longer text between the two questions. Its first characters alone
+        # can be the text asked for, so the end is left open.
+        return _text_in(client, ref, 0, -1 if late else count, deadline)
+
+    before = _before(held, app_label) if late else None
+
+    def fits(now: str | int) -> bool:
+        if now == value:
+            return True
+        # What it held before can look like the form of a box, and still shows for a moment.
+        return before not in (None, now) and isinstance(now, str) and _box_shows(now, value)
+
     try:
         reply = client.call(
             ref, IFACE_EDITABLE_TEXT, "SetTextContents", "s", (value,), deadline=deadline
@@ -830,15 +1024,21 @@ def set_text(
     if reply != (True,):
         raise ComputerUseError(ERR_TEXT_REFUSED.format(app=app_label, index=index))
     try:
-        count = _int_prop(client, ref, IFACE_TEXT, "CharacterCount", deadline)
-        if count < 0 or count > _utf16_units(value) + _READBACK_SLACK:
-            return False
-        readback = client.call(ref, IFACE_TEXT, "GetText", "ii", (0, count), deadline=deadline)
+        now = _read_back(
+            client,
+            held,
+            fits,
+            late=late,
+            deadline=deadline,
+            sleep=sleep,
+        )
     except DBusTimeout:
         raise _unconfirmed(app_label, VERB_TEXT_CHANGE) from None
     except DBusRemoteError:
-        return False
-    return readback == (value,)
+        return None if late else False
+    if fits(now):
+        return True
+    return None if late and before in (None, now) else False
 
 
 # ---------------------------------------------------------------------------
@@ -854,8 +1054,13 @@ def set_number(
     index: int,
     app_label: str,
     deadline: float,
-) -> float:
+    late: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
+) -> float | None:
     """Set ``CurrentValue`` through ``Properties.Set`` and return what it reads back.
+
+    ``None`` when one that can show it ``late`` read as before in the end, or did not say what
+    it held before.
 
     A value outside ``MinimumValue`` to ``MaximumValue`` is refused before anything is
     written, rather than left for the application to clamp silently. A range the
@@ -875,7 +1080,12 @@ def set_number(
         raise ComputerUseError(
             ERR_OUT_OF_RANGE.format(index=index, app=app_label, low=low, high=high)
         )
-    return _write_value(
+
+    def current() -> float:
+        return _float_prop(client, ref, IFACE_VALUE, "CurrentValue", deadline)
+
+    before = _before(current, app_label) if late else None
+    actual = _write_value(
         client,
         ref,
         value,
@@ -883,7 +1093,11 @@ def set_number(
         index=index,
         app_label=app_label,
         deadline=deadline,
+        fits=lambda now: now == value or before not in (None, now),
+        late=late,
+        sleep=sleep,
     )
+    return None if late and actual != value and before in (None, actual) else actual
 
 
 def _write_value(
@@ -895,6 +1109,9 @@ def _write_value(
     index: int,
     app_label: str,
     deadline: float,
+    fits: Callable[[float], bool] = lambda _now: True,
+    late: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> float:
     try:
         client.set_property(
@@ -907,7 +1124,14 @@ def _write_value(
             ERR_ACTION_REFUSED.format(verb=verb, index=index, app=app_label)
         ) from None
     try:
-        return _float_prop(client, ref, IFACE_VALUE, "CurrentValue", deadline)
+        return _read_back(
+            client,
+            lambda: _float_prop(client, ref, IFACE_VALUE, "CurrentValue", deadline),
+            fits,
+            late=late,
+            deadline=deadline,
+            sleep=sleep,
+        )
     except (DBusTimeout, DBusRemoteError):
         raise _unconfirmed(app_label, verb) from None
 

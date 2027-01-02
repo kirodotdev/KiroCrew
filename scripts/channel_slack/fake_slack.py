@@ -297,7 +297,9 @@ class FakeSlack:
             hits = [m for m in self.messages if q and q in m["text"].lower()]
             return {"ok": True, "messages": {"matches": hits[: int(a.get("count", 20))]}}
         if method == "chat.postEphemeral":
-            self.ephemeral.append({"channel": a["channel"], "user": a["user"], "text": a["text"]})
+            self.ephemeral.append(
+                {k: a[k] for k in ("channel", "user", "text", "thread_ts") if k in a}
+            )
             return {"ok": True}
         if method == "auth.test":
             return {"ok": True, "user_id": BOT_USER, "team_id": TEAM}

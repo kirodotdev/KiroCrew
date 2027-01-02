@@ -53,7 +53,8 @@ The page itself says little on purpose. What its other rows do:
 - **Automatic screenshots in chats**: Kiro Crew also takes a picture of the window the agent
   works in and gives the agent the file, so the picture can go to the AI model. The
   agent reads the window's controls first. A picture shows only that window, and a
-  window with a password field is never captured. With this off, no picture comes by
+  window with a password field is never captured. Kiro Crew deletes each picture after 24
+  hours, so an agent in an old chat can no longer open it. With this off, no picture comes by
   itself, but the agent can still ask for one. **Screenshots and live view in Ask Kiro Crew** is the
   switch for the [desktop agent](#the-desktop-agent-mac): while it is off, that
   agent gets none, and its chat shows no live view.
@@ -987,9 +988,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   or the like that is found there. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
-  **Approve for me**: the engine judges each step, such as a click, a command or a file change.
-  What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
-  message to somebody else, asks you first, and the card of a flagged step says why.
+  **Approve for me**: the engine judges each step, such as a click, a command or a file change,
+  but not a look at a window or at the list of apps. What it finds safe runs without a card.
+  What it is unsure of or finds unsafe, such as a message to somebody else, asks you first, and
+  the card of a flagged step says why.
   A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
   ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
   none, can run without asking. So can Return next to a **Send** that was still switched off when the

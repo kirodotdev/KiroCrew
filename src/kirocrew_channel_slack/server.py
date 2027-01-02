@@ -30,7 +30,7 @@ Environment (all set by the channel host):
   another member's policy, outside an administrator's Slack deny and posture.
 * ``CHANNEL_ACTION_KEYS`` / ``CHANNEL_EVENT_KEYS``: JSON ``{key: bot}``.
 * ``CHANNEL_UI_KEYS``: JSON ``{key: label}``, the host's keys for the dashboard's
-  own tools (``channel_list``); unset, there are none.
+  own tools (``channel_list``, ``private_line``); unset, there are none.
 * ``CHANNEL_ALLOW_SENDERS``: JSON ``{bot: [slack user id, ...]}``; deny by default.
 * ``CHANNEL_CONVERSATIONS``: shared servers only, JSON ``{bot: [conversation id, ...]}``;
   an empty list takes conversations no bot lists. Unset leaves admission sender-only.
@@ -93,7 +93,7 @@ from kirocrew_channel_kit.harness import (
 )
 from kirocrew_channel_kit.inbox import Inbox, _hears
 from kirocrew_channel_kit.posture import PostureGate
-from kirocrew_channel_slack import channel_list
+from kirocrew_channel_slack import channel_list, private_line
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.events import InboxSource
@@ -690,7 +690,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         r = await api.web_call(
             "conversations.history", channel=conversation, limit=max(1, min(limit, 200))
         )
-        return {"messages": r.get("messages", [])}
+        return {"messages": private_line.without_lines(r.get("messages", []))}
 
     @mcp.tool(description="Read the messages of one Slack thread, oldest first.")
     async def read_thread(
@@ -703,7 +703,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             ts=thread_id,
             limit=max(1, min(limit, 200)),
         )
-        return {"messages": r.get("messages", [])}
+        return {"messages": private_line.without_lines(r.get("messages", []))}
 
     def folder_of(bot: str) -> Path:
         folder = file_dirs.get(bot)
@@ -832,7 +832,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         bot_of(ctx)
         r = await api.web_call("search.messages", query=query, count=max(1, min(limit, 100)))
         matches = (r.get("messages") or {}).get("matches", [])
-        return {"messages": matches}
+        return {"messages": private_line.without_lines(matches)}
 
     async def set_session_status(
         ctx: Context, conversation: str, thread_id: str, status: str, title: str = ""
@@ -868,6 +868,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     add_set_posting(mcp, keys, posting)
     channel_list.register(mcp, keys, client, relay, posture)
+    private_line.register(mcp, keys, api.web_call)
 
     if relay:
         # The relay carries no file: no tool that would always fail.

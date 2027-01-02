@@ -6594,7 +6594,9 @@ enforcement and display correctly scoped:
 
 **KAS approve-for-me** (`acp/kas_approve_for_me.py`, `dashboard/approve_for_me.py`) —
 a KAS session a person opts in from the approval-mode picker lets the engine judge
-each tool call, shell and file calls included. That session's own process, or that of
+each tool call, shell and file calls included, except the two looks of Computer Use, which
+its agents ask for by name (`acp/kas_look_asks.py`; "Computer-use observation tools" below).
+That session's own process, or that of
 a sub-agent that follows it (started with approve-for-me on), declares
 `checksAutoApprovals` at `initialize`; no other process does. So a call the engine would
 approve does not run: it arrives as `session/request_permission` carrying `_meta.kiro.autoApproval` (`decision: allow`,
@@ -8261,6 +8263,8 @@ synthesized into somebody's window: a click titled `computer_get_state` still na
 `computer_click` in its identity and asks. An opencode or deepseek call, which carries no
 trusted identity, asks as before, and so do an app's own session, a `classifier_only` turn,
 a surface that defers reads to its approver and a call a `confirm_tools` pattern names.
+This row decides them in a chat on Approve for me and in a sub-agent that follows it, too:
+the engine sends their request at once, with no verdict of its own.
 The approval is additionally gated on the keystone primary enable, so none can exist while
 the feature is off. There is **no**
 `computer_use.approval` ordinal and no approval-floor clamp helper: that row was
@@ -8575,7 +8579,8 @@ Three controls carry the weight instead:
 **Accepted residual — the screenshot directory stays agent-readable.** Persisted
 JPEGs live in `<tmp>/kirocrew-computer-shots` (on Linux only a folder this account
 owns, else the runtime folder; see computer-use.md), created `mode=0o700` with each file
-passed through `platform_compat.restrict_to_owner` and ring-trimmed to 200 — but
+passed through `platform_compat.restrict_to_owner`, ring-trimmed to 200 and removed
+after 24 hours (`computer_use/spool_sweep.py`) — but
 the agent can still reach them with `fs_read`. This is the same posture browse
 already ships; computer use widens WHAT can be in the frame (any window, not one
 browser tab), which is bounded by per-window capture only (never full-screen) and

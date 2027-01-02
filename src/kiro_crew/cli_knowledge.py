@@ -167,6 +167,15 @@ def _knowledge(args) -> int:
         )
         print("Knowledge Library is not configured (no knowledge.db). Ingest documents first.")
         return 1
+    if apply and (wait := knowledge_store.waits_for_restart(str(db_path))):
+        sel().log_tool_invocation(
+            session_key="cli",
+            source="cli",
+            tool_name="knowledge_dedup",
+            outcome="waits_for_restart",
+        )
+        print(f"Nothing was deleted: {wait}")
+        return 1
     store: KnowledgeStore | None = None
     try:
         if apply:

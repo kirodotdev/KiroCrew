@@ -940,7 +940,8 @@ argument and run the call.
 
 The Slack server also takes the host's UI key (`CHANNEL_UI_KEYS`, audience `ui` in
 `kirocrew_channel_kit.guard.Keys`). A UI key lists and calls only the tools marked for
-that audience, `list_joined_channels` today (`channel_list.py`): no model tool, no
+that audience, `list_joined_channels` (`channel_list.py`) and `post_private_line`
+(`private_line.py`, the edition's message gate under Inbound): no model tool, no
 harness tool such as `set_posting`, and no `events/*`. A bot's action or events key
 neither lists nor calls a UI tool, and a server started without `CHANNEL_UI_KEYS`
 takes no UI caller.
@@ -1105,6 +1106,55 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
+- **The edition's message gate** (`channel_host/message_gate.py`). An edition's
+  `SlackEnterpriseGate.intercept_message` ([platform-context](platform-context.md), Slack
+  message-gate seams) judges a Slack channel server's events as it judges the built-in
+  Slack's. `boot.prepare` asks it, through `slack/message_gate.py::turn_admitted`, for every
+  event of an entry whose `channels` member is `slack`: a message, a button press, a
+  reaction, and a bot's post too. It asks after the policy, the posture and the Bot's own
+  conversation list, and before the bot-turn limit and everything else that posts or starts
+  something. Only `PROCESS` goes on. Any other answer, a gate that raises included, is
+  `message_gate.REFUSED`: the event is taken off the queue, starts no turn and leaves one
+  `slack.message.intercept` denied row (`entry=channel_server`). The person writes again
+  once the gate lets them in. In a group of waiting messages a refused one is taken on the
+  way and never holds the run, unlike a conversation the policy refuses: it is about one
+  sender, not about the conversation. Each event is asked about once for the same facts (the
+  last 2,000 answers are kept, under a digest of the server, the Bot, the event id, the
+  conversation, the sender and the two facts below), so a held message that is tried again
+  every few seconds posts no second line, and one from the owner is asked about again after
+  its server restarts, when nothing proves who wrote it. A Stop never asks. The gate is
+  handed the gateway's orchestrator with two things of its own. The first is `channel_event`
+  (`message_gate.ChannelEvent`): `by_owner`, the owner check of "Whose message" below on a
+  live post of a person's own, on an entry that talks to real Slack (`CHANNEL_REAL=1`; a
+  stand-in proves nothing), and `addressed`, true for a direct message and an @mention of
+  the Bot, and false for any other message, a reaction and a button press. The built-in
+  Slack asks the gate only about a person the owner allowed and, unless a channel is set to
+  answer everything, a message the Bot was spoken to in; a Bot may hear everyone in a
+  channel (`*`), and every message there. So a gate that answers with something of the
+  owner's, a sign-in link say, sends it only when `by_owner` is true, and posts nothing for
+  a message that is not `addressed`. `by_owner` is also false for what cannot be proven (no
+  owner id known, a message that waited over a restart), so a line to anyone else says what
+  the owner does next. The second is the Bot's own connection as its `slack`, which has
+  `post_message` and `post_ephemeral` and nothing else. Both call the server's UI tool
+  `post_private_line` (`kirocrew_channel_slack/private_line.py`): a plain message in a
+  one-to-one direct message, `chat.postEphemeral` for the named person anywhere else, in the
+  thread the person wrote in, and a refusal when a line outside a direct message names
+  nobody. Each line leaves one `slack.message.private_line` row, `ok` or `error`, with the
+  server and the conversation and never the text. A UI tool, because a bot's action key has
+  its text scrubbed, which would cut a one-time link; the conversation policy is asked for
+  it as for every tool. A plain message stays in the direct message's history and comes back
+  as an event, and the Bot must not get the line. So it is one section block whose
+  `block_id` is `kirocrew_private_line`, up to Slack's 3,000 characters, with link previews
+  off, and the message's `text`, which a search, a notification and `socket-journal.jsonl`
+  (a sandboxed chat can read it) carry, only says that there is a private message.
+  `private_line.without_lines` takes a marked block, and an attachment that holds one, out
+  of what `read_history`, `read_thread` and the stand-in's search answer. It goes by the
+  name of the block, so no form of link passes it. The Rust build leaves the same block out
+  of its reads, since it may take over the same direct message. The relay carries no direct
+  message, so its journal never holds a line. The public default answers `PROCESS`, so
+  nothing here refuses or posts.
+  `shortcut:` the Rust build of the server has no UI tools, so the line is not posted
+  there and the message stays refused; give it the tool if an edition with a gate ships it.
 - **Waiting messages start one turn together** (`channel_servers.join_waiting_messages`,
   off by default; [the RFC](../../request-for-change/rfc-slack-v2-busy-chat-messages.md)).
   On a Slack entry, a stream the shim opens at its start or after a held message
@@ -1280,9 +1330,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   Root, an administrator, and a program outside the sandbox that edits `config.json` are
   out of scope everywhere.
 
-  The owner's id only picks the label on the line the model reads
-  (`deliver.owner_message`, `event_text(owner=...)`): it never decides what a
-  turn may take. The gateway hands the host the owner check at
+  The owner's id picks the label on the line the model reads
+  (`deliver.owner_message`, `event_text(owner=...)`) and tells an edition's message gate
+  (Inbound, above) whose message it is: it never decides what a turn may take. The gateway hands the host the owner check at
   start (`start_channel_host(orch, permitted, is_owner)`), asked with the entry's
   `channel_type`, the sender id and the vouched workspace for each message: it
   answers yes only for `slack`, the built-in Slack's own owner check
@@ -1308,8 +1358,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   matched only in the one workspace the owner's own token named. An unset or
   malformed id, another chat app, or a page that proved no workspace names
   nobody; an entry that names no owner id answers exactly as before.
-  The host asks it only for a message whose turn already follows the grants. No
-  saved owner id, another chat app, another workspace, or a built-in Slack that
+  The label is given only to a message whose turn already follows the grants; the
+  edition's message gate (above) reads the same answer for every live post of a
+  person's own. No saved owner id, another chat app, another workspace, or a built-in Slack that
   is not connected (on an entry with no owner id of its own) heads the line
   `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
@@ -2268,8 +2319,14 @@ hands its own rows over: the generic read does nothing for it, and its rows neve
 turn (`Row.alone`). A reference is bound to its event: its ref is the event's own signed
 id, a schedule's wake or an event whose text is its setter's own names none, only an
 untrusted wake signed for the chat reads one (never a trusted one), and the store answers
-only for the inbox address its sender held it for. Tests: `test/test_remote_events_through_event.py` (the real reader),
-`test/test_remote_mcp_events_subscribe.py`.
+only for the inbox address its sender held it for. A Bot's inbox (`bot_inbox.BotInbox`) does
+the same for its address: its batch reader's `settled` hook and its single-row `_receive` let
+a signed row's text go once its turn started or it ran already. A row dropped as another
+Bot's (at the first look too) or with its text gone lets it go too, and a Bot gone for good
+lets every text go before each row's ack. A Bot's text is read only while the `bot_id` its
+store kept at the send (`remote_held_texts`, never the event's unsigned `owner`) is the
+Bot's at that address now; else it is gone, and no turn starts. Tests: `test/test_remote_events_through_event.py` (the real reader),
+`test/test_remote_mcp_events_subscribe.py`, `test/test_remote_mcp_events_bot.py`.
 
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the

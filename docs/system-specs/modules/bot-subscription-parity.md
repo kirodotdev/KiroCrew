@@ -96,6 +96,17 @@ the Bot is then refused `unavailable`, and a list or a cancel acts as the sessio
 deliveries need not mean two turns: `BotInbox.read` groups a waiting batch with
 `wake_batch.plan`.
 
+**A remote server's events.** With both remote switches on, a Bot's own thread subscribes the
+Bot to a remote (`url`) server's events as to a local one (#63764). The row is held through
+`made_by`, so it reads with the url entry and sign-in of that thread's session: the entry its
+own engine is given, the edition sign-in or the entry's `headersHelper` for the Bot's agent.
+No other session's or person's sign-in is read. After a restart, or once that session's
+runtime stopped or its chat slot was deleted, the stored spec of `(made_by, server)` admits it
+again; a spec that no longer names the server leaves the row waiting with the reason. Each
+event's text is held until the Bot's turn takes it (`channel-host.md`, "Held text"). On a
+Shared Crew the edition sign-in is the host's, as it is for the Bot's own calls to that
+server.
+
 The row limit `ROWS_PER_MAKER` still counts `made_by`: a Bot's rows count toward the session
 that made each, not toward the Bot across its sessions
 (`test_the_row_limit_counts_a_bots_rows_per_session_that_made_them`). The daily wake count is

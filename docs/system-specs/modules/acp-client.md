@@ -4564,6 +4564,24 @@ spec the same way kiro-cli v2 does where the wire allows it:
   agent whose target no usable `allowedPaths` entry covers, anchored at the session's directory, on every
   approval policy, through its `spec-write-allowlist` row
   ([security](security.md) § KAS spec write allowlist).
+- In a process started for Approve for me (`kas_approve_for_me.wants_on` of its own env),
+  every entry whose agent can call `kirocrew-computer` also carries an agent `ask` on `mcp`
+  for the two looks of Computer Use, `computer_get_state` and `computer_list_apps`, each by
+  its exact name (`acp/kas_look_asks.py`), in `session/new` and `session/load`. An explicit
+  `ask` outranks that mode's `evaluate`, so the engine sends the look's request at once,
+  without the check that takes about a second, and Crew's gate decides it as in every other
+  mode ([security](security.md), "Computer-use observation tools"). An `allow` would not do:
+  the engine then runs the look with no request, and the gate never sees it. Every tool the
+  rule does not name is judged as before. A look that one of the entry's own `ask` or `deny`
+  rules covers, read as the engine compiles them (`kas_skill_scope.rule_covers`), is left out:
+  that rule brings it to the gate already, or refuses it. The added rule outranks an `allow`
+  too: one of the entry's own, from `allowedTools` (an app's agent included) or `permissions`,
+  and one in the person's `permissions.yaml`. So such a look comes to the gate and into the
+  audit log as well, and asks when `hooks.confirm_tools` names it; the `allow` goes out as it
+  is and still covers the other tools. A session keeps the rule until it starts again: when
+  the person picks another mode, an idle one does so at once and a busy one later
+  (`end_approve_for_me`). A process without Approve for me has no check to skip and sends no
+  rule, so there each `allow` stands.
 - The spec's `hooks` run from Crew's turn loop (`agent_sdk/spec_hooks.py`); a
   PostToolUse spec hook's tool matcher is matched on the id the call's permission
   request stated, or for a call the frame classified as a shell command, KAS's

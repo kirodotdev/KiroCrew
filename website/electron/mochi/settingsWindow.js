@@ -28,6 +28,7 @@
 const { BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const { mochiPageUrl } = require("./pageUrl");
+const { registerTunnelDocument } = require("../permission-handler");
 
 // Geometry from the original settings window (settingsWindowManager.ts:13-18).
 // Sized for the two-column layout: a 148px section rail plus a content column
@@ -151,6 +152,8 @@ function openSettingsWindow(baseUrl, token = "") {
     settingsWindow = null;
   });
 
+  // A remote crew's settings are trusted for their permissions on this origin only.
+  registerTunnelDocument(win.webContents, lastBaseUrl);
   win.loadURL(mochiPageUrl(lastBaseUrl, "settings.html", lastToken));
   return win;
 }
