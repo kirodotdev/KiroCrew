@@ -398,6 +398,7 @@ async def _last_build(state: DashboardState | None) -> BoardAnswer | None:
     See :mod:`kiro_crew.dashboard.members_roster_last` for what it may and may not say.
     """
     from kiro_crew import crew_pause
+    from kiro_crew.eventlog import types as eventlog_types
     from kiro_crew.eventlog.service import _redact_projection_value
 
     await crew_pause.ensure_loaded()
@@ -408,6 +409,21 @@ async def _last_build(state: DashboardState | None) -> BoardAnswer | None:
     rows: list[dict] = []
     for was in built:
         row = {key: value for key, value in was.items() if key != "paused"}
+        held, block = row["projections"]["asOfSeq"], folded.get(row["slug"])
+        # Not a row the build could not tell the log's owner of. One it found no log for
+        # takes the log begun since: the config, and so who owns the slug, is the same.
+        if held >= _SEQ_NO_LOG and block is not None and block["asOfSeq"] > held:
+            before = row["projections"]["values"].get(eventlog_types.PROJ_ROSTER) or {}
+            row["projections"] = _redact_projection_value(_roster_only(block))
+            row["last_active_ts"] = _recency_for_row(block, row["last_active_ts"])
+            # The build read these two from the Bot's files. What its log says of them
+            # takes over only where the log has moved since.
+            now = row["projections"]["values"].get(eventlog_types.PROJ_ROSTER) or {}
+            if now.get("slot_key") and now["slot_key"] != before.get("slot_key"):
+                row["slot_key"] = now["slot_key"]
+            if now.get("last_message") and now["last_message"] != before.get("last_message"):
+                row["last_message"] = now["last_message"]
+                row.pop("last_message_stopped", None)
         row.update(_live_fields(state, row["slot_key"]))
         if _live_slot_has_rows(state, row["slot_key"]):
             row["has_dm_message"] = True
@@ -415,12 +431,6 @@ async def _last_build(state: DashboardState | None) -> BoardAnswer | None:
             state, row["slot_key"]
         ):
             row["has_user_dm_message"] = True
-        held, block = row["projections"]["asOfSeq"], folded.get(row["slug"])
-        # Only a row the build gave its log's state: the other marks say that the log is
-        # not there, or that it cannot be told whose it is.
-        if held > _SEQ_NO_LOG and block is not None and block["asOfSeq"] > held:
-            row["projections"] = _redact_projection_value(_roster_only(block))
-            row["last_active_ts"] = _recency_for_row(block, row["last_active_ts"])
         rows.append(row)
     return BoardAnswer(
         200, bytes(web.json_response({"members": rows, "last": True}).body or b"")  # type: ignore[arg-type]

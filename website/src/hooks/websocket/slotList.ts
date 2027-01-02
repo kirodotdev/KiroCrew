@@ -11,7 +11,7 @@ import type { ChatSlot, ChatFolder } from '../../types'
 import type { FrameData } from './frames'
 import type { StreamBuffers } from './streamBuffers'
 import { clearIdleRowRefreshes, idleRowReadTaken, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
-import { clearBehindReads, relayLandedRead, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
+import { clearBehindReads, readAfterReconnect, relayLandedRead, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
 import { CHAT_FOLDERS_WRITE_KEY } from '../../api/chatFoldersWrite'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { autoBatched } from '../../lib/streamBatch'
@@ -123,6 +123,8 @@ export function useSlotListSync(
   // True once this connection has applied a list. The first list warms every
   // observed non-active pane once; later lists warm only on a turn end.
   const listSeenRef = useRef(false)
+  // True once any connection of this page has: the first list after that is a reconnect's.
+  const hadListRef = useRef(false)
 
   return useMemo<SlotListSync>(() => {
     const sweepSlotStorage = createSlotStorageSweep()
@@ -492,6 +494,11 @@ export function useSlotListSync(
         // known to be registered, so it warms every such pane once: a turn
         // that ended between the pane's hydrate read and registration sent its
         // `_done` to no socket of this tab, and no row diff can see that.
+        if (firstList && hadListRef.current) {
+          readThisFrame.add(slot)
+          void readAfterReconnect(dispatch, queryClient, slot).then(result => { if ('error' in result) recordIdleRowRefresh(slot, null) })
+          continue
+        }
         if (firstList) { warmPane(slot); continue }
         const row = data.find(s => s.key === slot)
         const prev = prevPaneRows.get(slot)
@@ -523,6 +530,7 @@ export function useSlotListSync(
         if (refreshedActive && activeKey) readThisFrame.add(activeKey)
         reReadPanesBehindServer(dispatch, openPanes, data, readThisFrame)
         listSeenRef.current = true
+        hadListRef.current = true
       }
       // App embeds re-read a watched slot whose row moved (utils/appSlotPush.ts).
       noteAppSlotRows(data)

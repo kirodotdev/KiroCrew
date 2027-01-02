@@ -87,6 +87,24 @@ describe('readAfterRenewal', () => {
     expect(read).toHaveBeenCalledTimes(1)
   })
 
+  it('stops waiting for the renewal when its reader gives up, and is not sent again', async () => {
+    let answer: (result: RefreshResult) => void = () => {}
+    renewal.mockReturnValue(new Promise<RefreshResult>(resolve => { answer = resolve }))
+    const refusal = signInRefused()
+    const read = vi.fn<() => Promise<string>>().mockRejectedValueOnce(refusal).mockResolvedValue('ok')
+    const reader = new AbortController()
+    const onLateRenewal = vi.fn()
+    const outcome = readAfterRenewal(read, { signal: reader.signal, onLateRenewal })
+    await Promise.resolve()
+    reader.abort()
+    await expect(outcome).rejects.toBe(refusal)
+    rotated++
+    answer(renewed(true))
+    await Promise.resolve()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(onLateRenewal).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['once when the renewal it stopped waiting on rotates the session later', true, 1],
     ['not at all when that renewal fails later', false, 0],

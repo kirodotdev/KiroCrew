@@ -11,7 +11,7 @@
  * thread column (MembersPageThread.tsx) carries the hero instead.
  */
 import { memo } from 'react'
-import { Plus } from 'lucide-react'
+import { Loader2, Plus } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import { useTranslation } from 'react-i18next'
 import { type MemberRosterRow } from '../../api/client'
@@ -308,3 +308,17 @@ export function CrewmateEmptyHero({ onCreate, onAdvanced, held, onImport }: {
   )
 }
 
+/** The plain retry beside a failed roster read. While a read is out it keeps its
+ *  focus, refuses the press and turns (`Btn`'s `busy`). */
+export function RosterRetry({ rosterQuery, testId }: {
+  rosterQuery: { isFetching: boolean; refetch: () => unknown }
+  testId: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <Btn busy={rosterQuery.isFetching} onClick={() => void rosterQuery.refetch()} className="[--busy-dim:0.5]" data-testid={testId}>
+      {rosterQuery.isFetching && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+      {t('pages.membersPage.roster_load_retry')}
+    </Btn>
+  )
+}

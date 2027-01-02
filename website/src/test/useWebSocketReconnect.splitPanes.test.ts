@@ -144,7 +144,7 @@ describe('useWebSocket reconnect hydrates background split panes', () => {
     // …while the active slot keeps its own refresh, exactly once. With an EMPTY
     // view the refresh asks for the floor (see refreshSlot's doc), never the
     // whole transcript.
-    expect(activeCalls()).toEqual([['chat-active', PANE_HYDRATE_LIMIT]])
+    expect(activeCalls()).toEqual([['chat-active', PANE_HYDRATE_LIMIT, undefined, expect.any(AbortSignal)]])
 
     unmount()
     vi.useRealTimers()
@@ -253,7 +253,7 @@ describe('useWebSocket reconnect hydrates background split panes', () => {
 
     // An EMPTY cache warms with the plain floor even while streaming: the
     // extra streaming row is only added when there are held rows to match.
-    expect(api.chatSlotDetail).toHaveBeenCalledWith('chat-bg', PANE_HYDRATE_LIMIT)
+    expect(api.chatSlotDetail).toHaveBeenCalledWith('chat-bg', PANE_HYDRATE_LIMIT, undefined, expect.any(AbortSignal))
 
     // Let the warm resolve and its fulfilled reducer run.
     vi.useRealTimers()

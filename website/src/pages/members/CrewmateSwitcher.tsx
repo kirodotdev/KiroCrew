@@ -279,6 +279,7 @@ export default function CrewmateSwitcher({
           aria-haspopup="dialog"
           aria-expanded={open}
           data-testid="crewmate-switcher"
+          data-bot-order
           {...uiLocation('members.switcher', triggerRef)}
           data-needs-you={othersNeedYou || undefined}
           {...hover.triggerProps}
@@ -375,6 +376,7 @@ export default function CrewmateSwitcher({
           focusInsideRef.current = false
         }}
         data-testid="crewmate-switcher-list"
+        data-bot-order
       >
         <label className="flex items-center gap-2 h-9 px-3 mx-0.5 mt-0.5 mb-1.5 rounded-xl bg-bg border border-border text-muted focus-within:border-accent">
           <Search size={14} aria-hidden="true" className="shrink-0" />
@@ -585,7 +587,7 @@ export function CrewmateUnreadColumn({
     : { initial: { height: 0, opacity: 0, y: -6 }, animate: { height: 'auto', opacity: 1, y: 0 }, exit: { height: 0, opacity: 0, y: -6 }, transition: PILL_SPRING }
 
   return (
-    <div className={cn('flex flex-col items-start', className)} data-testid="crewmate-switcher-unread-column" data-count={unreadRows.length}>
+    <div className={cn('flex flex-col items-start', className)} data-testid="crewmate-switcher-unread-column" data-bot-order data-count={unreadRows.length}>
       <AnimatePresence initial={false}>
         {pills.map((m) => {
           const label = crewDisplayName(m)

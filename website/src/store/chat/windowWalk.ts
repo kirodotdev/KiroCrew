@@ -5,10 +5,11 @@
 import { api } from '../../api/client'
 import type { ChatMessage } from '../../types'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
+import { withDeadline } from '../../lib/withDeadline'
 import { recordSlotWalk } from '../../dev/slotReadCounts'
 import { fetchSlotDetail, normalizeSlotDetail } from './wire'
 import { idAnchorsOneRow, midOccurrences } from './transcript'
-import { SLOT_DETAIL_MAX_LIMIT } from './paging'
+import { OLDER_PAGE_DEADLINE_MS, SLOT_DETAIL_MAX_LIMIT } from './paging'
 
 export type SlotDetailPage = Awaited<ReturnType<typeof fetchSlotDetail>>
 
@@ -61,9 +62,13 @@ function headAnchorRows(rows: ChatMessage[]): ChatMessage[] {
  *  be one nothing asked for), when the page already reaches the start, or when
  *  it already anchors. `countAs`, set by a caller only in a dev build, is the
  *  reason a walk that fetched older pages is counted under. With *identity* every
- *  page must be of that very conversation: one of another rejects (404). */
-export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: ChatMessage[], mustInclude?: string, countAs?: string, identity?: string): Promise<SlotDetailPage> {
-  const readPage = async (before?: number) => normalizeSlotDetail(key, await (identity
+ *  page must be of that very conversation: one of another rejects (404). With
+ *  *endsLate* each page has the first one's deadline, and one that misses it fails
+ *  the walk. */
+export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: ChatMessage[], mustInclude?: string, countAs?: string, identity?: string, endsLate?: boolean): Promise<SlotDetailPage> {
+  const readPage = async (before?: number) => normalizeSlotDetail(key, await (endsLate
+    ? withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT, before, signal, identity))
+    : identity
     ? api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT, before, undefined, identity)
     : before === undefined ? api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT) : api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT, before)), true)
   const anchor = headAnchorRows(held)

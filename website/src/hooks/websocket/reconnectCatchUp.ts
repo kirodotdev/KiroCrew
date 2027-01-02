@@ -7,8 +7,9 @@ import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
 import { fetchSlots, triggerCronRefresh, triggerRefresh } from '../../store/dashboardSlice'
 import { markGatewayConnected } from './gatewayConnectivity'
+import { readAfterReconnect, stopReconnectReads } from './paneResync'
 import { fetchNotifications, markBootNotificationsFetched } from '../../store/notificationsSlice'
-import { refreshSlot, warmSlotCache, clearSubagentsForSnapshot, resyncWaitingSideConversations } from '../../store/chatSlice'
+import { clearSubagentsForSnapshot, resyncWaitingSideConversations } from '../../store/chatSlice'
 import { anchorForSlot, loadLayout, sessionSlots } from '../splitLayoutStore'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { consumeUpdateRestartLatch } from './bundleReload'
@@ -86,7 +87,7 @@ export function createReconnectSnapshotWait(
       if (!warmPanes || !queryClient) return
       const active = store.getState().chat.activeSlot
       for (const slot of observedPaneSlots(queryClient)) {
-        if (slot !== active) dispatch(warmSlotCache(slot))
+        if (slot !== active) void readAfterReconnect(dispatch, queryClient, slot)
       }
     })
   }
@@ -131,6 +132,7 @@ export function createReconnectSnapshotWait(
     },
     disarm() {
       clearTimeout(timer)
+      stopReconnectReads()
       first = false
       waiting = 0
       close(open)
@@ -259,7 +261,7 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   void dispatch(resyncWaitingSideConversations())
   // Re-fetch active slot messages to recover from missed chunks
   const active = store.getState().chat.activeSlot
-  if (active) void dispatch(refreshSlot(active)).then(result => {
+  if (active) void readAfterReconnect(dispatch, queryClient, active).then(result => {
     if (!result.payload || store.getState().chat.activeSlot !== active) return
     const shownTs = newestServerRowTs(store.getState().chat.messages)
     if (shownTs) ctx.recordShown(active, shownTs)
@@ -287,7 +289,7 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
       const onScreen = new Set(observedPaneSlots(queryClient))
       for (const member of new Set(sessionSlots(loadLayout(anchorForSlot(active))))) {
         if (member !== active && liveKeys.has(member) && !onScreen.has(member)) {
-          dispatch(warmSlotCache(member))
+          void readAfterReconnect(dispatch, queryClient, member)
         }
       }
     } catch (err) {

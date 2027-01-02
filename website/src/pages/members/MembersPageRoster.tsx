@@ -18,10 +18,9 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SortableContext } from '@dnd-kit/sortable'
 import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, X, Zap } from 'lucide-react'
-import { Btn } from '../../components/ui'
 import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
@@ -54,7 +53,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { type ChatSlot } from '../../types'
 import { useAppSelector } from '../../store'
 import { type MembersPageProfileFlight } from './MembersPageProfile'
-import { CrewmateEmptyHero, MemberRow } from './MembersPageRosterRows'
+import { CrewmateEmptyHero, MemberRow, RosterRetry } from './MembersPageRosterRows'
 import OtherCrewsBots from './OtherCrewsBots'
 import CrewBotsPauseMenu from './CrewBotsPauseMenu'
 import { ROSTER_MAX, ROSTER_MIN, type GoneNotice, type PostCreateFailure, type TFn } from './membersPageModel'
@@ -137,7 +136,7 @@ interface MembersPageRosterViewOptions {
 export function useMembersPageRosterView({
   rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active,
 }: MembersPageRosterViewOptions) {
-  const { projectionSlug, members } = rosterRead
+  const { projectionSlug, members, rowsAreLast } = rosterRead
   const { teamsQ } = teamsRead
   // A child queued behind the spawn caps has not started, so `subagents_running`
   // misses it, yet the gateway still refuses a new turn on that session: the
@@ -378,6 +377,13 @@ export function useMembersPageRosterView({
   // model says happened: I messaged this crewmate, so this crewmate is first.
   // The other rows keep their positions relative to each other.
   //
+  // One whole re-sort is owed on top of the three: a load can start on the last
+  // list the gateway built (`rowsAreLast`), and the new one that replaces it
+  // settles the order. It is made only while the person has pressed, typed and
+  // scrolled nothing since the page opened and the pointer is off every list in
+  // this order (`data-bot-order`), so no row moves under a hand.
+  // After that the order of the last list stands, the open row included.
+  //
   // Recency-ordered only. Under the by-name sort a recency advance says nothing
   // about where a row belongs, so the lift does not run and the name order
   // stands.
@@ -393,7 +399,15 @@ export function useMembersPageRosterView({
     names: string[]
     openName: string
     openTs: number
-  }>({ sort, names: [], openName: '', openTs: 0 })
+    ofLast: boolean
+  }>({ sort, names: [], openName: '', openTs: 0, ofLast: false })
+  const handledRef = useRef(false)
+  useEffect(() => {
+    const handled = () => { handledRef.current = true }
+    const gestures = ['pointerdown', 'keydown', 'input', 'wheel'] as const
+    for (const gesture of gestures) window.addEventListener(gesture, handled, { capture: true, passive: true })
+    return () => { for (const gesture of gestures) window.removeEventListener(gesture, handled, true) }
+  }, [])
   const orderedMembers = useMemo(() => {
     const byName = new Map(members.map((m) => [m.name, m]))
     const prev = committedOrderRef.current
@@ -406,15 +420,18 @@ export function useMembersPageRosterView({
     // Overlaying the raw rows here instead would discard every pushed frame the
     // merge has already taken, which is the recency a re-sort exists to read.
     const openTs = (activeName ? byName.get(activeName)?.last_active_ts : 0) ?? 0
+    const replacesLast = prev.ofLast && !rowsAreLast
+    const settles = replacesLast && !handledRef.current
+      && ![...document.querySelectorAll('[data-bot-order]')].some((list) => list.matches(':hover'))
     const openAdvanced =
-      sort === 'recent' && !!activeName && activeName === prev.openName && openTs > prev.openTs
-    let names = sameMembership ? prev.names : sortRoster(members, sort).map((m) => m.name)
+      !replacesLast && sort === 'recent' && !!activeName && activeName === prev.openName && openTs > prev.openTs
+    let names = sameMembership && !settles ? prev.names : sortRoster(members, sort).map((m) => m.name)
     if (sameMembership && openAdvanced && names[0] !== activeName && byName.has(activeName)) {
       names = [activeName, ...names.filter((n) => n !== activeName)]
     }
-    committedOrderRef.current = { sort, names, openName: activeName, openTs }
+    committedOrderRef.current = { sort, names, openName: activeName, openTs, ofLast: rowsAreLast }
     return starredFirst(names.map((n) => byName.get(n)).filter((m): m is MemberRosterRow => !!m), members)
-  }, [members, sort, activeName])
+  }, [members, sort, activeName, rowsAreLast])
   // The rows wait for the team read: one team turns the flat list into
   // groups, so a list drawn before it answered reshuffled under team headers
   // a beat later. A cached read (any return to this tab) is settled on the first
@@ -602,6 +619,7 @@ export function MembersPageRosterColumn({
             style={{ '--roster-w': `${roster.width}px` } as React.CSSProperties}
             ref={rosterAsideRef}
             data-testid="member-roster"
+            data-bot-order
           >
             <div className={LIST_HEADER_CLS}>
               {/* pl-1.5 is the sidebar's title inset when no rail toggle sits
@@ -1011,14 +1029,7 @@ export function MembersPageRosterColumn({
                   {/* The plain retry first: a failed read is usually transient,
                       and "ask about it" alone reads as the only way out. */}
                   <HiddenWhileWaiting message={rosterFailure} read={!loadError}>
-                    <Btn
-                      onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
-                      aria-disabled={rosterQuery.isFetching || undefined}
-                      className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
-                      data-testid="member-roster-retry"
-                    >
-                      {t('pages.membersPage.roster_load_retry')}
-                    </Btn>
+                    <RosterRetry rosterQuery={rosterQuery} testId="member-roster-retry" />
                   </HiddenWhileWaiting>
                 </li>
               )}

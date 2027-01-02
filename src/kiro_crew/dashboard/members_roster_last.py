@@ -12,7 +12,7 @@ What the rows may say, and what they may not:
   never served as it was.
 * What the gateway holds in memory is laid over them
   (``handlers.members_roster._last_build``): whether a Bot is working, its pause, and its
-  folded roster view, which carries its newest message and when that came.
+  folded roster view, which carries its chat, its newest message and when that came.
 * Anything else (the goal marks, a missing agent) is as of the last build, until the fresh
   read replaces it. The answer says so itself: ``"last": true``.
 

@@ -66,7 +66,7 @@ it('reads the chat once more when the socket opens and it has moved', async () =
   const store = await open()
   const before = read.mock.calls.length
   await act(async () => { store.dispatch(sseConnected()) })
-  expect(moved.mock.calls).toEqual([['chat-1']])
+  expect(moved.mock.calls).toEqual([['chat-1', expect.any(AbortSignal)]])
   expect(read.mock.calls.slice(before).map(call => call[0])).toEqual(['chat-1'])
   await act(async () => { store.dispatch(sseDisconnected()); store.dispatch(sseConnected()) })
   expect(moved).toHaveBeenCalledTimes(1)

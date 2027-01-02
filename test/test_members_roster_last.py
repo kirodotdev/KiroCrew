@@ -164,8 +164,53 @@ async def test_a_message_since_the_build_moves_its_bot_up(state) -> None:
     assert row["last_active_ts"] == now > before["last_active_ts"]
     assert row["projections"]["asOfSeq"] > before["projections"]["asOfSeq"]
     assert row["projections"]["values"]["roster"]["last_message"] == "Done."
+    assert row["last_message"] == "Done."
     # What the next read starts from is the build, not this answer.
     assert state._last_roster.rows[0]["last_active_ts"] == before["last_active_ts"]
+
+
+@pytest.mark.asyncio
+async def test_a_preview_stays_the_builds_while_the_log_says_nothing_new(state) -> None:
+    get_service().append(CREW, types.MEMBER_MESSAGE, {"ts": 5.0, "preview": "An older line."})
+    await _body(state)
+    # The build read the preview from the chat itself; the log's copy can be behind it.
+    state._last_roster.rows[0].update(last_message="Done.", last_message_stopped=True)
+    get_service().append(CREW, types.MEMBER_MESSAGE, {"ts": 9.0})
+    row = _row(await _body(state, "/api/members?last=1"))
+    assert (row["last_message"], row["last_message_stopped"]) == ("Done.", True)
+    get_service().append(CREW, types.MEMBER_MESSAGE, {"ts": 10.0, "preview": "On it."})
+    row = _row(await _body(state, "/api/members?last=1"))
+    assert row["last_message"] == "On it."
+    assert "last_message_stopped" not in row
+
+
+@pytest.mark.asyncio
+async def test_a_bot_first_talked_to_since_the_build_shows_its_work(state, monkeypatch) -> None:
+    _write_config(CREW, "newcomer")
+    await _body(state)
+    built = _row(await _body(state), "newcomer")
+    assert (built["slot_key"], built["projections"]["asOfSeq"]) == ("", 0)
+    now = time.time()
+    get_service().ensure("newcomer", "newcomer")
+    get_service().append("newcomer", types.MEMBER_BINDING, {"slot_key": "member-newcomer"})
+    get_service().append("newcomer", types.MEMBER_MESSAGE, {"ts": now, "preview": "Hi."})
+    slot = state._slots["member-newcomer"] = state.get_or_create_slot("chat-1")
+    monkeypatch.setattr(type(slot), "running", property(lambda self: True))
+    last = await _body(state, "/api/members?last=1")
+    assert last["last"] is True
+    row = _row(last, "newcomer")
+    assert (row["slot_key"], row["running"]) == ("member-newcomer", True)
+    assert (row["last_active_ts"], row["last_message"]) == (now, "Hi.")
+
+
+@pytest.mark.asyncio
+async def test_a_bot_whose_log_has_no_known_owner_takes_nothing_from_it(state) -> None:
+    before = _row(await _body(state))
+    state._last_roster.rows[0]["projections"] = {"asOfSeq": -1, "values": {}}
+    get_service().append(CREW, types.MEMBER_MESSAGE, {"ts": time.time(), "preview": "Done."})
+    row = _row(await _body(state, "/api/members?last=1"))
+    assert row["projections"] == {"asOfSeq": -1, "values": {}}
+    assert row["last_active_ts"] == before["last_active_ts"]
 
 
 @pytest.mark.asyncio
@@ -191,7 +236,7 @@ def test_folded_state_is_given_from_memory_alone(monkeypatch: pytest.MonkeyPatch
     busy = SimpleNamespace(acquire=lambda blocking: False)
     real = service._slug_lock
     monkeypatch.setattr(service, "_slug_lock", lambda slug: busy if slug == "busy" else real(slug))
-    monkeypatch.setattr(service, "_log", lambda *a, **k: pytest.fail("read a log"), raising=False)
+    monkeypatch.setattr(service, "_get_log", lambda *a, **k: pytest.fail("read a log"))
     given = service.snapshots_in_memory(["held", "busy", "never-loaded"])
     assert list(given) == ["held"]
     assert given["held"]["values"][types.PROJ_ROSTER]["last_active_ts"] == 5.0

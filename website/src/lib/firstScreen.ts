@@ -16,9 +16,9 @@
  *   socket once it is whole, so this lasts until the first socket opens or closes.
  * - `chat`: until the chat is painted or its read fails, the load goes on to another page, the
  *   person presses something outside the composer, or `FIRST_CHAT_WAIT_MS` has passed. Only
- *   for a load that opens a chat it knows (`api/earlyChat`), in a browser that needs to ask
- *   nothing more before it may show it. Any other load waits here for the list's word on
- *   the start and no longer.
+ *   for a load that opens a chat it knows (`api/earlyChat`) or that opens a Bot, whose chat
+ *   the page learns from the gateway, in a browser that needs to ask nothing more before it
+ *   may show it. Any other load waits here for the list's word on the start and no longer.
  *
  * A 401 or 403 ends both, because the reads that put the sign-in on screen must go out.
  */
@@ -26,6 +26,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { earlyChat } from '../api/earlyChat'
 import { appPathname } from './basePath'
 import { registerModuleStateReset } from './moduleStateReset'
+import { isSafeReload } from './safeReload'
 import { featurePreviewLockKnown } from '../utils/editionLocks'
 import { rememberedSetupComplete } from '../utils/setupComplete'
 
@@ -36,7 +37,7 @@ type FirstPage = 'chat' | 'members'
 
 /** The page *pathname* is, when that page has a first screen to wait for. */
 const firstPageOf = (pathname: string): FirstPage | null =>
-  pathname === '/members' ? 'members'
+  pathname === '/members' || pathname === '/members/' ? 'members'
     : pathname === '/' || pathname === '/chat' || pathname.startsWith('/chat/') ? 'chat' : null
 
 let stretch: 'starting' | 'chat' | 'over' = 'over'
@@ -130,12 +131,16 @@ export function beginFirstScreen(): void {
   const pathname = appPathname()
   // An installed app can go on from `/` to the page it showed last (`standaloneLastRoute`),
   // and then the list that was asked for is not that page's.
-  const list = pathname === '/members' ? early.__mcEarlyBots
+  const page = firstPageOf(pathname)
+  const list = page === 'members' ? early.__mcEarlyBots
     : pathname.startsWith('/chat') ? early.__mcShortList : undefined
   if (!list) return
-  began = firstPageOf(pathname)
-  const chat = featurePreviewLockKnown() && rememberedSetupComplete() ? earlyChat() : undefined
-  chatSettled = !chat
+  began = page
+  const mayShow = featurePreviewLockKnown() && rememberedSetupComplete()
+  const chat = mayShow ? earlyChat() : undefined
+  const asked = new URLSearchParams(window.location.search)
+  const opensBot = mayShow && page === 'members' && !isSafeReload() && !asked.get('team')
+  chatSettled = !chat && !opensBot
   hold()
   window.addEventListener('pointerdown', onPress, true)
   window.addEventListener('keydown', onPress, true)

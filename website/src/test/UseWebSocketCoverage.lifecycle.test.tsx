@@ -378,7 +378,7 @@ describe('useWebSocket connection lifecycle', () => {
 
       const second = WS_INSTANCES[1]
       act(() => { second.simulateOpen() })
-      expect(api.chatSlotDetail).toHaveBeenCalledWith(ACTIVE, PANE_HYDRATE_LIMIT)
+      expect(api.chatSlotDetail).toHaveBeenCalledWith(ACTIVE, PANE_HYDRATE_LIMIT, undefined, expect.any(AbortSignal))
       expect(second.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe_subagents', slots: [ACTIVE] }))
       unmount()
     } finally {

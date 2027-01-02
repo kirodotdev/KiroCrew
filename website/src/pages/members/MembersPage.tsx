@@ -562,7 +562,7 @@ export default function MembersPage() {
   })
   const { orderedMembers } = rosterView
   const thread = useMembersPageThread({
-    profileCard, t, queryClient, pendingOpens, setFollowUp, followUpRef, threadOutcome, active,
+    profileCard, t, queryClient, pendingOpens, setFollowUp, followUpRef, threadOutcome, active, activeNameRef,
   })
   const { freshStartConfirmDialog } = thread
   const sidePanel = useMembersPageSidePanel({

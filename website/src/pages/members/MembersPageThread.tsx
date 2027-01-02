@@ -32,6 +32,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
+import { useFirstChatShown } from '../../lib/firstScreen'
 import { hasMessageJumpFor, requestMessageJump } from '../../lib/pendingMessageJump'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
@@ -63,7 +64,7 @@ import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import TeamView from './TeamView'
 import { type MembersPageProfileFlight, type MembersPageProfileState } from './MembersPageProfile'
 import { type MembersPageRosterView } from './MembersPageRoster'
-import { CrewmateEmptyHero } from './MembersPageRosterRows'
+import { CrewmateEmptyHero, RosterRetry } from './MembersPageRosterRows'
 import { type MembersPageSidePanelState } from './MembersPageSidePanel'
 import { MembersPageThreadHeader } from './MembersPageThreadHeader'
 import { createDraftFromHref, type GoneNotice, type PostCreateFailure, type ProfileCardOpen, type TFn } from './membersPageModel'
@@ -140,11 +141,12 @@ interface MembersPageThreadStateOptions {
   followUpRef: MutableRefObject<CreatedCrewmate | null>
   threadOutcome: MemberThreadOutcome | undefined
   active: MemberRosterRow | undefined
+  activeNameRef: MutableRefObject<string>
 }
 
 /** The open crewmate's thread: open POST, greeting, Fresh start, reconnect and confirmed slot. */
 export function useMembersPageThread({
-  profileCard, t, queryClient, pendingOpens, setFollowUp, followUpRef, threadOutcome, active,
+  profileCard, t, queryClient, pendingOpens, setFollowUp, followUpRef, threadOutcome, active, activeNameRef,
 }: MembersPageThreadStateOptions) {
   const { requestCloseProfile } = profileCard
   const activeSlot = active ? threadOutcome?.slot_key ?? '' : ''
@@ -311,7 +313,8 @@ export function useMembersPageThread({
         return
       }
       setThreadOutcome(m.name, () => ({ slot_key: r.slot_key }))
-      rememberBotChat(m.name, r.slot_key)
+      // Answers can come out of order: the next load opens the Bot on screen now.
+      if (activeNameRef.current === m.name) rememberBotChat(m.name, r.slot_key)
       // The crewmate created moments ago has its chat: the follow-up is over.
       if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
       if (m.slot_key !== r.slot_key) {
@@ -719,6 +722,8 @@ export function MembersPageThreadColumn({
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
+  // No chat is coming: nothing opens, or the open was refused.
+  useFirstChatShown((!active && !landingPending) || thread.activeThreadFailed || !!thread.activeCollision)
   const { openRosterDrawer, rosterDrawerAvailable, rosterDrawerMounted } = drawers
   const { activeRoster, crewmateIdentity, setStarError, starError } = rosterView
   const {
@@ -872,14 +877,7 @@ export function MembersPageThreadColumn({
                 {/* Same shape as the post-create roster notice: the plain retry
                     under the sentence, the hand-off link beside it as the second
                     option, never the only one. */}
-                <Btn
-                  onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
-                  aria-disabled={rosterQuery.isFetching || undefined}
-                  className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
-                  data-testid="member-column-load-retry"
-                >
-                  {t('pages.membersPage.roster_load_retry')}
-                </Btn>
+                <RosterRetry rosterQuery={rosterQuery} testId="member-column-load-retry" />
               </div>
             )}
             {/* The team view takes the pane a chat would: the manager's desk for
@@ -908,6 +906,20 @@ export function MembersPageThreadColumn({
                       askAgent
                       testId="team-view-roster-error"
                     />
+                  </div>
+                )}
+                {rosterNoticeShown && (
+                  <div className="flex flex-wrap items-center gap-2 px-4 pt-3 md:hidden empty:hidden">
+                    <ErrorNotice
+                      message={t('pages.membersPage.roster_refresh_failed')}
+                      read
+                      variant="inline"
+                      askAgent
+                      testId="team-view-roster-refresh-error"
+                    />
+                    <HiddenWhileWaiting message={t('pages.membersPage.roster_refresh_failed')} read>
+                      <RosterRetry rosterQuery={rosterQuery} testId="team-view-roster-retry" />
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {teamsNoticeShown && (
@@ -1000,14 +1012,7 @@ export function MembersPageThreadColumn({
                           testId="member-main-roster-load-error"
                         />
                         <HiddenWhileWaiting message={t('pages.membersPage.roster_refresh_failed')} read>
-                          <Btn
-                            onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
-                            aria-disabled={rosterQuery.isFetching || undefined}
-                            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
-                            data-testid="member-main-roster-retry"
-                          >
-                            {t('pages.membersPage.roster_load_retry')}
-                          </Btn>
+                          <RosterRetry rosterQuery={rosterQuery} testId="member-main-roster-retry" />
                         </HiddenWhileWaiting>
                       </div>
                     )}
