@@ -660,7 +660,9 @@ def _checkout_filter(root: str) -> str:
             if scope == "--worktree" and _worktree_probe_failure_is_empty_scope(root):
                 continue
             return _FILTER_PROBE_FAILED
-        for key in proc.stdout.splitlines():
+        # Not splitlines(): that also cuts on characters git allows in a filter name.
+        # A newline is the one it does not.
+        for key in proc.stdout.split("\n"):
             key = key.strip()
             if _FILTER_KEY_RE.match(key):
                 return key[:120]

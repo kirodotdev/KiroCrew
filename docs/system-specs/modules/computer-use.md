@@ -1558,6 +1558,19 @@ then verifies what came back:
    schema has one `app` field and nothing else. Any of those would turn "open an
    application" into "run a program with attacker-chosen input".
 
+An `App Paths` value stored as `REG_EXPAND_SZ` (`%ProgramFiles%\…\app.exe`) is
+expanded before the file test, so the entry is listed like a `REG_SZ` one; a
+`REG_SZ` value is taken as written. The expansion never reads the gateway's
+environment, whose variables the table above counts as agent-settable. It knows
+four names, matched without regard to ASCII case: `%ProgramFiles%`,
+`%ProgramFiles(x86)%` and `%CommonProgramFiles%` from the `ProgramFilesDir`,
+`ProgramFilesDir (x86)` and `CommonFilesDir` values of the same `HKLM` key check 1
+reads, and `%SystemRoot%` from `_system_windows_folder`
+(`GetSystemWindowsDirectoryW`). A value with any other `%…%` token
+(`%LOCALAPPDATA%`, `%USERPROFILE%`), or with one of the four names whose source is
+missing, leaves the entry out of the catalog. Expansion is one pass, so a `%…%`
+inside a substituted value stays as written. The expanded path still gets checks 1 to 3.
+
 macOS needs less of this: an application is a `.app` bundle in a small set of
 conventional directories and there is no `App Paths` analogue, so `launch_macos`
 lists those roots and hands the verified bundle PATH to `/usr/bin/open -g -a` (pinned
@@ -5779,7 +5792,7 @@ With the private desktop on, only the states no call ends count (`latched`, `stu
 `unavailable`), and a program it needs that is missing (`Snapshot.missing`); one that is
 idle, starting or failed for another cause starts with a call, so nothing is said
 and a tick meanwhile is held `window_unavailable` by the driver. With it off, a look for a
-desktop session (`_last_look`, the one copy, which `Owner.offer` reads too: reused for 30 s, or until the driver reads a window, `window_seen`) answers, also where no private desktop can be offered, and
+desktop session (`_last_look`, the one copy, which `Owner.offer` reads too: reused for 30 s, and a window the driver reads counts as one that found a desktop, `window_seen`) answers, also where no private desktop can be offered, and
 a display forwarded over the network counts as none, since the driver keeps to it and cannot
 use it. Under every other driver it is `backend.session_refusal`. While Computer Use or the
 live view is off, neither question is asked: the switch is the reason. A call whose
@@ -8122,7 +8135,9 @@ uses is Pillow, for the JPEG).
   the same xid and the same pid. When that window is gone the call refuses; it
   never moves to another window of the app.
 - **Input.** An element click presses through the AT-SPI action ladder (a right
-  click opens the context menu or refuses, a middle click refuses). A text field
+  click opens the context menu or refuses, a middle click refuses), which ends with
+  `check`, `uncheck` and `cycle`, a browser's names for the press of a check box, a
+  radio button and a switch. A text field
   takes keyboard focus instead, which can also raise its window, and the result
   says so. A point click or drag is a posted `SendEvent` to the app's own window,
   or to a menu or popup its client put over it (an override-redirect window),
@@ -8213,6 +8228,38 @@ uses is Pillow, for the JPEG).
   a NaN passes the schema's range check, and on a scroll bar it works out to the
   bar's start whichever way the scroll goes. A refused background route never
   falls back to one that moves the pointer or focus.
+- **A page tab** (`atspi_select.open_tab`). A GTK 3 tab names no action, so its list opens
+  it (`Selection.SelectChild`) by the number the tab gives itself (`GetIndexInParent`), and
+  only when the list names this very tab under that number, which is the last thing read: a
+  tab that moves or closes leaves its number to another one. GTK answers True also when the
+  app kept its page, so what counts is what the list reads back (`IsChildSelected`) within
+  `OPEN_SETTLE_SECS`, its last answer included: selected is "confirmed", or "no change seen"
+  for a tab that was open already, and still not selected refuses (`ERR_TAB_NOT_OPENED`). No
+  answer, or no connection any more, is "could not confirm", and so is a number that is
+  another tab's by then: a "+" tab puts a new one in its own place. A tab of a browser's
+  own strip is pressed by the action it names, `switch` (Firefox) or `dodefault` (Chromium),
+  and nothing is read back: Chromium's strip has no `Selection`. Only page tabs: Chromium
+  names `dodefault` on nearly every part, and a row or a cell that its list selects can join
+  other chosen ones. A tab of another toolkit is pressed by the press it names (Qt), or
+  refused as any part that names none (GTK 4).
+- **A disabled control** (`atspi_actions.refuse_disabled`). A press, toggle, selection,
+  expansion or collapse refuses with `disabled_target.ERR_TARGET_DISABLED` on a control
+  that says it is disabled (`says_disabled`), which is what `(disabled)` in the tree stands
+  for. AT-SPI has no word for it: such a control says neither ENABLED nor SENSITIVE. One of
+  the two is enough to be on, as GTK 4 says only SENSITIVE, and states that could not be
+  read say nothing. READ_ONLY in place of the two means read-only and not disabled:
+  Chromium says it alone of a control that works, such as a select box without a search
+  field, a cell of a read-only grid, or what its page marks `aria-readonly`. Firefox, GTK 4
+  and Qt say it beside the two (`READ_ONLY_BESIDE`), so there a control with READ_ONLY alone
+  is disabled. GTK 3 and Firefox answer True to a press on a disabled control and do
+  nothing, and the tab list of GTK 3 opens a disabled tab all the same. Chromium and Qt name
+  no press on such a control, and GTK 4 refuses it. The states are those `live_check` reads
+  right before the write, so the check asks nothing of its own, and what counts is how the
+  control is now, not how the snapshot shows it. A part that names no press keeps the
+  refusal that says so. A control that its page only calls disabled (`aria-disabled`)
+  refuses too, though the page may act on a press. A context menu is asked for all the same,
+  since Chromium opens it there. Text and values are written and read back: a disabled GTK 3
+  entry takes both.
 - **Keys** (`x11_input.send_chord`, `type_chars`). Every key and typed character
   is looked up in the server's own keyboard map, levels 1 and 2 of the active
   group, and the map is never changed. Layouts list Cyrillic, Greek, Czech and
@@ -8642,8 +8689,11 @@ thread posts a request or waits for an answer, and a read never raises.
   unsupported with kind `none`. That read is the native driver's: a display forwarded
   over the network (`localhost:10.0`) names no desktop it can use on this computer, so
   discovery then runs as if none were named; a local desktop with a problem is not
-  offered. One look serves 30 s (`OFFER_CACHE_SECS`), or until the driver reads a window:
-  it is the copy the live view reads (`_last_look`).
+  offered. One look serves 30 s (`OFFER_CACHE_SECS`): it is the copy the live view reads
+  (`_last_look`). A window the driver reads proves a desktop and counts as a look that found
+  one (`window_seen`), so an act right after it looks for none. When the private desktop
+  stops, that is dropped, since the window may have been one of its own. The host is checked
+  (`availability`) only where no desktop is found.
   `service.session_refusal(state)` returns the offer's text before the backend's own
   refusal while the key in that same keystone read is off
   (`private_desktop.offer_refusal`): "No screen is attached to this
@@ -14178,6 +14228,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/atspi_unseen.py` | The password fields among the parts an AT-SPI walk left out as out of view, asked of the app itself, whether other parts that are on the screen may be missing, and what each listed field is by the end of the walk |
 | `computer_use/atspi_rects.py` | How much two rectangles cover of each other, which matches an AT-SPI frame to its window |
 | `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
+| `computer_use/atspi_select.py` | Opening a page tab over AT-SPI: by the press a browser's tab names, or through the tab list of GTK 3, read back from that list |
 | `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and its window (an X window, or a route `wa` frame) into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |

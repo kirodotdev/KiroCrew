@@ -22,6 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from real_dashboard_state import settle_notification_writes
 from turn_harness import TurnScript, run_turn
+from webhooks_api_helpers import _req
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -282,6 +283,77 @@ async def test_a_held_watchs_note_goes_without_the_held_loops_note(state):
     told(_CHAT, None, False)
     await _settled()
     assert watch_note["acked"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step, read",
+    [
+        ("resumed", True),
+        ("deleted", True),
+        ("renamed", False),
+        ("resume not saved", False),
+        ("another note under its key", False),
+    ],
+)
+async def test_a_paused_event_watchs_note_goes_with_the_pause(
+    state, tmp_path, monkeypatch, step, read
+):
+    from kiro_crew import webhooks
+    from kiro_crew.dashboard.handlers import event_watches, hooks
+    from kiro_crew.event_watch import service
+    from kiro_crew.notifications.bus import NotificationPayload
+
+    monkeypatch.setattr(webhooks, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(hooks, "_sel", lambda: MagicMock())
+    monkeypatch.setattr(service.WatchService, "start", lambda self, delay=0.0: None)
+    watches = service.service(state)
+    rows = [
+        watches.store.create(
+            label=label,
+            source="file",
+            params={"path": str(tmp_path / label)},
+            target={"kind": "chat", "id": _CHAT},
+            instruction="",
+            interval=60,
+        )
+        for label in ("other", "mine")
+    ]
+    for row in rows:
+        assert watches.store.pause_failed(row, "auth")
+        watches._ring(row, "sign in again")
+        assert await asyncio.wait_for(state.last_notification_persist, FALLBACK_TIMEOUT_SECS)
+    mine = rows[1]["id"]
+    if step == "resume not saved":
+        # Turned off by the owner too, so resuming it also drops what it has seen.
+        watches.store.update(mine, enabled=False, paused_reason=service.PAUSED_BY_OWNER)
+        full = MagicMock(side_effect=webhooks.WebhookStoreUnreadable("disk full"))
+        monkeypatch.setattr(watches.store, "update", full)
+    elif step == "another note under its key":
+        state.notification_bus.push(
+            NotificationPayload(
+                source="system",
+                channel="system.agent",
+                title="Read this",
+                body="",
+                priority="critical",
+                key=f"event-watch:{mine}",
+                # What an app's push may carry: the bus keeps the gateway's record off it.
+                meta={"paused_watch": mine, inbox_settle.PAUSED_WATCH_FIELD: {"id": mine}},
+            )
+        )
+        assert await asyncio.wait_for(state.last_notification_persist, FALLBACK_TIMEOUT_SECS)
+    handler, method, body = event_watches.api_watch_update, "PATCH", {"enabled": True}
+    if step == "renamed":
+        body = {"label": "new"}
+    elif step == "deleted":
+        handler, method, body = event_watches.api_watch_delete, "DELETE", None
+    request = _req(method, "/api/watches/x", body, match_info={"watch_id": mine})
+    request.app["state"] = state
+    response = await handler(request)
+    assert response.status == (503 if step == "resume not saved" else 200)
+    await _settled()
+    assert [note.get("acked", False) for note in state._notification_log] == [False, read]
 
 
 @pytest.mark.asyncio

@@ -34,7 +34,7 @@ import logging
 import sys
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from aiohttp import web
@@ -288,16 +288,23 @@ async def _queue(chat: _Chat) -> Read:
 
 
 async def _sub_agents(chat: _Chat) -> Read:
-    """Sub-agents that run, end or deliver, as ``background_wake_absent`` counts them."""
-    from kiro_crew.dashboard.chat_utils_completion import _slot_holds_delivery
-
+    """Sub-agents that run or end, as ``background_wake_absent`` counts them."""
     subs: Any = chat.state.subagents
     running = subs.running_agents_for(chat.session)
-    slot = chat.slot
     return Read.of(
         bool(running) if isinstance(running, list) else None,
         subs.has_in_memory_pending_work_for(chat.session),
         subs.has_current_execution_for(chat.session),
+    )
+
+
+async def _sub_agent_results(chat: _Chat) -> Read:
+    """Results of ended sub-agents that the chat has not read: on their way, queued, kept by
+    a person's Stop, or waiting to be summed up."""
+    from kiro_crew.dashboard.chat_utils_completion import _slot_holds_delivery
+
+    slot = chat.slot
+    return Read.of(
         slot is not None
         and (_slot_holds_delivery(slot) or bool(slot._held_reports or slot._pending_synthesis)),
     )
@@ -354,11 +361,13 @@ async def _turns(chat: _Chat) -> Read:
 
 
 #: Every source of work of a Bot's chat. The ones that leave the loop come first, so the
-#: rest, the turn and the queue of an open chat are of one moment.
+#: rest, the turn and the queue of an open chat are of one moment. ``wake_lineage`` reads the
+#: same ones of a worker's chat and names there which it does not use, and why.
 SOURCES: Final[dict[str, Callable[[_Chat], Awaitable[Read]]]] = {
     "task_store": _task_store,
     "queue": _queue,
     "sub_agents": _sub_agents,
+    "sub_agent_results": _sub_agent_results,
     "workflows": _workflows,
     "engine_work": _engine_work,
     "holds": _holds,
@@ -366,12 +375,12 @@ SOURCES: Final[dict[str, Callable[[_Chat], Awaitable[Read]]]] = {
 }
 
 
-async def read_work(chat: _Chat) -> dict[str, Read]:
-    """What each of :data:`SOURCES` says of *chat*. One that raises is ``UNKNOWN``."""
+async def read_work(chat: _Chat, names: Iterable[str] = tuple(SOURCES)) -> dict[str, Read]:
+    """What each of :data:`SOURCES` in *names* says of *chat*. One that raises is ``UNKNOWN``."""
     reads: dict[str, Read] = {}
-    for name, source in SOURCES.items():
+    for name in names:
         try:
-            reads[name] = await source(chat)
+            reads[name] = await SOURCES[name](chat)
         except Exception:  # noqa: BLE001 - what cannot be read may be there
             logger.warning("Bot health: %s of %s not read", name, chat.session, exc_info=True)
             reads[name] = Read.UNKNOWN

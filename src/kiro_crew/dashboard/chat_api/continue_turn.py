@@ -597,6 +597,7 @@ async def continue_slot_turn(
             }
             from kiro_crew import crew_pause as _crew_pause
             from kiro_crew.dashboard import stop_report_hold
+            from kiro_crew.dashboard.slot_queue_repository import stamp_typed_for_check
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
@@ -631,6 +632,8 @@ async def continue_slot_turn(
                     from kiro_crew.dashboard.slot_queue_repository import stamp_outside_sender
 
                     stamp_outside_sender(slot, _queue_id)
+                # It goes on with the last turn (``turn_own_words.with_asked_words``).
+                stamp_typed_for_check(slot, _queue_id, slot._typed_for_check)
                 if (_outside or _card_meta) and _reached:
                     # A turn that takes no mode still runs their words: whatever it
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).

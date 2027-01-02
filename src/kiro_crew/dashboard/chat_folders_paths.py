@@ -149,10 +149,22 @@ def _drive_spelling(raw: str) -> str | None:
         return None
     for drive, remote in _mapped_drives().items():
         linked = ntpath.normpath(remote).rstrip("\\").split("\\")
-        head = parts[: len(linked)]
-        if [ntpath.normcase(p) for p in head] == [ntpath.normcase(p) for p in linked]:
+        if _comparable(parts[: len(linked)]) == _comparable(linked):
             return drive + "\\" + "\\".join(parts[len(linked) :])
     return None
+
+
+def _comparable(parts: list[str]) -> list[str]:
+    r"""The components of a share path as :func:`_drive_spelling` compares them.
+
+    ``\\wsl$`` and ``\\wsl.localhost`` name one host, and folders inside a WSL
+    distro differ by case, so below the distro the case is kept.
+    """
+    exact = len(parts)
+    if parts[2:3] and parts[2].lower() in ("wsl.localhost", "wsl$"):
+        parts = [*parts[:2], "wsl.localhost", *parts[3:]]
+        exact = 4
+    return [ntpath.normcase(p) for p in parts[:exact]] + parts[exact:]
 
 
 def _resolve_project_dir(raw: str) -> tuple[str, str | None]:

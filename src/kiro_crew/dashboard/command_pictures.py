@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import re
 import uuid
+from bisect import bisect_right
 from typing import Any, NamedTuple
 
 from kiro_crew.dashboard.decision_card_page import PageFault, Redact, check_svg
@@ -57,6 +58,13 @@ ANSWER_WORDS = frozenset(
     )
 )  # fmt: skip
 
+#: What may stand around an answer and leave it that answer.
+_MARKS = " .:!?。：！？"
+#: A shell prompt and the start of a command.
+_PROMPT = re.compile(r"\$ [a-z./~]")
+#: Where a word meets a mark, or a script without spaces.
+_WORD_EDGE = re.compile(r"\b", re.ASCII)
+
 
 class Handed(NamedTuple):
     command: str
@@ -64,14 +72,100 @@ class Handed(NamedTuple):
     turn: int
 
 
-def _texts(node: Any) -> list[str]:
-    """The words of each ``text``, ``title`` and ``desc`` of the picture, one string for each."""
-    out = []
-    for child in node.iter():
-        if str(child.tag).rpartition("}")[2].lower() in ("text", "title", "desc"):
-            out.append(" ".join("".join(child.itertext()).split()))
-        out += [v for k, v in child.items() if k == "aria-label"]
-    return out
+class _Words(NamedTuple):
+    """The words of a picture, each list in the order of the picture."""
+
+    drawn: list[
+        str
+    ]  #: The lines it draws: a part of a ``text`` with a place of its own starts one.
+    told: list[str]  #: What it only tells: each ``title``, ``desc`` and ``aria-label``.
+    texts: list[str]  #: Each ``text`` whole, its lines in one.
+
+
+def _words(root: Any) -> _Words:
+    # A walk of its own, not a call for each level: nothing bounds how deep a picture nests.
+    found = _Words([], [], [])
+    todo: list[tuple[Any, str]] = [(root, "")]
+    while todo:
+        part, place = todo.pop()
+        if isinstance(part, str):
+            if place == "told":
+                found.told[-1] += part
+            elif place == "text":
+                found.drawn[-1] += part
+                found.texts[-1] += part
+            continue
+        # Before the title it stands in, if any, whose words go on after it.
+        at = len(found.told) - (place == "told")
+        found.told[at:at] = [v for k, v in part.items() if k.lower() == "aria-label"]
+        tag = str(part.tag).rpartition("}")[2].lower()
+        if tag in ("title", "desc"):
+            place = "told"
+            found.told.append("")
+        elif tag == "text":
+            place = "text"
+            found.drawn.append("")
+            found.texts.append("")
+        elif place == "text" and any(k.lower() in ("x", "y", "dy") for k in part.keys()):
+            found.drawn.append("")
+        inside = [(part.text or "", place)]
+        for child in part:
+            inside += [(child, place), (child.tail or "", place)]
+        todo += reversed(inside)
+    return _Words(*([" ".join(words.split()) for words in each if words.strip()] for each in found))
+
+
+def _say_together(texts: list[str], phrase: str, whole: str = "") -> bool:
+    """Whether neighbours in *texts* say *phrase* between them, wherever it is broken.
+    *whole*: what it must not be a piece of, a ``"word"`` or a ``"text"``."""
+    wanted = "".join(phrase.split())
+    joined, texts_end, words_end = "", [0], {0}
+    for text in texts:
+        for word in text.split():
+            words_end.update(len(joined) + m.start() for m in _WORD_EDGE.finditer(word))
+            joined += word
+            words_end.add(len(joined))
+        texts_end.append(len(joined))
+    edges = words_end if whole == "word" else set(texts_end)
+    at = joined.find(wanted)
+    while at >= 0:
+        end = at + len(wanted)
+        if texts_end[bisect_right(texts_end, at)] < end and (not whole or {at, end} <= edges):
+            return True
+        at = joined.find(wanted, at + 1)
+    return False
+
+
+def _fault(words: _Words, command: str) -> str | None:
+    """Why the card cannot show *words*, each by itself and neighbours together, or None."""
+    alone = [*words.texts, *words.drawn, *words.told]
+    for text in alone:
+        low = text.casefold()
+        said = next((w for w in CARD_WORDS if w in low), None)
+        if said or low.strip(_MARKS) in ANSWER_WORDS:
+            return f'says "{said or text}", which the card says itself; take it out'
+    for texts in (words.drawn, words.told):
+        low_texts = [text.casefold() for text in texts]
+        bare = [low.strip(_MARKS) for low in low_texts]
+        said = next((w for w in CARD_WORDS if _say_together(low_texts, w)), None) or next(
+            (w for w in sorted(ANSWER_WORDS) if _say_together(bare, w, "text")), None
+        )
+        if said:
+            return f'says "{said}" in parts, which the card says itself; take it out'
+    command = " ".join(command.split())
+    if (
+        any(text.startswith(("$ ", "> ", "# ")) for text in (*words.texts, *words.told))
+        # A "$" with a name or a number after it is money.
+        or any(_PROMPT.match(f"{a} {b}") for a, b in zip(words.drawn, [*words.drawn[1:], ""]))
+        or len(command) > 3
+        and (
+            any(command in text for text in alone)
+            or _say_together(words.drawn, command, "word")
+            or _say_together(words.told, command, "word")
+        )
+    ):
+        return "writes out a command; the card shows the real one under the picture"
+    return None
 
 
 def _size(root: Any) -> str:
@@ -120,13 +214,8 @@ def check(svg: object, command: str, redact: Redact) -> str:
                 font = _NUMBER.fullmatch(value)
                 if font is None or float(font[1]) < FONT_MIN:
                     raise PageFault(f"holds font-size {value}; use a number from {FONT_MIN:g}")
-    for words in _texts(root):
-        low = words.casefold()
-        said = next((w for w in CARD_WORDS if w in low), None)
-        if said or low.strip(" .:!?。：！？") in ANSWER_WORDS:
-            raise PageFault(f'says "{said or words}", which the card says itself; take it out')
-        if low.startswith(("$ ", "> ", "# ")) or (len(command) > 3 and command in words):
-            raise PageFault("writes out a command; the card shows the real one under the picture")
+    if (fault := _fault(_words(root), command)) is not None:
+        raise PageFault(fault)
     # A picture drawn as an image has no page to take its type from.
     type_size = "" if any(k.lower() == "font-size" for k in root.keys()) else ' font-size="14"'
     svg = _sized(svg, size)

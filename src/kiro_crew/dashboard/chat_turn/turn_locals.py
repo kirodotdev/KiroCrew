@@ -89,6 +89,9 @@ class _ChatTurn:
     # prompt): the only text of the turn that goes out as the person's
     # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
     _mention_typed_words: "str | None"
+    #: What the person typed, in a turn whose prompt the check of Approve for me does not read
+    #: to its end (a chat's first one); ``None`` in any other (``typed_commands.check_allows``).
+    _typed_for_check: "str | None"
     # The one user segment a retry, Resume or Regenerate of an API request carries
     # (``queue_drain`` from the queue entry, ``chat_regenerate`` from the request's
     # row): its text is a plain string, and this is what ``_turn_dispatch_prep``
@@ -679,6 +682,7 @@ class _ChatTurn:
         self._synthetic_payload = _synthetic_payload
         self._text_injected = _text_injected
         self._mention_typed_words = _typed_beside_mention
+        self._typed_for_check = None
         self._carried_user_segment = _carried_user_segment
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn

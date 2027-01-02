@@ -4752,6 +4752,21 @@
       "notificationCard": {
         "from_app": "Von {{name}}"
       },
+      "muteKind": {
+        "button": "Nicht mehr daran erinnern",
+        "covers": "Schaltet alle „{{kind}}“-Benachrichtigungen aus.",
+        "covers_crew": "Schaltet alle „{{kind}}“-Benachrichtigungen auf {{crew}} aus.",
+        "covers_like": "Schaltet alle Benachrichtigungen dieser Art aus, wie „{{title}}“. In den Einstellungen heißt sie {{kind}}.",
+        "covers_like_crew": "Schaltet auf {{crew}} alle Benachrichtigungen dieser Art aus, wie „{{title}}“. In den Einstellungen dort heißt sie {{kind}}.",
+        "done": "Du wirst nicht mehr an „{{kind}}“ erinnert. Wieder einschalten kannst du das unter Einstellungen > Benachrichtigungen.",
+        "done_crew": "Du wirst nicht mehr an „{{kind}}“ von {{crew}} erinnert. Wieder einschalten kannst du das auf {{crew}} unter Einstellungen > Benachrichtigungen.",
+        "done_like": "Du bekommst keine Benachrichtigungen wie „{{title}}“ mehr. Wieder einschalten kannst du sie unter Einstellungen > Benachrichtigungen bei {{kind}}.",
+        "done_like_crew": "Du bekommst keine Benachrichtigungen wie „{{title}}“ von {{crew}} mehr. Wieder einschalten kannst du sie auf {{crew}} unter Einstellungen > Benachrichtigungen bei {{kind}}.",
+        "failed": "Diese Art von Erinnerung konnte nicht ausgeschaltet werden. Versuche es erneut.",
+        "crew_old": "{{crew}} braucht ein Update, bevor du das von hier aus ausschalten kannst.",
+        "repeated_one": "{{n}}-mal · {{time}}",
+        "repeated_other": "{{n}}-mal · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Einmal genehmigen: Dieser eine Aufruf läuft jetzt. Der nächste Aufruf, der eine Freigabe braucht, fragt erneut.",
         "approve_request_leads_to": "Genehmigen: Die Anfrage oben läuft jetzt. Eine spätere Anfrage, die eine Genehmigung braucht, fragt erneut.",
@@ -18768,6 +18783,13 @@
         "distribution_refresh_rejected_detail": "Die letzte Richtlinienaktualisierung wurde von der Quelle abgelehnt.",
         "distribution_refresh_unreachable_detail": "Die letzte Richtlinienaktualisierung konnte die Quelle nicht erreichen.",
         "denied_commands_load_failed": "Die Regeln für gesperrte Befehle konnten nicht geladen werden. Die Listen sind leer, weil das Lesen fehlschlug, nicht weil es keine Regeln gibt.",
+        "coder_token_title": "Sitzungen dein Coder-Workspace-Token verwenden lassen",
+        "coder_token_when": "Schalte dies nur ein, wenn git push oder git pull in einer Sitzung mit „CODER_AGENT_URL must be set“ fehlschlägt.",
+        "coder_token_risk": "Alles, was eine Sitzung ausführt, könnte das Token und den separaten SSH-Schlüssel kopieren, den Coder für dein Git-Konto verwendet.",
+        "coder_token_row_label": "Dein Coder-Workspace-Token",
+        "coder_token_allow": "Coder-Token erlauben",
+        "coder_token_revoke": "Coder-Token nicht mehr erlauben",
+        "coder_token_save_failed": "Die Einstellung für das Coder-Token konnte nicht gespeichert werden.",
         "ssh_agent_section": "SSH-Agent",
         "ssh_agent_title": "Sitzungen deine SSH-Schlüssel verwenden lassen",
         "ssh_agent_risk": "Eine Sitzung könnte in deinem Namen Code pushen oder Commits signieren, auf GitHub und auf jedem Server, den deine SSH-Schlüssel öffnen.",
@@ -20912,6 +20934,7 @@
       "roster_load_failed": "Deine Bots konnten nicht geladen werden.",
       "roster_load_failed_ask": "{{productName}} dazu fragen (öffnet einen Chat)",
       "roster_load_retry": "Noch einmal versuchen",
+      "roster_refresh_failed": "Deine Bots konnten nicht aktualisiert werden. Das ist die zuletzt geladene Liste.",
       "search_members": "Bots suchen…",
       "add_member": "Neuer Bot",
       "import_from_file": "Aus Datei importieren",

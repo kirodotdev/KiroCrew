@@ -81,7 +81,8 @@ class PoolKasRuntime:
     a session manager: :meth:`get_bg_session` and ``admission_closed``. Each session
     is fresh and destroyed after its call. Before one is created, a process that
     exited, whose ``agent.sandbox`` tier was tightened since it spawned
-    (``sandbox_tier_tightened``), whose spawn stamp names another Kiro account
+    (``sandbox_tier_tightened``), whose Coder variables differ from the owner's grant
+    (``coder_env_outdated``), whose spawn stamp names another Kiro account
     than the live one (``identity_stamp_mismatch``), that a launch now would sign in
     otherwise (a sign-in priority switch, the stored sign-in removed or added beside
     the key, or, on a process handed the key, another key than its harness recorded),
@@ -153,11 +154,14 @@ class PoolKasRuntime:
     async def _stale_reason(self, runtime: Any) -> str:
         from kiro_crew.kiro_prerequisite import identity_stamp_mismatch
         from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+        from kiro_crew.ssh_auth_sock_consent import coder_env_outdated
 
         if not runtime.is_alive():
             return "its process exited"
         if sandbox_tier_tightened(runtime.sandbox_mode, await asyncio.to_thread(_spawn_tier)):
             return "agent.sandbox is stricter than its spawn tier"
+        if await asyncio.to_thread(coder_env_outdated, runtime):
+            return "the owner changed the Coder variables grant"
         stamp = getattr(runtime, "spawn_identity", "")
         if identity_stamp_mismatch(stamp, await self._live_identity()):
             return "it was started under another Kiro account"

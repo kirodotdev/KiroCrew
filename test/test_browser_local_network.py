@@ -299,7 +299,7 @@ def started_relay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     ) -> tuple[None, str]:
         return None, "ws://127.0.0.1:1/devtools/browser/x"
 
-    async def _relay_start(self: Any, upstream: Any) -> str:
+    async def _relay_start(self: Any, upstream: Any, check: Any = None) -> str:
         return "http://127.0.0.1:1"
 
     async def _send(self: Any, method: str, params: Any = None, *_a: Any, **_k: Any) -> dict:

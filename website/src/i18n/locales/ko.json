@@ -4666,6 +4666,20 @@
       "notificationCard": {
         "from_app": "{{name}}에서"
       },
+      "muteKind": {
+        "button": "이 알림 다시 받지 않기",
+        "covers": "‘{{kind}}’ 알림을 모두 끕니다.",
+        "covers_crew": "{{crew}}의 ‘{{kind}}’ 알림을 모두 끕니다.",
+        "covers_like": "‘{{title}}’ 같은 이 종류의 알림을 모두 끕니다. 설정에는 {{kind}}(으)로 표시됩니다.",
+        "covers_like_crew": "{{crew}}에서 ‘{{title}}’ 같은 이 종류의 알림을 모두 끕니다. 그쪽 설정에는 {{kind}}(으)로 표시됩니다.",
+        "done": "‘{{kind}}’ 알림을 더 이상 보내지 않습니다. 설정 > 알림에서 다시 켤 수 있습니다.",
+        "done_crew": "{{crew}}의 ‘{{kind}}’ 알림을 더 이상 보내지 않습니다. {{crew}}의 설정 > 알림에서 다시 켤 수 있습니다.",
+        "done_like": "‘{{title}}’ 같은 알림을 더 이상 보내지 않습니다. 설정 > 알림의 {{kind}}에서 다시 켤 수 있습니다.",
+        "done_like_crew": "{{crew}}의 ‘{{title}}’ 같은 알림을 더 이상 보내지 않습니다. {{crew}}의 설정 > 알림의 {{kind}}에서 다시 켤 수 있습니다.",
+        "failed": "이 종류의 알림을 끄지 못했습니다. 다시 시도하세요.",
+        "crew_old": "여기에서 끄려면 먼저 {{crew}}을(를) 업데이트해야 합니다.",
+        "repeated_other": "{{n}}번 · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "이번만 승인: 이 호출 한 번이 지금 실행됩니다. 다음에 승인이 필요한 호출은 다시 묻습니다.",
         "approve_request_leads_to": "승인: 위의 요청이 지금 실행됩니다. 나중에 승인이 필요한 요청은 다시 묻습니다.",
@@ -18297,6 +18311,13 @@
         "distribution_refresh_rejected_detail": "마지막 정책 새로 고침이 소스에서 거부되었습니다.",
         "distribution_refresh_unreachable_detail": "마지막 정책 새로 고침이 소스에 연결할 수 없었습니다.",
         "denied_commands_load_failed": "거부 명령 규칙을 불러오지 못했습니다. 목록이 비어 있는 것은 읽기에 실패했기 때문이며, 규칙이 없어서가 아닙니다.",
+        "coder_token_title": "세션이 Coder 워크스페이스 토큰을 사용하도록 허용",
+        "coder_token_when": "세션에서 git push나 git pull이 “CODER_AGENT_URL must be set” 오류로 실패할 때만 켜세요.",
+        "coder_token_risk": "세션이 실행하는 모든 것이 이 토큰과 Coder가 내 Git 계정에 사용하는 별도의 SSH 키를 복사할 수 있습니다.",
+        "coder_token_row_label": "내 Coder 워크스페이스 토큰",
+        "coder_token_allow": "Coder 토큰 허용",
+        "coder_token_revoke": "Coder 토큰 허용 중지",
+        "coder_token_save_failed": "Coder 토큰 설정을 저장하지 못했습니다.",
         "ssh_agent_section": "SSH 에이전트",
         "ssh_agent_title": "세션이 내 SSH 키를 사용하도록 허용",
         "ssh_agent_risk": "세션이 GitHub와 SSH 키로 열리는 모든 서버에서 내 이름으로 코드를 푸시하거나 커밋에 서명할 수 있습니다.",
@@ -20425,6 +20446,7 @@
       "roster_load_failed": "Bot을 불러오지 못했습니다.",
       "roster_load_failed_ask": "{{productName}}에게 문의(채팅이 열립니다)",
       "roster_load_retry": "다시 시도",
+      "roster_refresh_failed": "Bot을 새로 고치지 못했습니다. 마지막으로 불러온 목록입니다.",
       "search_members": "Bot 검색…",
       "add_member": "새 Bot",
       "import_from_file": "파일에서 가져오기",

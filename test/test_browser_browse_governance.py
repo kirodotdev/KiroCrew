@@ -166,7 +166,7 @@ async def test_a_deny_during_the_allow_wait_does_not_finish_the_start(
         ceiling(_DENY_DOC)
         return "ws://127.0.0.1:1/devtools/browser/x"
 
-    async def _relay_start(self: Any, upstream: Any) -> str:
+    async def _relay_start(self: Any, upstream: Any, check: Any = None) -> str:
         return "http://127.0.0.1:1"
 
     started: list[str] = []

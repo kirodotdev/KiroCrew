@@ -262,34 +262,39 @@ def test_full_pending_queue_enforces_interactive_reserve(backend, monkeypatch):
         return {"data": [{"embedding": [1.0]} for _ in texts]}
 
     backend._llm = SimpleNamespace(create_embedding=infer)
-    original = backend._jobs.put
-
-    def put(item):
-        original(item)
-        with condition:
-            condition.notify_all()
-
-    monkeypatch.setattr(backend._jobs, "put", put)
     bound = emb._MAX_PENDING_EMBEDS
     reserve = emb._INTERACTIVE_QUEUE_RESERVE
-    with ThreadPoolExecutor(max_workers=bound + 1) as pool:
+    interactive_bound = emb._MAX_INTERACTIVE_PENDING_EMBEDS
+    assert interactive_bound > bound
+    with ThreadPoolExecutor(max_workers=interactive_bound + 1) as pool:
         running = pool.submit(backend.embed, "running")
         jobs = []
         try:
             assert entered.wait(5)
+            # The first embed started the worker and replaced the queue: patch the live one.
+            original = backend._jobs.put
+
+            def put(item):
+                original(item)
+                with condition:
+                    condition.notify_all()
+
+            monkeypatch.setattr(backend._jobs, "put", put)
             jobs = [pool.submit(backend.embed, f"normal {i}") for i in range(bound - reserve)]
             with condition:
                 assert condition.wait_for(lambda: backend._jobs.qsize() == bound - reserve, 5)
             assert backend.embed("normal overflow") is None
+            # Interactive jobs wait in the queue past the normal bound, up to their own.
             jobs += [
                 pool.submit(backend.embed, f"interactive {i}", priority=emb.PRIORITY_INTERACTIVE)
-                for i in range(reserve)
+                for i in range(interactive_bound - (bound - reserve))
             ]
             with condition:
-                assert condition.wait_for(lambda: backend._jobs.qsize() == bound, 5)
+                assert condition.wait_for(lambda: backend._jobs.qsize() == interactive_bound, 5)
+            assert backend.embed("normal overflow again") is None
             assert backend.embed("interactive overflow", priority=emb.PRIORITY_INTERACTIVE) is None
             assert not running.done()
-            assert backend._jobs.qsize() == bound
+            assert backend._jobs.qsize() == interactive_bound
         finally:
             release.set()
         wait_until(running.done)

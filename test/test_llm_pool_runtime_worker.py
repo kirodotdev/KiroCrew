@@ -441,6 +441,25 @@ class TestTheProcessIsRetired:
         assert runtimes.opened[1].runtime is second
 
     @pytest.mark.asyncio
+    async def test_a_withdrawn_coder_grant_spawns_a_new_process(
+        self, monkeypatch, toolless, runtimes
+    ):
+        pool = _pool(FakeSessions())
+        monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
+        monkeypatch.setattr(
+            "kiro_crew.ssh_auth_sock_consent.coder_agent_env_granted", lambda: False
+        )
+        try:
+            await pool.send("chunk 1")
+            first = runtimes.built[0]
+            first._child_env_names = frozenset({"CODER_AGENT_TOKEN"})
+            await pool.send("chunk 2")
+            assert runtimes.opened[1].runtime is not first
+            assert first.kills == ["retired knowledge pool runtime drained"]
+        finally:
+            await pool.shutdown()
+
+    @pytest.mark.asyncio
     async def test_another_kiro_account_spawns_a_new_process(self, toolless, runtimes, sel):
         sessions = FakeSessions()
         pool = _pool(sessions)

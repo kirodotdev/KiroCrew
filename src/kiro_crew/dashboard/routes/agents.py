@@ -15,6 +15,7 @@ from aiohttp import web
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.handlers import (
     agent_templates,
+    bot_channel_list,
     bot_channels,
     member_export,
     member_held_limits,
@@ -121,6 +122,8 @@ def register(app: web.Application) -> None:
     app.router.add_put("/api/members/{slug}/soul", handlers.api_member_soul_put)
     # A Bot's channel connections (owner only, writes local only; handlers/bot_channels.py).
     bot_channels.register(app)
+    # The public Slack channels a Bot's connection is in (owner only).
+    bot_channel_list.register(app)
     # A Bot's held limits and their release (owner or Shared Crew teammate only).
     app.router.add_get(
         "/api/members/{slug}/held-limits", member_held_limits.api_member_held_limits_get

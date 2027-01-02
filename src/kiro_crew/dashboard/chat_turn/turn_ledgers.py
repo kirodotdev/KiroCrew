@@ -38,6 +38,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_live_sender,
     stamp_outside_sender,
     stamp_source_channels,
+    stamp_typed_for_check,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
 from kiro_crew.shared_crew.turn_sender import of_retry
@@ -447,6 +448,8 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    # The check could not read the prompt this goes on with: it still counts no more there.
+    stamp_typed_for_check(slot, _recovery_qid, turn._typed_for_check)
     if _replays_this_turn:
         # The same message again: it may still be answered where it came from, as the
         # client that retries it mounts that facade (``channel_host.reply_grant``).
