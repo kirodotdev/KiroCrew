@@ -4482,8 +4482,11 @@ stdlib-only and does four things:
    `%APPDATA%\Block\goose\config\secrets.yaml`) stays on its plan's hide list,
    in every spelling the floor anchors, and no plan exposes it. Every plan also
    hides `config\secrets.yaml` under the gateway's `GOOSE_PATH_ROOT` when that is
-   absolute, a spelling the floor does not anchor. The goose home a
-   session is built on leaves `secrets.yaml` out, so goose reads no key from it.
+   absolute, a spelling the floor does not anchor. goose's own plan also hides
+   the `secrets.yaml` of the config folder goose resolves under the session's own
+   environment (the gateway's, then `agent.env`, then the session's overlay).
+   The goose home a session is built on leaves `secrets.yaml` out, so goose
+   reads no key from it.
    A sign-in file inside a state folder gets the Low label back from the state
    folder's walk, unless it has a second name. The gateway's run-folder sweep removes
    a file an hour old whoever uses it, so a live launcher stamps its own plan

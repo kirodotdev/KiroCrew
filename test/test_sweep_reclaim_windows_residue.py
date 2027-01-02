@@ -353,8 +353,8 @@ class TestReadOnlyHookOnWindows:
     def test_a_read_only_file_with_another_name_is_removed_and_never_chmodded(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        """A goose session home hard-links the user's ``secrets.yaml``, and ``git clone
-        --local`` hard-links read-only objects: the name goes, the attribute stays."""
+        """``git clone --local`` hard-links read-only objects: the name goes, the
+        attribute stays."""
         original = tmp_path / "secrets.yaml"
         original.write_bytes(b"key")
         os.chmod(original, stat.S_IREAD)

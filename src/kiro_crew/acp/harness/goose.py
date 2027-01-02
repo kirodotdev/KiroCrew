@@ -20,6 +20,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -108,8 +109,8 @@ _DISABLED_PLATFORM_EXTENSIONS = ("summon", "extensionmanager")
 def side_home_supported() -> bool:
     """Whether a goose session can be given a goose home of its own here.
 
-    Every platform. On Windows the home links directories with a junction and files
-    with a hard link (:func:`_link_entry`), neither of which needs a privilege.
+    Every platform. On Windows the home links directories with a junction and copies
+    files (:func:`_link_entry`), neither of which needs a privilege.
     """
     return True
 
@@ -180,7 +181,8 @@ def build_side_goose_root(source_config_dir: Path, parent: Path) -> Path:
 
     The new ``config`` directory links every entry of the user's own config
     directory (provider secrets, OAuth tokens, custom providers) except
-    ``permission.yaml`` and, on Windows, ``secrets.yaml`` and its lock. It
+    ``permission.yaml`` and, on Windows, ``secrets.yaml`` and its lock. On Windows
+    a file is copied instead of linked. The directory
     carries a copy of ``config.yaml`` whose ``extensions`` block only switches
     off :data:`_DISABLED_PLATFORM_EXTENSIONS`. ``data`` and
     ``state`` start empty. Any earlier home at the same path is removed first, so
@@ -222,15 +224,18 @@ def build_session_goose_root(env: Mapping[str, str], parent: Path) -> Path:
         ) from None
 
 
-def _goose_preflight(backend: str, mode: str) -> tuple[str, ...]:
+def _goose_preflight(backend: str, mode: str, session: Any = None) -> tuple[str, ...]:
     hidden = launch_mod._sandbox_preflight(backend, mode)
     if not platform_compat.IS_WINDOWS:
         return hidden
     from kiro_crew.agent_sdk import tool_gate
 
+    sources: list[Mapping[str, str]] = [os.environ]
+    if session is not None:
+        sources.append({**os.environ, **session._agent_env_for_spawn(), **session._extra_env})
     own = (
         *tool_gate.windows_mask_own_hidden(backend),
-        str(goose_config_dir(os.environ) / "secrets.yaml"),
+        *(str(goose_config_dir(env) / "secrets.yaml") for env in sources),
     )
     return tuple(dict.fromkeys((*hidden, *own)))
 
@@ -239,16 +244,16 @@ def _link_entry(target: Path, link: Path) -> None:
     """Link *link* to *target*: a symlink on POSIX.
 
     On Windows a symlink needs a privilege, so a directory gets a junction
-    (``platform_compat.symlink_or_junction``) and a file a hard link. A hard link
-    shares the file's integrity label, so the Windows harness mask never makes it
-    writable (``sandbox_windows_launcher``), and it must sit on the same volume.
+    (``platform_compat.symlink_or_junction``) and a file is copied. A copy has an
+    access list of its own, so the scratch grant (``sandbox_windows_launcher``)
+    never changes the user's file.
     """
     if platform_compat.IS_POSIX:
         os.symlink(target, link)
     elif target.is_dir():
         platform_compat.symlink_or_junction(target, link)
     else:
-        os.link(target, link)
+        shutil.copyfile(target, link)
 
 
 def _build_goose_root(source_config_dir: Path, root: Path, linked: Mapping[str, Path]) -> Path:
@@ -332,7 +337,7 @@ class GooseLaunch(ProcessAdapter):
         # passive reads ACP v1 cannot make it ask about. FIRST, before the binary
         # lookup, so a host that refuses the session never names an install command.
         hidden = await launch_mod._run_preflight_bounded(
-            _goose_preflight, self.backend, ctx.sandbox_mode
+            functools.partial(_goose_preflight, session=session), self.backend, ctx.sandbox_mode
         )
         _goose_bin, argv, spawn_label, stderr_label = await launch_mod.resolve_self_served_launch(
             self.backend

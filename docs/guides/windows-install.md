@@ -627,9 +627,10 @@ What to know before you rely on it:
   a hosted provider, run `goose configure` with `GOOSE_DISABLE_KEYRING` unset so goose
   keeps the key in Windows Credential Manager. Kiro Crew has not checked whether a
   masked goose session can read a key from there.
-  Each goose session reads the other files in goose's config folder through hard
-  links in its scratch folder, so that folder and `%APPDATA%` must be on one
-  drive, or the session is refused. A link a killed session left behind is removed
+  Each goose session gets its own copies of the other files in goose's config
+  folder, made in its scratch folder when it starts, so a change goose makes to one
+  of them stays in that session. The subfolders of goose's config folder are
+  reached through junctions there. What a killed session left behind is removed
   with its scratch folder by the gateway's hourly scratch sweep. While the chat
   still exists the sweep waits until the folder has been idle for seven days, so
   the chat can resume in it. Once the chat is deleted, an idle hour is enough.

@@ -8,6 +8,7 @@ none exposes it.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -130,6 +131,73 @@ def test_goose_s_plan_hides_the_key_in_the_roaming_folder_the_shell_names(
     seen = _plans(monkeypatch)
     assert key in seen[ACP_BACKEND_GOOSE]["hidden"]
     assert key not in seen[ACP_BACKEND_GOOSE]["expose"]
+
+
+class _Session:
+    def __init__(self, agent_env: dict, extra_env: dict, scratch: Path) -> None:
+        self._side_read_only = False
+        self._scratch_dir = scratch
+        self._agent_env = agent_env
+        self._extra_env = extra_env
+
+    def _agent_env_for_spawn(self) -> dict:
+        return self._agent_env
+
+    async def _prepare_session_mcp(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("layer", ["agent_env", "extra_env", "both"])
+def test_goose_s_plan_hides_the_key_under_a_goose_root_only_the_session_sets(
+    monkeypatch, tmp_path, layer
+) -> None:
+    from kiro_crew.acp.harness.base import SpawnContext
+
+    _host(monkeypatch, windows=True, verdict="")
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("GOOSE_PATH_ROOT", raising=False)
+    root = tmp_path / "session-goose"
+    key = str(root / "config" / "secrets.yaml")
+    monkeypatch.setattr(launch_mod, "_sandbox_preflight", lambda b, _m: _floor(b))
+
+    async def resolved(_backend):
+        return "goose", ["goose", "acp"], "goose acp", "goose"
+
+    async def bounded(preflight, backend, mode):
+        return preflight(backend, mode)
+
+    monkeypatch.setattr(launch_mod, "resolve_self_served_launch", resolved)
+    monkeypatch.setattr(launch_mod, "_run_preflight_bounded", bounded)
+    overlay = {"GOOSE_PATH_ROOT": str(root)}
+    layers = {
+        "agent_env": (overlay, {}),
+        "extra_env": ({}, overlay),
+        "both": ({"GOOSE_PATH_ROOT": str(tmp_path / "agent-goose")}, overlay),
+    }[layer]
+    session = _Session(*layers, tmp_path / "scratch")
+    built: list[dict] = []
+
+    def build(env, parent):
+        built.append(dict(env))
+        return parent / "goose-session-root"
+
+    monkeypatch.setattr(goose, "build_session_goose_root", build)
+    ctx = SpawnContext.__new__(SpawnContext)
+    object.__setattr__(ctx, "session", session)
+    object.__setattr__(ctx, "sandbox_mode", "auto")
+    adapter = goose.GooseLaunch()
+    plan = asyncio.run(adapter.resolve_spawn(ctx))
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    spawn_env = {**os.environ, **session._agent_env, **session._extra_env}
+    asyncio.run(adapter.prepare_spawn_env(spawn_env, to_thread=to_thread))
+    assert [str(goose.goose_config_dir(env) / "secrets.yaml") for env in built] == [key]
+    assert key in plan.extra_hidden_dirs
+    assert key not in plan.extra_expose_files
 
 
 @pytest.mark.parametrize("appdata", ["set", "unset", "relative"])

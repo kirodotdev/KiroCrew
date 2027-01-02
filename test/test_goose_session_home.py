@@ -315,8 +315,8 @@ def test_a_posix_goose_keeping_its_key_in_secrets_yaml_runs(monkeypatch, tmp_pat
     assert (Path(env["GOOSE_PATH_ROOT"]) / "config" / "secrets.yaml").is_symlink()
 
 
-def test_a_windows_home_hard_links_files_and_links_folders(monkeypatch, tmp_path) -> None:
-    """No symlink privilege on Windows: a folder is a junction, a file a hard link."""
+def test_a_windows_home_copies_files_and_links_folders(monkeypatch, tmp_path) -> None:
+    """No symlink privilege on Windows: a folder is a junction, a file a copy."""
     monkeypatch.setattr(goose_mod.platform_compat, "IS_POSIX", False)
     linked: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -330,27 +330,28 @@ def test_a_windows_home_hard_links_files_and_links_folders(monkeypatch, tmp_path
     (source / "permission.yaml").write_text("user: {}\n", encoding="utf-8")
     root = goose_mod.build_side_goose_root(source, tmp_path / "scratch")
     config = root / "config"
-    assert os.path.samefile(config / "custom.json", source / "custom.json")
+    assert not os.path.samefile(config / "custom.json", source / "custom.json")
+    assert (config / "custom.json").read_text(encoding="utf-8") == "{}"
     assert not (config / "custom.json").is_symlink()
     assert linked == [(str(source / "custom_providers"), str(config / "custom_providers"))]
     assert not (config / "permission.yaml").exists()
 
 
-def test_a_windows_home_whose_file_link_fails_refuses_the_session(monkeypatch, tmp_path) -> None:
-    """A hard link needs both names on one volume; when it cannot be made the session is
-    refused rather than started on the user's own home."""
+def test_a_windows_home_whose_file_copy_fails_refuses_the_session(monkeypatch, tmp_path) -> None:
+    """When a file cannot be copied the session is refused rather than started on the
+    user's own home."""
     monkeypatch.setattr(goose_mod.platform_compat, "IS_POSIX", False)
 
-    def cross_volume(_target, _link):
-        raise OSError(17, "The system cannot move the file to a different disk drive")
+    def disk_full(_target, _link):
+        raise OSError(28, "There is not enough space on the disk")
 
-    monkeypatch.setattr(goose_mod.os, "link", cross_volume)
+    monkeypatch.setattr(goose_mod.shutil, "copyfile", disk_full)
     source = tmp_path / "config"
     source.mkdir()
     (source / "custom.json").write_text("{}", encoding="utf-8")
     env = {"GOOSE_PATH_ROOT": str(tmp_path / "goose")}
     monkeypatch.setattr(goose_mod, "goose_config_dir", lambda _env: source)
-    with pytest.raises(AcpError, match="different disk drive"):
+    with pytest.raises(AcpError, match="not enough space"):
         build_session_goose_root(env, tmp_path / "scratch")
 
 
@@ -372,7 +373,9 @@ def test_rebuilding_a_home_leaves_the_linked_folders_intact(tmp_path) -> None:
         )
         assert goose_mod.platform_compat.is_link_or_junction(root / "data")
         assert goose_mod.platform_compat.is_link_or_junction(root / "config" / "custom_providers")
-        assert os.path.samefile(root / "config" / "custom.json", source / "custom.json")
+        assert (root / "config" / "custom.json").read_text(encoding="utf-8") == (
+            '{"sentinel": "keep"}'
+        )
     assert (providers / "sentinel").read_text(encoding="utf-8") == "keep"
     assert (data / "sentinel").read_text(encoding="utf-8") == "keep"
     assert (source / "custom.json").read_text(encoding="utf-8") == '{"sentinel": "keep"}'

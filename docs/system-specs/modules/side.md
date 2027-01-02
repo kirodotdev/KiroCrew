@@ -932,8 +932,8 @@ it (measured on goose 1.61.1: with `shell` listed, a `touch` ran unasked).
   with no scratch window, a home that cannot be built, or a `config.yaml` that
   does not parse as a mapping, is refused rather than started on the user's home.
   On Windows the config is goose's `%APPDATA%\Block\goose\config`, and the
-  home links a folder with a junction and a file with a hard link
-  (`_link_entry`), neither of which needs a privilege.
+  home links a folder with a junction and copies a file (`_link_entry`),
+  neither of which needs a privilege.
 - places no MCP server on the session array (`_goose_session_mcp_servers`), as
   on claude. A server named `developer` would also replace goose's builtin
   read tools.
