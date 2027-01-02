@@ -20,6 +20,9 @@ the order they start, the last word for every later one.
 gateway lets its calls take turns. ``FAKE_FOLDER_LOST=1`` refuses the first call as not
 initialized, as a server does whose MCP session was lost behind its pipe.
 ``FAKE_FOLDER_IDENTITY=1`` advertises the caller identity, as Kiro Crew's own servers do.
+``FAKE_FOLDER_ANSWERS=held`` keeps the answer to each call until ``notifications/answer``
+comes, one for one. ``FAKE_FOLDER_BROWSER=1`` makes it a browser with tabs instead
+(:class:`_Browser`); the list it held then comes one tool a page.
 
 Stdlib only; run as ``sys.executable <this file> <log>``.
 """
@@ -30,6 +33,7 @@ import json
 import os
 import sys
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +63,12 @@ TOOLS = [
 ]
 WRITER = _tool("remember", [], "text", annotations={"readOnlyHint": False})
 ADDED = _tool("later", ["cwd"])
+BROWSER = [
+    _tool("browser_tabs", ["action"], "index", "isolatedContext"),
+    _tool("browser_read", []),
+    _tool("browser_navigate", ["url"]),  # last: a page of its own is a browser without tabs
+]
+BROWSER[0]["inputSchema"]["properties"]["action"]["enum"] = ["list", "new", "select", "close"]
 
 
 def _send(frame: dict[str, Any]) -> None:
@@ -89,7 +99,7 @@ def _list(how: str, tools: list[dict[str, Any]], msg: dict[str, Any]) -> None:
         os.close(sys.stdin.fileno())
     _send({"id": msg["id"], "result": {"tools": tools}})
     if how == "deaf":
-        threading.Event().wait()
+        threading.Event().wait(300)  # its gatewayd ends it; the bound is for one that was killed
 
 
 def _call(tools: list[dict[str, Any]], name: str, args: dict[str, Any]) -> str:
@@ -110,13 +120,44 @@ def _call(tools: list[dict[str, Any]], name: str, args: dict[str, Any]) -> str:
     return args.get("text") or "ok"
 
 
+class _Browser:
+    """Tabs as playwright-mcp keeps them: a call acts on the one shown last, whoever calls."""
+
+    def __init__(self) -> None:
+        #: The context and the page of each tab.
+        self.tabs = [["", "about:blank"]]
+        self.shown = 0
+
+    def call(self, name: str, args: dict[str, Any]) -> str:
+        """The page a call acted on, or every tab for a call of the tabs tool."""
+        if args.get("action") == "new":
+            self.tabs.append([args.get("isolatedContext") or "", "about:blank"])
+            self.shown = len(self.tabs) - 1
+        elif args.get("action") == "select":
+            self.shown = args["index"]
+        elif name == "browser_navigate":
+            self.tabs[self.shown][1] = args["url"]
+        if name != "browser_tabs":
+            return self.tabs[self.shown][1]
+        return "\n".join(
+            f"- {i}: {'(current) ' if i == self.shown else ''}[t]({page})"
+            + (f" [isolatedContext: {context}]" if context else "")
+            for i, (context, page) in enumerate(self.tabs)
+        )
+
+
 def main() -> int:
     log = Path(sys.argv[1])
     words = os.environ.get("FAKE_FOLDER_LIST", "answer").split(",")
     how = words[min(len(frames_in(log, LAUNCH)), len(words) - 1)]
     tools = [*TOOLS, *([WRITER] if os.environ.get("FAKE_FOLDER_WRITER") else [])]
+    call, once_released = partial(_call, tools), "answer"
+    if os.environ.get("FAKE_FOLDER_BROWSER"):
+        tools, call, once_released = BROWSER, _Browser().call, "pages"
     lost = bool(os.environ.get("FAKE_FOLDER_LOST"))
+    keeps_answers = os.environ.get("FAKE_FOLDER_ANSWERS") == "held"
     held: list[dict[str, Any]] = []
+    answers: list[dict[str, Any]] = []
     _note(log, method=LAUNCH, cwd=os.getcwd())
     for line in sys.stdin:
         msg = json.loads(line) if line.strip() else {}
@@ -146,20 +187,26 @@ def main() -> int:
         elif method == "tools/list":
             _list(how, tools, msg)
         elif method == "notifications/release":
-            how = "answer"
+            how = once_released
             while held:
                 _list(how, tools, held.pop(0))
+        elif method == "tools/call" and "id" not in msg:
+            continue  # no request, so no answer is owed
         elif method == "tools/call" and lost:
             lost = False
             refusal = {"code": -32602, "message": "Invalid request parameters", "data": ""}
             _send({"id": msg["id"], "error": refusal})
         elif method == "tools/call":
             try:
-                text, failed = _call(tools, params["name"], params.get("arguments") or {}), False
+                text, failed = call(params["name"], params.get("arguments") or {}), False
             except (KeyError, OSError) as exc:
                 text, failed = f"{type(exc).__name__}: {exc}", True
             content = [{"type": "text", "text": text}]
-            _send({"id": msg["id"], "result": {"content": content, "isError": failed}})
+            answers.append({"id": msg["id"], "result": {"content": content, "isError": failed}})
+            if not keeps_answers:
+                _send(answers.pop())
+        elif method == "notifications/answer":
+            _send(answers.pop(0))
         elif "id" in msg:
             _send({"id": msg["id"], "result": {}})
     return 0

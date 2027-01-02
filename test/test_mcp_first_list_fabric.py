@@ -8,6 +8,7 @@ handshake and then call, as a session that comes back to a new process does.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from functools import partial
@@ -15,10 +16,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp_first_list_helpers import GIT, Gateway
+from mcp_first_list_helpers import GIT, Gateway, text
 from mcp_resource_subscription_helpers import INIT_PARAMS
 
-from kiro_crew.mcp_gateway import abort
+from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway import abort, app_call
 from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import first_list_fabric as first_list
@@ -29,6 +31,8 @@ from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 #: The longest a call waits, as shipped.
 LIMIT = first_list.WAIT_SECS
+#: What is logged of a server whose list did not come in time.
+NO_LIST = "gave no tool list in time"
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -57,7 +61,11 @@ def _listed(gateway: Gateway) -> bool:
     ids=["given as a dot", "left out"],
 )
 async def test_the_first_call_goes_to_the_chats_folder_when_nobody_listed(
-    gateway: Gateway, tool: str, given: dict[str, Any], folder_argument: str
+    gateway: Gateway,
+    caplog: pytest.LogCaptureFixture,
+    tool: str,
+    given: dict[str, Any],
+    folder_argument: str,
 ) -> None:
     async with gateway:
         chat = await gateway.chat("a")
@@ -67,6 +75,7 @@ async def test_the_first_call_goes_to_the_chats_folder_when_nobody_listed(
     methods = [frame["method"] for frame in gateway.frames("")]
     assert methods.count("tools/list") == 1
     assert methods.index("tools/list") < methods.index("tools/call")
+    assert NO_LIST not in caplog.text
 
 
 async def test_ten_calls_at_once_wait_for_one_list_request(gateway: Gateway) -> None:
@@ -89,6 +98,26 @@ async def test_ten_calls_at_once_wait_for_one_list_request(gateway: Gateway) -> 
     assert [p.tool_arguments for p in kept] == went_out, "an app's view is told what ran"
 
 
+async def test_a_call_that_gives_no_arguments_waits_like_the_others(gateway: Gateway) -> None:
+    gateway.env[GIT] = {"FAKE_FOLDER_LIST": "held"}
+    async with gateway:
+        chat = await gateway.chat("a")
+        given: list[Any] = [{"name": "save"}, {"name": "echo"}, None]
+        sent = [await chat.post("tools/call", params) for params in given]
+        await gateway.asked_for_its_list()
+        # Without an id no answer is owed, so there is nothing to wait for.
+        frame = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "grow"}}
+        await chat.conn._send(frame)
+        await gateway.reached(1)
+
+        gateway.release()
+
+        assert [await chat.answer(rid) for rid in sent] == ["Saved", "ok", "KeyError: 'name'"]
+    at_the_server = [(f["name"], f["arguments"]) for f in gateway.frames("tools/call")]
+    saved = ("save", {"directory": str(chat.folder)})
+    assert at_the_server == [("grow", None), saved, ("echo", None), (None, None)]
+
+
 async def test_a_list_that_comes_in_pages_is_read_to_its_end(gateway: Gateway) -> None:
     gateway.env[GIT] = {"FAKE_FOLDER_LIST": "pages"}
     async with gateway:
@@ -105,7 +134,10 @@ async def test_a_list_that_comes_in_pages_is_read_to_its_end(gateway: Gateway) -
 
 @pytest.mark.parametrize("list_answer", ["never", "error"])
 async def test_without_a_list_a_folder_argument_is_told_by_its_name(
-    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, list_answer: str
+    gateway: Gateway,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    list_answer: str,
 ) -> None:
     assert 0 < LIMIT <= 4.0, "a person waits no longer than that"
     monkeypatch.setattr(first_list, "WAIT_SECS", 0.0)
@@ -120,6 +152,7 @@ async def test_without_a_list_a_folder_argument_is_told_by_its_name(
         assert await chat.use("status", repo_path="/else/where") == "/else/where"
         await chat.use("echo", text=".", path="x.py")
         assert gateway.calls()[-1] == ("echo", {"text": ".", "path": "x.py"}), "no folder: as sent"
+        assert await chat.answer(await chat.post("tools/call", {"name": "echo"})) == "ok"
         own = gateway.own_folder()
         assert await chat.use("run", command="pwd", cwd=".") == str(own), "as with the list known"
         # A URL further down can be plain data, so it does not keep the folder as it came.
@@ -130,6 +163,22 @@ async def test_without_a_list_a_folder_argument_is_told_by_its_name(
         await chat.use("save", text="hi")
         assert (own / "saved.txt").exists()
     assert len(gateway.frames("tools/list")) == 1
+    assert caplog.text.count(NO_LIST) == 1
+
+
+async def test_a_list_request_that_is_never_answered_ends(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While it is open, a stop of gatewayd waits for it as for a call."""
+    monkeypatch.setattr(first_list, "WAIT_SECS", 0.0)
+    monkeypatch.setattr(caller_scope, "_INTERNAL_CALL_TIMEOUT_SECS", 0.0)
+    gateway.env[GIT] = {"FAKE_FOLDER_LIST": "never"}
+    async with gateway:
+        chat = await gateway.chat("a")
+        await chat.use("status", repo_path=".")
+        await gateway.asked_for_its_list()
+        pending = gateway.backend()._pending_requests
+        await async_wait_until(lambda: not pending, describe=lambda: f"still open: {pending}")
 
 
 async def test_a_list_that_comes_late_is_used_from_then_on(
@@ -198,7 +247,7 @@ async def test_a_call_given_up_during_the_wait_leaves_nothing_behind(
 
 
 async def test_calls_waiting_when_the_server_dies_run_once_on_its_replacement(
-    gateway: Gateway,
+    gateway: Gateway, caplog: pytest.LogCaptureFixture
 ) -> None:
     gateway.env[GIT] = {"FAKE_FOLDER_LIST": "never,answer"}
     async with gateway:
@@ -218,6 +267,33 @@ async def test_calls_waiting_when_the_server_dies_run_once_on_its_replacement(
         assert [await chat.answer(rid) for chat, rid in sent] == want
     assert sorted(args["repo_path"] for _tool, args in gateway.calls()) == sorted(want)
     assert len(gateway.frames("launch")) == 2
+    assert NO_LIST not in caplog.text
+
+
+async def test_a_call_waiting_when_a_running_server_is_replaced_runs_on_the_next_one(
+    gateway: Gateway,
+) -> None:
+    gateway.env[GIT] = {"FAKE_FOLDER_LIST": "never,answer"}
+    async with gateway:
+        chat = await gateway.chat("a")
+        held = await chat.send("status", repo_path=".")
+        await gateway.asked_for_its_list()
+        await chat.handled()
+        old = gateway.backend()
+        gate = caller_scope.state(old).call_gate
+
+        async with old.stdin._mc_write_lock:  # a call written to the old one would stop here
+            replaced = asyncio.create_task(gateway.replace())
+            await async_wait_until(
+                lambda: not gate.waiting, describe=lambda: "a call is on its way to the old one"
+            )
+            # A connection that was busy when the chats were told comes to wait on this later.
+            gone = caller_scope.gone_event(old)
+            assert gone is not None and gone.is_set()
+        await replaced
+
+        assert await chat.answer(held) == str(chat.folder)
+    assert gateway.calls() == [("status", {"repo_path": str(chat.folder)})]
 
 
 async def test_a_call_whose_write_fails_is_answered_and_the_others_run_on_a_replacement(
@@ -236,7 +312,7 @@ async def test_a_call_whose_write_fails_is_answered_and_the_others_run_on_a_repl
 
         # It may have run, as for any write that fails: the chat is told, once.
         error = (await a.conn.wait_for(lambda m: m.get("id") == lost))["error"]
-        assert "gone" in error["message"], error
+        assert "stdin closed" in error["message"], error
         assert await b.answer(other) == str(b.folder)
     assert gateway.calls() == [("status", {"repo_path": str(b.folder)})]
 
@@ -289,7 +365,9 @@ async def test_a_chat_confined_during_the_wait_is_cut_off_before_its_calls_are_w
             describe=lambda: "the connection stays open",
         )
         assert not any(confined.answered(rid) for rid in given_up)
+        await free.handled()
     assert gateway.calls() == [(tool, {"text": "3"})]
+    assert gateway.frames("notifications/cancelled") == [], "the server never saw the calls"
     assert denied == [f"stub {confined.conn.stub_uuid}: inside a confined runtime"]
 
 
@@ -323,6 +401,79 @@ async def test_one_chats_calls_keep_their_order(gateway: Gateway, tools: list[st
         turns = {tool for tool in tools if caller_scope.gates_call(backend, tool)}
         assert turns == {"remember"} & set(tools)
     assert gateway.calls() == [(tool, {"text": str(n)}) for n, tool in enumerate(tools)]
+
+
+async def test_calls_that_waited_take_turns_like_any_others(gateway: Gateway) -> None:
+    gateway.env[GIT] = {
+        "FAKE_FOLDER_LIST": "held",
+        "FAKE_FOLDER_WRITER": "1",
+        "FAKE_FOLDER_ANSWERS": "held",
+    }
+    async with gateway:
+        chats = [await gateway.chat(name) for name in "abc"]
+        sent = [(chat, await chat.send("remember", text=chat.folder.name)) for chat in chats]
+        await gateway.asked_for_its_list()
+        for chat in chats:
+            await chat.handled()
+        gate = caller_scope.state(gateway.backend()).call_gate
+
+        gateway.release()
+
+        await async_wait_until(lambda: not gate.waiting, describe=lambda: "the calls still wait")
+        at_the_server = []
+        for turn in (1, 2, 3):
+            await gateway.reached(turn)
+            for chat in chats:
+                await chat.handled()  # the server has read whatever was written by now
+            at_the_server.append(len(gateway.calls()))
+            gateway.release_answer()
+        assert at_the_server == [1, 2, 3], "the next goes out when the last one was answered"
+        assert [await chat.answer(rid) for chat, rid in sent] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("tool", ["status", "remember"], ids=["at once", "in turn"])
+async def test_a_call_a_tools_own_view_makes_waits_too(gateway: Gateway, tool: str) -> None:
+    """It comes on no connection of a chat, so there is none to ask before it is written."""
+    gateway.env[GIT] = {"FAKE_FOLDER_LIST": "held", "FAKE_FOLDER_WRITER": "1"}
+    async with gateway:
+        chat = await gateway.chat("a")
+        params = {"name": tool, "arguments": {"repo_path": ".", "text": "hi"}}
+        view = asyncio.create_task(
+            app_call._roundtrip(
+                gateway.backend(),
+                {"jsonrpc": "2.0", "id": "view", "method": "tools/call", "params": params},
+                caller=CallerContext(session_key="dashboard:a"),
+                timeout=default_timeout(),
+            )
+        )
+        await gateway.asked_for_its_list()
+
+        gateway.release()
+
+        assert text(await view) == {"status": str(chat.folder), "remember": "hi"}[tool]
+
+
+async def test_chats_that_waited_for_one_browser_each_read_their_own_page(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(caller_scope, "_TAB_TENANCY", [True])  # as the owner announces it
+    gateway.env[GIT] = {"FAKE_FOLDER_LIST": "held", "FAKE_FOLDER_BROWSER": "1"}
+    async with gateway:
+        chats = [await gateway.chat("a"), await gateway.chat("b")]
+        pages = [chat.folder.as_uri() for chat in chats]
+        for chat, page in zip(chats, pages):
+            await chat.send("browser_navigate", url=page)
+            await chat.handled()
+        reads = []
+        for chat in chats:
+            reads.append(await chat.send("browser_read"))
+            await chat.handled()
+        await gateway.asked_for_its_list()
+
+        gateway.release()
+
+        assert [await chat.answer(rid) for chat, rid in zip(chats, reads)] == pages
+    assert len(gateway.frames("launch")) == 1, "no page of the list is taken for the whole"
 
 
 async def test_nothing_is_left_of_the_wait_when_no_tool_takes_turns(gateway: Gateway) -> None:

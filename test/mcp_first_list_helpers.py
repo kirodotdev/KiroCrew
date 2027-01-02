@@ -60,10 +60,12 @@ class Chat:
 
     async def send(self, tool: str, **arguments: Any) -> int:
         """Send a call and do not wait for its answer; returns its id."""
+        return await self.post("tools/call", {"name": tool, "arguments": arguments})
+
+    async def post(self, method: str, params: Any = None) -> int:
+        """Send a request and do not wait for its answer; returns its id."""
         rid = next(self._ids)
-        params = {"name": tool, "arguments": arguments}
-        frame = {"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": params}
-        await self.conn._send(frame)
+        await self.conn._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         return rid
 
     async def answer(self, rid: int) -> str:
@@ -188,6 +190,15 @@ class Gateway:
         for pool in self._pools:
             await pool.evict_idle(0.0)
 
+    async def replace(self, server: str = GIT) -> None:
+        """Replace a server chats are connected to, as when it must read a credential again.
+
+        Its process still runs when the chats are told.
+        """
+        for pool in self._pools:
+            await pool.drain_server(server, deadline_secs=0.0)
+            await pool.reap_draining()
+
     def argv(self, server: str = GIT) -> list[str]:
         """The stub's arguments for *server*: whoever uses them shares its process."""
         return ["--server", server, *stub_argv(self.sock, self.root)[2:]]
@@ -200,7 +211,14 @@ class Gateway:
 
     def release(self, server: str = GIT) -> None:
         """Let a server that holds its list (``FAKE_FOLDER_LIST=held``) answer it."""
-        frame = {"jsonrpc": "2.0", "method": "notifications/release"}
+        self._notify(server, "notifications/release")
+
+    def release_answer(self, server: str = GIT) -> None:
+        """Let one that holds its answers to calls (``FAKE_FOLDER_ANSWERS=held``) send the oldest."""
+        self._notify(server, "notifications/answer")
+
+    def _notify(self, server: str, method: str) -> None:
+        frame = {"jsonrpc": "2.0", "method": method}
         self.backend(server).stdin.write(json.dumps(frame).encode() + b"\n")
 
     def frames(self, method: str, server: str = GIT) -> list[dict[str, Any]]:
@@ -209,6 +227,13 @@ class Gateway:
     def calls(self, server: str = GIT) -> list[tuple[str, dict[str, Any]]]:
         """The calls that reached the server, in the order they did, with their arguments."""
         return [(f["name"], f["arguments"] or {}) for f in self.frames("tools/call", server)]
+
+    async def reached(self, count: int, server: str = GIT) -> None:
+        """Return once *count* calls reached the server."""
+        await async_wait_until(
+            lambda: len(self.calls(server)) >= count,
+            describe=lambda: f"{len(self.calls(server))} of {count} calls reached {server}",
+        )
 
     async def asked_for_its_list(self, server: str = GIT) -> None:
         await async_wait_until(
