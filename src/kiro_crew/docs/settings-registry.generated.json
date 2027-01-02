@@ -1264,7 +1264,7 @@
       "label": "Move long commands to the background automatically",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Aagent.kas_auto_background",
-      "description": "Each job that ends starts a turn, which uses credits.",
+      "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
       "configKey": "agent.kas_auto_background",
       "searchWords": "auto background, background long commands, keep commands in the turn, auto move to background, kas background jobs, background jobs",
       "guidable": true
