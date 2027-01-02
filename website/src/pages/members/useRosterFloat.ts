@@ -61,8 +61,30 @@ export function useRosterFloat({ enabled, cardRef }: {
   // Tab onto the chip floats the card over it, so the card wears its focus ring.
   const [chipTabbed, setChipTabbed] = useState(false)
   const { close: closeHover } = hover
-  const close = useCallback(() => { setHeld(false); closeHover() }, [closeHover])
   const resting = useRef(false)
+  const pointer = useRef<{ clientX: number; clientY: number } | null>(null)
+  const insideChip = useCallback((point: { clientX: number; clientY: number }) => {
+    const chip = chipRef.current?.getBoundingClientRect()
+    return !!chip?.width && point.clientX >= chip.left && point.clientX <= chip.right && point.clientY >= chip.top && point.clientY <= chip.bottom
+  }, [])
+  // The chip comes back under a mouse resting on its place: that is no hover.
+  const close = useCallback(() => {
+    if (pointer.current && insideChip(pointer.current)) resting.current = true
+    setHeld(false)
+    closeHover()
+  }, [closeHover, insideChip])
+  const waitForLeave = () => { resting.current = true }
+  useEffect(() => {
+    if (!enabled) return
+    const move = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return
+      pointer.current = { clientX: e.clientX, clientY: e.clientY }
+      if (resting.current && !chipRef.current?.contains(e.target as Node) && !insideChip(e)) resting.current = false
+    }
+    document.addEventListener('pointermove', move)
+    return () => document.removeEventListener('pointermove', move)
+  }, [enabled, insideChip])
+  const [focusAfterPick, setFocusAfterPick] = useState<'bot' | 'channel' | null>(null)
   const outAt = useRef(-Infinity)
   useEffect(() => { if (floating) outAt.current = performance.now() }, [floating])
   const focusSearch = useRef(false)
@@ -100,7 +122,7 @@ export function useRosterFloat({ enabled, cardRef }: {
     const onMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return
       const at = document.activeElement
-      const working = e.buttons !== 0 || layerOpen() || (!!at && !!cardRef.current?.contains(at) && keyboardHolds(at))
+      const working = !!cardRef.current?.querySelector('input')?.value || e.buttons !== 0 || layerOpen() || (!!at && !!cardRef.current?.contains(at) && keyboardHolds(at))
       if (working || ours(e.target) || inLayer(e.target)) { stay(); return }
       timer ??= window.setTimeout(() => setHeld(false), FLOAT_CLOSE_MS)
     }
@@ -119,7 +141,7 @@ export function useRosterFloat({ enabled, cardRef }: {
       document.removeEventListener('pointerdown', onDown, true)
     }
   }, [held, cardRef, ours])
-  useEscapeLayer(enabled && held, (e) => {
+  useEscapeLayer(floating, (e) => {
     if (e.isComposing || layerOpen()) return 'yield'
     const inCard = ours(document.activeElement)
     close()
@@ -169,6 +191,7 @@ export function useRosterFloat({ enabled, cardRef }: {
   }, [enabled, floating, cardRef])
 
   return {
+    focusAfterPick, setFocusAfterPick,
     floating,
     chipTabbed: floating && chipTabbed,
     chipRef,
@@ -176,26 +199,20 @@ export function useRosterFloat({ enabled, cardRef }: {
     openHeld,
     /** The hide button sits where the chip is: after a press on it the mouse rests
      *  on the chip, and that is not a hover until it has left once. */
-    waitForLeave: () => {
-      resting.current = true
-      const onMove = (e: PointerEvent) => {
-        if (chipRef.current?.contains(e.target as Node)) return
-        resting.current = false
-        document.removeEventListener('pointermove', onMove)
-      }
-      document.addEventListener('pointermove', onMove)
-    },
+    waitForLeave,
     /** A click that was meant for the chip: the card came out over it under a
      *  pointer already on its way down. Later the same spot is the search. */
     meantForChip: (e: MouseEvent) => {
-      const chip = chipRef.current?.getBoundingClientRect()
-      return e.detail > 0 && performance.now() - outAt.current < CHIP_PRESS_MS && !!chip?.width
-        && e.clientX >= chip.left && e.clientX <= chip.right && e.clientY >= chip.top && e.clientY <= chip.bottom
+      return e.detail > 0 && performance.now() - outAt.current < CHIP_PRESS_MS && insideChip(e)
     },
     /** The chip. */
     chipProps: {
       ...hover.triggerProps,
-      onMouseEnter: () => { if (!resting.current) hover.triggerProps.onMouseEnter() },
+      onMouseEnter: (e: MouseEvent) => {
+        pointer.current = { clientX: e.clientX, clientY: e.clientY }
+        if (!resting.current) hover.triggerProps.onMouseEnter()
+      },
+      onMouseDown: (e: MouseEvent) => { if (e.button === 0 && !floating) closeHover() },
       // Tabbing onto the chip shows the list as hover does, without moving the focus.
       onKeyUp: (e: KeyboardEvent) => { if (landedByTab(e)) { setChipTabbed(true); hover.openNow() } },
       onKeyDown: (e: KeyboardEvent) => {

@@ -45,6 +45,11 @@ const QUIET: MemberSignals = { running: false, needsYou: false, unread: false, p
 const signalsBy = (by: Record<string, Partial<MemberSignals>>) => (m: MemberRosterRow): MemberSignals => ({ ...QUIET, ...by[m.name] })
 
 describe('CrewmateSwitcher', () => {
+  it('announces the open phone drawer when no list is floating', () => {
+    setup({ drawerOpen: true })
+    expect(chip()).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('stacks the OTHER mates\' faces in roster order, and draws nothing that grows or opens of its own', () => {
     const { onPress } = setup()
     const faces = within(chip()).getAllByTestId('avatar-stub').map((f) => f.textContent)

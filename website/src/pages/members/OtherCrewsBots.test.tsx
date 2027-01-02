@@ -41,6 +41,7 @@ function crew(id: string, name: string, state: InstanceView['status']['state']):
 }
 
 // `onlyLab` leaves just crew `a`, read in full, so the roster's total is known.
+const onOpened = vi.fn()
 function setup(search = '', botsFail = false, omitted = 0, opened = true, onlyLab = false) {
   if (opened) localStorage.setItem(OPEN_KEY, '1')
   listInstances.mockResolvedValue({
@@ -64,12 +65,23 @@ function setup(search = '', botsFail = false, omitted = 0, opened = true, onlyLa
   const store = createTestStore({
     instances: { ...createTestStore().getState().instances, warm: { a: { port: 1, token: 't' } } },
   })
-  const view = renderWithProviders(<ul><OtherCrewsBots search={search} /></ul>, { store })
+  const view = renderWithProviders(<ul><OtherCrewsBots search={search} onOpened={onOpened} /></ul>, { store })
   return { store, ...view }
 }
 
 describe('OtherCrewsBots', () => {
   beforeEach(() => { vi.clearAllMocks(); localStorage.removeItem(OPEN_KEY) })
+
+  it('shows loading then failure, never no matches, while discovering other crews', async () => {
+    let reject!: (error: Error) => void
+    listInstances.mockReturnValue(new Promise((_, no) => { reject = no }))
+    renderWithProviders(<ul><OtherCrewsBots search="scout" empty={<li>No matches</li>} /></ul>)
+    expect(screen.getByText(i18nT('pages.membersPage.other_crews_loading'))).toBeVisible()
+    expect(screen.queryByText('No matches')).toBeNull()
+    reject(new Error('instances unavailable'))
+    expect(await screen.findByTestId('other-crews-error', undefined, BOTS_CHAIN())).toBeVisible()
+    expect(screen.queryByText('No matches')).toBeNull()
+  })
 
   it('lists each crew under its name, says which could not be read, and opens the bot in its crew on a click', async () => {
     const { store } = setup()
@@ -106,6 +118,7 @@ describe('OtherCrewsBots', () => {
     expect(within(row).getByTestId('other-crew-bot-open')).toHaveTextContent(i18nT('pages.membersPage.other_crews_open', { crew: 'Lab box' }))
     fireEvent.click(row)
     expect(store.getState().instances.activeId).toBe('a')
+    expect(onOpened).toHaveBeenCalledOnce()
     // By its roster name, not its label; the warm, connected pane reloads for nothing.
     expect(store.getState().instances.pendingPaneSlot).toEqual({ id: 'a', member: 'scout', staleToken: undefined })
   })

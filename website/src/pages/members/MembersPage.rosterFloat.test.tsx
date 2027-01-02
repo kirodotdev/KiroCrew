@@ -6,6 +6,9 @@ import { resetSidePanelCase } from '../../test/MembersPageSidePanelSetup'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../api/client'
 import { PANE_READY, renderPage, rosterRow, row } from '../../test/MembersPageTestUtils'
+import { botMessagingApi } from './botMessaging/botMessagingApi'
+import { botMessagingView } from './botMessaging/useBotMessaging'
+import { PREVIEW_BOT_MESSAGING } from '../../utils/previewFlags'
 import { FLOAT_CLOSE_MS, FLOAT_OPEN_MS } from './useRosterFloat'
 
 // A guide view a case can set: null is "no guide on this tab".
@@ -72,6 +75,107 @@ describe('the one Bot list, floating', () => {
     await wait(FLOAT_CLOSE_MS + 20)
     expect(mode()).toBe('hidden')
     expect(card).toHaveAttribute('inert')
+  })
+
+  it('offers both add actions when the default Bot chat is open', async () => {
+    await renderPage([row({ name: 'default', slug: 'default', bound: true, slot_key: 'member-default' })], 'kirocrew', { route: '/members?member=default' })
+    fireEvent.keyDown(await screen.findByTestId('crewmate-switcher', undefined, PANE_READY), { key: 'ArrowDown' })
+    expect(mode()).toBe('floating')
+    for (const id of ['member-compact-new', 'member-compact-import']) expect(screen.getByTestId(id).closest('[inert]')).toBeNull()
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
+    expect(mode()).toBe('pinned')
+    expect(screen.getByTestId('member-add')).toBeVisible()
+  })
+
+  it('says the Bots are loading while the team read is open', async () => {
+    let answer!: (v: { teams: [] }) => void
+    vi.mocked(api.teams.list).mockReturnValueOnce(new Promise((ok) => { answer = ok }))
+    await openChat()
+    await hover()
+    expect(screen.getByTestId('member-rows-loading')).toBeVisible()
+    await act(async () => answer({ teams: [] }))
+    await rosterRow('research')
+    expect(screen.queryByTestId('member-rows-loading')).toBeNull()
+  })
+
+  it('a primary press before the hover reveal keeps the chip until release', async () => {
+    await openChat({ shouldAdvanceTime: false })
+    fireEvent.mouseEnter(chip())
+    fireEvent.mouseDown(chip(), { button: 0 })
+    await wait(FLOAT_OPEN_MS + 1)
+    fireEvent.mouseUp(chip())
+    expect(mode()).toBe('hidden')
+    fireEvent.click(chip())
+    expect(mode()).toBe('pinned')
+  })
+
+  it('Escape over the chip waits for the resting mouse to leave before reopening', async () => {
+    await openChat({ shouldAdvanceTime: false })
+    chip().getBoundingClientRect = () => new DOMRect(80, 40, 100, 42)
+    fireEvent.mouseEnter(chip(), { clientX: 100, clientY: 50 })
+    await wait(FLOAT_OPEN_MS + 1)
+    expect(mode()).toBe('floating')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.pointerMove(roster(), { pointerType: 'mouse', clientX: 102, clientY: 52 })
+    await hover()
+    expect(mode()).toBe('hidden')
+    moveOut()
+    await hover()
+    expect(mode()).toBe('floating')
+  })
+
+  it('a pick where the chip comes back does not reopen the list under the resting mouse', async () => {
+    await openChat({ shouldAdvanceTime: false })
+    chip().getBoundingClientRect = () => new DOMRect(80, 40, 100, 42)
+    fireEvent.mouseEnter(chip(), { clientX: 100, clientY: 50 })
+    await wait(FLOAT_OPEN_MS + 1)
+    fireEvent.click(screen.getByTestId('member-star-research').closest('li')!.querySelector('[data-member-row]')!, { detail: 1, clientX: 400 })
+    expect(mode()).toBe('hidden')
+    fireEvent.mouseEnter(chip(), { clientX: 100, clientY: 50 })
+    await wait(FLOAT_OPEN_MS + 1)
+    expect(mode()).toBe('hidden')
+  })
+
+  it('a typed query holds the list after the mouse focuses a result star', async () => {
+    await openChat()
+    fireEvent.keyDown(chip(), { key: 'ArrowDown' })
+    fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'res' } })
+    const star = screen.getByTestId('member-star-research')
+    // jsdom matches :focus-visible even for mouse focus.
+    vi.spyOn(star, 'matches').mockImplementation(() => false)
+    fireEvent.mouseDown(star)
+    act(() => star.focus())
+    fireEvent.mouseUp(star)
+    moveOut()
+    await wait(FLOAT_CLOSE_MS + 1)
+    expect(mode()).toBe('floating')
+    expect(screen.getByTestId('member-search')).toHaveValue('res')
+  })
+
+  it('picks move focus between the Bot and channel header chips', async () => {
+    localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ id: 'team', kind: 'channel', name: 'team', members: [], unread: 0, listen: {} }])
+    vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({ me: 'owner', users: {} })
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([])
+    vi.spyOn(botMessagingApi, 'subscribe').mockReturnValue(() => {})
+    try {
+      await openChat()
+      await hover()
+      const channel = await screen.findByTestId('bot-messaging-channel-row')
+      act(() => channel.focus())
+      fireEvent.keyDown(channel, { key: 'Enter' })
+      const channelHeader = await screen.findByTestId('bot-messaging-conversation-header')
+      expect(within(channelHeader).getByTestId('crewmate-switcher')).toHaveFocus()
+      await hover()
+      const bot = (await rosterRow('research')).closest('button')!
+      act(() => bot.focus())
+      fireEvent.click(bot, { detail: 1 })
+      expect(within(screen.getByTestId('member-thread-header')).getByTestId('crewmate-switcher')).toHaveFocus()
+    } finally {
+      act(() => botMessagingView.close())
+      localStorage.removeItem(PREVIEW_BOT_MESSAGING)
+      vi.restoreAllMocks()
+    }
   })
 
   it('a click on the chip that lands on the card just after it came out pins; later the same place is the search', async () => {

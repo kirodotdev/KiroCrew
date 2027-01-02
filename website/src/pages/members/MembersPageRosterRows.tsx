@@ -61,7 +61,7 @@ export const MemberRow = memo(function MemberRow({
 }: {
   m: MemberRosterRow
   activeName: string
-  openMember: (m: MemberRosterRow, keyboard: boolean) => void
+  openMember: (m: MemberRosterRow) => void
   toggleStar: (m: MemberRosterRow) => void
   starPending: Set<string>
   slotKeyOf: (m: MemberRosterRow) => string
@@ -169,7 +169,7 @@ export const MemberRow = memo(function MemberRow({
             // The session row's re-click (lib/reclickPanelToggle). A keyboard
             // press (detail 0) only opens, as Enter does on the session row.
             reclickTogglesPanel(e, reclickPanel && view.name === activeName && e.detail > 0)
-            openMember(view, e.detail === 0)
+            openMember(view)
           }}
           // The session row's tooltip for the same click.
           title={reclickPanel && view.name === activeName ? reclickPanelTitle() : undefined}

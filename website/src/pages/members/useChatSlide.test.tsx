@@ -7,13 +7,14 @@ import { __resetPanelSlideForTests, slideHeld } from '../../utils/panelSlide'
 import { CHAT_SLIDE, useChatSlide } from './useChatSlide'
 
 let markFrom: () => void
-function Page({ pinned, reduced }: { pinned: boolean; reduced?: boolean }) {
+function Page({ pinned, reduced, channel }: { pinned: boolean; reduced?: boolean; channel?: boolean }) {
   const card = useRef<HTMLElement>(null)
   markFrom = useChatSlide(card, pinned)
   return (
     <div>
       <aside ref={card} style={{ transitionProperty: reduced ? 'none' : 'height', transitionDuration: '0.3s', transitionTimingFunction: 'ease-in-out' }} />
-      <div data-testid="thread" {...CHAT_SLIDE} />
+      <div {...(channel ? { inert: '' } : {})}><div data-testid="thread" {...CHAT_SLIDE} /></div>
+      {channel && <div data-testid="channel" {...CHAT_SLIDE} />}
     </div>
   )
 }
@@ -57,6 +58,14 @@ it('a second press mid-slide drops the first slide, and leaving the page release
   expect(animate).toHaveBeenLastCalledWith([{ transform: 'translateX(136px)' }, { transform: 'none' }], expect.anything())
   unmount()
   expect(slideHeld()).toBe(false)
+})
+
+it('slides the channel and skips the covered thread', () => {
+  const { rerender } = render(<Page pinned={false} channel />)
+  act(() => markFrom())
+  left = 136
+  rerender(<Page pinned channel />)
+  expect(animate.mock.contexts).toEqual([screen.getByTestId('channel')])
 })
 
 it('reduced motion cuts', () => {

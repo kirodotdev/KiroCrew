@@ -547,13 +547,13 @@ export function MembersPageRosterColumn({
   const putAway = !isMobile && floatable && !floating
   useEffect(() => { if (putAway) setFilter('') }, [putAway, setFilter])
   // One identity across renders: every memoized `MemberRow` holds it.
-  const { close: closeFloat, chipRef } = rosterFloat
+  const { close: closeFloat, setFocusAfterPick } = rosterFloat
   const { pickAndClose } = useStableCallbackProps({
-    pickAndClose: (m: MemberRosterRow, keyboard: boolean) => {
+    pickAndClose: (m: MemberRosterRow) => {
       if (botMessagingOn) closeOpenChannel()
       if (rosterDrawerAvailable) return pickFromRosterDrawer(m)
       if (openChannel || m.name !== activeName) {
-        if (keyboard && floating) chipRef.current?.focus()
+        if (floating) setFocusAfterPick('bot')
         closeFloat()
       }
       return openMember(m)
@@ -621,7 +621,8 @@ export function MembersPageRosterColumn({
   // The two ways to add a Bot, in words, under the compact list's rows; the full
   // list has them in its "+" menu. Not drawn while the empty roster's hero is the create door, nor before the first
   // read has answered: the dialog checks a new name against the names it brings.
-  const addRows = loaded && (!!loadError || !hasNoCrewmates(members)) && (
+  const emptyHero = !loadError && hasNoCrewmates(members) && (isMobile || (!activeName && !activeTeam && !openChannel))
+  const addRows = loaded && !emptyHero && (
     <div className="px-2 pb-2">
     <div className="pt-1 border-t border-border">
       {/* Held while an earlier create's follow-up is open or failed: a second one
@@ -738,7 +739,7 @@ export function MembersPageRosterColumn({
                   actions. It returns with the first row, when the hero is gone.
                   Also hidden until the first read has answered: the names the
                   dialog checks a new one against are unknown until then. */}
-              {loaded && !(!loadError && hasNoCrewmates(members)) && (
+              {loaded && !emptyHero && (
               <DropdownMenu guideScope="menu:members.add-menu">
                 <DropdownMenuTrigger asChild>
                   <button
@@ -1101,7 +1102,14 @@ export function MembersPageRosterColumn({
                   starred rows lead it and move among themselves only. A flat list
                   puts a Starred label over them (none under the Starred filter);
                   under a team's own header the star on each row says it. */}
-              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : closeFloat} compact={compact} clock={clock} />}
+              {compact && !rowsReady && (
+                <li className="px-4 py-6 text-xs text-muted" data-testid="member-rows-loading">{t('pages.membersPage.other_crews_loading')}</li>
+              )}
+              {rowsReady && <RosterChannelRows onOpened={() => {
+                if (rosterDrawerAvailable) return closeRosterDrawer()
+                if (floating) setFocusAfterPick('channel')
+                closeFloat()
+              }} compact={compact} clock={clock} />}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
                 const starredNames = starredByGroup.get(group.id) ?? []
@@ -1161,7 +1169,7 @@ export function MembersPageRosterColumn({
                   waits for the local rows, and a star, origin or status filter
                   leaves it out: its rows carry none of those. The compact list
                   has it only for a search, which looks through every Bot. */}
-              {rowsReady && loaded && (narrowed || (compact && !filter.trim()) ? noSearchMatch : <OtherCrewsBots search={filter} empty={noSearchMatch} />)}
+              {rowsReady && loaded && (narrowed || (compact && !filter.trim()) ? noSearchMatch : <OtherCrewsBots search={filter} empty={noSearchMatch} onOpened={closeFloat} />)}
             </ul>
             </StarredReorder>
             </ListDock>

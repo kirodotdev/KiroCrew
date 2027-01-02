@@ -2684,7 +2684,7 @@ faces and ends in a chevron. It holds no list and has no hover step of its own (
 word slides in, no tint): hover has one step, the roster. Its accessible name is
 the page's name (`pages.membersPage.title`, "Bots"); the action ("Switch bot",
 `pages.membersPage.switch_crewmate`) is the tooltip; `aria-expanded` says whether the
-roster floats. The stacked faces are the OTHER Bots' in roster order, from the
+roster floats on desktop or the drawer is open on a phone. The stacked faces are the OTHER Bots' in roster order, from the
 roster's own population (`rosterPopulation`), so the chip never shows a Bot the
 roster keeps hidden: the open Bot's face is already the identity pill beside the
 chip. It joins the stack only when it is the whole roster, so the chip never draws
@@ -2697,13 +2697,13 @@ empty.
   `FLOAT_CLOSE_MS` (120 ms), through `useHoverIntent`. Hover and Tab move no focus;
   ArrowDown floats it with the focus in its search. While the chip has the keyboard
   focus under the card, the card wears the focus ring.
-- **Held.** While its search has the focus, a menu or dialog it opened is up, or a
+- **Held.** While its search has the focus or contains text, a menu or dialog it opened is up, or a
   starred row is being dragged, the pointer leaving does not take it away. A press
   outside does, and Escape does (the menu's or dialog's own Escape first), with the
   focus back on the chip. A drag released outside or focus leaving through the
   chip also puts it away. Closing New Bot or Import returns focus to what opened it.
-- **Ending.** Picking another Bot, a channel or a team puts it away. A keyboard
-  pick of another Bot returns focus to the chip. A press on the open Bot's
+- **Ending.** Picking another Bot, a channel or a team puts it away. A pick
+  of another Bot or a channel moves the focus to the chip in the header it opens. A press on the open Bot's
   row leaves it out, for the side panel's click and double-click. The desktop floating search ends when the card is
   put away; the phone drawer keeps its search. Filters and sort stay saved.
 - **Unread overflow.** "+N" opens the list with the focus in search; the compact list
@@ -2713,7 +2713,7 @@ empty.
   search. The chip and the card never both take a press: the one that is leaving is
   `inert` from the first frame.
 - **After a hide.** The sidebar button stands where the chip comes back, so the mouse
-  that pressed it rests on the chip. That is no hover until it has left once.
+  that pressed it rests on the chip. That is no hover until it has left once. The same applies whenever the card is closed with the mouse over the chip.
 - **A guide step** that waits for the roster (`members.roster`, revealed by
   `members.switcher`) asks for a press; hover, Tab and ArrowDown do not float the card for that step.
 
@@ -2739,8 +2739,7 @@ frame by frame: the column takes its final width at once and what is centred in 
 width-dependent work is held until it lands (`beginPanelSlide`, as for a dragged side
 panel). Two opposite moves that keep an element in place (a margin and a translate) are
 never both animated: the browser runs them on different threads, and the card jumped
-sideways at full speed. Reduced motion cuts all of it. An open channel has no slide: it
-takes its new place at once.
+sideways at full speed. Reduced motion cuts all of it. An open channel slides instead of the covered Bot thread.
 
 **Phone.** Below `md` the roster is the drawer over the chat and there is no chip, except
 in an open channel's header, which hosts it (`BotMessagingSwitcherSlot`); a press there

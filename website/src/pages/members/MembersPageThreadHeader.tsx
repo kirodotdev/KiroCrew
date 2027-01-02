@@ -4,7 +4,7 @@
  * a phone), the identity pill that opens the Profile card, and the side
  * panel's opener. On a phone it moves into the shell's single top bar.
  */
-import { useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { ArrowLeft, ChevronRight, Search } from 'lucide-react'
 import { PanelLeftLight, PanelLeftSolid, PanelRightSolid } from '../../components/icons/panels'
@@ -122,7 +122,13 @@ export function MembersPageThreadHeader({
   // bot messaging (dev builds only): a channel covering the thread hosts the
   // folded switcher in its own header, so it stays reachable there.
   const channelSwitcherSlot = useBotMessagingSwitcherSlot()
-  const switcherHost = rosterPinned ? null : channelSwitcherSlot
+  const switcherHost = rosterPinned && !isMobile ? null : channelSwitcherSlot
+  const { focusAfterPick, setFocusAfterPick, chipRef } = rosterFloat
+  useLayoutEffect(() => {
+    if (!focusAfterPick || !chipRef.current?.isConnected || (focusAfterPick === 'channel') !== !!switcherHost) return
+    chipRef.current.focus()
+    setFocusAfterPick(null)
+  }, [focusAfterPick, setFocusAfterPick, chipRef, switcherHost])
   const { faceFlight } = profileFlight
   const { openMember } = navigation
   const othersUnread = useMemo(
@@ -152,6 +158,7 @@ export function MembersPageThreadHeader({
       // A phone has no column to pin: a channel's header hosts the chip there,
       // and a press slides the same list in as the roster drawer.
       onPress={isMobile ? openRosterDrawer : () => { rosterFloat.close(); setRosterPin(true) }}
+      drawerOpen={isMobile ? rosterDrawerOpen : undefined}
       float={rosterFloat}
       faceOnStageFor={entranceFaceHidden ? active.name : ''}
     />

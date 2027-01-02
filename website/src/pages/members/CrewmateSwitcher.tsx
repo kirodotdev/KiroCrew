@@ -53,11 +53,12 @@ const rowOnlySignals = (m: MemberRosterRow): MemberSignals => ({
  * screen. The faces follow the card's own hide rule (`rosterPopulation`), so the
  * chip never shows a Bot the card keeps hidden.
  */
-export default function CrewmateSwitcher({ members, activeName, onPress, float, signals = rowOnlySignals, faceOnStageFor = '' }: {
+export default function CrewmateSwitcher({ members, activeName, onPress, float, drawerOpen, signals = rowOnlySignals, faceOnStageFor = '' }: {
   /** The FULL roster, in the page's display order. */
   members: MemberRosterRow[]
   /** The crewmate whose thread is open, by exact name. */
   activeName: string
+  drawerOpen?: boolean
   onPress: () => void
   /** The roster card's floating mode. */
   float: Pick<RosterFloat, 'floating' | 'chipRef' | 'chipProps'>
@@ -108,7 +109,7 @@ export default function CrewmateSwitcher({ members, activeName, onPress, float, 
       aria-label={chipLabel}
       // A static key: the generator reads the registered label off this attribute.
       title={t('pages.membersPage.switch_crewmate')}
-      aria-expanded={float.floating}
+      aria-expanded={drawerOpen ?? float.floating}
       data-testid="crewmate-switcher"
       {...uiLocation('members.switcher', float.chipRef)}
       data-needs-you={othersNeedYou || undefined}

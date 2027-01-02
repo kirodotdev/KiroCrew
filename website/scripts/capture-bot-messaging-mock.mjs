@@ -185,7 +185,7 @@ async function closeDetails(page) {
   await input.press('Enter')
   await page.getByText('mock reply from fixer', { exact: false }).first().waitFor({ timeout: 8000 })
   check('bot replies to mention', true, 'reply arrived through the Crew API routes')
-  await floatRoster(page)
+  await page.getByTestId('crewmate-switcher').click()
   await page.getByTestId('bot-messaging-new-channel').click()
   const dialog = page.getByTestId('bot-messaging-new-dialog')
   await dialog.waitFor()
@@ -206,7 +206,7 @@ async function closeDetails(page) {
 {
   const page = await newPage({ panelW: 420 })
   await panelToSessions(page)
-  await floatRoster(page)
+  await page.getByTestId('crewmate-switcher').click()
   await page.getByTestId('bot-messaging-new-channel').click()
   const dialog = page.getByTestId('bot-messaging-new-dialog')
   await dialog.waitFor()
@@ -219,7 +219,6 @@ async function closeDetails(page) {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(300)
   if (await dialog.count()) await page.getByRole('button', { name: /cancel/i }).click()
-  await floatRoster(page)
   await page.locator('[data-testid=bot-messaging-channel-row][data-channel=launch]').click()
   await page.getByTestId('bot-messaging-conversation').waitFor()
   // Registered last, so it answers before the fixture: the server refuses the post.

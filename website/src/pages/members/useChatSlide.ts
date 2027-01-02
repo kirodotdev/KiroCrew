@@ -19,7 +19,7 @@ export function useChatSlide(cardRef: RefObject<HTMLElement | null>, pinned: boo
   /** Call before the pin flips: remembers where each part is, mid-slide included. */
   const markFrom = useCallback(() => {
     const parts = cardRef.current?.parentElement?.querySelectorAll('[data-roster-slide]') ?? []
-    from.current = new Map([...parts].map((el) => [el, centre(el)]))
+    from.current = new Map([...parts].filter(el => !el.closest('[inert]')).map((el) => [el, centre(el)]))
   }, [cardRef])
   useLayoutEffect(() => {
     const was = from.current

@@ -12,6 +12,7 @@ import { AtSign, Hash, Info, Lock, Plus, SmilePlus, X } from 'lucide-react'
 import { Btn, Checkbox, Input, PanelSectionHeader, SendBtn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { NativeSelect, NativeSelectOption } from '../../../components/ui/native-select'
+import { CHAT_SLIDE } from '../useChatSlide'
 import Clickable from '../../../components/Clickable'
 import CrewAvatar from '../../../components/CrewAvatar'
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -706,7 +707,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
     report()
   }
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
+    <section {...CHAT_SLIDE} className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
       <header className="flex items-center gap-2 border-b border-border pl-rail-offset-4 pr-rail-offset-4 py-2.5" data-testid="bot-messaging-conversation-header">
         {headerLead}
         {/* min-w-0 + truncate: a long channel name must not push the header's buttons off a phone. */}
