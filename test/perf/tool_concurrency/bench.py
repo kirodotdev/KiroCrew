@@ -75,7 +75,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from bench_agent import ALLOWED_ROOTS_ENV, check_command  # noqa: E402
-from index_wait import await_index_saved  # noqa: E402
+from index_wait import await_history_indexed, await_index_saved  # noqa: E402
 
 #: Subjects of the questions a search tool asks. ``QUESTIONS`` pairs each with a
 #: ``CONTEXTS`` entry, so a tool's calls ask different questions for 400 calls.
@@ -536,9 +536,24 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
 
 
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
-    """Warm *tool* once, then time it at each shape and level; one row each."""
-    # Warm every session's server and the store once, unmeasured.
-    _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    """Warm *tool* once, then time it at each shape and level; one row each.
+
+    The warm round is each session's first call of *tool*: its times are kept as the
+    tool's first-call row, which the table prints and no line judges."""
+    if tool == "search_chat_history":
+        # Until the gateway's content index holds the chats, a search reads the rest
+        # from their files, and its first call would time that catch-up.
+        waited = await_history_indexed(gateway.home / "sessions")
+        print(json.dumps({"tool": tool, "history_index_wait_s": round(waited, 1)}), flush=True)
+    # Warm every session's server and the store once, unmeasured by the line.
+    first = _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    first_ms = [row["ms"] for row in first]
+    report.setdefault("first_calls", {})[tool] = {
+        "calls": len(first),
+        "p50_ms": round(statistics.median(first_ms)),
+        "max_ms": round(max(first_ms)),
+        "failures": sum(not row["ok"] for row in first),
+    }
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
         # Time no recall while the gateway still builds its index: the single calls

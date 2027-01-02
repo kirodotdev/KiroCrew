@@ -3,7 +3,8 @@
 Usage: ``python summary.py result-1.json [result-2.json ...] [--gate]``
 
 Per tool, over the runs given: p50 and p95 at 1, 5 and 20 callers (the median of the
-runs), the spread of p95 at 20 (lowest to highest run), timeouts, and the ratio
+runs), the spread of p95 at 20 (lowest to highest run), the slowest first call of the
+tool (the bench's warm round, which no line judges), timeouts, and the ratio
 p95(20) / p95(1), and at 20 callers the searches that answered from keywords alone and
 the saves left without a vector (neither moves the line). A tool is over the line when any call timed out, or when its ratio
 is above 3 AND its p95(20) is above 3 times the p95(20) of ``nothing_to_do``. That
@@ -56,8 +57,12 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
     #: Per run, each tool's p95 at 20 callers.
     runs: list[dict[str, float]] = []
     errors: list[str] = []
+    #: Per tool, each run's slowest first call (the warm round: 20 sessions at once).
+    first: dict[str, list[float]] = {}
     for result in results:
         runs.append({})
+        for tool, calls in result.get("first_calls", {}).items():
+            first.setdefault(tool, []).append(calls["max_ms"])
         for row in result.get("rows", []):
             if "harness_error" in row:
                 errors.append(f"{row['tool']}: {row['harness_error']}")
@@ -97,6 +102,7 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             _cell(_median(p95.get(5, []))),
             _cell(twenty),
             spread,
+            _cell(_median(first.get(tool, []))),
             "-" if ratio is None else f"{ratio:.1f}x",
             str(timeouts),
             str(failures - timeouts),
@@ -118,11 +124,14 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         f"Over the line: a timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
         f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Times in ms; each cell is the "
         "median of the runs. Keyword-only x20: searches that answered without the vector "
-        "leg; no vector x20: saves left without a vector; both count calls, not ms.",
+        "leg; no vector x20: saves left without a vector; both count calls, not ms. "
+        "First call: the slowest of 20 sessions' first call of the tool, all at once; "
+        "no line judges it.",
         "",
-        "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | ratio "
-        "| timeouts | refused | keyword-only x20 | no vector x20 | max load | over | listed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | first call "
+        "| ratio | timeouts | refused | keyword-only x20 | no vector x20 | max load | over "
+        "| listed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         *(line for _, _, line in ranked),
     ]
     if red:
