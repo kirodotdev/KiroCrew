@@ -71,6 +71,7 @@ describe('first run and the first-run state read', () => {
   it('opens once the host answers that first run is due', async () => {
     themeState.themeBootRead = true
     renderWithProviders(<App />, { route: '/chat' })
-    await screen.findByText(/bring your crew with you/i)
+    // Waits across the lazy import of the first-run chapters.
+    await screen.findByText(/bring your crew with you/i, {}, { timeout: 5000 })
   })
 })

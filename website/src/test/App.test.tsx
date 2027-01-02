@@ -208,7 +208,8 @@ describe('App routing', () => {
     renderWithProviders(<App />, { route: '/chat' })
 
     await waitFor(() => expect(localStorage.getItem('mc-import-onboarded')).toBeNull())
-    expect(await screen.findByRole('dialog', { name: 'Import agent setup' })).toBeInTheDocument()
+    // Waits across the lazy import of the first-run chapters.
+    expect(await screen.findByRole('dialog', { name: 'Import agent setup' }, { timeout: 5000 })).toBeInTheDocument()
   })
 
   it('migrates legacy browser-only onboarding before applying server defaults', async () => {
@@ -315,9 +316,9 @@ describe('App routing', () => {
       renderWithProviders(<App />, { route: '/chat' })
 
       // Nothing to import: the import chapter completes itself through a real
-      // async chain (its scan query, then the auto-complete mutation), so the
-      // wait names the boundary and gives it room.
-      expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+      // async chain (the chapters' lazy import, its scan query, then the
+      // auto-complete mutation), so the wait names the boundary and gives it room.
+      expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       // No acknowledgement is written, and no usage status is read for one.
       expect(api.updateThemeConfig).not.toHaveBeenCalledWith(expect.objectContaining({ privacy_acked: true }))
@@ -328,7 +329,7 @@ describe('App routing', () => {
     it('"Skip all" from the Customize chapter ends first run', async () => {
       const api = await freshFirstRun()
       renderWithProviders(<App />, { route: '/chat' })
-      expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+      expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: 'Skip all setup and onboarding' }))
 
@@ -464,7 +465,7 @@ describe('App routing', () => {
         await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
         act(() => { window.dispatchEvent(new CustomEvent('mc-start-import', { detail: { continueOnboarding: true } })) })
         // Chain: the replay -> the importer -> its empty scan passes by itself -> Customize.
-        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
 
         await act(async () => { answerOwner(true) })
         // Past the settled shell, the chapters' derive has run on the answer.
@@ -485,7 +486,7 @@ describe('App routing', () => {
         fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
         await waitFor(() => expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument())
         // The owner's first run then goes on: Import (nothing found) hands to Customize.
-        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
       })
 
       it('/onboarding with a failed owner check offers the retry to a returning owner, and Try again plays the replay', async () => {
@@ -501,7 +502,7 @@ describe('App routing', () => {
         vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
         fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
         // Chain: the owner check -> the held replay -> the empty import scan -> its completion write -> the tour.
-        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
         expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
       })
 
@@ -544,7 +545,7 @@ describe('App routing', () => {
 
         fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
         // Chain: the failed reads again -> the held replay -> the empty import scan -> its completion write -> the tour.
-        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
         expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
       })
 
@@ -569,7 +570,7 @@ describe('App routing', () => {
         vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(true).mockRejectedValue(new Error('502'))
         renderWithProviders(<App />, { route: '/chat' })
 
-        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(await screen.findByText('Pick your look', {}, { timeout: 10000 })).toBeInTheDocument()
         // A later refetch fails (a gateway restart, say); the answer it had stands.
         await act(async () => { await rendered.queryClient.refetchQueries({ queryKey: ['shared-crew', 'viewer', 'owner-ok'] }) })
         expect(api.viewerOwnerOk).toHaveBeenCalledTimes(2)

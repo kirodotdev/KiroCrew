@@ -44,6 +44,10 @@ export interface Slot {
   /** Who opened the session (the gateway's `SlotOrigin`): `"cron"` on a scheduled
    *  job's tab and on a chat a job opened, which the Scheduled jobs chip matches. */
   origin?: string
+  /** The app that owns the session; `local-grant:<id>` on a chat an App opened through
+   *  the Crew API, whose name is then `app_label` once the gateway read it. */
+  app?: string | null
+  app_label?: string
   /** On a session a Crew Mode root dispatched: the root's key. Such rows are left
    *  out of the list before it is built (`crewModeView`). */
   crew_root?: string

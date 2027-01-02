@@ -153,8 +153,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE, _CHATS_WRITE),
-    # The machine owner, and an app on its own chats (``crew_api_app_chats``). No consent
-    # gives the write scope yet, so in practice the machine owner alone.
+    # The machine owner, and an installed App the owner gave the write scope, on its own
+    # chats (``crew_api_app_chats``).
     ("POST", crew_api_chat_names.PATH): _pub(_CHATS_WRITE),
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(_CHATS_WRITE),
     # No scope: the machine owner alone changes a chat.

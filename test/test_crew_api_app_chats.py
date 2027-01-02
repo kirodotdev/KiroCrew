@@ -1584,16 +1584,22 @@ def test_only_a_grants_chat_comes_back_in_every_memory_mode(monkeypatch) -> None
     assert [name for name, _ in tabs] == [app.key]
 
 
-# ── the scope stays dark ─────────────────────────────────────────────────────
+# ── who can get the scope ────────────────────────────────────────────────────
 
 
-def test_no_real_grant_can_get_chats_write(tmp_path, monkeypatch) -> None:
+def test_only_an_installed_app_the_owner_ticked_gets_chats_write(tmp_path, monkeypatch) -> None:
     from test_local_authorization import ASK
 
-    from kiro_crew.apps.crew_api_grant import INSTALLED_SCOPES
+    from kiro_crew.apps import crew_api_grant as grant
 
     monkeypatch.setattr(la, "sel", lambda: MagicMock())
     store = la.LocalAuthorization(tmp_path / "local-grants" / "state.json", b"k" * 32)
     kind, location = store.authorize({**ASK, "scope": f"responses:write {WRITE}"})
     assert kind == "redirect" and "error=invalid_scope" in location
-    assert WRITE not in la.SCOPES and WRITE not in INSTALLED_SCOPES
+    assert WRITE not in la.SCOPES and WRITE in grant.INSTALLED_SCOPES
+    declared = {grant.GRANT_FAMILY: ["responses:write", WRITE]}
+    for shown in (None, {}, {grant.GRANT_FAMILY: ["responses:write"]}):
+        kept = grant.without_unshown_bot_entries(declared, shown)
+        assert kept[grant.GRANT_FAMILY] == ["responses:write"]
+    ticked = {grant.GRANT_FAMILY: ["responses:write", WRITE]}
+    assert grant.without_unshown_bot_entries(declared, ticked) == declared

@@ -1219,11 +1219,42 @@ do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve
 reaches only the chats its own grant made (`crew_api_app_chats`): a slot whose owner is
 the grant's claim and whose key starts with `grant_chat_`, which no App Kit key and no
 `POST /v1/responses` key can. Every other chat id is `404 not_found` for it. Its handlers
-skip the machine-owner check for that credential only. No consent screen asks for
-`chats:write`, `local_authorization.SCOPES` and the installed scopes do not hold it, and
-`/oauth/authorize` refuses it, so no grant can hold it yet. Without it every app
+skip the machine-owner check for that credential only. Only an installed App's grant can
+hold `chats:write`: it is in the installed scopes and not in `local_authorization.SCOPES`,
+and `/oauth/authorize` refuses it. The install dialog shows it unticked, and an install
+approves it only when the owner ticked it there (`crew_api_grant.TICKED_ONLY_SCOPES`).
+The box is marked optional and every other listed scope required. An App that declares it
+without `bots:chat` is neither offered nor approved it (`crew_api_grant.NEEDS_SCOPE`): its
+chats open with a Bot that scope lets it run. The card's `grantsConsent` names each
+such scope it showed a box for under `crewApiBoxes`, ticked or not: an install approves
+one only where `crewApiBoxes` and `crewApi` both name it
+(`crew_api_grant.install_card_consent`), so a card from before the box, which lists every
+declared scope in `crewApi`, approves none. A registry install, or a fresh registration of
+a self-managed registry App, whose card showed the box and left it unticked records that
+choice (`crew_api_grant.install_card_declined`,
+`member-records/app-grants/<app>.declined.json`, `protected_app_declines.write_declined`,
+synced to disk before the install record, kept and put back by a failed uninstall):
+the app row then lists it under `crewApiGrant.declined`, not `staged`, so no "asks for
+new permissions" banner shows, and the app's page has a "Not given" card whose button
+approves it through the enable route while the App is on, the call the page's banner
+for waiting permissions makes (an `approval_held` answer shows above the page's cards,
+as the banner's does); that approval drops it from the record, which a failed approval
+puts back. The page's Permissions card
+lists the scopes it was given, in the same sentences. An update keeps a ticked scope,
+keeps an unticked one not given, and stages a scope the new version newly asks for; a
+declined scope is no widening, so it never holds back an automatic update
+(`crew_api_grant.still_declined`). Uninstall forgets the record. An install with no box
+shown (CLI, a local path, registration) leaves it staged on the app's page. The enable
+or update dialog of an installed App, from any page, marks it not given, on its
+row, when the App row's approvals say so; while they cannot be read
+(`unknown`) it lists nothing as not given. The install dialog's box cannot change while
+its confirm is on its way. The terminal install, through the gateway or from files,
+lists it apart as not given (`permissions.not_given_lines`). Without it every app
 credential gets `403 owner_only` on these routes, the answer the spec gives
-(`crew_api_scopes.refusal_for`).
+(`crew_api_scopes.refusal_for`). The owner's slot list names the
+App on each such chat (`app_label`, `crew_api_app_chat_labels`): the grant's
+`client_name`, read off the loop and read again once a minute old, so a rename or a
+revocation shows on the next list after that, and none for a grant that no longer works.
 For such an app: a create takes `{"bot", "title"}` and nothing else, the Bot one the grant
 may run now (else `404 model_not_found`), files the chat in one folder the grant owns, and
 is `422` while Shared Crew is on. The chat's turns, the ones the owner types there
@@ -1261,9 +1292,12 @@ approved for the app. A steer that was taken, or may have been (a write that sta
 raised after the text left, or was cancelled), clears the starter and records `joined_at`;
 in an app's turn it first ends the reply's open segment. Every row the turn writes from then
 on carries `afterSteer`, where the app's items end. A call of the app's part whose output
-lands from then on carries `outputAfterSteer` (`chat_turn.tool_results`): the app's items
-keep the call and leave out that output, so an answer the owner gives to a question of the
-turn after the steer is not the app's. When an app's turn passes its stream
+lands from then on or while a steer is sent, or that was open or opened while a steer was
+sent, carries `outputAfterSteer`, written in the same update as the output
+(`chat_turn.tool_results`, `crew_api_app_chats.past_app_part`): the app's items keep the
+call and leave out that output, and the app's stream gives the call's end without it.
+An answer the owner gives to a question of the turn while a steer is sent or after it is
+not the app's, even when that steer is then refused. When an app's turn passes its stream
 record's bound before any steer, the app's stream ends `incomplete` and its items end at the
 same point, with the part that passed the bound and no mark of their own. The reply up to
 there is cut into a row of its own, and every row after it carries `afterSteer`, so the app

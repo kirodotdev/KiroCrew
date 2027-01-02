@@ -173,7 +173,11 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert route_access.ROUTES[ROUTE_KEY].action == items_mod.OPERATION
     op = _PUBLIC["paths"][names.ITEMS_PATH]["get"]
     assert op["operationId"] == names.ITEMS_OPERATION_ID
-    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner", "teammate"])
+    assert (op["x-crew-tier"], op["x-crew-available-to"]) == (
+        "public",
+        ["owner", "app", "teammate"],
+    )
+    assert op["x-crew-scope"] == "chats:write"
 
 
 # ── what the owner reads ─────────────────────────────────────────────────────
