@@ -6,7 +6,7 @@ every refusal, check, audit row and note of a tool call holds for it: there is n
 path to the driver.
 
 The rows come from the one place a window's tree becomes text
-(``tools_shape._render_snapshot``), after the observation ceiling, and only for the
+(``tools_shape._shape_snapshot``), after the observation ceiling, and only for the
 records that text shows:
 
 * each title and value is an excerpt of at most :data:`FIELD_CHARS`, cut and freed of

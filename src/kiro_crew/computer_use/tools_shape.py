@@ -2,7 +2,8 @@
 
 Every model-facing body a tool returns that can quote the operator's desktop passes
 through here: one flat sentence (:func:`_shape_desktop_sentence`), the application list
-(:func:`_render_apps`) and a window's tree (:func:`_render_snapshot`). Each puts the data
+(:func:`_render_apps`) and a window's tree (:func:`_render_snapshot`, and
+:func:`_shape_snapshot` for a caller that also needs the shaped snapshot). Each puts the data
 through ``gate.apply_observation_ceiling`` and then the renderer's redaction pass, in that
 order, so a channel the ceiling withholds never reaches a renderer.
 
@@ -133,12 +134,40 @@ def _render_snapshot(
     extra_notes: tuple[str, ...] = (),
     screenshot_suppressed: bool = False,
 ) -> str:
+    """Shape and render one snapshot through the observation ceiling; the text only."""
+    return _shape_snapshot(
+        snap,
+        req,
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        extra_notes=extra_notes,
+        screenshot_suppressed=screenshot_suppressed,
+    )[0]
+
+
+def _shape_snapshot(
+    snap: Snapshot,
+    req: SnapshotRequest,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    extra_notes: tuple[str, ...] = (),
+    screenshot_suppressed: bool = False,
+) -> "tuple[str, Snapshot]":
     """Shape and render one snapshot through the observation ceiling.
 
     The snapshot is flattened into the structured payload the ceiling understands,
     narrowed, and then rebuilt, so the ceiling shapes the DATA rather than a
     request flag, and an implementation that attached a screenshot unconditionally
     still could not leak past a deny.
+
+    Returns the rendered text and the rebuilt snapshot it was rendered from: the
+    elements and screenshot the ceiling left, the window title it left in
+    ``heading``, and no image bytes when it withheld the screenshot. Its texts are
+    the cleaned ones (``render.cleaned``). It holds every record the ceiling left,
+    also the ones a tree cut to the reply size does not show.
     """
     snap = render.cleaned(snap)
     assert snap.heading is not None
@@ -174,7 +203,7 @@ def _render_snapshot(
     tree = render.render_tree(rebuilt, text_limit=req.text_limit)
     refresh_diff.keep(service.get_shared_service(), snap, tree, session_key=session_key)
     structured.note(rebuilt, tree.shown, text_limit=req.text_limit)
-    return _with_notes(tree, shaped)
+    return _with_notes(tree, shaped), rebuilt
 
 
 def _element_payload(elem: ElementRec) -> dict[str, Any]:
