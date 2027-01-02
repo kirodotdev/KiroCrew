@@ -502,10 +502,10 @@ async def test_approvals_that_cannot_be_saved_reach_no_daemon(boot, early, monke
     ],
 )
 async def test_servers_no_frame_can_carry_get_the_daemon_they_always_had(
-    boot, early, servers, kept
+    boot, early, caplog, servers, kept
 ):
     """A spawn takes them, where gatewayd refuses a frame with a warning and a denied audit
-    row. So none is sent."""
+    row. So none is sent, and the start that follows warns of nothing."""
     servers = {"srv": [], **servers}
     boot.configure(keep_alive_servers=kept)
     boot.declare(**servers)
@@ -517,6 +517,8 @@ async def test_servers_no_frame_can_carry_get_the_daemon_they_always_had(
         assert orch._mcp_gateway_manager is boot.brokers_manager
         assert orch._mcp_gateway_manager._spec.keep_alive_servers == tuple(kept)
         assert boot.left_to_the_watch is False
+        said = [record for record in caplog.records if "starts again" in record.getMessage()]
+        assert [record.levelname for record in said] in ([], ["INFO"])
 
 
 @pytest.mark.asyncio
@@ -683,18 +685,23 @@ def test_no_daemon_is_started_early_where_the_broker_starts_none(boot, early, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["staggered", "a target in the environment"])
+@pytest.mark.parametrize("why", ["staggered", "a target in the environment", "one in agent.env"])
 async def test_a_start_with_no_early_daemon_has_its_broker_after_the_rewrite(
     boot, early, monkeypatch, why
 ):
-    """A gateway started from a shared server's shell inherits that daemon's targets, and a
-    daemon takes no target for a server it has one for."""
+    """A gateway started from a shared server's shell inherits that daemon's targets, the
+    spawn lays ``agent.env`` over what it inherits, and a daemon takes no target for a server
+    it has one for."""
     from kiro_crew.dashboard import cautious_boot
 
     if why == "staggered":
         monkeypatch.setattr(cautious_boot, "start_is_staggered", lambda: True)
-    else:
+    elif why == "a target in the environment":
         monkeypatch.setenv("KIROCREW_MCP_TARGET_SRV", "another-launch")
+    else:
+        settings = json.loads((boot.tmp / "config.json").read_text())
+        settings["agent"] = {"env": {"MC_MCP_TARGET_SRV": "another-launch"}}
+        (boot.tmp / "config.json").write_text(json.dumps(settings))
     async with boot.start() as orch:
         await boot.done()
         assert boot.steps == ["rewriting", "coming up"]

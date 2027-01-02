@@ -105,8 +105,9 @@ def begin(orchestrator: Any) -> None:
 
     Not where the broker's start spawns none (no server has a stub, no support on this
     platform, a broker is up already), nor while a start after a crash is spread out. Nor
-    with a target in this process's own environment: a daemon has that one from its first
-    moment, and takes no other for the same server."""
+    with a target in this process's own environment or in ``agent.env``, which the spawn
+    lays over it: a daemon has that one from its first moment, and takes no other for the
+    same server."""
     from kiro_crew.dashboard.cautious_boot import start_is_staggered
     from kiro_crew.mcp_gateway import is_gateway_supported
     from kiro_crew.mcp_gateway.launch_approval import target_env_stem
@@ -118,7 +119,7 @@ def begin(orchestrator: Any) -> None:
         or orchestrator._mcp_gateway_manager is not None
         or orchestrator._mcp_gateway_pending is not None
         or start_is_staggered()
-        or any(target_env_stem(name) for name in os.environ)
+        or any(target_env_stem(name) for name in (*os.environ, *cfg.agent.env))
     ):
         return
     owner_port = getattr(orchestrator.dashboard_state, "_listener_bound_port", 0)

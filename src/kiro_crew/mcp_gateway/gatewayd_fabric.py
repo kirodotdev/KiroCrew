@@ -179,6 +179,8 @@ async def start_front(
         )
 
     async def _startable(registers: Mapping[str, dict[str, Any]]) -> frozenset[str]:
+        if not await servers_known():
+            return frozenset()
         return await asyncio.to_thread(_with_a_target, resolver, registers)
 
     async def _serve(sock: socket.socket) -> None:
