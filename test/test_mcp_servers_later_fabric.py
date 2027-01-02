@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -20,7 +21,7 @@ from typing import Any
 
 import pytest
 from fake_pool_mcp_server import recorded
-from mcp_http_front_helpers import front_serving, hold, release
+from mcp_http_front_helpers import front_serving, grant_frame, hold, release
 from mcp_launch_approval_helpers import _write_agent
 from test_http_per_chat_grant import _LAUNCH_WIRE
 
@@ -52,6 +53,38 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 ENFORCE_LAUNCH_APPROVAL = True
 
 _FAKE_SERVER = Path(__file__).with_name("fake_pool_mcp_server.py")
+
+#: A gatewayd in a process of its own, and the first grant, which comes on stdin once the
+#: daemon has its list: prints which servers it serves, and what of Kiro Crew it still had
+#: to import for that.
+_FIRST_GRANT = """
+import asyncio, importlib, json, os, sys
+from pathlib import Path
+from kiro_crew import opt2_pycache
+from kiro_crew.mcp_gateway import gatewayd, gatewayd_fabric, http_front, http_listener
+from kiro_crew.testing.wait import async_wait_until
+
+async def main(socket_path, owner=os.getppid()):
+    opt2_pycache.adopt_launch_decision("")
+    fd, stop = http_listener.bind_listener().detach(), asyncio.Event()
+    daemon = asyncio.create_task(gatewayd.run_gatewayd(
+        socket_path, max_backends=1, idle_timeout_secs=300, stop_event=stop,
+        owner_pid=owner, owner_port=1, http_listen_fd=fd))
+    frame = json.loads(await asyncio.to_thread(sys.stdin.readline))
+    early = gatewayd_fabric._FIRST_GRANT_IMPORTS
+    await async_wait_until(lambda: sys.modules.keys() >= {*early}, describe=lambda: daemon)
+    for name in early:
+        importlib.import_module(name)  # waits for the import that runs
+    loaded = set(sys.modules)
+    prepared = await http_front.prepare_per_chat(frame, owner, owner)
+    answer = http_front.apply_grant(frame, owner, owner, prepared)
+    more = [name for name in set(sys.modules) - loaded if name.startswith("kiro_crew")]
+    print(json.dumps([answer.get("served"), sorted(more)]))
+    stop.set()
+    await daemon
+
+asyncio.run(main(Path(sys.argv[1])))
+"""
 
 
 def _targets_now() -> list[str]:
@@ -353,6 +386,31 @@ async def test_a_daemon_spawned_with_its_servers_waits_for_nothing(boot, monkeyp
     async with boot.up(monkeypatch, later=False):
         assert (await _answer(await boot.ask("alpha")))["type"] == "ready"
         assert gatewayd_fabric._SERVERS_TO_COME == []
+
+
+@pytest.mark.asyncio
+async def test_what_the_first_grant_imports_is_loaded_with_the_daemon_and_its_list(boot):
+    boot.rewrite("kirocrew-core", "alpha")
+    servers = {name: http_session._stub_argv(stub) for name, stub in boot.stubs.items()}
+    frame = grant_frame("t" * 64, "stub-a", "dashboard:a", servers=servers, launch=_LAUNCH_WIRE)
+    daemon = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-c", _FIRST_GRANT, str(boot.sock)),
+        env={**os.environ, http_listener.SERVERS_LATER_ENV: "1"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        await async_wait_until(boot.manager._ping_once, describe=lambda: daemon.returncode)
+        assert await boot.send_list()
+        out, err = await finished(daemon.communicate(json.dumps(frame).encode()), "its grant")
+    finally:
+        if daemon.returncode is None:
+            daemon.kill()
+            await daemon.wait()
+    assert daemon.returncode == 0, err.decode()
+    served, imported = json.loads(out)
+    assert "kirocrew-core" in served and imported == []
 
 
 def test_the_list_is_waited_for_as_long_as_a_daemon():

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import importlib
 import logging
 import os
 import socket
@@ -49,6 +50,16 @@ _SERVERS_TO_COME: list[asyncio.Future[bool]] = []
 #: How long such a request waits at most: as long as a chat's start waits for a gatewayd
 #: (``http_session._DAEMON_WAIT_SECS``).
 _SERVERS_WAIT_SECS = 10.0
+#: What a daemon's first grant imports: for the check that a launch is Kiro Crew's own, for
+#: who asks, and for how a chat's own copy of a server starts.
+_FIRST_GRANT_IMPORTS = (
+    "kiro_crew.agent",
+    "kiro_crew.port_resolution",
+    "kiro_crew.platform.policy_distribution",
+    "kiro_crew.member_memory_auth",
+    "kiro_crew.agent_sdk.kas_mcp_sessions",
+    "kiro_crew.acp.kas_mcp_lazy_launch",
+)
 
 #: Every agent's env file by the hash of its env, while one grant asks about its servers.
 SIDECARS_READ: ContextVar[Optional[dict[str, list[dict[str, str]]]]] = ContextVar(
@@ -98,6 +109,11 @@ def servers_came() -> None:
         coming = _SERVERS_TO_COME.pop()
         if not coming.done():
             coming.set_result(True)
+
+
+def _import_for_first_grant() -> None:
+    for name in _FIRST_GRANT_IMPORTS:
+        importlib.import_module(name)
 
 
 async def start_front(
@@ -179,6 +195,8 @@ async def start_front(
             log.info("no http MCP listener handed in; sessions keep their stubs")
         else:
             await _serve(handed)
+            # Beside the rest of the start, so that no chat waits for it.
+            asyncio.get_running_loop().run_in_executor(None, _import_for_first_grant)
             return
     except Exception:
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
