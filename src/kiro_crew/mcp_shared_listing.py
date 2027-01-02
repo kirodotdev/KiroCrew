@@ -189,6 +189,12 @@ def _listing_policy(
     exclusions, without the tool.
     """
     if applies_policy and server_name == "kirocrew-mate":
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on() and caller is not None and caller.tenant_nonce:
+            from kiro_crew import mcp_shared_policy_fabric  # noqa: PLC0415 -- on only
+
+            return mcp_shared_policy_fabric.listed_rules(caller)
         policy = _resolve_tool_policy(
             caller.session_key if caller else "",
             caller_token=caller.session_token if caller else "",

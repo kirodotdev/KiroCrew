@@ -72,8 +72,22 @@ def known(caller: CallerContext) -> ToolPolicy | None:
 def session_rules(caller: CallerContext) -> ToolPolicy:
     """*caller*'s rules: as its session read them, else read now and kept for it."""
     policy = known(caller)
-    if policy is not None:
-        return policy
+    return policy if policy is not None else _read(caller)[1]
+
+
+def listed_rules(caller: CallerContext) -> ToolPolicy:
+    """*caller*'s rules read again for a tool list, and its later calls follow this read.
+
+    What ``mcp_shared_listing._listing_policy`` is for: when the read gets no answer, the
+    session keeps the rules it has and the list goes without ``command_picture``. No other
+    chat's failed read answers here.
+    """
+    answer, kept = _read(caller)
+    return kept._replace(command_picture=False) if answer.unresolved else answer
+
+
+def _read(caller: CallerContext) -> tuple[ToolPolicy, ToolPolicy]:
+    """Ask the gateway: its answer, and the rules the session's calls follow after it."""
     policy = mcp_shared_policy._resolve_tool_policy(
         caller.session_key, caller_token=caller.session_token, ignore_negative_cache=True
     )
@@ -82,23 +96,23 @@ def session_rules(caller: CallerContext) -> ToolPolicy:
         retry_at = (
             mcp_shared_policy.time.monotonic() + mcp_shared_policy._NEGATIVE_CACHE_PROBE_INTERVAL
         )
-    elif policy.unresolved:
-        # The gateway answered about this one call: the next one asks again.
-        return policy
     with _lock:
         kept = _rules.get(caller.tenant_nonce)
         if (
-            retry_at is not None
+            policy.unresolved
             and kept is not None
             and kept.session_key == caller.session_key
             and kept.retry_at is None
         ):
-            return kept.policy  # another request of this session read them meanwhile
+            return policy, kept.policy  # read before, or by another request meanwhile
+        if policy.unresolved and retry_at is None:
+            # The gateway answered about this one call: the next one asks again.
+            return policy, policy
         _rules[caller.tenant_nonce] = _Kept(caller.session_key, policy, retry_at)
         _rules.move_to_end(caller.tenant_nonce)
         while len(_rules) > SESSION_RULES_MAX:
             _rules.popitem(last=False)
-    return policy
+    return policy, policy
 
 
 def session_ended(nonce: str) -> None:

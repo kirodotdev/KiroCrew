@@ -341,6 +341,51 @@ def test_an_answered_read_ends_the_window_an_unnamed_caller_opened(gateway, monk
     assert unnamed() == "no_session_key"
 
 
+# -- the one list that reads the rules again ---------------------------------------------
+
+
+def _mate_lists(key: str, number: str) -> list[str]:
+    """What a chat is listed by the server whose ``command_picture`` only the rules give."""
+    tools = [{"name": name} for name in ("decision_card", "other", "command_picture")]
+    listed = mcp_shared_listing.listable_tools(
+        "kirocrew-mate", lambda: tools, _caller(key, number), applies_policy=True
+    )
+    return [tool["name"] for tool in listed]
+
+
+def test_a_list_of_the_mate_server_reads_the_rules_again_and_the_calls_follow_it(gateway):
+    gateway.answers[CHAT] = {"exclude": [], "command_picture": True}
+    assert _mate_lists(CHAT, "n1") == ["decision_card", "other", "command_picture"]
+    assert _rules_of(CHAT, "n1").excluded == set()  # the calls take what the list read
+    assert gateway.reads == [CHAT]
+
+    gateway.answers[CHAT] = {"exclude": ["other"]}
+    assert _mate_lists(CHAT, "n1") == ["decision_card"]
+    assert _rules_of(CHAT, "n1").excluded == {"other"}
+    assert gateway.reads == [CHAT, CHAT]
+
+
+def test_another_chats_failed_read_takes_nothing_from_a_list(gateway, monkeypatch):
+    # The process's own failure clock runs: an unnamed caller's read has just failed.
+    monkeypatch.setattr(mcp_shared, "_last_failure_time", time.monotonic())
+    gateway.answers["dashboard:slow"] = TimeoutError("timed out")
+    assert _mate_lists("dashboard:slow", "slow") == ["decision_card", "other"]
+
+    gateway.answers[CHAT] = {"exclude": [], "command_picture": True}
+    assert _mate_lists(CHAT, "n1") == ["decision_card", "other", "command_picture"]
+
+
+@pytest.mark.parametrize("answer", [TimeoutError("timed out"), _status(404)], ids=["none", "404"])
+def test_a_list_whose_read_fails_keeps_the_sessions_rules_without_the_picture(gateway, answer):
+    gateway.answers[CHAT] = {"exclude": ["other"], "command_picture": True}
+    assert _mate_lists(CHAT, "n1") == ["decision_card", "command_picture"]
+
+    gateway.answers[CHAT] = answer
+    assert _mate_lists(CHAT, "n1") == ["decision_card"]
+    assert _rules_of(CHAT, "n1").excluded == {"other"}  # and its calls go on
+    assert gateway.reads == [CHAT, CHAT]
+
+
 # -- who is not kept here ----------------------------------------------------------------
 
 

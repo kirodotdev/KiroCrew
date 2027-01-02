@@ -4575,7 +4575,10 @@ uses twice and never takes from a client; a connection that a claim gives to ano
 reads again. An entry goes when its session ends: the daemon says so
 (`mcp_caller.SESSION_ENDED_NOTIFICATION`), and `SESSION_RULES_MAX` (4096, a whole fleet)
 bounds what no notice reached. A read that got no answer is kept the same way, so it
-refuses that session's calls and no other's until it may be tried again. A server that
+refuses that session's calls and no other's until it may be tried again. The list of
+`kirocrew-mate`, which reads the rules again each time (`mcp_shared_listing._listing_policy`),
+reads them for its session too (`listed_rules`): the session's later calls follow that read,
+and no other chat's failed read takes `command_picture` from the list. A server that
 offloads its calls reads off its read loop, on the 16 threads that answer `tools/list`
 (`LIST_STEP_WORKERS`), while the session's calls wait in the order they came
 (`LoopFabric.call_policy`). So a chat the gateway is slow to answer holds no call of a
@@ -6839,7 +6842,7 @@ with a ranked queue) and the fabric's bounds; `mcp_shared_dispatch_fabric` holds
 for their session's rules, the ask watch, the per-session order), `step_rank` and `_orders`;
 `mcp_shared_dispatch_queue` holds `_take_next_call` and `_answer_waited_too_long`;
 `mcp_shared_policy_fabric` holds whose rules a shared server remembers and for how long
-(`session_rules`, `session_ended`, `SESSION_RULES_MAX`).
+(`session_rules`, `listed_rules`, `session_ended`, `SESSION_RULES_MAX`).
 
 Two modules outside the family carry a server's first two answers from its gateway
 (below, "The gateway builds, the server relays"): `mcp_listing_relay`, the server's one
