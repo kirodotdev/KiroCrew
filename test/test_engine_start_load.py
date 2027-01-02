@@ -390,15 +390,15 @@ def test_a_sub_agent_takes_no_place_for_a_connection_of_its_chat():
         chat = await _hanging("0", 4, runtime_spawner())
         [entry] = ro.table()._entries
 
-        def opens(session: str, key: str, folder: str) -> int:
+        def opens(session: str, key: str, folder: str, waits_for: int = 4) -> int:
             handle = SimpleNamespace(_session_key=key, _bound_cwd=folder)
             note_http_session(chat.runtime, session, "", handle)
-            _kas_lists(replace(chat, lease=session), _web(4))
+            _kas_lists(replace(chat, lease=session), _web(waits_for))
             return entry.load.web_places(rof._now())
 
         return [
             opens(chat.lease, chat_key, "/project"),
-            opens("child", "subagent:1", "/project"),
+            opens("child", "subagent:1", "/project", 2),
             opens("child in a folder of its own", "subagent:2", "/worktree"),
             opens("another chat", "dashboard:chat-1-1", "/project"),
         ]
