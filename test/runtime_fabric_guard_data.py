@@ -1084,6 +1084,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
             "kiro_crew.dashboard.session_control_parts.turn_control",
             "close_target._reassert_closeable",
         ),
+        ("kiro_crew.dashboard.remote_ended", "_drop_queued"),
     }
 )
 
