@@ -576,6 +576,7 @@ function DiscoverPageBody() {
         {displayError && (
           <ErrorNotice
             message={displayError}
+            messageClassName="max-w-none!"
             onDismiss={dismissError}
             className="mb-4 animate-rise"
             footer={handoffButtons(displayError)}

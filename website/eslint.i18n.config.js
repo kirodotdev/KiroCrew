@@ -1320,6 +1320,8 @@ export default [
               'className', 'class', 'id', 'key', 'href', 'src', 'to', 'type',
               // A class list for a component's popup (SimpleSelect), same as `className`.
               'contentClassName',
+              // A class list for `ErrorNotice`'s message span, same as `className`.
+              'messageClassName',
               'name', 'role', 'rel', 'target', 'method', 'action', 'style',
               // A dotted config path (`path="session.pool_agent"`) addressing a key in
               // `config.json`, not copy. Already exempt as an object property below; a

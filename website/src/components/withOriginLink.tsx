@@ -27,6 +27,10 @@ import { i18nT } from '../i18n/t'
  * become a link no matter what it contains. A general URL linkifier would be unsafe --
  * `friendlyErrText` passes server-authored text through, so a hostile 403 body naming a
  * same-origin action route would be offered to the reader as something to click.
+ *
+ * The one other address it links is the App Kit manifest reference, matched by exact
+ * address (`MANIFEST_REFERENCE_ADDRESS`), because the gateway's ignored-manifest-key
+ * warning cites it and a reader has to follow it.
  */
 export function withOriginLink(message: string): ReactNode {
   // The other produced message that points somewhere: a save refused because its
@@ -80,9 +84,44 @@ function RecoveryNotice({ kind, message }: { kind: 'pending' | 'config'; message
   )
 }
 
+/**
+ * The one address a produced message may name besides the proxy origin: the App Kit
+ * manifest reference the gateway cites in its ignored-manifest-key warning. Matched
+ * by exact address (this repository's file on `main`, with an optional lowercase
+ * section anchor), never by a general URL pattern, so server text cannot become a
+ * link to anywhere else.
+ */
+const MANIFEST_REFERENCE_ADDRESS = /(https:\/\/github\.com\/kirodotdev\/KiroCrew\/blob\/main\/docs\/app-kit\/manifest-reference\.md(?:#[a-z-]+)?)(?![#\w-])/
+
+/**
+ * The address itself is the link text, so what the reader sees is where it goes. It
+ * wraps like the text around it, and every piece of it stays inside the one link.
+ */
+function manifestReferenceLinked(message: string): ReactNode {
+  const parts = message.split(MANIFEST_REFERENCE_ADDRESS)
+  if (parts.length === 1) return message
+  return (
+    <>
+      {parts.map((part, i) => (i % 2 === 0
+        ? <Fragment key={i}>{part}</Fragment>
+        : (
+          <a
+            key={i}
+            href={part}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline hover:no-underline"
+          >
+            {part}
+          </a>
+        )))}
+    </>
+  )
+}
+
 function originLinked(message: string): ReactNode {
   const origin = addressNamedByMessage(message)
-  if (origin === null) return message
+  if (origin === null) return manifestReferenceLinked(message)
 
   const at = message.indexOf(origin)
   if (at < 0) return message

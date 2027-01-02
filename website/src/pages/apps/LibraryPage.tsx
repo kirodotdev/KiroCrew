@@ -510,6 +510,7 @@ export default function LibraryPage() {
         {displayError && (
           <ErrorNotice
             message={displayError}
+            messageClassName="max-w-none!"
             onDismiss={dismissError}
             className="mb-4 animate-rise"
             askAgent
