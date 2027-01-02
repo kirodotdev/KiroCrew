@@ -271,6 +271,11 @@ class TestEveryKnownBackendIsClassified:
     #: ``strands`` is classified: Crew's gate module serves ``/compact`` for it
     #: (``test/test_strands_compact.py``), whatever the PROJECT does about its own
     #: context (strands-harness's ``context_manager``).
+    #:
+    #: ``mistral-vibe`` left this list on its own driven capture: its ``/compact``
+    #: turn is claimed in ``ACP_BACKENDS_COMPACT`` and read in
+    #: ``ACP_BACKENDS_INLINE_COMPACTION``
+    #: (``test/fixtures/acp_frames/mistral-vibe/compact-live.jsonl``).
     UNCLASSIFIED: frozenset = frozenset({ACP_BACKEND_ANTIGRAVITY})
 
     def test_every_known_backend_is_classified_or_listed(self) -> None:

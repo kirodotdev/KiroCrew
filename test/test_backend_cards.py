@@ -396,6 +396,9 @@ def test_core_counts_per_harness_are_pinned(no_agent_socket: pytest.MonkeyPatch)
         # and effort and model (both moved by a relaunch that reloads the session):
         # no steer, and no member dispatch where no agent socket is served.
         "strands": 5,
+        # Crew's tools, read-only side chat, and effort and model (both moved by a
+        # relaunch that reloads the session): no member dispatch, no steer, no compact.
+        "mistral-vibe": 4,
     }
     assert counts["kas"] == len(cards_mod.USER_FACING_LINES)
     no_agent_socket.setattr(agent_ipc, "agent_socket_bound", lambda: True)

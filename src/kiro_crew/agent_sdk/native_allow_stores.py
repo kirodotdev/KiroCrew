@@ -29,6 +29,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_MISTRAL_VIBE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -116,6 +117,10 @@ NATIVE_ALLOW_STORES: Mapping[str, tuple[NativeAllowStore, ...]] = {
         for name in ("mimocode.json", "mimocode.jsonc", "config.json")
     ),
     ACP_BACKEND_CODEX: (NativeAllowStore(".codex/config.toml", (("CODEX_HOME", "config.toml"),)),),
+    # config.toml: its permissions (allowed tools) decide what runs unasked.
+    ACP_BACKEND_MISTRAL_VIBE: (
+        NativeAllowStore(".vibe/config.toml", (("VIBE_HOME", "config.toml"),)),
+    ),
     # extensions: code pi loads into its own process. models.json: provider commands
     # and endpoints it runs and calls. mcp.json: its MCP servers, started by the next chat.
     ACP_BACKEND_PI: (_pi("settings.json"), _pi("extensions"), _pi("models.json"), _pi("mcp.json")),
@@ -184,6 +189,10 @@ PROJECT_ALLOW_STORES: tuple[str, ...] = (
     "mimocode.json",
     "mimocode.jsonc",
     ".mimocode/",
+    # Mistral Vibe reads .vibe/config.toml from the project root (and parents) at
+    # launch; a per-tool permission = "always" there runs tools without a
+    # session/request_permission, so the project file is write-only like the home one.
+    ".vibe/config.toml",
 )
 
 
