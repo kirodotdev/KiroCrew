@@ -110,6 +110,7 @@ class Inbox:
         hears: Callable[[frozenset[str], dict[str, Any]], bool] = _hears,
         bot_hears: Callable[[str, dict[str, Any]], bool] | None = None,
         route: Callable[[dict[str, Any]], Collection[str]] | None = None,
+        fill: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ):
         """*defer_load* leaves the state file unread, and unwritten, until :meth:`load`:
         a caller that must hold while the file cannot be read retries that call.
@@ -118,7 +119,9 @@ class Inbox:
         sender (default: by id, or ``*`` for everyone). *bot_hears* ``(bot, data)``
         replaces that check for every bot when given (the Slack server's listening
         rules). *route* ``(data)`` names the bots that take an event's conversation on a
-        shared server in place of *conversations*' rule."""
+        shared server in place of *conversations*' rule. *fill* ``(data)`` completes a
+        new event's data once, before any check reads it, and the queue keeps what it
+        returns (the Slack server's conversation kind)."""
         self.channel, self.account, self.fetch = channel, account, fetch
         #: While True no bot is shown an event, restored or new (``visible``,
         #: ``stops``). The relay feed lifts and sets it (``admit``).
@@ -128,6 +131,7 @@ class Inbox:
         self.conversations = conversations
         self._hears_fn = bot_hears
         self.route = route
+        self.fill = fill
         self.state_file = state_file
         self.own = own_user_ids
         self.log = log
@@ -191,6 +195,8 @@ class Inbox:
                 if str(m.get("user", "")) in self.own:
                     continue  # the bot's own post echoed back
                 event = self._event(u)
+                if self.fill is not None:
+                    event["data"] = self.fill(event["data"])
                 if not any(self.hears(bot, event["data"]) for bot in self.allow):
                     # No bot hears this sender: kept out of the queue, so a flood of
                     # them cannot push a held message past the cap.
