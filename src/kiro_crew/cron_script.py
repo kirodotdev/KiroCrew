@@ -120,7 +120,8 @@ def _new_envelope_tag() -> str:
 def _script_text(raw: bytes | str | None) -> str:
     """One pipe of a script run as text, each line read whole in one encoding.
 
-    A granted run is read in text mode and arrives as ``str``. An ungranted
+    Every run is read as bytes, granted or not, so one byte the locale cannot
+    read cannot lose the run's result. An ungranted
     launcher inherits the ``PYTHONUTF8=1`` that ``ensure_utf8_console`` publishes
     and writes UTF-8, but a program the script starts, such as the az CLI, can
     write to the same pipe in the locale's encoding, the ANSI code page on
@@ -356,15 +357,18 @@ def run_script_sandboxed(
     body_stdin: bytes | None = (
         base64.b64encode(checked_body) + b"\n" if checked_body is not None else None
     )
-    stdin_payload: str | None = None
+    stdin_payload: bytes | None = None
     if resolved_secret_env:
-
+        # Bytes, not text: the payload is ASCII JSON, and reading the child's
+        # pipes as bytes lets _script_text replace a byte the locale cannot
+        # read with U+FFFD instead of communicate() raising UnicodeDecodeError
+        # and losing the run's real result.
         stdin_payload = json.dumps(
             {
                 "body_b64": base64.b64encode(script_body or b"").decode(),
                 "secrets": _filter_grant_env(resolved_secret_env),
             }
-        )
+        ).encode("ascii")
     # A granted child starts with ``python -I`` (isolated: PYTHONPATH and
     # user-site are never consulted), so an agent-planted ``sitecustomize.py``
     # cannot run before this launcher and intercept the secrets update below.
@@ -755,11 +759,9 @@ def run_script_sandboxed(
                 | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 unsealed=at_launch,
-                # A granted child runs under -I, which ignores PYTHONUTF8. Text
-                # mode reads it in the locale's encoding outside UTF-8 mode and
-                # as UTF-8 in it. Windows has no OS sandbox backend to hold a
-                # grant. An ungranted run is read as bytes, for _script_text.
-                text=stdin_payload is not None,  # subprocess-encoding: locale
+                # No text mode for any run: _script_text decodes the bytes, so
+                # a granted script (or a program it starts) printing a byte the
+                # locale cannot read shows U+FFFD instead of failing the run.
             )
         except Exception as exc:
             # No child exists, so a cancel recorded against this spawn can never
@@ -803,7 +805,7 @@ def run_script_sandboxed(
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
                 raw_stdout, raw_stderr = proc.communicate(
-                    input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,
+                    input=(stdin_payload + b"\n") if stdin_payload is not None else body_stdin,
                     timeout=timeout,
                 )
             except subprocess.TimeoutExpired as timed_out:

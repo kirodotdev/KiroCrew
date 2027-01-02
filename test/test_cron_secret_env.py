@@ -407,6 +407,42 @@ class TestRunScriptSandboxedSecretEnv:
         assert result["status"] == "done", result
         assert result["message"] == "delivered"
 
+    def test_granted_run_keeps_result_when_it_prints_an_unreadable_byte(
+        self, tmp_path, monkeypatch
+    ):
+        """A granted run was read through a text pipe, so one byte the locale
+        cannot read made communicate() raise UnicodeDecodeError after the
+        child ended and the run's real result was lost. The pipes are bytes
+        now: the result survives, the byte shows as U+FFFD, and the granted
+        value printed beside it is still scrubbed."""
+        monkeypatch.setattr("kiro_crew.cron_script.locale.getencoding", lambda: "utf-8")
+        SecretVault(tmp_path / ".kirocrew").set_sync("slack-sandbox", "xoxb-script")
+        script = _make_script(
+            tmp_path,
+            "import os, sys\n"
+            "from kiro_crew.cron_script import Done\n"
+            "def run(ctx):\n"
+            "    sys.stdout.buffer.write(b'bad byte: \\xff ' + os.environ['MY_SANDBOX_TOKEN'].encode() + b'\\n')\n"
+            "    sys.stdout.buffer.flush()\n"
+            "    raise Done('kept')\n",
+        )
+        spec = str(script) + ":run"
+        with patch("pathlib.Path.home", return_value=tmp_path):
+            pin = compute_secret_env_pin(
+                spec, "", job_id="job1", grant={"MY_SANDBOX_TOKEN": "slack-sandbox"}
+            )
+            result = run_script_sandboxed(
+                spec,
+                "job1",
+                timeout=120,
+                secret_env={"MY_SANDBOX_TOKEN": "slack-sandbox"},
+                secret_env_pin=pin,
+            )
+        assert result["status"] == "done", result
+        assert result["message"] == "kept"
+        assert "bad byte: \ufffd" in result["output"]
+        assert "xoxb-script" not in result["output"]
+
     def test_body_rewrite_after_grant_fails_closed(self, tmp_path):
         SecretVault(tmp_path / ".kirocrew").set_sync("slack-sandbox", "xoxb-script")
         script = _make_script(tmp_path, "def run(ctx): pass\n")
