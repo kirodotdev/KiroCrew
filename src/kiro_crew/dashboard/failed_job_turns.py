@@ -43,10 +43,42 @@ def _waiting(state: Any) -> dict[str, Any]:
     return waiting
 
 
+def _discards(state: Any) -> dict[str, int]:
+    """How many times each chat's waiting hidden turn has been dropped, by slot key."""
+    discards: dict[str, int] = dash_bt._registry(state).setdefault("failed_job_turn_discards", {})
+    return discards
+
+
+def stamp(state: Any, slot: Any, turn: Any) -> None:
+    """Bind *turn* to its chat's discard epoch.
+
+    Only :func:`drop` advances that epoch: a Stop in the idle chat, or a
+    committed discard of the conversation (a typed ``/clear``, a pending
+    reset, a clear status). A session claim or a provider recycle keeps the
+    conversation and never calls :func:`drop`, so it leaves the epoch -- and
+    a failed wake's recovery -- untouched, unlike the session generation,
+    which every claim advances. Reading the epoch back at registration keeps
+    the hidden turn out of a fresh conversation when the discard lands in
+    the failed turn's tail, before :func:`note_turn_end` registers it; a
+    discard while it waits is already covered by :func:`drop` removing the
+    waiting entry. A refused discard never calls :func:`drop`, so the
+    recovery stands.
+    """
+    turn._failed_job_discard_epoch = _discards(state).get(slot.key, 0)
+
+
+def _discarded(state: Any, slot: Any, turn: Any) -> bool:
+    """Whether *turn*'s chat was dropped or discarded after it started."""
+    bound = getattr(turn, "_failed_job_discard_epoch", None)
+    return bound is not None and _discards(state).get(slot.key, 0) != bound
+
+
 def drop(state: Any, slot_key: str) -> None:
     """Start no hidden turn in *slot_key* for a turn that ended before now: a person pressed
     Stop in the idle chat, or gave it a fresh conversation."""
     _waiting(state).pop(slot_key, None)
+    discards = _discards(state)
+    discards[slot_key] = discards.get(slot_key, 0) + 1
 
 
 def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
@@ -60,7 +92,7 @@ def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
         if turn._prompt_depth != 0:
             return
         before = _waiting(state).pop(slot.key, None)
-        if _stopped(turn):
+        if _stopped(turn) or _discarded(state, slot, turn):
             return
         if turn._job_wake and turn.died_notice:
             dash_bt._notice(state, slot.key, _NOTICE)
@@ -138,4 +170,4 @@ async def _go_on(state: Any, slot: Any, turn: Any) -> None:
         logger.warning("failed job turn: no turn in %s", slot.key, exc_info=True)
 
 
-__all__ = ["drop", "note_turn_end"]
+__all__ = ["drop", "note_turn_end", "stamp"]

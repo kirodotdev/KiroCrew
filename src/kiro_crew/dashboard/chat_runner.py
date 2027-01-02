@@ -1322,6 +1322,13 @@ async def _run_chat(
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
     turn._counts_to_cap = turn_credit_cap.started(turn, _capped_request, _queued_entries)
+    # Bind the turn to its chat's discard epoch, so a failed job wake whose
+    # conversation is discarded mid-turn starts no hidden turn in the fresh
+    # one (``failed_job_turns.drop`` advances the epoch; it is read back at
+    # the turn's end). A session claim or recycle does not advance it.
+    from kiro_crew.dashboard import failed_job_turns as _failed_job_turns
+
+    _failed_job_turns.stamp(state, slot, turn)
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
@@ -1662,11 +1669,17 @@ async def _run_chat(
                 elif event.kind == EVENT_CLEAR_STATUS:
                     _clear_is_ours = await _on_clear_status(turn, event)
                     if _clear_is_ours:
-                        from kiro_crew.dashboard import stop_report_hold, terminal_run_output
+                        from kiro_crew.dashboard import (
+                            failed_job_turns,
+                            stop_report_hold,
+                            terminal_run_output,
+                        )
 
-                        # The sub-agent reports a Stop held go with the cleared conversation.
+                        # The sub-agent reports a Stop held go with the cleared conversation,
+                        # and so does the hidden turn a failed job turn left waiting for it.
                         stop_report_hold.drop(state, slot)
                         terminal_run_output.drop(state, slot)
+                        failed_job_turns.drop(state, slot.key)
                         # And what a fast desktop run did for the old conversation.
                         slot._desktop_run = ()
                         await _keep_cleared_turns(turn)

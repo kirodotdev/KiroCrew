@@ -135,7 +135,7 @@ class Kind:
 
     @property
     def job_wake(self) -> bool:
-        return bool(self.opener.get("_agent_started"))
+        return bool(self.opener.get("_agent_started") or self.opener.get("_job_wake"))
 
 
 #: The composer (``chat_api/chat_send.py``), for the machine's owner.
@@ -151,6 +151,17 @@ _JOB_WAKE = {
     "_synthetic_payload": True,
 }
 
+#: Kiro Crew's own hidden turn for a job's end: after a failed wake
+#: (``failed_job_turns``) or a restart (``interrupted_job_turns``), both through
+#: ``mate_welcome.dispatch_hidden_turn(job_wake=True)``. A retry of one carries
+#: the same marks.
+_HIDDEN_JOB_WAKE = {
+    "_synthetic_payload": True,
+    "_text_injected": True,
+    "_turn_actor": "gateway",
+    "_sound_automation": True,
+    "_job_wake": True,
+}
 #: The owner's program wakes a Bot in its own chat (``mate_welcome.dispatch_hidden_turn``).
 _PROGRAM_WAKE = {
     "_turn_actor": OWNER_WAKE_ACTOR,
@@ -218,6 +229,7 @@ KINDS = (
         crewmate_worker=True,
     ),
     Kind("job_wake", _JOB_WAKE, restored=True),
+    Kind("hidden_job_wake", _HIDDEN_JOB_WAKE),
     Kind("loop_nudge", _LOOP),
     Kind("subagent_completion", {"_turn_actor": "subagent", "_synthetic_payload": True}),
     Kind("cron_delivery", {"_turn_actor": "cron"}),
@@ -496,6 +508,21 @@ async def test_a_routine_on_normal_asks_before_every_call(chat_of):
     assert list(chat.cards) == ["req-1", "req-2"]
     assert browser and not any(browser)
     assert not chat.slot._trust
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_job_wake_on_normal_asks_its_person(chat_of):
+    """The hidden turn Kiro Crew starts for a job's end, on neither mode: an
+    ordinary call draws its card, as a typed turn's does, and the gateway
+    still reads the turn as a job's wake."""
+    chat = chat_of(Kind("hidden_job_wake", _HIDDEN_JOB_WAKE), NORMAL)
+    wakes: list[bool] = []
+    await chat.turn(
+        _edit(1), lambda: wakes.append(chat.slot._turn_job_wake), answers={"req-1": "rejected"}
+    )
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []
+    assert wakes == [True]
 
 
 @both_modes
