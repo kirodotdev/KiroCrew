@@ -99,6 +99,8 @@ class _Boot:
         self.processes: list[_Process] = []
         #: How the next starts end; each one after them starts a process.
         self.starts: list[str] = []
+        #: Every port a process was told once it was up.
+        self.ports: list[int] = []
         #: Every list of servers a process was sent, and what it answers to one.
         self.lists: list[dict[str, Any]] = []
         self.answers: Callable[[GatewayManager], dict[str, Any] | None] = lambda _manager: {
@@ -238,6 +240,7 @@ def _play(boot: _Boot) -> type[GatewayManager]:
 
         async def _control_roundtrip(self, frame: dict[str, Any]) -> dict[str, Any] | None:
             if frame["type"] == "owner-port":
+                boot.ports.append(frame["port"])
                 return {"type": "owner-port-set", "port": frame["port"]}
             assert frame["type"] == "replace-targets"
             boot.lists.append(frame)
@@ -312,6 +315,7 @@ async def test_the_daemon_is_up_while_the_servers_are_worked_out_and_then_takes_
         assert orch._mcp_gateway_manager is began and live_manager.live_manager() is began
         assert began._spec == built._spec and _LATER not in began._spec.mcp_target_env
         assert began.owner_port == built.owner_port == _PORT
+        assert boot.ports == [_PORT]  # once, as by any start: each time is a row in the audit
         assert boot.left_to_the_watch is False and orch._mcp_gateway_early is None
 
 

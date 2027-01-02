@@ -689,7 +689,8 @@ async def _init_mcp_gateway(
     if runtime_fabric_on():
         from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
 
-        manager = await mcp_broker_early_fabric.take(self, manager, approvals, stubs)
+        built = manager
+        manager = await mcp_broker_early_fabric.take(self, built, approvals, stubs)
     # Pre-resolve npm-launcher targets in the background. An npx spec asks the
     # registry what it means on every launch; once resolved, the daemon execs
     # the installed tree instead, so session start does no resolution and
@@ -707,7 +708,8 @@ async def _init_mcp_gateway(
     # is up" and a stop that lands inside the start finds the daemon it spawned. Shielded
     # for that stop too, as in ``_retry_mcp_gateway_start``.
     self._mcp_gateway_pending = manager
-    if await asyncio.shield(manager.start()):
+    # On, an early daemon is up and has the port: a start would only send it again.
+    if (runtime_fabric_on() and manager is not built) or await asyncio.shield(manager.start()):
         self._mcp_gateway_pending = None
         self._mark_mcp_broker_ready(manager, approvals, socket_path, stubs, sharing)
         return
