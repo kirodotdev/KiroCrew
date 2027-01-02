@@ -293,6 +293,11 @@ class FencePairing:
         self.stopped = False
 
     @property
+    def line(self) -> str:
+        """The part of the current line :meth:`pieces` has read so far."""
+        return "".join(self._line)
+
+    @property
     def inside(self) -> bool:
         """Whether the next line starts inside a fence the pairing may still close."""
         return not self.stopped and self._fence.open_run is not None
@@ -364,6 +369,90 @@ def unfenced(
             at += 1
         if at == len(spans) or match.start() < spans[at][0]:
             yield match
+
+
+def opens_quote_or_item(line: str) -> bool:
+    """Whether *line* opens a block quote (``>``) or a list item (``-``, ``*``, ``+``,
+    ``1.`` or ``1)`` then a space or tab), after at most three spaces."""
+    body = line.lstrip(" ")
+    if len(line) - len(body) > 3:
+        return False
+    if body.startswith(">"):
+        return True
+    digits = len(body) - len(body.lstrip("0123456789"))
+    mark = 1 if digits == 0 and body[:1] in ("-", "*", "+") else 0
+    if 0 < digits < 10 and body[digits : digits + 1] in (".", ")"):
+        mark = digits + 1
+    return mark > 0 and body[mark : mark + 1] in (" ", "\t")
+
+
+#: What reads as blank after a quoted marker line: every character ``str.isspace`` calls
+#: whitespace, written out so the web parser's ``BLANKS`` can be the same set.
+BLANKS = (
+    " \t\v\f\x1c\x1d\x1e\x1f\x85\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000" + LINE_BREAKS
+)
+
+
+def comments_only(text: str) -> bool:
+    """Whether *text* holds nothing but :data:`BLANKS` and whole ``<!-- ... -->`` lines,
+    which a reader does not see. The web parser's ``commentsOnly`` reads it the same."""
+    for line in as_newlines(text).split("\n"):
+        body = line.strip(BLANKS)
+        if body and not (body.startswith("<!--") and body.find("-->", 4) == len(body) - 3):
+            return False
+    return True
+
+
+def may_be_comments_only(text: str) -> bool:
+    """Whether *text*, still arriving, may yet be :func:`comments_only`: every whole line is,
+    and the last line is blank, a whole comment, or a comment not closed yet."""
+    whole, _, last = as_newlines(text).rpartition("\n")
+    tail = last.strip(BLANKS)
+    close = tail.find("-->", 4)
+    open_ok = tail.startswith("<!--") and close in (-1, len(tail) - 3)
+    return comments_only(whole) and (not tail or open_ok or "<!--".startswith(tail))
+
+
+def cut_after_unicode_breaks(text: str) -> list[str]:
+    """*text* cut after each U+2028 and U+2029, the line breaks the parsers read that the
+    fence walk does not; the parts join back to *text*."""
+    parts: list[str] = []
+    start = 0
+    for at, char in enumerate(text):
+        if char in LINE_BREAKS[2:]:
+            parts.append(text[start : at + 1])
+            start = at + 1
+    if start < len(text) or not parts:
+        parts.append(text[start:])
+    return parts
+
+
+def after_last_unicode_break(text: str) -> str:
+    """The part of *text* after its last U+2028 or U+2029: the current line, as the
+    parsers read it, of a line the fence walk cut at ``\\n`` and ``\\r`` only."""
+    return text[max(text.rfind(br) for br in LINE_BREAKS[2:]) + 1 :]
+
+
+def unquoted_or_last(candidates: Iterable[re.Match[str]], text: str) -> Iterator[re.Match[str]]:
+    """*candidates*, in order, less each one on a block quote or list item line that more
+    reply text follows: a quote of a marker, not the reply's footer. Blanks and comments
+    are not more reply text (:func:`comments_only`). *text* has every line break written
+    as ``\\n`` (:func:`as_newlines`)."""
+    for match in candidates:
+        end = text.find("\n", match.end())
+        line = text[line_start(text, match.start()) : len(text) if end == -1 else end]
+        if end != -1 and opens_quote_or_item(line) and not comments_only(text[end:]):
+            continue
+        yield match
+
+
+def footers(
+    candidates: Iterable[re.Match[str]], text: str, walk: Callable[[], Any]
+) -> Iterator[re.Match[str]]:
+    """:func:`unfenced`, then :func:`unquoted_or_last`: *candidates* less a sample in a
+    closed fence and a quoted line more reply text follows. *text* is the raw text."""
+    return unquoted_or_last(unfenced(candidates, text, walk), as_newlines(text))
 
 
 class MarkerRun:
