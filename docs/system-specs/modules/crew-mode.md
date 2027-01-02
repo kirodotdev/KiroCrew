@@ -8758,7 +8758,7 @@ to that same worker (`test/test_crewmate_worker_reload.py`).
 A background job that has ended keeps a worker busy until the turn that reads its result
 has run, and for at most `WAKE_GRACE_SECS` when none comes. One that still runs does not:
 the reload runs at once and stops the job, and the chat gets one turn that names it
-(`interrupted_job_turns.wake_after_reload`),
+(`interrupted_job_turns.wake_after_reset`),
 also when only a notice for its next turn is queued, which starts none. The limits of the turn
 after a crash hold for it too ([acp-client](acp-client.md)): none while the chat is paused, and
 at most `CRASH_TURNS_MAX` in an hour. The same holds for a Bot's own chat reloaded this way.

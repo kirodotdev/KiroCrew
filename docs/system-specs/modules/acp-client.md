@@ -6010,11 +6010,19 @@ with background jobs on read such a turn. Design record:
   description (the 20 newest, then how many more), as data, so it is complete also when
   the load fails and a fresh session takes over. It starts:
   - after a crash (`RuntimeDeath.expected` False), at once. An engine Kiro Crew stopped
-    itself (an idle expiry, a reset, a memory recycle) starts none, apart from the reload
+    itself (an idle expiry, a memory recycle) starts none, apart from the reset
     in the next item, and a chat whose KAS workflow run the engine drove gets the workflow reconnect's turn instead;
-  - after the reload of a Bot's chat or of its worker that a changed setting asked for
-    (`crewmate_worker_reload.reload_if_idle`), at once: that reload does not wait for a job
-    that runs, and stops it (`wake_after_reload`); it waits for the turn that reads an ended one;
+  - after a reset that a reload or a changed setting of the chat asked for
+    (`chat_handlers._reset_slot_session`: Reload session, `session_reload`, Approve for me, an
+    effort or model that only a new session takes, a Bot's change of harness, a Bot's or its
+    worker's own reload), as soon as that change is made (`wake_after_reset` waits for the
+    slot's lock, and for the lock of an All chats press, which writes a chat's mode twice).
+    Such a reset does not wait for a job that runs, and stops it. The switches of agent and
+    workspace refuse while one runs, and the reload of a Bot's chat or worker
+    (`crewmate_worker_reload.reload_if_idle`) waits for the turn that reads an ended one. The
+    owner's restart of a Bot over the Crew API starts no turn (`wake_jobs=False`): its contract
+    starts no stopped job again. Nor does a fresh conversation (`discard_conversation`) for the
+    old one's jobs;
   - after a planned restart, or a stop that an update followed, at the next start, once
     the open tabs are back (`startup_tabs_rebuilt`, and for each chat to wake
     `owed_tabs.until_settled`, which reads one that gave no answer once more; both bounded
