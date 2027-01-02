@@ -27,7 +27,11 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, turn_follows_chat_mode
+from kiro_crew.dashboard.deny_override import (
+    OUTSIDE_TEXT_META_KEY,
+    turn_follows_chat_mode,
+    turn_is_listed_senders,
+)
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
 from kiro_crew.dashboard.slot_queue_repository import (
@@ -35,6 +39,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     stamp_approval_opener,
     stamp_channel_replies,
+    stamp_listed_sender,
     stamp_live_sender,
     stamp_source_channels,
 )
@@ -446,6 +451,14 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    if (
+        _replays_this_turn
+        and content == (_current_replay_message or {}).get("content")
+        and turn._listed_sender is True
+        and turn_is_listed_senders(slot)
+    ):
+        # Only the sender's own text keeps the right; prepended context gets none.
+        stamp_listed_sender(slot, _recovery_qid)
     if _replays_this_turn:
         # The same message again: it may still be answered where it came from, as the
         # client that retries it mounts that facade (``channel_host.reply_grant``).

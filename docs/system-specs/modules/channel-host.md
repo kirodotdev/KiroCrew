@@ -2168,7 +2168,13 @@ build reads `LISTED` as a no, in the job and in the event.
 | not signed, changed, or from another conversation | untrusted, and only when the policy permits `@crew-inbox` |
 
 The right is lost, so the wake-up asks, when other text was steered into the setter's turn, and
-when the setter's turn was a retry or came from the chat's queue: neither entry carries the mark.
+when the setter's turn came from the chat's queue: that entry carries no mark. A retry of a
+listed sender's own turn (`_queue_recovery`) that replays its message unchanged, in the same
+gateway run, keeps the right: the requeue stamps `slot_queue_repository.LISTED_SENDER_KEY` on
+its entry while `turn_is_listed_senders` still holds, and the drain passes `_listed_sender`
+when every consumed entry carries it. The mark is in memory only, so a restart or an edit of the
+queued retry drops it; a runner-written prompt (a continuation), a turn someone else's text
+entered, and a retry carrying a drained note's words get none (`test_channel_host_retry_listed.py`).
 
 **Signed events of other types.** The receiver takes any signed `kiro.*` event the same way
 (its id names its turn, no outside-inbox policy is asked). Only one whose whole signed text is

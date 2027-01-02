@@ -121,6 +121,11 @@ REPORT_AGENT_KEY = "_report_agent"
 #: creator (``background_tasks.creator_vouches``, asked again when the turn opens). Never
 #: durable: the session file is agent-editable, so a stored sender would be forgeable.
 LIVE_SENDER_KEY = "_live_sender"
+#: Entry key: the entry replays, unchanged, a turn a listed channel sender's proven live
+#: message started (``_run_chat``'s ``_listed_sender``), so its turn gives a wake-up it
+#: sets what the first try's would have. Gateway-written and never durable, as the
+#: sender above: a restart or an edit drops it, and the retry's wake-ups ask.
+LISTED_SENDER_KEY = "_listed_sender"
 #: Entry key: the opener of the turn whose card this entry passes the answer of on, or a
 #: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
 #: no other's. Gateway-written and never durable, as the sender above.
@@ -177,6 +182,20 @@ def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
         if item.get("id") == queue_id:
             item[LIVE_SENDER_KEY] = sender_key
             return
+
+
+def stamp_listed_sender(owner: Any, queue_id: str) -> None:
+    """Mark the queued entry *queue_id* as a listed sender's retry (:data:`LISTED_SENDER_KEY`)."""
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[LISTED_SENDER_KEY] = True
+            return
+
+
+def batch_listed_sender(consumed: list[dict[str, Any]]) -> bool:
+    """Whether every entry of *consumed* carries :data:`LISTED_SENDER_KEY`: one entry
+    without it is someone else's text in the turn."""
+    return bool(consumed) and all(item.get(LISTED_SENDER_KEY) is True for item in consumed)
 
 
 def stamp_channel_replies(owner: Any, queue_id: str, replies: frozenset) -> None:
@@ -1411,6 +1430,7 @@ class SlotQueueRepository:
             # turn reports as no sub-agent run's agent, and no creator vouches for it.
             item.pop(REPORT_AGENT_KEY, None)
             item.pop(LIVE_SENDER_KEY, None)
+            item.pop(LISTED_SENDER_KEY, None)
             item.pop(APPROVAL_OPENER_KEY, None)
             item.pop(CHANNEL_REPLIES_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):

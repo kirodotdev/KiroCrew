@@ -65,6 +65,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
     batch_channel_replies,
+    batch_listed_sender,
     batch_live_sender,
     source_channels_of,
 )
@@ -1761,6 +1762,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_live_sender_key"] = _live_sender
     if _replies := batch_channel_replies(consumed):
         _run_kwargs["_channel_replies"] = _replies
+    if batch_listed_sender(consumed):
+        _run_kwargs["_listed_sender"] = True
     # A late approval answers the turn it was passed on to alone, so never a batch.
     if len(consumed) == 1 and (_opener := consumed[0].get(APPROVAL_OPENER_KEY)):
         _run_kwargs["_approval_opener"] = _opener
