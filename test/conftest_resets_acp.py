@@ -591,3 +591,26 @@ def _reset_given_up_engines():
     clear()
     yield
     clear()
+
+
+@per_test_guard
+def _reset_last_seen_costs():
+    """Start each test with no session's last cost reading remembered.
+
+    ``cost_last_seen`` seeds a restored session's baseline from the last reading this
+    process saw for its id, and counts the readings its cap dropped. Tests reuse session ids, so a reading one test left would
+    make an unrelated test's restore bill a delta instead of adopting its first reading.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.cost_last_seen")
+        seen = getattr(module, "_last_cumulative", None)
+        if seen is not None:
+            seen.clear()
+            module._evicted = 0
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

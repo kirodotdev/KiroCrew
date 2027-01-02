@@ -159,10 +159,10 @@ SHIPPED_PINS = [
     {
         "name": "issue-radar",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar",
-        "commit": "00934c111362c679063fbf034b2ad4daf9decd55",
-        "version": "0.1.7",
-        "treeSha256": "e7e8ce829e4fc02af49b860357823b55adb1df6d6b86b128d2ab38fef42464b3",
-        "archiveSha256": "183f895ba9e41f569c1c1114073a07a874b6a20f9f02ff4418e6fc13514e574f",
+        "commit": "c5b80a5f759037d814a558697df66563d1db62e3",
+        "version": "0.1.8",
+        "treeSha256": "5d520a8574ed559b75ed772f2df83ed32fd918fe077483f86bb86c5817c85d7c",
+        "archiveSha256": "1d2a3e4d88c2ddf011e755609ed4cb03ed4b4276b913936dc8cea51fcf9bac13",
         "minAppSdkLevel": 53,
         "legacyNav": {"route": "/issue-radar", "icon": "Radar"},
         # ``adoption_pin.py freeze issue-radar``: the copy at the parent of the commit
@@ -522,10 +522,10 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "d3b98b434624142079ad706c9d0c300978040d14",
-        "version": "1.0.25",
-        "treeSha256": "089e8d7ce4858c2c96dab1e4819f1e112c1be9b0fb4f6f99171770d761b64727",
-        "archiveSha256": "cc68d175801a72a9e7bd94956d4950b54434c61711bedb3f131f7071872a6272",
+        "commit": "3c393f95681c769570d2c4a091ea6c352388274f",
+        "version": "1.0.26",
+        "treeSha256": "69948db3216dd729c918a1c69cc81c6abb27a1cffa897b40802710ee2669602e",
+        "archiveSha256": "75e6e238801eeb797623eee19749c1e6ff8980d734bedb96c11cbd76d4e34b11",
         "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
         # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the
@@ -892,10 +892,10 @@ SHIPPED_PINS = [
     {
         "name": "dev-fleet",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-        "commit": "872e6252088a2bef69fd245e401728a8e781b118",
-        "version": "1.1.12",
-        "treeSha256": "c4057ddf90b90d4d06b00f78b35a76837e95d6176589e3c6c6fed434180113b1",
-        "archiveSha256": "0763eb76f806281d244afb609fd254a6aba2ec9827df9bf87a231328eaeb7104",
+        "commit": "b2bc7cce678f58e26735b1e36480673daef33a7b",
+        "version": "1.1.13",
+        "treeSha256": "b6182fd1abe3886450376f0ea36b051b0a6a68a99557df069312b48b960411b6",
+        "archiveSha256": "ddd25a3bf9c1db7945acfd4de439cc2beedb18db96ea0c84578758c941488cf5",
         "minAppSdkLevel": 100,
         "legacyNav": {"route": "/dev-fleet", "icon": "Server"},
         # ``adoption_pin.py freeze dev-fleet``: the copy at the parent of the commit

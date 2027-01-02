@@ -2092,6 +2092,34 @@ in one sentence with a failed MCP sync, and leaves the names out when the list
 is empty. The route answers only once the background relaunch is done, so the
 button reads "Restarting…" until then.
 
+### A command inside the desktop app's runtime
+
+The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm64`
+(or `-x64`), and it updates onto its host's single-arch build, which keeps it in
+`backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
+absolute path then names a removed file. `platform_compat.current_bundle_command`
+(the rule is in `moved_bundle_command`, which an MCP helper loads only for a missing
+absolute path and a gateway loads early, in `late_imports`)
+answers the same file in the running runtime, only when the saved path is missing, it
+sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
+the directory compared by file identity), and the running runtime holds an executable
+at the same relative path; every other command comes back unchanged. The saved line
+(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule,
+after expanding the home and login names a saved command may use (`${HOME}/...`;
+`env.spec_launch_command` does both):
+
+- the command step the spec rebuild and the change-card checks share
+  (`mcp_sources._resolve_spec_command`), so a card that kept the saved line still
+  matches the launch it approves, and the merge of a per-template addition;
+- the test that a rendered alias is its store entry's server (`mcp_sources._same_launch`),
+  on both sides, so the first rebuild after the update keeps the alias and its grants;
+- the `mcp_servers` policy (`mcp_server_policy.server_items`), which judges the file that
+  starts: a rule that names only the removed path does not admit its replacement;
+- the MCP page's probe, with its per-process lock (`same_process_lock`) and the binary
+  fingerprint of a shareability measurement (`evaluate.identity_for`);
+- the page's comparison of `mcp.json` with the agent spec, so a followed command does
+  not read as out of sync.
+
 ### Per-template MCP additions
 
 A server the user approves for an agent template on a change card is recorded in
@@ -2120,7 +2148,10 @@ own spec. One record keyed by template name.
   when, and the card id. The caller builds the entry; the record only stores it.
   For a managed server (such as the Settings sets) the merge launches the current
   invocation instead of the stored one (`with_managed_launch`): the stored line names
-  the installed version's runtime, which an upgrade removes.
+  the installed version's runtime, which an upgrade removes. Any other server saved
+  with the desktop app's own runtime (its bundled `python3.12`, say) follows a
+  renamed runtime directory the same way: see
+  [A command inside the desktop app's runtime](#a-command-inside-the-desktop-apps-runtime).
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them
@@ -4322,7 +4353,7 @@ Managed servers, registered by `agent._MANAGED_MCP_SERVERS` and installed into
 | `kirocrew-debug` | `kirocrew mcp-debug` (`mcp_debug.py`) | `debug_gateway`, `debug_refusals`, `debug_threads`, `debug_processes`, `debug_snapshots` |
 | `kirocrew-panel` | `kirocrew mcp-panel` (`mcp_panel.py`; its tool list in `mcp_panel_tool_list.py`) | `panel_publish`, `panel_templates`, `dashboard_fields`, `dashboard_types`, `dashboard_write`, `dashboard_save`, `dashboard_templates`, `dashboard_preview`, `dashboard_apply`, `dashboard_rollback`, `dashboard_snapshot` |
 | `kirocrew-guide` | `kirocrew mcp-guide` (`mcp_guide.py`) | `guide_list_actions`, `guide_start`, `guide_status`, `guide_cancel`, `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change`, `get_change_status`, `search_docs`, `find_ui` |
-| `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes`; `decision_card`, `decision_card_withdraw` and `decision_card_list` (`mcp_mate_decision_cards.py`) only while the `decision_cards` Feature Preview is on |
+| `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes`; `decision_card`, `decision_card_withdraw` and `decision_card_list` (`mcp_mate_decision_cards.py`) only while the `decision_cards` Feature Preview is on, and `command_picture` with them where its call needs no approval |
 | `kirocrew-secrets` | `kirocrew mcp-secrets` (`mcp_secrets.py`) | `call_api_with_secret` |
 
 `kirocrew-guide` is a platform capability: it is always emitted (not `opt_in`),
@@ -4361,7 +4392,16 @@ absence.
 same specs on the same terms (always emitted, no `autoApprove`, its own server so
 the set is withheld as one and the guide set stays the user's help with the
 dashboard; an existing spec gains the ref and `agent._MATE_AUTO_GRANTS` once,
-`mate_platform_granted.json`). On KAS and the mirrored hosts a session of Kiro
+`mate_platform_granted.json`, and `command_picture` once more beside a kept
+`decision_card` grant, `command_picture_granted.json`). `command_picture` is listed
+only where its call needs no approval card, so a command's picture never costs the
+owner a card of its own: the policy answer says `command_picture: true` only for a
+Bot's own chat on kiro-cli or KAS whose agent file grants the tool, with the ceiling,
+the profiles and the operator's lists letting the grant stand
+(`command_picture_grant.py`). A harness that is not handed the grants (Claude Code and
+the other mirrored hosts), a file without the grant and a policy that could not be read
+leave it out, in every approval mode, and the chat's guidance does not name it there.
+On KAS and the mirrored hosts a session of Kiro
 Crew's default agent starts it only on a Bot's own thread: a member key in any of
 its three spellings, or an app's turn for a Bot
 (`member_mate_tools.session_uses_mate_tools`, with no agent read as the default
@@ -8398,7 +8438,9 @@ each live session (`claim._SENT_CLAIMS`, dropped with the session's agent bindin
 at teardown) and sends them again once a daemon it spawned is serving
 (`GatewayManager._replay_bindings_when_ready`: `claim.replay_claims`, then
 `claim.replay_agent_bindings`). The frame is replayed as built, with the runtime's
-start token read when the claim was made, so a recycled pid is not named.
+start token read when the claim was made, so a recycled pid is not named. A frame the daemon refused or reset is sent
+again, and only that one, with backoff for up to a minute
+([the lifecycle spec](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
 A claim carries a session key or gatewayd discards it, so every provider is told
 which session it serves when it is CONSTRUCTED rather than only at `rekey()`: that
@@ -9172,6 +9214,17 @@ waits on it only when no thread can start; `abandon` returns `None` (nothing has
 collect's reply was lost with no pending answer since, when it answers that the
 outcome is unknown, since the lost reply may have started the run. A lost reply to
 the first post answers the same.
+`artifact_get` and `artifact_revert` park while they read a body, which can take
+minutes while the gateway masks a large one (`artifact_body_read.BodyRead`):
+the read, and `artifact_get`'s own masking pass, run on the `artifact-read` pool
+(4 daemon threads started on the first read, with the caller's context copied onto it). The read starts in the
+call's first step, so a call the loop refuses never holds a reader, and each step only looks whether the read
+is done. An idle step-pool thread keeps no reference to the call it last ran, so a
+finished read's body is freed. A cancel drops a read that has not started; one that
+started runs to its end and its answer is dropped. The revert's write runs in the
+step that sees the read done, so a revert cancelled during its read writes nothing;
+from the moment that step begins the write the revert reports `committed()`, so a
+cancel that lands during it is too late and the call is answered and audited as it ran.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
@@ -9195,7 +9248,8 @@ gateway delays other steps
 and nothing else. `notifications/cancelled` for a parked call drops it with no
 response and runs its `cancel()` hook (the countdown card is retired, the
 question card withdrawn); a cancel that lands mid-step discards that step's
-result. Cancel hooks run with the call's caller identity and tenant nonce installed,
+result, unless the call's `DeferredTool.committed()` says the step began a write
+a cancel cannot take back, when the call is settled as it ran. Cancel hooks run with the call's caller identity and tenant nonce installed,
 and the parked table is bounded by `DEFERRED_PARKED_MAX`; overflow is cancelled,
 SEL-audited as `failed`, and answered with a retryable `-32000` busy error.
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a

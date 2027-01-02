@@ -247,6 +247,10 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "channel_servers.wake_policy_at_claim",
             # Whether other programs' messages wait on disk and run unattended later.
             "channel_servers.webhook_wake_inbox",
+            # Whether a schedule missed just before a start still wakes its chat, late.
+            "channel_servers.missed_minute_at_start",
+            # Whether a conductor's patrol wake waits on disk and is sent after a restart.
+            "channel_servers.patrol_wake_outbox",
         ),
     ),
     OwnerRule(
@@ -386,6 +390,16 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/v1/crew/owner/questions/**",),
         methods=ANY,
         held_in="kiro_crew.dashboard.crew_api_questions",
+    ),
+    # An answer says what the Bot does next, as for the questions above. The Owner tier of the
+    # Crew API is the owner's alone (rfc-crew-api.md, section 2, rule 5), so a teammate gets
+    # 403 here and answers cards in the dashboard.
+    OwnerRule(
+        "decision_cards_api.answer",
+        Reason.SECURITY,
+        ("/v1/crew/owner/decision-cards/**",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.crew_api_decision_cards",
     ),
     # The settings say which code and account the host runs with.
     OwnerRule(

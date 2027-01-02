@@ -405,8 +405,14 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # An exception escaping the gate is treated as "not quiet" and fires. Letting it
     # escape would kill the timer task and leave the loop active with nothing to
     # wake it; skipping the tick would mute a gate that raises every time.
+    # A conductor patrol whose wake is kept on disk (``patrol_keep``) sends a wake it
+    # still owes before the gate, so the gate never consumes that wake's marker.
+    keep = self._patrol_keep
     try:
-        tick_is_quiet = await self._monitor_tick_is_quiet(loop)
+        if keep is not None and await keep.owes(loop):
+            tick_is_quiet = False
+        else:
+            tick_is_quiet = await self._monitor_tick_is_quiet(loop)
     except Exception:  # noqa: BLE001 - an escape here would kill the timer
         logger.exception(
             "AutoNudge: probe gate failed for loop %s -- treating the tick "
@@ -536,6 +542,11 @@ async def _run_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # Not one delivery after closure: shutdown cancels a delivering callback, and
     # a callback it drained for bookkeeping must not start another turn.
     if not self._accepting_mutations:
+        return
+    # A conductor patrol whose wake is kept on disk is delivered there, with no cycle
+    # claim and nothing of the row moved before its turn starts (``patrol_keep``).
+    keep = self._patrol_keep
+    if keep is not None and await keep.fire(loop):
         return
     # The caller's fire window stays open through the post-delivery bookkeeping,
     # not just the callback, so a concurrent update() cannot cancel this task

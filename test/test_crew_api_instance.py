@@ -42,6 +42,7 @@ OWNER_SERVED = {
     "chat_edit",
     "chat_message_files",
     "chat_queue",
+    "decision_cards",
     "file_uploads",
     "gateway_settings",
     "gateway_settings_change",
@@ -90,7 +91,9 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
     assert json.loads(resp.body) == {
         "api_version": {"current": "1.0"},
         # POST /v1/files is served; no turn takes a file yet, so input stays text.
-        "features": {name: name in OWNER_SERVED for name in instance.FEATURES},
+        # The decision_cards Feature Preview is off here (test_crew_api_decision_cards.py
+        # has it on).
+        "features": {name: name in OWNER_SERVED - {"decision_cards"} for name in instance.FEATURES},
         "agents": {"scout": agent, "writer": agent},
         "limits": {"max_input_bytes": responses._MAX_PROMPT_BYTES},
     }

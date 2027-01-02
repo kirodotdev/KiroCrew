@@ -60,6 +60,7 @@ from kiro_crew.history import (
     transcript_stems,
     transcript_withholds_derivation,
 )
+from kiro_crew.history_listing_async import list_sessions_indexed, run_on_listing_pool
 from kiro_crew.history_search import (
     SearchRows,
     _has_user_content,
@@ -370,8 +371,12 @@ async def api_sessions(request: web.Request) -> web.Response:
     # the transcripts that changed. An app-scoped listing reads each row's owner
     # marker below anyway, so it keeps the direct scan.
     log = state.conversation_log
-    lister = log.list_sessions if request_app else log.list_sessions_indexed
-    all_sessions = await asyncio.to_thread(lister)
+    # A burst of cold listings waits on the index's lock, and an app's scan reads every
+    # transcript, so neither takes a default-executor worker (history_listing_async).
+    if request_app:
+        all_sessions = await run_on_listing_pool(log.list_sessions)
+    else:
+        all_sessions = await list_sessions_indexed(log)
     if "folder_id" in request.query:
         # First, so the per-row work below reads only this folder's rows.
         all_sessions = _filed_in_folder(all_sessions, request.query["folder_id"])
@@ -391,7 +396,7 @@ async def api_sessions(request: web.Request) -> web.Response:
     if request_app:
         # Before every count, so ``total`` and ``has_more`` describe the app's
         # own list rather than the size of everyone else's.
-        all_sessions = await asyncio.to_thread(
+        all_sessions = await run_on_listing_pool(
             _app_owned_sessions, state.conversation_log, request_app, all_sessions
         )
         _audit_app_allow(request_app, "session_list", f"sessions={len(all_sessions)}")

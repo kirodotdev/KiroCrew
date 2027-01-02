@@ -885,7 +885,7 @@ def test_an_equal_re_read_keeps_one_row_object_per_entry(tmp_path) -> None:
     log.list_sessions_indexed()
     assert index._snapshot is snapshot
     held = {id(e.row) for e in index._entries.values()}
-    assert {id(row) for row in snapshot} == held
+    assert {id(row) for row in snapshot[0]} == held
 
 
 def test_threaded_writers_and_reader_agree(indexed) -> None:
@@ -1059,3 +1059,87 @@ def test_a_numeric_string_close_time_reads_as_epoch_seconds(tmp_path) -> None:
     line = {**_META, "title": "T", "closed": True, "closed_at": "1700000000"}
     _write(d / "dashboard_chat-1-1.jsonl", [line], _stamp(1))
     assert ConversationLog(base_dir=d).list_sessions()[0]["closed_at"] == 1_700_000_000.0
+
+
+# ── A bounded lookup: the rows of a few transcripts, not a copy of every row ──
+
+
+def _canon(key: str) -> str:
+    return ConversationLog._canonical_key(key)
+
+
+def test_rows_for_stems_are_the_listing_rows_of_those_conversations(indexed) -> None:
+    log = indexed.log
+    asked = [
+        "dashboard_chat-1-1",
+        "dashboard_chat-5-5",  # a stacked newer copy answers for it
+        "dashboard_dashboard_chat-5-5",  # ... and the stacked name reaches the same row
+        "cron_deep",
+        "dashboard_chat-404-404",  # no transcript: no entry
+    ]
+    got = log.indexed_rows_for_stems(asked)
+    by_canon = {_canon(r["key"]): r for r in log.list_sessions_indexed()}
+    assert got == {c: by_canon[c] for c in {_canon(s) for s in asked} if c in by_canon}
+    assert got[_canon("dashboard_chat-5-5")]["key"] == "dashboard_dashboard_chat-5-5"
+    assert _canon("dashboard_chat-404-404") not in got
+    assert log.indexed_rows_for_stems([]) == {}
+
+
+def test_rows_for_stems_show_every_in_process_write_at_once(indexed) -> None:
+    log = indexed.log
+    assert (
+        "folder_id" not in log.indexed_rows_for_stems(["dashboard_chat-1-1"])["dashboard_chat-1-1"]
+    )
+    log.update_metadata("dashboard:chat-1-1", {"folder_id": "f1"})
+    assert (
+        log.indexed_rows_for_stems(["dashboard_chat-1-1"])["dashboard_chat-1-1"]["folder_id"]
+        == "f1"
+    )
+    log.append("dashboard:chat-8-8", "user", "a brand new chat")
+    assert "dashboard_chat-8-8" in log.indexed_rows_for_stems(["dashboard_chat-8-8"])
+    log.delete_session("dashboard:chat-8-8")
+    assert log.indexed_rows_for_stems(["dashboard_chat-8-8"]) == {}
+
+
+def test_rows_for_stems_copy_only_the_rows_asked_and_never_the_listing(indexed) -> None:
+    log = indexed.log
+    log.list_sessions_indexed()
+    with (
+        patch.object(indexed.index, "list_sessions", wraps=indexed.index.list_sessions) as whole,
+        patch.object(log, "list_sessions", wraps=log.list_sessions) as scan,
+    ):
+        got = log.indexed_rows_for_stems(["dashboard_chat-1-1", "dashboard_chat-2-2"])
+    assert set(got) == {"dashboard_chat-1-1", "dashboard_chat-2-2"}
+    assert whole.call_count == 0 and scan.call_count == 0
+    # A copy: writing to an answer never reaches the index.
+    got["dashboard_chat-1-1"]["title"] = "scribbled"
+    assert (
+        log.indexed_rows_for_stems(["dashboard_chat-1-1"])["dashboard_chat-1-1"]["title"]
+        == "Titled"
+    )
+
+
+def test_rows_for_stems_over_a_bound_is_the_direct_scan_filtered(indexed, monkeypatch) -> None:
+    log = indexed.log
+    monkeypatch.setattr(history_listing_index, "MAX_ROWS", 1)
+    with patch.object(log, "list_sessions", wraps=log.list_sessions) as direct:
+        got = log.indexed_rows_for_stems(["dashboard_chat-5-5", "dashboard_chat-404-404"])
+    assert direct.call_count == 1
+    assert list(got) == ["dashboard_chat-5-5"]
+    assert got["dashboard_chat-5-5"]["key"] == "dashboard_dashboard_chat-5-5"
+
+
+def test_a_reconcile_that_goes_over_a_bound_releases_the_snapshot_rows(
+    indexed, monkeypatch
+) -> None:
+    log, index = indexed.log, indexed.index
+    assert log.indexed_rows_for_stems(["dashboard_chat-1-1"])
+    assert index._snapshot is not None
+    monkeypatch.setattr(history_listing_index, "MAX_ROWS", 1)
+    indexed.clock.now += RECONCILE_SECS
+    index.has_messages("dashboard_chat-1-1")
+    log.list_sessions_indexed()
+    indexed.jobs.run()
+    assert (index._built, index._entries) == (False, {})
+    # Neither the sorted rows nor the by-key rows stay behind.
+    assert index._snapshot is None or index._snapshot == ([], {})

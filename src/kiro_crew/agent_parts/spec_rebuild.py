@@ -907,6 +907,12 @@ def rebuild_agent_config(
     mate_grant_pending = guide_platform.grant_mate_platform_once(
         config, fresh_install=fresh_install
     )
+    # Imported here: an MCP server loads this module as it starts, and rebuilds nothing.
+    from kiro_crew import command_picture_grant
+
+    picture_grant_pending = command_picture_grant.grant_command_picture_once(
+        config, fresh_install=fresh_install
+    )
     edition_refs_pending = guide_platform.grant_edition_refs_once(
         config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
     )
@@ -999,6 +1005,8 @@ def rebuild_agent_config(
         guide_platform.mark_guide_platform_granted()
     if mate_grant_pending:
         guide_platform.mark_mate_platform_granted()
+    if picture_grant_pending:
+        command_picture_grant.mark_command_picture_granted()
     if edition_refs_pending:
         guide_platform.mark_edition_refs_offered(edition_refs_pending)
 

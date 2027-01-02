@@ -1212,7 +1212,7 @@ def _run_stdio_dispatch_loop(
             _sel_audit("cancelled", entry.tool_name, entry.req_id, entry.session_key)
             return True
         except Exception as exc:  # noqa: BLE001 - a step must not end the server
-            if entry.cancelled:
+            if entry.cancelled and not entry.deferred.committed():
                 # Same as the normal-return arm: the cancel hook still runs,
                 # so a question card is withdrawn even when its slice raised.
                 del _deferred[key]
@@ -1222,9 +1222,9 @@ def _run_stdio_dispatch_loop(
             else:
                 _settle_deferred(key, entry, exc, error=True)
             return True
-        if entry.cancelled:
-            # Cancel landed while this step ran: a cancelled request gets no
-            # response, whatever the step produced.
+        if entry.cancelled and not (outcome is not None and entry.deferred.committed()):
+            # Cancel landed while this step ran: no response, unless the step
+            # committed a write, when the cancel came too late and it settles.
             del _deferred[key]
             _cancelled_ids.discard(key)
             _cancel_quietly(entry.deferred, entry.req_id, entry.caller_ctx, entry.tenant_nonce)

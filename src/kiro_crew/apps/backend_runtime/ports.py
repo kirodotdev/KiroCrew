@@ -686,7 +686,7 @@ def backend_process_candidates() -> frozenset[int] | None:
     # A Windows Job can hold workers with no root left in the frontier.
     if not frontier and not _spawned_job_roots:
         return frozenset()
-    children = platform_compat.proc_child_map(session_members=True)
+    children = platform_compat.proc_child_map(session_members=True, below=frontier)
     if children is None:
         return None
     found = set(frontier)

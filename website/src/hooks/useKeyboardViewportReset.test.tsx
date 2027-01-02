@@ -108,6 +108,24 @@ describe('useKeyboardViewportReset', () => {
     expect(scrollTo).not.toHaveBeenCalled()
   })
 
+  it('leaves the focus pan alone when the viewport scrolls before it shrinks', () => {
+    const { vv, fire } = installVisualViewport(800)
+    mountHook()
+    const field = document.createElement('textarea')
+    document.body.appendChild(field)
+    field.focus()
+    // iPhone order: the pan is reported about a frame before the keyboard is.
+    vv.offsetTop = 343
+    fire('scroll')
+    window.dispatchEvent(new Event('scroll'))
+    vi.advanceTimersByTime(17)
+    vv.height = 448
+    fire('resize')
+    vi.advanceTimersByTime(1000)
+    expect(scrollTo).not.toHaveBeenCalled()
+    field.remove()
+  })
+
   it('undoes a stale pan: a window scroll after the keyboard is gone resets', () => {
     installVisualViewport(800) // keyboard closed throughout
     mountHook()

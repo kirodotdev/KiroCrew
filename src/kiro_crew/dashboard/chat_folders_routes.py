@@ -66,9 +66,11 @@ from kiro_crew.dashboard.folder_ownership import (
     _subtree_holds_foreign_folder,
 )
 from kiro_crew.dashboard.handlers._shared import (
+    _owner_denial_response,
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import (
     MateFolderError,
     home_create_target,
@@ -673,10 +675,9 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     # A person editing anything beyond layout claims the folder: its agent mark
     # goes, and chat_folder_delete refuses it from then on. ``regenerate_icon``
     # is not in ``changes`` (the icon lands later, from the generator), so it
-    # is counted here by name. A person moving a folder INTO another also
+    # ``_apply`` counts it by name. A person moving a folder INTO another also
     # claims that destination, the same as nesting a new folder under it.
     by_person = origin_source == "dashboard"
-    claims_for_person = by_person and (regenerate_icon or bool(set(changes) - LAYOUT_ONLY_FIELDS))
     claims_parent_for_person = by_person and reparenting and bool(new_parent)
     # An agent rename, restyle or move from a session a channel can drive is
     # refused here, not only in the MCP tool: a conversation resumed from a
@@ -691,6 +692,20 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         target = next((f for f in folders if f["id"] == fid), None)
         if target is None:
             return False, "not_found"
+        if (
+            "name" in changes
+            and request.get("app") == ""
+            and not is_owner_dashboard_request(request)
+        ):
+            # Only the owner or a teammate renames a folder; an app, a crew member
+            # and an internal caller stay under the ownership rules below. A save
+            # that carries the stored name beside other fields is not a rename.
+            # Compared here, with the committed name; spaces at the ends do not
+            # count, since the cap can leave one.
+            stored_name = str(target.get("name") or "").strip()[:100].strip()
+            if str(changes["name"]).strip() != stored_name:
+                return False, "rename_denied"
+            del changes["name"]
         # Ownership, decided here for the same reason the cycle rule is: a
         # concurrent reparent can change who the target or the destination
         # belongs to between validation and the write.
@@ -744,7 +759,7 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             ):
                 return False, "name_exists"
         target.update(changes)
-        if claims_for_person:
+        if by_person and (regenerate_icon or set(changes) - LAYOUT_ONLY_FIELDS):
             target.pop(CREATED_BY_SESSION, None)
         if claims_parent_for_person:
             dest_row = next((f for f in folders if f["id"] == new_parent), None)
@@ -810,6 +825,12 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     if err == "not_found":
         # Deleted between the validation above and acquiring the store lock.
         return web.json_response({"error": "not found", "code": "folder_not_found"}, status=404)
+    if err == "rename_denied":
+        # Audits the refusal; the answer below says what was refused.
+        await require_owner_for_dashboard_caller(request, "chat.folder_rename")
+        return _owner_denial_response(
+            request, "only the owner of this Crew can rename a chat folder"
+        )
     if err in ("not_owned", "forbidden_parent", "foreign_descendant"):
         # Distinguished in the audit, not to the caller: one code for all three
         # keeps the response from reporting which folder was foreign.

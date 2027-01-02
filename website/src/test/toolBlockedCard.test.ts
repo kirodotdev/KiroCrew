@@ -207,6 +207,22 @@ describe('the card names the real cause, not always "policy"', () => {
     expect(hook?.detail?.toLowerCase()).not.toContain('policy')
   })
 
+  it('claims no policy verdict for a refusal the gateway made itself', () => {
+    for (const c of ['check_failed', 'answer_failed', 'batch_cascade', 'surface_policy', 'hook_block']) {
+      const detail = parseRecoveryMessage(row(c))?.detail
+      expect(detail).toBe('gateway refused the call, not a safety policy · the agent was told why, in this turn')
+    }
+    for (const why of [
+      'refused by the Kiro Crew gateway, not judged by a safety policy',
+      'blocked by a PreToolUse hook set up for this chat',
+    ]) {
+      const recovery = `[Tool refusal — automatic recovery]\nOne or more tool calls in your previous turn were ${why}.\n` +
+        '  - echo "blocked by a Kiro Crew safety policy": no'
+      expect(parseRecoveryMessage(recovery)?.detail)
+        .toBe('gateway refused the call, not a safety policy · continuation sent automatically')
+    }
+  })
+
   it('falls back to the policy wording when the cause is absent or unknown', () => {
     // Matches the backend's own cause default: a wrong noun is recoverable,
     // rendering a raw key or an empty summary is not.

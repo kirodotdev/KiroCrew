@@ -89,6 +89,12 @@ def test_a_secret_card_has_no_value_field_at_all():
                 # On, an older build that takes a waiting wake runs it unjudged.
                 ("channel_servers.wake_policy_at_claim", False, True, "widen"),
                 ("channel_servers.wake_policy_at_claim", True, False, "tighten"),
+                # On, a schedule missed just before a start still wakes its chat, late.
+                ("channel_servers.missed_minute_at_start", False, True, "widen"),
+                ("channel_servers.missed_minute_at_start", True, False, "tighten"),
+                # On, a patrol wake waits on disk and is sent again after a restart.
+                ("channel_servers.patrol_wake_outbox", False, True, "widen"),
+                ("channel_servers.patrol_wake_outbox", True, False, "tighten"),
                 ("browser.choice", "auto", "headless", "tighten"),
                 # On keeps loops waking through restarts; off gives new ones the old
                 # engine's rights: each way asks for the acknowledgement.

@@ -109,7 +109,7 @@ def leftover_notice(
     return f"{lead} They could not be ended on this host."
 
 
-def _spawned_start_id(session: Any) -> str | None:
+def spawned_start_id(session: Any) -> str | None:
     """The start identity *session*'s client recorded for its runtime at spawn."""
     client = getattr(getattr(session, "provider", None), "client", None)
     start = getattr(client, "_start_time", None)
@@ -122,7 +122,7 @@ def holds_own_runtime(pid: int, session: Any) -> bool | None:
     A client keeps its runtime's pid after the runtime exits, so the number can name
     another process. None when either start identity is unknown; act only on True.
     """
-    spawned = _spawned_start_id(session)
+    spawned = spawned_start_id(session)
     live = session_pid.platform_compat.get_process_start_id(pid)
     return None if spawned is None or live is None else live == spawned
 
@@ -150,7 +150,8 @@ async def own_tree_mb(
 
     None, with nothing cached, when *pid* names a stranger or a live process whose
     identity cannot be read. A gone pid, and any pid on a host that can read no process,
-    still go to *measure*: neither reading can be a stranger's.
+    still go to *measure*: neither reading can be a stranger's. A gone runtime's size is
+    0 even so: what its leftover jobs hold is not the size of a worker that runs.
     Ownership is checked before and after reading and before using a cached size.
     """
     rss = rss_by_pid.get(pid)
@@ -160,6 +161,8 @@ async def own_tree_mb(
         rss = await loop.run_in_executor(cleanup._deps.get_maintenance_executor(), measure, pid)
         if not _can_measure_runtime(pid, session):
             return None
+        if not holds_own_runtime(pid, session) and not session_pid.platform_compat.pid_exists(pid):
+            rss = 0
         rss_by_pid[pid] = rss
         note_rss_measured(pid, rss)
     return rss
@@ -179,7 +182,7 @@ async def snapshot(
     except Exception:
         cleanup._deps.logger.debug("Leftover-process read failed for pid %s", pid, exc_info=True)
         return None
-    if found is None or found.root_start != _spawned_start_id(session):
+    if found is None or found.root_start != spawned_start_id(session):
         return None
     return found
 

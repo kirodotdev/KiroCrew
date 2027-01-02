@@ -1733,7 +1733,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.move-long-commands-to-the-background-automatically",
     "label": "Move long commands to the background automatically",
     "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
-    "description": "Each job that ends starts a turn, which uses credits.",
+    "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -2999,8 +2999,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
-    "label": "Keep a chat's Loop check-ins running through a restart",
+    "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+    "label": "Keep a chat's loops running through a restart",
     "labelKey": "pages.settings.devSwitchesSection.loops_on_schedule",
     "tab": "developer",
     "type": "toggle",
@@ -3206,6 +3206,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.crewmate_threads"
   },
   {
+    "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+    "label": "Resend work reports cut off by a Kiro Crew restart",
+    "labelKey": "pages.settings.devSwitchesSection.patrol_wake_outbox",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.patrol_wake_outbox"
+  },
+  {
     "id": "developer.run-a-local-gateway",
     "label": "Run a local gateway",
     "labelKey": "pages.settings.developerPanel.run_a_local_gateway",
@@ -3216,6 +3228,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+    "label": "Send a recurring message missed while Kiro Crew was stopped",
+    "labelKey": "pages.settings.devSwitchesSection.missed_minute_at_start",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.missed_minute_at_start"
   },
   {
     "id": "developer.send-pending-approvals-to-chat-apps",

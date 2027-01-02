@@ -360,6 +360,7 @@ class _ChatSlot:
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
+        "_grant_stop",
         "_human_seen",
         "_origin",
         "_pending_variants",
@@ -448,6 +449,7 @@ class _ChatSlot:
         "_steer_teammate_origin",
         "_turn_channel_narrowed",
         "_turn_out_of_memory",
+        "_app_rows_end",
         "_turn_foreign_steered",
         "_turn_steered",
         "_turn_takes_completion_steer",
@@ -520,6 +522,8 @@ class _ChatSlot:
         "_row_redacted_memo",
         "_row_links_memo",
         "_slot_links_memo",
+        # The pictures its Bot drew for commands (``dashboard/command_pictures.py``).
+        "_command_pictures",
         # A per-slot record kept outside the slot (the code-channel sender record)
         # holds it weakly, so a closed slot is freed with everything it carries.
         "__weakref__",
@@ -540,6 +544,7 @@ class _ChatSlot:
     _row_redacted_memo: tuple[Any, ...] | None
     _row_links_memo: tuple[list[dict], list[dict]] | None
     _slot_links_memo: tuple[Any, ...] | None
+    _command_pictures: dict[str, Any]
 
     # Initialised by state_parts/slot_sidebar.py.
     _artifact: str
@@ -677,6 +682,8 @@ class _ChatSlot:
     _pending_thread_parent: tuple[str, str, str] | None
     _pending_memory_mode: str | None
     _app: str
+    #: In an app's own chat, why its grant ran no turn at the latest turn's admission.
+    _grant_stop: str
     _human_seen: bool
     _origin: str
     forked_from: str | None
@@ -946,6 +953,7 @@ class _ChatSlot:
     _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_out_of_memory: bool
+    _app_rows_end: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
     _turn_takes_completion_steer: bool

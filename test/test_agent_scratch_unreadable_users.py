@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -133,6 +134,145 @@ def test_a_user_that_cannot_be_read_keeps_its_tree_until_the_long_idle_wait_ends
     assert sc.sweep_dead_scratch(now=later) == 1, "with that process gone the hour applies"
 
 
+_EVERY_ID = b"         0          0 4294967295\n"
+_NO_CAPS, _ROOT_CAPS = "0000000000000000", "000001ffffffffff"
+_GROUP = 4242
+
+
+def _own_entry(proc: Path, options: str, caps: str = _NO_CAPS, gid_map: bytes = _EVERY_ID) -> None:
+    """``/proc/self`` in a made-up *proc*, as a process with *caps* reads it."""
+    own = proc / "self"
+    place = str(proc).replace(" ", r"\040")  # as the kernel writes a space
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "mountinfo").write_text(
+        f"24 1 0:22 / /elsewhere rw - proc proc rw,hidepid=2\n"
+        f"25 1 0:22 / {place} rw,nosuid,nodev,noexec shared:5 - proc proc {options}\n",
+        newline="\n",
+    )
+    (own / "status").write_text(f"Name:\tx\nCapEff:\t{caps}\n", newline="\n")
+    (own / "gid_map").write_bytes(gid_map)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="/proc mounts and group ids are POSIX")
+@pytest.mark.parametrize(
+    ("options", "groups", "caps", "gid_map", "leaves_out"),
+    [
+        pytest.param("rw", [100], _NO_CAPS, _EVERY_ID, False, id="plain"),
+        pytest.param("rw,subset=pid", [100], _NO_CAPS, _EVERY_ID, False, id="subset-alone"),
+        pytest.param("rw,hidepid=1", [100], _NO_CAPS, _EVERY_ID, False, id="listed-unreadable"),
+        pytest.param("rw,hidepid=noaccess", [100], _NO_CAPS, _EVERY_ID, False, id="same-by-name"),
+        pytest.param("rw,hidepid=2", [100], _NO_CAPS, _EVERY_ID, True, id="user"),
+        pytest.param("rw,hidepid=invisible", [100], _NO_CAPS, _EVERY_ID, True, id="user-by-name"),
+        pytest.param("rw,hidepid=2", [100], _ROOT_CAPS, _EVERY_ID, False, id="root"),
+        pytest.param(
+            f"rw,gid={_GROUP},hidepid=invisible",
+            [100, _GROUP],
+            _NO_CAPS,
+            _EVERY_ID,
+            False,
+            id="group-member",
+        ),
+        pytest.param(
+            f"rw,gid={_GROUP},hidepid=2", [100], _NO_CAPS, _EVERY_ID, True, id="not-in-group"
+        ),
+        pytest.param("rw,hidepid=2", [0], _NO_CAPS, _EVERY_ID, False, id="default-group"),
+        pytest.param(
+            "rw,hidepid=2", [0], _NO_CAPS, b"0 1000 1\n", True, id="renumbered-groups-prove-nothing"
+        ),
+        pytest.param(
+            "rw,hidepid=2", [0], _ROOT_CAPS, b"0 1000 1\n", True, id="root-of-a-namespace-only"
+        ),
+        pytest.param(
+            f"rw,gid={_GROUP},hidepid=ptraceable",
+            [_GROUP],
+            _NO_CAPS,
+            _EVERY_ID,
+            True,
+            id="ptraceable-exempts-no-group",
+        ),
+        pytest.param("rw,hidepid=4", [0], _ROOT_CAPS, _EVERY_ID, False, id="ptraceable-root"),
+    ],
+)
+def test_only_a_listing_that_leaves_our_processes_out_says_so(
+    tmp_path: Path, monkeypatch, options, groups, caps, gid_map, leaves_out: bool
+) -> None:
+    proc = tmp_path / "a space" / "proc"
+    _own_entry(proc, options, caps, gid_map)
+    monkeypatch.setattr(os, "getegid", lambda: groups[0])
+    monkeypatch.setattr(os, "getgroups", lambda: groups)
+    assert probe.leaves_ours_out(proc) is leaves_out
+
+    found: list = []
+    users.scratch_users(tmp_path, (), found, proc_root=proc)
+    assert found == ([(probe.UNLISTED, None)] if leaves_out else [])
+
+
+@pytest.mark.parametrize("missing", ["mountinfo", "status", "gid_map"])
+def test_an_unreadable_own_entry_counts_as_a_listing_that_leaves_some_out(
+    tmp_path: Path, missing: str
+) -> None:
+    _own_entry(tmp_path / "proc", "rw,hidepid=2")
+    (tmp_path / "proc" / "self" / missing).unlink()
+    assert probe.leaves_ours_out(tmp_path / "proc")
+
+
+def test_a_proc_mount_the_table_does_not_name_counts_as_one_that_hides(tmp_path: Path) -> None:
+    """``/proc`` reached through a link, as in a chroot: what its mount hides is unknown."""
+    _own_entry(tmp_path / "procfs", "rw,hidepid=2")
+    shutil.copytree(tmp_path / "procfs" / "self", tmp_path / "proc" / "self")
+    assert probe.leaves_ours_out(tmp_path / "proc")
+
+
+def test_a_process_list_that_cannot_be_read_proves_no_tree_unused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def refuse(path: object) -> list[str]:
+        raise PermissionError(path)
+
+    _own_entry(tmp_path / "proc", "rw")
+    found: list = []
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", refuse)
+        assert users.scratch_users(tmp_path, (), found, proc_root=tmp_path / "proc") == {}
+    assert found == [(probe.UNLISTED, None)]
+
+
+@pytest.mark.parametrize("hides", [True, False])
+def test_a_process_that_proc_does_not_list_keeps_a_dead_tree_for_the_long_wait(
+    scratch_root: Path, monkeypatch, caplog, hides: bool
+) -> None:
+    hiding = [hides]
+    monkeypatch.setattr(probe, "possible_user", _possible_user, raising=False)
+    monkeypatch.setattr(probe, "leaves_ours_out", lambda root: hiding[0], raising=False)
+    monkeypatch.setattr(
+        users,
+        "scratch_users",
+        lambda root, keys, hidden: hidden.extend([(0, None)] if hiding[0] else []) or {},
+    )
+    monkeypatch.setattr(sc, "_pgroup_alive", lambda pid: False)
+    tree = sc.allocate_scratch("dashboard-chat-89")
+    sc.record_owner(tree, 2**22 - 1)
+    written = time.time()
+
+    with caplog.at_level(logging.DEBUG, logger=sc.logger.name):
+        assert sc.sweep_dead_scratch(now=written + 2 * sc._UNOWNED_GRACE_SECONDS) == (not hides)
+        if not hides:
+            return
+        assert sc.sweep_dead_scratch(now=written + sc._HIDDEN_USER_IDLE_SECONDS - 3600) == 0
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == sc.logger.name and f"keeping {tree.name!r}" in r.getMessage()
+    ]
+    assert len(lines) == 2
+    for line in lines:
+        assert "a live process that /proc does not list may still use it" in line
+        assert "pid " not in line, "no pid is known, so none is named"
+
+    assert sc.sweep_dead_scratch(now=written + sc._HIDDEN_USER_IDLE_SECONDS + 3600) == 1
+    assert not tree.exists()
+
+
 _CREATED = 2_000_000.0
 
 
@@ -179,6 +319,7 @@ def test_only_a_process_that_still_runs_is_hidden(
 
     entry = tmp_path / "proc" / "2001"
     entry.mkdir(parents=True)
+    _own_entry(tmp_path / "proc", "rw")
     (entry / "stat").write_bytes(b"2001 (helper) %s 1" % state)
     if threads is not None:
         (entry / "status").write_bytes(b"Threads:\t%d\n" % threads)

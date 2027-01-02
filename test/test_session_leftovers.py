@@ -692,6 +692,31 @@ def test_a_failed_leftover_read_or_end_never_fails_the_teardown(monkeypatch) -> 
     provider_kill._end_provider_leftovers(4242, None)
 
 
+@pytest.mark.parametrize(
+    ("there", "zombie", "threads", "start", "runs"),
+    [
+        pytest.param(True, False, 1, "s1", True, id="still-there"),
+        pytest.param(True, None, None, None, True, id="identity-unreadable"),
+        pytest.param(True, False, 1, "other", False, id="number-reused"),
+        pytest.param(True, True, 1, "s1", False, id="waiting-to-be-reaped"),
+        pytest.param(True, True, 2, "s1", True, id="only-its-main-thread-ended"),
+        pytest.param(True, True, None, "s1", True, id="thread-count-unreadable"),
+        pytest.param(False, None, None, None, False, id="gone"),
+    ],
+)
+def test_a_leftover_is_checked_again_by_identity(
+    monkeypatch, there, zombie, threads, start, runs
+) -> None:
+    compat = session_pid.platform_compat
+    liveness = compat.PID_ALIVE if there else compat.PID_DEAD
+    monkeypatch.setattr(compat, "pid_liveness", lambda pid: liveness)
+    monkeypatch.setattr(compat, "pid_is_zombie", lambda pid: zombie)
+    monkeypatch.setattr(compat, "process_thread_count", lambda pid: threads)
+    monkeypatch.setattr(compat, "get_process_start_id", lambda pid: start)
+    found = SessionLeftovers("s100", [Leftover(300, "s1", 1, "job")])
+    assert session_pid.running_leftovers(found, signalled=False) == ((300,) if runs else ())
+
+
 def test_the_setting_ships_off() -> None:
     from kiro_crew.config.sections import SessionConfig
 

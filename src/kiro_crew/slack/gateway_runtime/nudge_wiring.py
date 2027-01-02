@@ -719,7 +719,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         slot_running=_slot_turn_running,
     )
     from kiro_crew.autonudge import join_loop_jobs
+    from kiro_crew.channel_host import patrol_keep
 
+    # A conductor patrol's wake kept on disk: nothing unless the switch was on at start.
+    # Before ``start()``, whose boot ticks a claimed patrol already goes through.
+    patrol_keep.attach(self.autonudge_svc, self)
     # The plain loops on the quiet-time schedule, which ``start_chat_wakes`` sets up.
     join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None))
 

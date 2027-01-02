@@ -68,6 +68,21 @@ def is_session_yes(future: Any) -> bool:
     return future in _SESSION_YES
 
 
+#: The futures whose "rejected" stands for a yes that could not be carried out.
+_FAILED_YES: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def note_failed_yes(future: Any) -> None:
+    """Record, right before *future* takes a "rejected", that the person said yes."""
+    if future is not None and not future.done():
+        _FAILED_YES.add(future)
+
+
+def is_failed_yes(future: Any) -> bool:
+    """Whether the no *future* took is the host's (:func:`note_failed_yes`)."""
+    return future in _FAILED_YES
+
+
 def pass_session_yes(state: Any, approval_id: str, future: Any) -> None:
     """Hand the session yes *future* took, if it did, to the approver that waits on the
     coordinator's request *approval_id* and is told only yes or no

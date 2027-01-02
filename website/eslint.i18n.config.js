@@ -481,6 +481,13 @@ export default [
               // real copy ('Preview (', 'Rotate the image') is still reported.
               String.raw`^(?:(?:translate|translateX|translateY|rotate|scale|scaleX|scaleY|matrix)\(|px|deg|[-\d.%,\s()])+$`,
 
+              // The head of a page height built from a number, `calc(100dvh + ${n}px)`. It is
+              // written into el.style.height, not copy. The number is measured from the page
+              // while the phone's keyboard is up, so no stylesheet can know it. The whole-value
+              // `calc` shape below cannot match: interpolation cuts this one before its `)`.
+              // The plugin trims a string before it matches, so there is no space at the end.
+              String.raw`^calc\(100dvh \+$`,
+
               // A region-qualified BCP-47 language tag (`zh-CN`, `pt-PT`). These are
               // protocol identifiers handed to libraries that ship their own
               // translations (Excalidraw's `langCode`, Intl APIs), never rendered
