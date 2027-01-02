@@ -2822,18 +2822,24 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
   The `widgets` skill (`builtin_skills/widgets/SKILL.md`) does not teach the kit:
   a chat widget is also saved as an artifact, and the artifact page, its
-  thumbnails and a published page draw a kit fragment unstyled. New charts use
-  only inline SVG, with theme variables and no CDN library. The skill keeps the
-  lint's fault table and screenshot check. The `living-ui` preview loads neither
+  thumbnails and a published page draw a kit fragment unstyled. The skill states
+  only what the frame provides and refuses (Tailwind, the body style, the widths,
+  the policy, the theme variables, links, `data-action`, artifact registration,
+  the lint and its fault table, reduced motion) and leaves the layout and the
+  look to the model. It names what the model can build (charts, diagrams and
+  parts that respond) and the results that count: the question's language, the
+  answer as the most prominent thing, facts checked sentence by sentence, and
+  every word readable on a phone. Charts are inline SVG, with no CDN library.
+  `test/test_widgets_skill_facts.py` pins those facts to the code that owns them. The `living-ui` preview loads neither
   Tailwind nor the kit; when editing an existing widget with a `kc` root, it
   points to the widgets lint instead. Its lint (`scripts/lint.py`) draws a kit
   fragment with the kit, the `KC` runtime, d3 and Plot when it charts, and its
   Lucide icons inlined, at 800 px light and dark and 390 px, with reduced
   motion, and saves the three drawings with `--shots`. Besides the geometry and
   contrast faults it reports `script-error` (a throw, or a script file that did
-  not load), `csp-refused`, `wider-than-frame`, `unknown-icon`,
-  `icon-from-script` (an icon a script writes, which the frame never inlines)
-  and `no-kc-root`. An installed package has no web source, so the build emits
+  not load), `csp-refused`, `wider-than-frame`, `unknown-icon`
+  and `icon-from-script` (an icon a script writes, which the frame never
+  inlines). An installed package has no web source, so the build emits
   the lint's copies beside the chart libraries
   (`website/vite.config.ts`'s `vendorRuntimePlugin`): `vendor/widget-kit/kit.css`,
   `runtime.js` and `lucide-icons.json`, each Lucide name mapped to the path list
