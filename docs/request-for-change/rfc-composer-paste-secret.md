@@ -4,8 +4,8 @@ summary: "Nothing built; it changes no code. Proposes a paste-only, in-browser c
 status: draft
 author: CTTY, with Kiro Crew
 created: 2026-12-22
-last-audited: 2026-12-22
-audited-at: c37c697eb1
+last-audited: 2027-01-02
+audited-at: 19cb1d73af
 doc-pr: null
 implementation-prs: []
 tracking-issues: []
@@ -16,12 +16,10 @@ superseded-by: []
 # RFC: Catch a pasted API key in the chat composer
 
 **Status:** draft. Nothing is built. Every symbol below was read at main
-`c37c697eb1`, except the parts added on 2027-01-02 to answer a maintainer's
-review, which were read at main `19cb1d73af`: the output redaction,
-`secret.save` and `call_api_with_secret` rows in 2.1, section 2.3, the order in
-5.1, section 5.7, and alternatives 7 and 8. Acceptance is requested from a
-maintainer, in particular on the questions in section 10. Where this document
-and the code differ, the code wins.
+`19cb1d73af` on 2027-01-02: the parts added that day to answer a maintainer's
+review, and the earlier parts again. Acceptance is requested from a maintainer,
+in particular on the questions in section 10. Where this document and the code
+differ, the code wins.
 
 ## 1. Summary
 
@@ -64,13 +62,18 @@ the fact does not stop the paste. Today a pasted key is:
 1. written to `localStorage` with the draft;
 2. sent to the gateway and stored in the session transcript as typed;
 3. sent to the model provider as part of the turn input;
-4. visible to anyone the chat is shared with, and kept in backups.
+4. kept in backups, and in any copy that carries the person's own row. That
+   row is saved as typed whatever the redaction switch says
+   (`src/kiro_crew/dashboard/slot_persistence/message_entries.py` redacts
+   non-user content only), and sharing a message as an image only warns
+   (`scanSensitive`).
 
 Since 2026-11-15 there is no later mask to lean on either. Credential redaction
 is off by default (2.1), so a pasted key that the agent repeats in a reply, or
 that is replayed into the next prompt, stays as written in the owner's chat, the
-transcript and the model input. The composer is the only place to catch the key
-before it is stored.
+transcript and the model input. A non-owner still sees the agent's repeat
+masked (2.1); that does not cover the person's own row in item 4. The composer
+is the only place to catch the key before it is stored.
 
 The person usually pastes the key because the agent needs it to configure
 something, most often an MCP server. The right home for that key already exists
@@ -117,8 +120,14 @@ Limits of `call_api_with_secret`:
 - The response is never returned: no body, headers, status or length. The result
   is the same whether the request worked or not, so the agent cannot read data
   with it or confirm that a write landed.
-- The body is JSON only, at most 256,000 bytes. The timeout is 20 s by default
-  and 60 s at most. At most 3 redirects are followed, each to the same origin.
+- The body is JSON only. The host refuses a body over 256,000 bytes
+  (`_MAX_REQUEST_BODY_BYTES`, `dispatch.py`). The tool's own check is looser: it
+  lets through up to 1,048,576 bytes for the body, headers and query together
+  (`MAX_REQUEST_PAYLOAD_BYTES`, `src/kiro_crew/mediated_request_capability.py`).
+  A body between the two passes the tool and is refused on the host, and the
+  agent cannot tell, because the result is the same either way.
+- The timeout is 20 s by default and 60 s at most. At most 3 redirects are
+  followed, each to the same origin.
 - It takes the secret's name, not a `secret://` reference.
 
 So a key saved by the card is usable today in a routed stdio MCP server and in a
@@ -160,8 +169,8 @@ paste event, never per keystroke, never on draft restore. One pass of a fixed
 regex list. A paste over 1 MiB is not checked; that limit is stated in the
 non-goals so it is not a silent gap.
 
-[#56787](https://github.com/kirodotdev/KiroCrew/pull/56787) (open on
-2027-01-02) adds link handling to the same two handlers: after the fence
+[#56787](https://github.com/kirodotdev/KiroCrew/pull/56787) (open at the time
+of writing) adds link handling to the same two handlers: after the fence
 decision, `keepPastedLinksInDraft` rewrites the cleaned text with the link URLs
 from the clipboard's `text/html` copy. The order is the key check first, then
 link handling. The reason: the check has to see the paste before any step
@@ -176,7 +185,12 @@ chose (with references, or as pasted). It follows that:
 
 A link whose text held a saved value no longer matches the HTML copy and stays
 plain text, by #56787's own rule for a link text it cannot find. Whichever of
-the two changes lands second puts the calls in this order.
+the two changes lands second puts the calls in this order and adds the test for
+the URL check. Phase 3 (Phase 4 for the Lexical handler) holds the `text/html`
+copy in either case: if #56787 is
+on main, Phase 3 also moves the check in front of `keepPastedLinksInDraft` and
+adds the URL check; if it is not, #56787 reads the held copy after the card's
+answer and adds the URL check itself.
 
 The raw-paste chord (Cmd/Ctrl+Shift+V) does not skip the check. It means "no
 formatting", not "no safety prompt", and the card has its own "Paste as text".
@@ -310,19 +324,21 @@ The paste card is still needed because the two start from different ends:
   from going into the composer next to it, and the composer is where the key is
   stored, sent to the model and shared.
 
-Both end in the same vault write, so they share everything except the part that
-holds the value:
+Both end in the same vault write. They share that write, its undo, and the
+icon, label and wording. They do not share a component or a gateway record:
 
 | Part | Shared |
 |---|---|
 | Vault write | Yes: `POST /api/secrets`. The paste card adds `free_name`; `secret.save` keeps the exact name the agent asked for. |
 | Undo | Yes: `DELETE /api/secrets/{name}?if_revision=`, which `build_undo` (`src/kiro_crew/change_card_catalog.py`) already plans for `secret.save`. |
-| Look and wording | Yes: the paste card uses the change card's frame and the `secret.save` icon and label (`website/src/cards/cardRegistry.ts`), so a person sees one kind of card for "store this secret". |
+| Icon, label and wording | Yes: the paste card uses the `secret.save` icon and kind label (`website/src/cards/cardRegistry.ts`) and the same words for a stored secret, so a person reads both as "store this secret". |
+| Card frame | No: `ChangeCard` (`website/src/cards/ChangeCard.tsx`) takes a gateway `Card` record and its `store` (`ChangeCardProps`), and the paste card has no such record. The paste card is its own small component; no frame is split out of `ChangeCard`. |
 | Value row | No: `secret.save` has a password field to type into. The paste card already holds the value and shows its kind and last 4 characters, one row per value. |
 | Gateway record | No, for the reasons below. |
 
-They are one card in the browser and not one card on the gateway. A
-`secret.save` card is a record the gateway makes and stores. It is shown in
+So the answer to "can both share one card" is: the same write, the same undo
+and the same icon, label and wording, but two components and no shared gateway
+card. A `secret.save` card is a record the gateway makes and stores. It is shown in
 every tab that has the chat open and in the owner's channel thread
 (`card_raised`, `src/kiro_crew/dashboard/change_card_channel.py`), and it takes
 one name. Raising that record for a paste would:
@@ -341,7 +357,7 @@ one name. Raising that record for a paste would:
 |---|---|---|
 | 1 | Named constants in `credential_patterns.py` for the GitHub, Slack and PEM regexes (no behaviour change); the TypeScript table; parity tests for shapes and example words; `shareSupport.ts` on the shared groups | Redaction tests unchanged; parity tests pass; unit tests per group; `scanSensitive` returns the same kinds as before for its existing cases |
 | 2 | `free_name` flag on `POST /api/secrets`; a free-name write that also returns the revision | Tests: never overwrites; reserved names skipped; a requested managed name still answers its 409; returns name and revision; owner-only unchanged; the value never in a response or log (planted synthetic key) |
-| 3 | Card and save in the textarea composer (`pasteEditor.ts`) | Tests: no `onChange` and no write to any composer store before an answer; Save inserts references at the recorded range; Paste as text inserts the original through the fence and chip steps; Skip per row; read-only while open; teammate and relay views have no Save; `ChatEmbed` unchanged |
+| 3 | Card and save in the textarea composer (`pasteEditor.ts`) | Tests: no `onChange` and no write to any composer store before an answer; Save inserts references at the recorded range; Paste as text inserts the original through the fence and chip steps; Skip per row; read-only while open; teammate and relay views have no Save; `ChatEmbed` unchanged; the `text/html` copy is held with the paste and reaches the steps after the answer; when link handling (#56787) is on main, it runs after the answer and a link whose URL matches the detector stays plain text |
 | 4 | Lexical composer, then the app embed and `QueueStack` | The phase-3 tests run against each |
 
 Each phase is one PR under about 300 lines.
@@ -394,7 +410,8 @@ change. Existing transcripts are not touched.
 8. **Raise a `secret.save` card from the paste, so there is one gateway card.**
    Rejected: a gateway record for every false positive, an empty card on other
    tabs and in the channel, one card per value, and no place for Skip or Paste
-   as text (5.7). The two cards share the write, the undo and the look instead.
+   as text (5.7). The two cards share the write, the undo, and the icon, label
+   and wording instead.
 
 ## 10. Open questions
 
