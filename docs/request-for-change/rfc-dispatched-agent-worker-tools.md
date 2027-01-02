@@ -22,11 +22,16 @@ answers are recorded as decided in §10. It answers
 [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Code read at
 `c92187c3d8`.
 
-Phase 1 is built in [#60943](https://github.com/kirodotdev/KiroCrew/pull/60943), against main `e5d517bf50`:
+Phase 1 is in progress in [#60943](https://github.com/kirodotdev/KiroCrew/pull/60943), against main `e5d517bf50`; it is
+not yet verified on a real machine or in live ACP captures. It adds
 `work_ledger.mount_worker_tools` (off), the selection in `worker_tools.py`, the
 mount in `acp/worker_tools_mount.py`, the `include` narrowing, the second-line
 refusal (`worker_tools_only` from every conductor route) and the `[WORK ITEM]`
-note. Two parts of §5 landed narrower than written:
+note. Three differences from §5 below were accepted for Phase 1 by maintainer
+bolichen97 on 2027-01-01 ([decision on #60943](https://github.com/kirodotdev/KiroCrew/pull/60943#issuecomment-8295967903)):
+the KAS `permissions` allow rule, no grant on the other hosts, and no never-defer.
+The setting stays off by default; turning it on by default is a new decision.
+Two parts of §5 landed narrower than written:
 
 - **§5.4, the grant.** On KAS the two tools are granted under the governance
   ceiling, as decision 5 says: an authored `allowedTools` list is widened, and
