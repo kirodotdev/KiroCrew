@@ -2896,7 +2896,21 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   or backtick span (#31979), and its readers depend on that. `outer_readings(command)` gives
   the line, and each line inside a span, with every unquoted span as
   the character `SPAN` (`git -C $(pwd) status` gives `git -C SPAN status`), or `None` when they nest more than
-  eight deep or nothing closes one. `calls_that_ask` reads both.
+  eight deep or nothing closes one. `calls_that_ask` reads both. `other_lines(command)` gives
+  the line with every span as `SPAN`, those in double quotes too, and the line
+  inside each span. A text in single quotes, which can be a line for another shell
+  (`bash -c '…'`), is read the same way in
+  its place, with what its spans hold below it, all such texts in one line. It gives nothing for a line that cannot be
+  read, which keeps the answer it has.
+- `deny_gate_filled_words.py` — `is_denied` also judges a command's `other_lines`, so a command
+  with a filled-in word gets the answer it gets with a plain word there. They are judged first, silently and with no waiver. Only when one is refused and
+  the command as written is not, that line is judged as the call: with its rule's own reason and
+  id, the caller's waivers, and rows that name the command as submitted with `read_as`
+  `filled_words`. Every rule that is on counts, a built-in one the owner turned on included, but for a match
+  that a plain word in place of `SPAN` does not give too.
+  `sandbox-escape-ssh-self` is not read there: its floor reads filled-in words by itself.
+  `soft_confirm.matching_hits` adds the catalog rows of the same lines: one hit for each row and
+  service, none whose service or verb is the filled-in word, and no exact allow.
 - `rm_floor.py` — the recursive-force `rm` floor behind the two `local-destructive-rm-rf-*`
   catalog rows (see *Recursive-force `rm` floor* below). It imports `shell_commands.py` for
   the command split, `shell_normalizer.py` for unquoting and the program basename, and
