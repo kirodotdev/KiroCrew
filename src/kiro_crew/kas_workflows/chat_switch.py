@@ -15,6 +15,9 @@ minimum, whose agent list was sent the workflow tool names
 one call. A chat with no running process gets nothing: its next ``session/load``
 states the switch. A failed call is logged and sent again by
 :func:`follow_switch_for_turn`, which the chat's next turn runs before its claim.
+A session switched on offers "Use workflows" only from then on, or from the end of the
+turn it was in, at Kiro Agent's default: :func:`_put_own_pick` sets it to its chat's own
+pick after the call, and before each of the chat's turns when the two differ.
 The record (``chat.has_kas_workflows``) changes only on Kiro Agent's answer. An "on"
 taken while the chat's turn runs leaves it off and unsettled, since that turn has no
 workflow tool: the next turn sends it again and records it. A
@@ -62,6 +65,8 @@ async def _follow_one(state: Any, session_key: str) -> None:
         enabled = await asyncio.to_thread(chat_workflows_enabled)
         in_turn = state.sessions.is_busy(session_key)
         failure = await _send_switch(state, session_key, enabled, in_turn=in_turn)
+        if failure is None:
+            await _put_own_pick(state, session_key)
     if failure is not None:
         logger.warning(
             "%s: Kiro Workflows %s did not reach the chat's session (%s: %s); "
@@ -88,7 +93,9 @@ async def follow_switch_for_turn(state: Any, session_key: str) -> None:
     from kiro_crew.agent_sdk.kas_workflows_driver import AcpTimeoutError
 
     failure = await _send_switch(state, session_key, enabled)
-    if failure is not None:
+    if failure is None:
+        await _put_own_pick(state, session_key)
+    else:
         # With no answer the set may have been applied, so the turn's value is not known.
         outcome = (
             "this turn may run with workflows on or off"
@@ -134,6 +141,19 @@ async def _send_switch(
     else:
         chat.note_switchable_chat(session_key, session_id)
     return None
+
+
+async def _put_own_pick(state: Any, session_key: str) -> None:
+    """Set *session_key*'s live session, with workflows on, to its chat's own "Use workflows" pick.
+
+    Nothing is sent when the chat has no pick, the session has that value already, or the
+    session does not offer the option yet (``launch_setting.apply_pick``).
+    """
+    from kiro_crew.kas_workflows import chat, launch_setting
+
+    provider = state.sessions.get_provider(session_key)
+    if provider is not None and chat.has_kas_workflows(session_key, provider):
+        await launch_setting.apply_pick(provider.client, session_key, restored=True)
 
 
 def _takes_the_call(session_key: str, provider: Any, enabled: bool) -> bool:

@@ -37,9 +37,17 @@ from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VE
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, EVENT_TEXT_CHUNK, METHOD_SESSION_LOAD
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.dashboard.handlers.chat_workflow_launch import own_pick_reader
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.launch_setting import (
+    CONFIG_ID,
+    DEFAULT_VALUE,
+    KNOWN_VALUES,
+    install_own_picks,
+    offered_option,
+)
 from kiro_crew.kas_workflows.router import KasWorkflowError, KasWorkflowRouter
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP
@@ -168,7 +176,9 @@ class _KiroAgent:
     ``(session id, config id, value)`` asked, ``failures`` the errors the next sets
     raise, ``lost_answers`` the errors the next sets raise after Kiro Agent applied
     them, and ``cancels`` the sessions a Stop cancelled. ``during_turn`` runs once
-    while a prompt streams.
+    while a prompt streams. A session with workflows on offers "Use workflows" at the
+    value in ``launch`` (Kiro Agent's default, or the last one set), from the end of the
+    turn when it was switched on in one; ``launch_at_turn`` holds the value each prompt ran on.
     """
 
     def __init__(
@@ -194,6 +204,9 @@ class _KiroAgent:
         self.lost_answers: list[BaseException] = []
         self.cancels: list[str] = []
         self.observed: list[str] = []
+        self.launch: dict[str, str] = {}
+        self.launch_at_turn: list[str | None] = []
+        self.in_turn: set[str] = set()
         self.during_turn: Callable[[], Awaitable[None]] | None = None
         self.stop_reason = "end_turn"
         self.on_end: Callable[[str], None] | None = None
@@ -278,12 +291,22 @@ class _KiroAgent:
         def sid() -> str:
             return provider.client.session_id
 
+        def offer() -> None:
+            if sid() in self.in_turn:
+                return
+            on = self.pending.get(sid(), self.enabled.get(sid(), False))
+            value = self.launch.get(sid(), DEFAULT_VALUE)
+            provider.client.acp_config_options = [_launch_option(value)] if on else []
+
         async def set_config_option(config_id: str, value: str) -> None:
             self.sets.append((sid(), config_id, value))
             if self.failures:
                 raise self.failures.pop(0)
             if config_id == "workflows":
                 self.pending[sid()] = value == "on"
+            if config_id == CONFIG_ID:
+                self.launch[sid()] = value
+            offer()
             if self.lost_answers:
                 raise self.lost_answers.pop(0)
 
@@ -315,6 +338,7 @@ class _KiroAgent:
             frame = next(params for method, params in sent if method == METHOD_SESSION_LOAD)
             self.frames[session_id] = frame
             self.enabled[session_id] = _stated(frame) is True
+            offer()
 
         cancelled = asyncio.Event()
 
@@ -326,10 +350,15 @@ class _KiroAgent:
         async def reply(prompt: str):
             cancelled.clear()
             self.turns.append((sid(), str(prompt), self._turn_starts(sid())))
+            offered = offered_option(provider.client.acp_config_options)
+            self.launch_at_turn.append(offered.value if offered else None)
+            self.in_turn.add(sid())
             hook, self.during_turn = self.during_turn, None
             if hook is not None:
                 await hook()
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
+            self.in_turn.discard(sid())
+            offer()
             yield _complete(stop_reason="cancelled" if cancelled.is_set() else self.stop_reason)
 
         def observe(*_args, **_kwargs):
@@ -385,6 +414,12 @@ class _KiroAgent:
     def turn_sessions(self) -> list[str]:
         """The session each turn so far ran on, in order."""
         return [sid for sid, _prompt, _had in self.turns]
+
+
+def _launch_option(value: str) -> dict:
+    """The "Use workflows" select Kiro Agent offers a session with workflows on."""
+    options = [{"value": known, "name": known} for known in KNOWN_VALUES]
+    return {"id": CONFIG_ID, "type": "select", "currentValue": value, "options": options}
 
 
 def _state(tmp_path, agent: _KiroAgent):
@@ -1334,6 +1369,46 @@ async def test_a_switch_turned_on_during_a_turn_counts_from_the_next_turn(
     assert has_tools == [False, True]
     assert agent.had_tools() == [False, True]
     assert _off_sets(agent) == [("acp-1", "on"), ("acp-1", "on")]
+
+
+@pytest.mark.parametrize("flip", ["idle", "in_a_turn"])
+async def test_a_chat_switched_on_later_runs_on_its_own_use_workflows_pick(
+    tmp_path, monkeypatch, switch, router, flip
+):
+    # Given: a chat whose person picked "large-tasks", started with the switch off, so
+    # its session offered no option to set
+    switch.on = False
+    agent = _KiroAgent(monkeypatch)
+    state = _state(tmp_path, agent)
+    install_own_picks(own_pick_reader(state))
+    slot, other = _open(state), _open(state, "chat-cov-2")
+    slot.workflow_launch = "large-tasks"
+    try:
+        await _turn(state, other, "start")
+        await _turn(state, slot, "start")
+
+        # When: the switch is turned on, between two turns or while one runs, and both
+        # chats take two more turns
+        async def turn_on() -> None:
+            await _flip(state, switch, True)
+
+        if flip == "idle":
+            await turn_on()
+        else:
+            agent.during_turn = turn_on
+            await _turn(state, slot, "running")
+        agent.launch_at_turn.clear()
+        for message in ("next", "after"):
+            await _turn(state, slot, message)
+            await _turn(state, other, message)
+    finally:
+        await state.sessions.close_all()
+
+    # Then: from its next turn on the chat ran on its pick, set once, and the chat
+    # nobody picked for stayed on Kiro Agent's default
+    assert agent.launch_at_turn == ["large-tasks", DEFAULT_VALUE] * 2
+    assert [s for s in agent.sets if s[1] == CONFIG_ID] == [("acp-2", CONFIG_ID, "large-tasks")]
+    assert agent.session_ids == ["acp-1", "acp-2"]
 
 
 async def test_a_failed_switch_call_is_sent_again_at_the_chats_next_turn_and_a_second_failure_runs_the_turn_with_the_old_value(  # noqa: E501

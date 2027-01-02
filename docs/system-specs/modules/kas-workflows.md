@@ -376,6 +376,10 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   restored value. A late start adopted by the start collector applies nothing. The start
   reads the chat's own pick through the reader the dashboard installs at boot
   (`install_own_picks`).
+- A session the switch turned workflows on in offers the option only from then on, or from
+  the end of the turn it was in, at KAS's default. So `chat_switch` runs `apply_pick` for
+  the chat's own pick after the switch's call and before each of the chat's turns
+  (`_put_own_pick`); it sends nothing while the two agree.
 - A pick made while a background start brings the chat's session up is part of what that
   start checks when it ends (`eager_spawn._slot_binding`), as a model or effort pick is:
   the session read the older pick, so it is removed, and the chat's next start takes
