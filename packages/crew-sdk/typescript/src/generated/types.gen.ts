@@ -2683,6 +2683,13 @@ export type OwnerBotRestart = {
     stopped: boolean;
 };
 
+export type OwnerBotRestartRequest = {
+    /**
+     * Whether the next engine goes on with the Bot's conversation or starts an empty one in the same chat.
+     */
+    conversation?: 'keep' | 'new';
+};
+
 export type OwnerBotWake = {
     /**
      * The Bot's name, as bot in bot.turn.completed.
@@ -9473,7 +9480,7 @@ export type UpdateOwnerBotMcpServerResponses = {
 export type UpdateOwnerBotMcpServerResponse = UpdateOwnerBotMcpServerResponses[keyof UpdateOwnerBotMcpServerResponses];
 
 export type CreateOwnerBotRestartData = {
-    body?: never;
+    body?: OwnerBotRestartRequest;
     headers?: {
         /**
          * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.

@@ -3,7 +3,9 @@
 It is the dashboard's two buttons, in order: Stop (``stop_slot_turn_for_person``), then
 Reload session (``reload_slot_session``). The conversation is the same one: the next
 engine loads the chat's stored engine session, so the Bot remembers what was said.
-Memory, the transcript and the Bot's config are not touched.
+Memory, the transcript and the Bot's config are not touched. With ``conversation: "new"``
+the Reload's place is taken by a clear: the next engine starts on an empty conversation
+(``crew_api_owner_bot_new_conversation``).
 
 While it runs the chat's queue is held (``bot_restart_hold``): a message sent meanwhile
 queues and runs once, after it. A message, a schedule or a wake that reaches the chat
@@ -48,6 +50,7 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     bot_restart_hold,
     crew_api_idempotency,
+    crew_api_owner_bot_new_conversation,
     crew_api_owner_remote,
 )
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -73,6 +76,9 @@ START_WAIT_SECS: Final = 30.0
 #: process exit ends it there: the turn ends itself, within 15 seconds of the cancel.
 SHARED_TURN_END_SECS: Final = 20.0
 _START_FAILED: Final = "engine_start_failed"
+#: What the body's one field, ``conversation``, may hold; ``keep`` when it is absent.
+_KEEP: Final = "keep"
+_NEW: Final = "new"
 
 
 async def _restart(request: web.Request) -> web.StreamResponse:
@@ -91,10 +97,13 @@ async def _restart(request: web.Request) -> web.StreamResponse:
     body, refused = await read_bounded_json(request, max_bytes=BODY_MAX, allow_absent=True)
     if refused is not None and refused.status != 400:
         return refused
-    if body != {}:
-        return contract_error(400, "invalid_request", "the body must be empty or {}", rid)
+    conversation = body.get("conversation", _KEEP) if isinstance(body, dict) else None
+    if conversation not in (_KEEP, _NEW) or set(body or ()) - {"conversation"}:
+        why = "the body must be empty, or hold only conversation: keep or new"
+        return contract_error(400, "invalid_request", why, rid)
     state: DashboardState = request.app["state"]
-    key = await asyncio.to_thread(_bot_thread, members.member_slug(name, cfg), name)
+    slug = members.member_slug(name, cfg)
+    key = await asyncio.to_thread(_bot_thread, slug, name)
     slot = state._slots.get(key) if key else None
     # A bound chat the restore after a restart has not built yet is open, not absent.
     if key is None or (
@@ -116,9 +125,12 @@ async def _restart(request: web.Request) -> web.StreamResponse:
                 return ended
             if now[0] != name:
                 return _untouched(rid, "bot_state_unknown", "the Bot changed meanwhile")
+        if conversation == _NEW:
+            await crew_api_owner_bot_new_conversation.prepare(slot)
+            return await _restarted(state, slot, name, rid, new_for=slug)
         return await _restarted(state, slot, name, rid)
 
-    return await crew_api_idempotency.run_once(request, {}, work)
+    return await crew_api_idempotency.run_once(request, body, work)
 
 
 class _StopHolds:
@@ -141,6 +153,12 @@ class _StopHolds:
     def stopping(self) -> None:
         """This restart's own Stop comes now: the next press is not a later one."""
         self._presses += 1
+
+    def hold_reports(self) -> None:
+        """Set the sub-agents' reports aside on a chat this restart stopped no turn of."""
+        from kiro_crew.dashboard import stop_report_hold
+
+        stop_report_hold.hold(self._state, self._slot)
 
     def _stopped_again(self) -> bool:
         # A chat opened anew under this name is held by a Stop of its own.
@@ -171,8 +189,9 @@ class _StopHolds:
 
 
 async def _restarted(
-    state: DashboardState, slot: _ChatSlot, name: str, rid: str
+    state: DashboardState, slot: _ChatSlot, name: str, rid: str, *, new_for: str | None = None
 ) -> web.StreamResponse:
+    """One restart. *new_for*, the Bot's slug, asks for an empty conversation."""
     # Asked here, not before the waits of ``run_once``: no wait lies between this and the Stop.
     # A thread restored without its Bot's name is still the one the Bot is bound to.
     ours = _own_chat(slot) and slot.agent in ("", name)
@@ -180,9 +199,9 @@ async def _restarted(
         return _untouched(rid, "bot_state_unknown", "the Bot's chat is not its own now")
     if not bot_restart_hold.take(slot):
         return _untouched(rid, "restart_in_progress", "a restart of this Bot runs now")
-    holds = _StopHolds(state, slot) if slot.turn_running else None
+    holds = _StopHolds(state, slot) if slot.turn_running or new_for is not None else None
     try:
-        return await _stop_then_reload(state, slot, name, rid, holds)
+        return await _stop_then_reload(state, slot, name, rid, holds, new_for)
     finally:
         bot_restart_hold.release(slot)
         # Its own task, so a cancelled request still lets the queue go.
@@ -203,7 +222,12 @@ def _own_chat(slot: _ChatSlot) -> bool:
 
 
 async def _stop_then_reload(
-    state: DashboardState, slot: _ChatSlot, name: str, rid: str, holds: _StopHolds | None
+    state: DashboardState,
+    slot: _ChatSlot,
+    name: str,
+    rid: str,
+    holds: _StopHolds | None,
+    new_for: str | None = None,
 ) -> web.StreamResponse:
     from kiro_crew.agent_sdk import background_tasks as jobs
     from kiro_crew.dashboard import background_tasks
@@ -213,6 +237,9 @@ async def _stop_then_reload(
     session = effective_session_key(slot)
     if compaction_in_flight(state.sessions, session):
         return _compacting(rid)
+    if new_for is not None and crew_api_owner_bot_new_conversation.message_waits(slot):
+        why = "a message waits in the chat's queue; it belongs to the conversation that runs now"
+        return _untouched(rid, "slot_queue_pending", why)
     # Before the Stop: one that ends in a hard reset starts the chat's next engine itself.
     shared = _leave_shared_engine(state, session)
     engine_session = _engine_session(state, slot, session)
@@ -239,13 +266,20 @@ async def _stop_then_reload(
         if not old.done():
             return _not_replaced(rid, "turn_not_stopped", False)
     stopped = old is not None
+    if new_for is not None and holds is not None:
+        holds.hold_reports()
     await _stop_sub_agents(state, session)
     if slot.turn_running:
         return _not_replaced(rid, "turn_started", stopped)
     left = background_tasks.slot_session(state, slot.key)
     # By id: the chat's next turn can start jobs of its own under the same engine session.
     old_jobs = [task.id for task in jobs.STORE.tasks(left) if task.live]
-    reloaded = await _reload(state, slot)
+    if new_for is not None:
+        reloaded = await crew_api_owner_bot_new_conversation.start(
+            state, slot, session, slug=new_for, name=name, start_wait=START_WAIT_SECS
+        )
+    else:
+        reloaded = await _reload(state, slot)
     code = _code_of(reloaded)
     if reloaded.status == 200 or code == _START_FAILED:
         if shared is not None:
@@ -262,8 +296,8 @@ async def _stop_then_reload(
             }
         )
     if code == "turn_in_flight":
-        # The Reload saw a busy engine; say which kind.
-        if slot.turn_running:
+        # The Reload saw a busy engine; say which kind. An admitted turn counts as started.
+        if slot.running:
             code = "turn_started"
         elif compaction_in_flight(state.sessions, session):
             return _compacting(rid, stopped)

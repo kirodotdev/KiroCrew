@@ -1750,6 +1750,16 @@ class OwnerBotRestart(BaseModel):
     """
 
 
+class OwnerBotRestartRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    conversation: Literal["keep", "new"] | None = "keep"
+    """
+    Whether the next engine goes on with the Bot's conversation or starts an empty one in the same chat.
+    """
+
+
 class OwnerBotWake(BaseModel):
     bot: str
     """

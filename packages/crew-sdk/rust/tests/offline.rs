@@ -1189,6 +1189,32 @@ async fn create_chat_with_sends_the_agent_it_names_and_no_other_field() {
 }
 
 #[tokio::test]
+async fn a_bot_restart_sends_a_body_only_when_it_is_given_one() {
+    let refused = || {
+        json(
+            "409 Conflict",
+            serde_json::json!({"error": {"code": "no_chat", "message": "no chat"}}),
+        )
+    };
+    let fake = fake(vec![refused(), refused()]).await;
+    let crew = fake.crew();
+    let params = Default::default();
+    let body = types::OwnerBotRestartRequest {
+        conversation: Some(types::OwnerBotRestartRequestConversation::New),
+    };
+    api::create_owner_bot_restart(&crew, "ada", &params)
+        .await
+        .unwrap_err();
+    api::create_owner_bot_restart_with(&crew, "ada", &body, &params)
+        .await
+        .unwrap_err();
+    let seen = fake.seen();
+    assert_eq!(seen[0].body, "");
+    assert_eq!(seen[1].target, "/v1/crew/owner/bots/ada/restart");
+    assert_eq!(seen[1].body, r#"{"conversation":"new"}"#);
+}
+
+#[tokio::test]
 async fn create_inbound_webhook_sends_the_target_and_reads_the_token_of_the_201() {
     let webhook = serde_json::json!({
         "id": "wht_1", "object": "inbound_webhook", "label": "CI", "url": "http://crew.test/api/hooks/send",

@@ -5680,7 +5680,9 @@ Three properties the route holds, each of which fails silently if broken:
   start would then register the old conversation and map its id again while
   the route answered `reset: true`. A new chat's eager start has nothing to
   bring back, so a reset during it takes, and a press once the load lands
-  takes too. Of the route's refusal
+  takes too. A queued discard (`_consume_pending_reset`) passes the same read,
+  so it stays queued while such a start runs; a hard Stop's successor is one.
+  A Bot restart with `conversation: "new"` waits for that start first. Of the route's refusal
   paths, only the atomic one emits a SEL `denied` record — it is the sole
   refusal that occurs after the route has committed to the teardown; the
   fast-path 409s are pre-checks and stay unlogged, as they are on the sibling.

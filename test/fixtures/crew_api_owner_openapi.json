@@ -1109,6 +1109,26 @@
           {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
           {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "conversation": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "new"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The old engine process ended",

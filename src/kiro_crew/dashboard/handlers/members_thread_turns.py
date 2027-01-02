@@ -12,9 +12,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from aiohttp import web
@@ -182,9 +180,8 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     Same gates as the chat open: app tokens get 404, and the owner's dashboard
     or a team Crew teammate on a person-created Bot passes.
     """
-    from kiro_crew import crew_pause
     from kiro_crew.dashboard import chat_handlers as ch
-    from kiro_crew.dashboard import tab_waits
+    from kiro_crew.dashboard import conversation_clear, tab_waits
     from kiro_crew.dashboard.chat_runner import _answer_slash_without_channel
 
     denied = await _deny_app_caller(request, "members.fresh_start")
@@ -271,31 +268,24 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     # dropped, the eager respawn, and the transcript line that says the agent no
     # longer remembers what is above it. A session that still refuses the discard
     # keeps it queued for its next turn boundary, as /clear does.
-    reset_at = datetime.now(timezone.utc).isoformat()
+    reset_at = conversation_clear.reset_time()
     # Read before the clear, while the rows are those of the conversation it drops.
     written_held = _written_held_ids(slot)
-    with contextlib.ExitStack() as releasing:
-        released: dict[str, dict[str, Any]] = {}
-        if crew_pause.root_paused(name):
-            # The Bot stays paused, but Resume must not continue its own stopped
-            # turn on the conversation this drops; its workers keep theirs. Saved
-            # before the clear, put back if the clear stays queued.
-            releasing.enter_context(crew_pause.continuing(name))
-            try:
-                released = await asyncio.to_thread(crew_pause.release, name)
-            except OSError:
-                return web.json_response(
-                    {
-                        "error": "the pause file could not be saved, so nothing was cleared",
-                        "code": "pause_file_unsaved",
-                        "slot": name,
-                    },
-                    status=500,
-                )
-        outcome = await _answer_slash_without_channel(state, slot, key, "/clear")
-        if released and outcome != "discarded":
-            await asyncio.to_thread(crew_pause.rehold, name, released)
-    cleared = outcome == "discarded"
+
+    async def clear() -> bool:
+        return await _answer_slash_without_channel(state, slot, key, "/clear") == "discarded"
+
+    try:
+        cleared = await conversation_clear.without_resume(name, clear)
+    except conversation_clear.PauseNotSaved:
+        return web.json_response(
+            {
+                "error": "the pause file could not be saved, so nothing was cleared",
+                "code": "pause_file_unsaved",
+                "slot": name,
+            },
+            status=500,
+        )
     # Whether the fold boundary landed in the member's own log, so the client
     # can tell "durable, survives a reload" from "this session's own fold
     # only" instead of assuming the write always lands. The CLEAR itself is
@@ -314,15 +304,9 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
         # outcome IS inspected, so a failed append is reported rather than
         # silently claimed as durable (the client still folds for this
         # session from its own optimistic state either way).
-        member_name = binding.get("member") if binding else None
-
-        def _emit_reset() -> bool:
-            from kiro_crew import eventlog_hooks
-            from kiro_crew.eventlog.types import MEMBER_RESET
-
-            return eventlog_hooks.emit(slug, member_name, MEMBER_RESET, {"reset_at": reset_at})
-
-        reset_persisted = await asyncio.to_thread(_emit_reset)
+        reset_persisted = await conversation_clear.record_reset(
+            slug, binding.get("member"), reset_at
+        )
         if not reset_persisted:
             logger.warning(
                 "fresh-start reset_at for %r did not persist to the member log; "

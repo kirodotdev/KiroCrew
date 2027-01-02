@@ -438,6 +438,7 @@ async def test_a_stop_that_does_not_take_reloads_nothing(chat, monkeypatch, answ
     [
         ({"code": "turn_in_flight"}, "nothing", "engine_busy"),
         ({"code": "turn_in_flight"}, "turn", "turn_started"),
+        ({"code": "turn_in_flight"}, "admission", "turn_started"),
         ({"code": "turn_in_flight"}, "compaction", "compacting"),
     ],
 )
@@ -448,6 +449,8 @@ async def test_a_reload_that_refuses_says_the_turn_stopped_and_the_engine_stayed
     async def reload(_state, the_slot):
         if during == "turn":
             the_slot.task = _Turn()
+        if during == "admission":
+            the_slot._turn_admission_reserved = True
         if during == "compaction":
             chat.flags.compacting = True
         return web.json_response(refusal, status=409)
