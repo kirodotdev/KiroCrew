@@ -18,6 +18,7 @@ from kiro_crew import mate_worker
 from kiro_crew.config.loader import KiroCrewAgentConfig
 from kiro_crew.mate_config_migration import migrate_existing_crewmates
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 #: The fixtures this file shares with ``test_mate_config_migration``.
 layout = _migration.layout
@@ -411,6 +412,221 @@ def test_a_gateway_that_waited_for_anothers_move_leaves_its_held_limits(
     assert report.migrated == [] and report.repoint_failed == {}
     ledger = migration._read_ledger()
     assert ledger[HELD_KEY]["qwe"] == limits and "qwe" in ledger["unfinished"]
+
+
+#: A gateway that stops in the middle of moving a Bot, with the lock of the moves held and the
+#: Bot's limits recorded, and says so with a file, until its parent writes a line.
+_MOVING_GATEWAY = """
+import pathlib
+import sys
+from kiro_crew import mate_config_migration as migration
+from kiro_crew.config.loader import KiroCrewConfig
+repoint = migration._repoint
+def paused(name, **kwargs):
+    pathlib.Path("moving").touch()
+    sys.stdin.readline()
+    repoint(name, **kwargs)
+migration._repoint = paused
+print(migration.migrate_existing_crewmates(KiroCrewConfig.load()).migrated, flush=True)
+"""
+
+
+def _moved_by_an_earlier_release(user, mates, **ids):
+    """Each Bot of *ids* on its own file, without the limits of the agent ``odd`` it ran on."""
+    limits = {"execute_bash": {"fallbackAction": "deny"}}
+    deny = {"rules": [{"capability": "shell", "effect": "deny", "match": ["rm *"]}]}
+    _write(user, "odd", _template("odd", toolsSettings=limits, permissions=deny))
+    for name in ids:
+        _write(mates, name, {"name": name})
+    threads = {n: {"from": "odd", "member_id": i, "done": True} for n, i in ids.items()}
+    ledger = {"migrated": sorted(ids), "migrated_ids": ids, "threads": threads}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+
+
+#: What the repair gives such a Bot back: the rules in its file, and the limits held for a person.
+_REPAIRED_RULES = [
+    {"capability": "shell", "effect": "ask"},
+    {"capability": "shell", "effect": "deny", "match": ["rm *"]},
+]
+_REPAIRED_HOLD = [{"text": "its toolsSettings for execute_bash", "capability": "shell"}]
+
+
+@pytest.mark.xdist_group("two_gateways")
+@pytest.mark.parametrize("gives_up", [True, False], ids=["gives-up", "gets-the-lock"])
+@pytest.mark.parametrize("homes", [1, 2], ids=["one-data-home", "two-data-homes"])
+def test_a_gateway_that_waited_repairs_no_bot_whose_row_changed(
+    homes, gives_up, tmp_path, monkeypatch
+):
+    """Two processes. This one read the config, then ``qwe`` was deleted and made again while
+    the other gateway moves a Bot: the new ``qwe`` itself when both serve one data home, else a
+    Bot of its own. Repaired by the old row, the new ``qwe`` would get the old one's limits in
+    its file, or lose the hold its move recorded. ``ijk`` did not change and gets its limits back.
+    """
+    import contextlib
+    import os
+    import subprocess
+    import sys
+
+    from kiro_crew import mate_config_migration as migration
+    from kiro_crew import platform_compat
+    from kiro_crew.config import paths as paths_mod
+    from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
+    from kiro_crew.mate_held_rules import HELD_KEY
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro"))
+    user, mates = paths_mod.kiro_agents_dir(), paths_mod.mate_agents_dir()
+    user.mkdir(parents=True)
+    mates.mkdir(parents=True)
+    _write(mates, "kirocrew-mate-worker", BASE)
+    _moved_by_an_earlier_release(user, mates, ijk="ijk", qwe="qwe-old")
+
+    def rows(**agents):
+        def put(doc):
+            table = doc.setdefault("agents", {})
+            table.update({n: {"member_id": i, "kiro_agent": a} for n, (i, a) in agents.items()})
+            return doc
+
+        update_config_locked(mutate=put)
+
+    rows(qwe=("qwe-old", "qwe"), ijk=("ijk", "ijk"))
+    before = KiroCrewConfig.load()
+    rows(qwe=("qwe-new", "odd" if homes == 1 else "qwe"))
+    env = dict(os.environ)
+    if homes == 2:
+        env["KIROCREW_HOME"] = str(tmp_path / "other")
+        (tmp_path / "other").mkdir()
+        doc = {"agents": {"rst": {"member_id": "rst", "kiro_agent": "odd"}}}
+        (tmp_path / "other" / "config.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    flock, took = platform_compat.flock_exclusive, []
+    with (tmp_path / "other.log").open("w", encoding="utf-8") as log:
+        other = subprocess.Popen(
+            [sys.executable, "-c", _MOVING_GATEWAY],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env=env,
+        )
+
+        @contextlib.contextmanager
+        def waits(fd):
+            if not os.path.samestat(os.fstat(fd), os.stat(mates.parent / "moves.lock")):
+                with flock(fd):
+                    yield
+                return
+            if not gives_up:
+                # Held by the other gateway, which ends its move only now that this one waits.
+                with pytest.raises(OSError), platform_compat.file_lock(fd, wait=False):
+                    pass
+                other.stdin.write("\n")
+                other.stdin.flush()
+            # Held for as long as this one tries, so one try stands for a wait that ran out.
+            with platform_compat.file_lock(fd, wait=not gives_up, timeout=default_timeout()):
+                took.append(fd)
+                yield
+
+        try:
+            moving = (tmp_path / "moving").exists
+            wait_until(lambda: moving() or other.poll() is not None)
+            assert moving(), (tmp_path / "other.log").read_text(encoding="utf-8")
+            held, file = migration._read_ledger()[HELD_KEY], _file(mates, "qwe")
+            with monkeypatch.context() as now:
+                now.setattr(platform_compat, "flock_exclusive", waits)
+                assert migrate_existing_crewmates(before).migrated == []
+            assert bool(took) != gives_up
+            out, _ = other.communicate("\n" if gives_up else None, timeout=default_timeout())
+        finally:
+            other.kill()
+            other.wait()
+
+    assert out == ("['qwe']\n" if homes == 1 else "['rst']\n")
+    ledger = migration._read_ledger()
+    assert _file(mates, "qwe") == file
+    assert _file(mates, "ijk")["permissions"]["rules"] == _REPAIRED_RULES
+    assert ledger[HELD_KEY].pop("ijk") == {"member_id": "ijk", "rules": _REPAIRED_HOLD}
+    held.pop("ijk", None)  # with one data home the other gateway repaired it before its move
+    assert ledger[HELD_KEY] == held and ("qwe" in held) == (homes == 1)
+    # Only its own move records it as checked; a repair that skips it leaves it for a next start.
+    assert ("qwe" in ledger["policy_checked"]) == (homes == 1)
+
+
+@pytest.mark.parametrize("gets_lock", [True, False], ids=["gets-the-lock", "no-lock"])
+@pytest.mark.parametrize("again", ["same", "changed", "unreadable", "overlay-unreadable"])
+def test_the_repairs_go_by_the_settings_read_again(
+    again, gets_lock, layout, persisted, monkeypatch
+):
+    """The same settings repair the Bot at once. A row that changed, or settings that cannot be
+    read, leave its file, its held limits and its place in the queue, and the next start
+    repairs it."""
+    from kiro_crew import mate_config_migration as migration
+    from kiro_crew import platform_compat
+    from kiro_crew.mate_held_rules import HELD_KEY
+
+    user, mates = layout
+    _moved_by_an_earlier_release(user, mates, ijk="ijk")
+    cfg = _cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="ijk"))
+    before = _cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="ijk"))
+    persisted(cfg)
+    ledger_file = mates.parent / "migrated.json"
+    was = (_file(mates, "ijk"), ledger_file.read_bytes())
+    opened = platform_compat.open_lock_file
+
+    def refused(path, **kwargs):
+        if path.name == "moves.lock":
+            raise PermissionError(13, "Permission denied")
+        return opened(path, **kwargs)
+
+    def unreadable():
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as first:
+        if not gets_lock:
+            first.setattr(platform_compat, "open_lock_file", refused)
+        if again == "changed":
+            first.setattr(cfg.agents["ijk"], "member_id", "ijk-new")
+        elif again == "overlay-unreadable":
+            first.setattr(cfg, "_overlay_unreadable", True)
+        elif again == "unreadable":
+            first.setattr(migration.KiroCrewConfig, "load", staticmethod(unreadable))
+        migrate_existing_crewmates(before)
+        if again != "same":
+            assert (_file(mates, "ijk"), ledger_file.read_bytes()) == was
+            first.undo()
+            migrate_existing_crewmates(cfg)
+
+    assert _file(mates, "ijk")["permissions"]["rules"] == _REPAIRED_RULES
+    held = migration._read_ledger()[HELD_KEY]
+    assert held == {"ijk": {"member_id": "ijk", "rules": _REPAIRED_HOLD}}
+
+
+def test_a_wide_hold_of_a_bot_whose_row_changed_is_not_narrowed(layout, persisted):
+    """The third repair reads only the ledger, so it is told which Bots to leave: a wide hold
+    still asks for every call until a start whose row is unchanged narrows it."""
+    from kiro_crew import mate_config_migration as migration
+    from kiro_crew.mate_held_rules import ANY, HELD_KEY
+    from kiro_crew.mate_policy_repair import mark_checked
+
+    user, mates = layout
+    _moved_by_an_earlier_release(user, mates, ijk="ijk")
+    hooks = {"preToolUse": [{"command": "guard", "matcher": "use_aws"}]}
+    _write(user, "odd", _template("odd", hooks=hooks))
+    mark_checked("ijk")
+    ledger = migration._read_ledger()
+    wide = {"text": "its preToolUse hook on use_aws", "capability": ANY}
+    ledger[HELD_KEY] = {"ijk": {"member_id": "ijk", "rules": [wide]}}
+    migration._write_ledger(ledger)
+    cfg = _cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="ijk"))
+    persisted(cfg)
+
+    migrate_existing_crewmates(_cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="odd")))
+    assert migration._read_ledger() == ledger
+
+    migrate_existing_crewmates(cfg)
+    held = migration._read_ledger()[HELD_KEY]["ijk"]["rules"]
+    assert held == [{**wide, "capability": "tool:use_aws"}]
 
 
 def test_a_write_fallback_deny_moves_into_the_file_and_nothing_is_held(layout, persisted):
