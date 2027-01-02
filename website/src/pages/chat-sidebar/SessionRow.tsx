@@ -19,6 +19,7 @@ import { switchSlot, selectSidebarWorkflowActive, selectAutomationForSlot, selec
 import { api } from '../../api/client'
 import { recencyTintShadow } from '../../utils/recencyTint'
 import { resolveSessionColor } from '../../utils/sessionColors'
+import { queuedStatusText, slotStatusText } from './slotStatusText'
 import { IconButton, IconButtonGroup } from '../../components/ui'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useLanguage } from '../../i18n/LanguageProvider'
@@ -30,14 +31,13 @@ import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
 import { RowInsertionLine } from './dnd/targets'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
+import { KasRowNeedsYou, kasNeedsYouLabel, useKasSessionRowStatus } from '../../components/workflows/kas/useKasSessionRowStatus'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
 import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
-import { startWaitStatus, startWaitText } from '../chat/startWait'
-import { SeatWaitLine } from './SeatWaitLine'
-import { slotStatusText } from './slotStatusText'
+import { seatWaitRow, seatWaitText } from './SeatWaitLine'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
 import { RowStartNow } from './RowStartNow'
@@ -147,7 +147,7 @@ const ROW_ICON_PX = 10
 const LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['running', 'subagents', 'snapshot_live_work'])
 /** The row states that are a decision the session itself owes the person: a crew
  *  member's waiting approval never takes the line from one of them. */
-const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'loop_waiting'])
+const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'workflow_needs_you', 'needs_input', 'loop_waiting'])
 
 /** Branches that also mean "working right now" but that a full card names on
  *  its own secondary line (a loop, a workflow run, a monitor wake). A title-only
@@ -398,10 +398,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   const goalLoop = automation?.kind === 'legacy_goal_loop' ? automation : undefined
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   // {count, name, phase} of this slot's running workflow fan-out, or undefined.
-  const wf = useMemo(
+  const wfCrew = useMemo(
     () => (wfCount === undefined ? undefined : { count: wfCount, name: wfRawName ?? '', phase: wfRawPhase ?? '' }),
     [wfCount, wfRawName, wfRawPhase],
   )
+  const { wf, needsYou: wfNeedsYou } = useKasSessionRowStatus(localSlotKey, wfCrew)
     // The conductor lane's count cluster, built HERE so it can sit inside the card's
     // own meta group. The lane hands over numbers and renders none of this itself,
     // which is what keeps one card implementation across every lane.
@@ -707,9 +708,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
-    const queuedLabel = !s.running ? null : s.admission_queued ? i18nT('sharedCrew.queued_send') : startWaitStatus(s)?.label ?? null
-    // A conductor's dispatched starts wait for a free session. Said while it is idle: a running turn shows its own work.
-    const seatWait = !s.running && s.start_wait === 'seat'
+    const queuedLabel = queuedStatusText(s)
     const goalLoopDetail = wfActive
       ? wfActive.label
       : subagentCount > 0
@@ -782,6 +781,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             <span className="truncate font-medium" style={{ color: 'var(--warn)' }}>{subagentApprovalLabel}</span>
           </div>
         ),
+      },
+      {
+        // A Kiro Agent workflow here is parked on a person (KasRowNeedsYou says
+        // why it ranks above needs_input and every "working" signal).
+        key: 'workflow_needs_you',
+        when: wfNeedsYou > 0,
+        build: () => <KasRowNeedsYou count={wfNeedsYou} name={wfName} className={ROW_STATUS_LINE_CLS} iconPx={ROW_ICON_PX} />,
       },
       {
         // An unanswered question card. Above every "working" signal for the
@@ -872,12 +878,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           </div>
         ),
       },
-      {
-        // Above its workers' own lines, which say nothing of the ones not started.
-        key: 'seat_wait',
-        when: seatWait,
-        build: () => <SeatWaitLine wait={s.start_wait} lineCls={ROW_STATUS_LINE_MUTED_CLS} iconPx={ROW_ICON_PX} />,
-      },
+      seatWaitRow(s, ROW_STATUS_LINE_MUTED_CLS, ROW_ICON_PX),
       {
         // Idle, but every open item's worker waits in its own loop (`crew_work` `looping`,
         // e.g. on CI): the crew runs. A still radar, not a spinner: no turn is in flight.
@@ -1094,6 +1095,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       switch (key) {
         case 'pending_approval': return i18nT('pages.chatSidebar.needs_approval')
         case 'subagent_awaiting': return subagentApprovalLabel
+        case 'workflow_needs_you': return kasNeedsYouLabel(wfNeedsYou, wfName)
         case 'crew_approval': return i18nT('components.crewMode.summary_approval', { n: crewWaiting })
         case 'needs_input': return needsInputLabel
         case 'loop_waiting': return !goalLoop && !monitorOwnsRunning ? i18nT('pages.chatSidebar.loop_waiting_on_you') : `${i18nT('pages.chatSidebar.loop_waiting_on_you')} · ${goalLoop
@@ -1114,8 +1116,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagents': return subagentLabel
         case 'snapshot_live_work': return snapshotLiveWorkLabel
         case 'running': return slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
-        case 'admission_queued': return queuedLabel ?? ''
-        case 'seat_wait': return startWaitText(s.start_wait) ?? ''
+        case 'admission_queued': case 'seat_wait': return queuedLabel ?? seatWaitText(s)
         default: return ''
       }
     }

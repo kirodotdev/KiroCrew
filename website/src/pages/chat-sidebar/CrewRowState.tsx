@@ -56,7 +56,7 @@ export function CrewStateWord({ kind, title, className = '' }: { kind: CrewState
  *  stays in the tooltip. */
 export interface CrewRowOwnState { kind: CrewStateKind; word: string; title: string }
 
-const CREW_NEEDS_YOU_KEYS = new Set(['pending_approval', 'subagent_awaiting', 'crew_approval', 'needs_input', 'loop_waiting'])
+const CREW_NEEDS_YOU_KEYS = new Set(['pending_approval', 'subagent_awaiting', 'crew_approval', 'workflow_needs_you', 'needs_input', 'loop_waiting'])
 // `crew_running`: idle, but every open item's worker waits in its own loop (CI).
 const CREW_RUNNING_KEYS = new Set(['running', 'goal_loop', 'subagents', 'snapshot_live_work', 'workflow', 'structured_monitor_action', 'crew_running'])
 // `admission_queued`: the root's own message waits in fair admission; unfinished, not Done.

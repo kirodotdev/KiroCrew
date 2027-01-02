@@ -1122,6 +1122,7 @@ export function MembersPageSidePanel({
                           /* Phone only: the panel fills the space inside the side
                              insets. Off the phone it sizes itself. */
                           fillWidth={panelFillWidth}
+                          overlay={!beside}
                           // The Dashboard chip is a guide target (`members.dashboard-tab`).
                           segments={[{ key: CREW_DASHBOARD_TAB_ID, label: t('pages.membersPage.dashboard_tab'), ...uiLocation('members.dashboard-tab') }]}
                         />

@@ -361,6 +361,8 @@ _CLEARED_IN_PLACE = {
     # The over-cap ``dashboard.session_favorites`` WARNING is said once per count, so one
     # test's over-long list would otherwise silence it for a later test.
     "kiro_crew.config.sections_dashboard_favorites": ("_OVERFLOW_WARNED",),
+    # Keyed by chat and shard path, and holding that data home's rows.
+    "kiro_crew.usage_row_tail": ("_KEPT",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.

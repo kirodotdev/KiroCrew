@@ -126,7 +126,9 @@ export function KasStepsTree({
 }: {
   nodes: readonly KasRunNode[]
   selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
+  /** Opens a step's own chat; null on a surface with nowhere to open it, where
+   *  no row is a button. */
+  onSelect: ((nodeId: string, path: string) => void) | null
   /** The live run: enables its per-step controls. Omit for a plan preview. */
   row?: KasRunRow | null
   /** The list's accessible name; "Steps" by default. */
@@ -198,7 +200,7 @@ function NodeChildren({
   prefix: readonly boolean[]
   isLast: boolean
   selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
+  onSelect: ((nodeId: string, path: string) => void) | null
 }) {
   const kids = node.type === 'repeat' ? loopBodyChildren(node) : node.children
   if (kids.length === 0) return null
@@ -286,7 +288,7 @@ function TreeNode({
   prefix: readonly boolean[]
   isLast: boolean
   selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
+  onSelect: ((nodeId: string, path: string) => void) | null
   /** The enclosing include group's id, whose `id/` prefix the label drops. */
   includeId?: string | null
   /** The enclosing repeat, when this is a loop-body node: enables the pager. */
@@ -401,6 +403,8 @@ function TreeNode({
                 ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
                 : null
   // A failure with Kiro Agent's reason takes a line of its own under the name.
+  // A retry wait's title is a sentence, so its reason goes below that: beside
+  // it, a narrow card has no room left for the reason.
   const reason = secondary?.failure && secondary.title ? secondary : null
   const line = (
     <>
@@ -417,7 +421,7 @@ function TreeNode({
           <ErrorNotice message={secondary.text} variant="inline" impact="minor" />
         </span>
       ) : secondary && !secondary.failure ? (
-        <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn' : 'text-muted'}`} data-testid={secondary.testid}>
+        <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn-text' : 'text-muted'}`} data-testid={secondary.testid}>
           {secondary.text}
         </span>
       ) : null}
@@ -435,7 +439,8 @@ function TreeNode({
           message={reason.text}
           variant="inline"
           impact="minor"
-          className="max-w-full [&>*]:self-start [&>strong]:shrink-0"
+          messagePlacement={shown.retryWait ? 'below' : 'beside'}
+          className={`max-w-full [&>*]:self-start ${shown.retryWait ? '' : '[&>strong]:shrink-0'}`}
           messageClassName="line-clamp-6"
           messageTooltip={reason.text}
         />
@@ -452,7 +457,7 @@ function TreeNode({
   return (
     <li className="flex flex-wrap items-stretch gap-0.5 min-w-0">
       <TreeGuides depth={depth} prefix={prefix} isLast={isLast} />
-      {shown.sessionId ? (
+      {shown.sessionId && onSelect ? (
         // Btn's own border is zeroed under the row's left bar, and its hover
         // border colour is the bar's, so the bar looks the same under the pointer.
         <Btn
@@ -470,7 +475,7 @@ function TreeNode({
           {content}
         </div>
       )}
-      {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
+      {selected && onSelect && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
       {run ? <KasTreeStepControls row={run} node={shown} label={label} /> : null}
     </li>
   )

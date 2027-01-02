@@ -64,6 +64,7 @@ import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/l
 import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
+import { KasComposerApprovals } from './workflows/kas/kasChatParts'
 import { ApprovalCardMotion, ApprovalReceipt, ToolApprovalCard } from './chat-input/ToolApprovalCard'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
@@ -635,7 +636,7 @@ function ChatInput({
   const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
     ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
     : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
-  const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
+  const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, prefillHint, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
   useGuideRevealScope('composer.box', !composerCollapsed)
@@ -1231,7 +1232,7 @@ function ChatInput({
       )}
       {appActions.popover}
 
-      {!terminal.active && <ComposerPickerMenus pickers={pickers} value={value} onChange={onChange} composerAnchorRef={composerAnchorRef} sendOnEnter={sendOnEnter} hiddenCommands={hiddenCommands} project={project} agentName={agentName} onFileSelect={onFileSelect} onFileOpen={onFileOpen} filePathTail={!!mention} />}
+      {!terminal.active && <><KasComposerApprovals slotId={slotApprovalChrome ? slotId : null} /><ComposerPickerMenus pickers={pickers} value={value} onChange={onChange} composerAnchorRef={composerAnchorRef} sendOnEnter={sendOnEnter} hiddenCommands={hiddenCommands} project={project} agentName={agentName} onFileSelect={onFileSelect} onFileOpen={onFileOpen} filePathTail={!!mention} /></>}
 
       {/* Unified input container — drag-to-resize targets the inner div. */}
       {/* The composer's SHOWN state is initial === animate ({opacity:1,height:auto}),

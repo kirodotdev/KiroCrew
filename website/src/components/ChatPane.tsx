@@ -1322,8 +1322,8 @@ export default function ChatPane({
             hideCardOwnedOAuth={connectionsUiOn}
             // No "Ask the agent" on this list's notices: the hand-off navigates
             // away and unmounts the pane. Its composer is parked per slot
-            // (useChatPaneDraft), but a Split View pane (`draftHost`) neither parks nor
-            // hands back a staged message quote, so that would be lost.
+            // (useChatPaneDraft), but a Split View pane (`draftHost`) hands the page no
+            // staged message quote: it would be out of sight until the chat's next pane.
             handOff={false}
             onDisplayItems={onDisplayItems}
             hiddenRow={pinHiddenRow}
@@ -1598,6 +1598,7 @@ export default function ChatPane({
         <ErrorNotice
           className="mx-4 mt-2"
           testId="chat-pane-slash-error"
+          title={slashError?.slot === slotKey ? slashError.title : undefined}
           message={slashError?.slot === slotKey ? slashError.message : ''}
           onDismiss={() => setSlashError(null)}
           footer={slashError?.slot === slotKey && slashError.elsewhere ? (

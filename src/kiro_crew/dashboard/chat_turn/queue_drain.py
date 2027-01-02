@@ -46,6 +46,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
+    KAS_MARKER_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
@@ -1253,7 +1254,7 @@ async def _start_next_queued_turn(
         # alone (no `chat_message` echo follows for a user row), so the lists
         # AND the quote ride it: without the quote the rebuilt row shows the
         # blockquote as text until a reload.
-        _pop_meta = {
+        _pop_meta: dict[str, Any] = {
             **attachment_meta(item.get("meta")),
             **quote_meta(item.get("meta"), user_origin=queue_entry_is_user_origin(item)),
             **banner_meta(item.get("meta")),
@@ -1288,6 +1289,9 @@ async def _start_next_queued_turn(
             )
             if _pop_relay_record is not None:
                 _pop_meta["relay"] = _pop_relay_record
+        # The rebuilt row is a workflow notice on an open tab too, as the stored one is.
+        if (item.get("meta") or {}).get(KAS_MARKER_META_KEY) is True:
+            _pop_meta[KAS_MARKER_META_KEY] = True
         if superseded_steer_row is not None:
             # The rebuilt row must carry these before the drain hides the old row.
             _carry_superseded_steer_meta(superseded_steer_row, _pop_meta)

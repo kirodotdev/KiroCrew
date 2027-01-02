@@ -2452,6 +2452,9 @@ the account the newest caller read.
   `_ACTIVITY_NO_REPLY_CONTINUE_MSG`: the same marker, with a body that names the
   refusal and asks for a text reply, so the recovery turn answers instead of
   calling the refused `nothing_to_do` again.
+  A workflow's turn that Kiro Agent sent no reply to is finished too: it sent no
+  prompt, so its notice row (`is_workflow_no_reply_row`) ends it and offers no
+  Resume.
   A quiet end is also a FINISHED turn for the interrupted-turn scan: its tail
   (`[nudge, tool…]`) is shape-identical to a gateway that died mid-turn, so
   `state.is_turn_interrupted` and its mirror `selectTurnInterrupted` treat the

@@ -1906,8 +1906,10 @@ never spawns `kiro-cli` in tests. Two production adapters:
   refuses a step after text, a tool call or a native sub-agent's dispatch, while the
   request limit gate is on, the step goes on in its own session, so its work is not done
   twice ([acp-client.md](acp-client.md#kiro-request-limit-gate)). The parts are joined as one
-  reply with nothing between them, so a JSON value cut in the middle stays whole, and one
-  usage row carries the sum. Each refusal after new output continues the step again; more
+  reply: nothing goes between them where a refusal cut the text, also when a tool call comes
+  before the rest, so a JSON value cut in the middle stays whole. Where a tool call had ended
+  the text, a blank line goes between them, unless a line already ends there, as in a turn
+  that was not refused. One usage row carries the sum. Each refusal after new output continues the step again; more
   than `TRANSIENT_RETRIES` in a row with none raise. A timed-out call's notice that was
   refused unanswered is sent again as it was. The wait counts toward the pool's
   per-task bound and the run's wall clock. Any other transient error after output, and
@@ -2706,8 +2708,8 @@ backend, plus the core Runs list), reached from core only through its
 Kiro Agent's own workflow engine (`agent.kas_workflows`) is core for the same
 reason: `website/src/components/workflows/kas/` holds its run model, query
 hooks, launch helper and rewind guard, which call `/api/workflows/kas/*` and the
-chat routes and never the app's backend, and the views drawn on them, which
-Customize and the Projects page render.
+chat routes and never the app's backend, and the views drawn on them, which the
+chat, the session sidebar, Customize and the Projects page render.
 
 `/examples` serves the scripts in [`examples/workflows/`](examples/workflows/),
 which `server.py::_examples_dir()` locates by walking up from the module toward the

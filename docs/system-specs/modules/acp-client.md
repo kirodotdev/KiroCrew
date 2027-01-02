@@ -7218,9 +7218,9 @@ flight. The rules below apply while it is on.
   provider's throttle, or the gate switched off gets the one continue, and none when the
   turn already continued. A cron turn
   (`_cron_stream_with_posttoken_resume`) follows the same rule, and a Slack job-end turn
-  (`slack/failed_wake.py`) continues up to `TRANSIENT_RETRIES` times. A workflow step
-  continues for this limit alone (`stream_and_collect(request_limit_continue=…)`,
-  [workflows.md](workflows.md#agent-execution-adapters)). A cron turn and a step end when
+  (`slack/failed_wake.py`) continues up to `TRANSIENT_RETRIES` times. A workflow step and a
+  heartbeat task continue for this limit alone (`stream_and_collect(request_limit_continue=…)`,
+  [workflows.md](workflows.md#agent-execution-adapters)). A cron turn and these two end when
   more than `TRANSIENT_RETRIES` refusals in a row brought no output. A refused continue is
   taken out of the engine's history before the next one. The
   throttle row does not count toward the poisoned-conversation streak
