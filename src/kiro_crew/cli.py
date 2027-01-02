@@ -917,7 +917,7 @@ _OWNERS = (
 _LAZY_OWNERS = {
     "kiro_crew.cli_knowledge": (
         "ConversationLog HistoryConsolidator KiroCrewConfig KnowledgeStore MemoryStore"
-        " SessionManager SkillsLoader _PEER_LEASE_POLL_SECS _consolidate_cmd _knowledge"
+        " SessionManager SkillsLoader _PEER_LEASE_POLL_SECS _cell _consolidate_cmd _knowledge"
         " _knowledge_stats _lease_holder_is_live asyncio build_provider_factory config_dir"
         " dedup_sweep display_width json knowledge_store logger logging safe_terminal_line sel"
         " sys time"
@@ -1010,6 +1010,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_knowledge import (  # noqa: F401
         _PEER_LEASE_POLL_SECS,
+        _cell,
         _consolidate_cmd,
         _knowledge,
         _knowledge_stats,

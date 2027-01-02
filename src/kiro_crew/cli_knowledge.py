@@ -40,6 +40,12 @@ logger = logging.getLogger("kiro_crew.cli")
 _PEER_LEASE_POLL_SECS = 1.0
 
 
+def _cell(value: str) -> str:
+    """Stored text as one terminal cell: no control codes, no line or tab break."""
+    # Tabs are spelled out first, so the length cap applies to what is printed.
+    return safe_terminal_line(value.replace("\t", "\\x09"))
+
+
 def _knowledge_stats(args) -> int:
     """``kirocrew knowledge stats [--json]`` -- read-only counts, no repair verb.
 
@@ -136,12 +142,13 @@ def _knowledge_stats(args) -> int:
         return 0
     # Width from the data, so a long source name does not wrap the count columns,
     # measured in display columns so a CJK or accented name keeps them aligned.
-    name_width = max(display_width("SOURCE"), *(display_width(s.name) for s in stats.per_source))
+    names = [_cell(s.name) for s in stats.per_source]
+    name_width = max(display_width("SOURCE"), *map(display_width, names))
     header_pad = " " * (name_width - display_width("SOURCE"))
     print(f"\n  SOURCE{header_pad}  {'DOCS':>6}  {'ITEMS':>6}")
-    for s in stats.per_source:
-        name_pad = " " * (name_width - display_width(s.name))
-        print(f"  {s.name}{name_pad}  {s.documents:>6}  {s.items:>6}")
+    for s, name in zip(stats.per_source, names):
+        name_pad = " " * (name_width - display_width(name))
+        print(f"  {name}{name_pad}  {s.documents:>6}  {s.items:>6}")
     return 0
 
 
@@ -223,9 +230,8 @@ def _knowledge(args) -> int:
     # A stored file name can carry terminal control codes, so each printed value
     # is confined to one line with none live.
     for r in results:
-        loser, winner = safe_terminal_line(str(r["loser"])), safe_terminal_line(str(r["winner"]))
-        print(f"  {verb}: {loser}  ({r['items_deleted']} chunks)")
-        print(f"      keep: {winner}   [{safe_terminal_line(str(r['reason']))}]")
+        print(f"  {verb}: {_cell(r['loser'])}  ({r['items_deleted']} chunks)")
+        print(f"      keep: {_cell(r['winner'])}   [{_cell(r['reason'])}]")
     return 0
 
 
