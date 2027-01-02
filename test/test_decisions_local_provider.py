@@ -13,6 +13,7 @@ Three properties are pinned here:
 from __future__ import annotations
 
 import json
+import math
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -162,6 +163,54 @@ class TestCatalog:
                 local_models.as_payload(m)["recommended_total_ram_gb"] == m.recommended_total_ram_gb
             )
 
+    def test_a_float32_load_reports_its_own_memory_and_threshold(self):
+        for m in local_models.LOCAL_MODELS:
+            payload = local_models.as_payload(m, float32=True)
+            peak = m.float32_peak_ram_gb or m.peak_ram_gb
+            assert payload["peak_ram_gb"] == peak
+            assert payload["recommended_total_ram_gb"] == math.ceil(peak * 4)
+            assert "float32_peak_ram_gb" not in payload
+        strands = local_models.get("strands-decider-2b")
+        assert strands is not None
+        assert strands.float32_peak_ram_gb == round(27.4 * (1 << 30) / 1e9, 1)
+        assert local_models.as_payload(strands, float32=True)["recommended_total_ram_gb"] == 118
+
+    @pytest.mark.parametrize("float32", [True, False])
+    def test_the_presets_payload_follows_the_hosts_dtype(self, monkeypatch, float32):
+        from kiro_crew.decisions import local_dtype
+        from kiro_crew.decisions.local_runtime import presets_payload
+
+        monkeypatch.setattr(local_dtype, "strands_loads_float32", lambda: float32)
+        runtime = MagicMock()
+        runtime.installed_ids.return_value = []
+        runtime.downloaded_ids.return_value = []
+        by_id = {p["id"]: p for p in presets_payload(runtime)}
+
+        assert by_id["strands-decider-2b"]["peak_ram_gb"] == (29.4 if float32 else 9.7)
+        assert by_id["plumb-4b"]["peak_ram_gb"] == 14.8
+
+    def test_only_the_strands_launcher_takes_the_float32_figure(self, monkeypatch):
+        from dataclasses import replace
+
+        from kiro_crew.decisions import local_dtype
+        from kiro_crew.decisions.local_runtime import presets_payload
+
+        strands = local_models.get("strands-decider-2b")
+        assert strands is not None and strands.launcher == local_dtype.LAUNCHER
+        models = tuple(
+            replace(m, float32_peak_ram_gb=50.0) if m.id == "plumb-4b" else m
+            for m in local_models.LOCAL_MODELS
+        )
+        monkeypatch.setattr(local_models, "LOCAL_MODELS", models)
+        monkeypatch.setattr(local_dtype, "strands_loads_float32", lambda: True)
+        runtime = MagicMock()
+        runtime.installed_ids.return_value = []
+        runtime.downloaded_ids.return_value = []
+        by_id = {p["id"]: p for p in presets_payload(runtime)}
+
+        assert by_id["plumb-4b"]["peak_ram_gb"] == 14.8
+        assert by_id["strands-decider-2b"]["peak_ram_gb"] == 29.4
+
     def test_every_model_id_is_one_the_client_will_send(self):
         from kiro_crew.decisions.types import is_model_id
 
@@ -216,24 +265,10 @@ class TestCatalog:
                 assert len(f.sha256) == 64 and int(f.sha256, 16) >= 0, f.path
                 assert f.size > 0
                 assert not f.path.startswith("/") and ".." not in f.path.split("/")
-                if f.source:
-                    # A mirrored base model: served from its own pinned upstream directory.
-                    parts = f.source.split("/")
-                    assert len(parts) >= 3 and ".." not in parts and len(parts[1]) == 40, f.source
-                    assert m.file_url(f) == f"{local_models.MODEL_CDN}/{f.source}"
-                else:
-                    assert m.file_url(f) == f"{local_models.MODEL_CDN}/{m.id}/{m.revision}/{f.path}"
+                assert m.file_url(f) == f"{local_models.MODEL_CDN}/{m.id}/{m.revision}/{f.path}"
             paths = {f.path for f in m.files}
             assert paths & {"LICENSE", "LICENSE.md"}, "the license travels with the weights"
             assert "NOTICE" in paths
-            # A mirrored upstream carries its own license and notice beside its files.
-            for src_dir in {f.source.rsplit("/", 1)[0] for f in m.files if f.source}:
-                served = {
-                    f.source.rsplit("/", 1)[1]
-                    for f in m.files
-                    if f.source.startswith(src_dir + "/")
-                }
-                assert {"LICENSE", "NOTICE"} <= served, src_dir
             assert m.download_bytes == sum(f.size for f in m.files)
 
     def test_the_payload_carries_no_internal_detail(self):
@@ -249,6 +284,8 @@ class TestCatalog:
         assert by_id["plumb-4b"].hard_relative_pct == round(100 * 88 / 81)
         assert by_id["laya"].jev_relative_pct == round(100 * 134 / 200)
         assert by_id["laya"].hard_relative_pct == round(100 * 38 / 81)
+        assert by_id["strands-decider-2b"].jev_relative_pct == round(100 * 202 / 200)
+        assert by_id["strands-decider-2b"].hard_relative_pct == round(100 * 84 / 81)
 
     def test_get_accepts_only_a_known_id(self):
         assert local_models.get("laya").id == "laya"

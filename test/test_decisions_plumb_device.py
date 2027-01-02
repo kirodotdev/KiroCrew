@@ -94,7 +94,12 @@ class _Model:
         return SimpleNamespace(device=kwargs["device"])
 
 
-_DTYPE_FNS = {"_cpu_lacks_native_bf16", "_float32_fits", "_dtype"}
+_DTYPE_FNS = {
+    "_x86_cpu_flags",
+    "_cpu_lacks_native_bf16",
+    "_float32_fits",
+    "_dtype",
+}
 _CONSTANTS = ("FLOAT32_PEAK_BYTES", "FLOAT32_RAM_FACTOR")
 _GIB = 1 << 30
 # The reporter's CPU: AVX-512 without bf16 (Xeon Platinum 8175M), two cores.
@@ -110,7 +115,12 @@ _ROOMY = {
 }
 
 
-def _host(files: Mapping[str, str | bytes], ram_gib: float = 184.7, sysconf: bool = True) -> dict:
+def _host(
+    files: Mapping[str, str | bytes],
+    ram_gib: float = 184.7,
+    sysconf: bool = True,
+    platform: str = "linux",
+) -> dict:
     """``open`` and ``os`` for the launcher's reads: *files* by path, nothing else.
 
     A text-mode open decodes and translates newlines the way ``open`` does.
@@ -129,7 +139,7 @@ def _host(files: Mapping[str, str | bytes], ram_gib: float = 184.7, sysconf: boo
     fake_os: Any = SimpleNamespace()
     if sysconf:
         fake_os.sysconf = lambda name: {"SC_PHYS_PAGES": pages, "SC_PAGE_SIZE": 4096}[name]
-    return {"open": fake_open, "os": fake_os}
+    return {"open": fake_open, "os": fake_os, "sys": SimpleNamespace(platform=platform)}
 
 
 def _dtype(device: str, files: Mapping[str, str | bytes], **host: Any) -> str:
@@ -138,6 +148,24 @@ def _dtype(device: str, files: Mapping[str, str | bytes], **host: Any) -> str:
 
 def test_float32_on_a_cpu_without_native_bf16_that_holds_it() -> None:
     assert _dtype("cpu", _ROOMY) == "float32"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({**_ROOMY, "/proc/meminfo": f"MemAvailable: {20 << 20} kB\n"}, id="busy-host"),
+        pytest.param(
+            {
+                **_ROOMY,
+                "/proc/meminfo": f"MemAvailable: {170 << 20} kB\n",
+                "/sys/fs/cgroup/user.slice/plumb.scope/memory.current": f"{90 * _GIB}\n",
+            },
+            id="busy-cgroup",
+        ),
+    ],
+)
+def test_float32_on_a_busy_host_that_holds_it(files: Mapping[str, str]) -> None:
+    assert _dtype("cpu", files) == "float32"
 
 
 @pytest.mark.parametrize(
@@ -153,6 +181,7 @@ def test_float32_on_a_cpu_without_native_bf16_that_holds_it() -> None:
         pytest.param(
             {k: v for k, v in _ROOMY.items() if k != "/proc/cpuinfo"}, {}, id="no-cpuinfo"
         ),
+        pytest.param({}, {"platform": "darwin"}, id="mac"),
         pytest.param(_ROOMY, {"ram_gib": 64}, id="small-machine"),
         pytest.param(_ROOMY, {"sysconf": False}, id="no-sysconf"),
         pytest.param(
@@ -227,8 +256,8 @@ def _load_model(
     namespace = {
         "torch": _torch(mps),
         "JevK5": _Model(fail_on, calls),
-        "sys": SimpleNamespace(stderr=log),
         **_host(files or {}),
+        "sys": SimpleNamespace(stderr=log, platform="linux"),
     }
     loaded = _load(_DTYPE_FNS | {"_model_device", "_load_model"}, namespace, _CONSTANTS)
     return loaded["_load_model"]("/weights"), calls, log.getvalue()
