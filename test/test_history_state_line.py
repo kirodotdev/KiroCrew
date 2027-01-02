@@ -1110,7 +1110,9 @@ def test_a_folders_list_keeps_a_chat_whose_close_is_not_found_yet(tmp_path) -> N
 
 def test_the_next_list_after_the_search_has_the_closes_in_order(tmp_path) -> None:
     log = _log(tmp_path)
-    for key, closed_at, changed in [(_PLAIN, 300.0, 1000), (_SHUT, 200.0, 2000)]:
+    # In 2020, two seconds apart: FAT stores two-second stamps and no date before 1980.
+    first = 1_600_000_000
+    for key, closed_at, changed in [(_PLAIN, 300.0, first), (_SHUT, 200.0, first + 2)]:
         head = _head(folder_id="f")
         state = _line(head, {**_CLOSED, "closed_at": closed_at})
         log._path(key).write_bytes(_bytes(head, _row(0), state))
