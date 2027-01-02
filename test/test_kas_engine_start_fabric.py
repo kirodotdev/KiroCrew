@@ -301,7 +301,8 @@ def test_another_engine_or_another_set_of_changes_has_another_file(gateway, monk
     elif change == "time":
         os.utime(gateway.server, ns=(1, 1))
     elif change == "path":
-        gateway.server = gateway.server.rename(gateway.server.with_name("acp-server-2.mjs"))
+        moved = gateway.server.with_name("acp-server-2.mjs")
+        gateway.server = gateway.server.rename(moved)  # rename-ok: tmp dir, no open handle
     else:
         monkeypatch.setattr(edits, "PRELOAD", edits._preload((_CHANGE, _ANOTHER)))
     assert gateway.start().compiled == "missing"
@@ -451,7 +452,8 @@ def test_an_engine_on_another_processor_gets_its_own_file(gateway):
     """As when a machine changes its type, or a Mac runs the other build of Node."""
     first = gateway.start()
     (held,) = gateway.files("compiled-*")
-    other = held.parent.rename(held.parent.with_name(f"{held.parent.name.rsplit('-', 2)[0]}-other"))
+    other = held.parent.with_name(f"{held.parent.name.rsplit('-', 2)[0]}-other")
+    held.parent.rename(other)  # rename-ok: tmp dir, no open handle
     gateway.let_time_pass()
     assert "no compiled code yet" in gateway.doctor()
     assert [gateway.start().compiled for _ in range(3)] == ["missing", "missing", "used"]
