@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import batch_guard, chat_open_calls, tool_output_facts
 from kiro_crew.acp._dispatch import (
+    MaskedToolInput,
     _dumps_degraded,
     _without_image_data,
     classify_tool_call,
@@ -810,6 +811,13 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
 
             kind = redact(kind)
         self.last_prompt_stats.tool_calls.append((kind, title))
+        # A key line the hunk cut from its block is masked for a person; the cache
+        # entry stays the unmasked text. A shell call's text is its command: as it was.
+        input_scan = ""
+        if found_diff and not is_shell:
+            input_str, input_scan, _entry = MaskedToolInput.for_diff(input_str, cb, redact)
+            if input_scan and tool_call_id:
+                self._tool_call_inputs[tool_call_id] = _entry
         # Trusted identity from adapter-authored markers (NOT the
         # LLM-authored title), shared with the dispatch builder so both
         # event paths carry the same classifier verdict.
@@ -823,7 +831,8 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
             tool_kind=kind,
             tool_purpose=purpose,
             tool_input=input_str,
-            tool_input_redacted=input_redacted,
+            tool_input_scan=input_scan,
+            tool_input_redacted=input_redacted or bool(input_scan),
             tool_call_id=tool_call_id,
             raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
             tool_facts=read_tool_call_facts(update),
@@ -1248,6 +1257,11 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
         from kiro_crew.security import redact
 
         purpose = redact(purpose)
+    input_scan = ""  # the unmasked text when the diff had lines masked (as _extract_tool_event)
+    if found_diff and not is_shell:
+        input_str, input_scan, _entry = MaskedToolInput.for_diff(input_str, cb, redact)
+        if input_scan:
+            self._tool_call_inputs[tool_use_id] = _entry
     refinement = AcpEvent(
         kind=EVENT_TOOL_CALL_UPDATE,
         title=title_str,
@@ -1255,7 +1269,8 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
         tool_kind=kind_str,
         tool_purpose=purpose,
         tool_input=input_str,
-        tool_input_redacted=input_redacted,
+        tool_input_scan=input_scan,
+        tool_input_redacted=input_redacted or bool(input_scan),
         tool_call_id=tool_use_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
         tool_facts=read_tool_call_facts(update),
