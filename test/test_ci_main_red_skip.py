@@ -14,7 +14,9 @@ import functools
 import importlib.util
 import io
 import json
+import re
 import shlex
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -23,6 +25,8 @@ from typing import Any
 
 import pytest
 import yaml
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "kirodotdev/KiroCrew"
@@ -242,6 +246,503 @@ def test_unknown_changed_files_runs_everything() -> None:
     assert run_decide([issue(THREE)], changed_files=None)[0] is None
 
 
+# -- a main-red issue closed after the run's base: an approved fork run --------
+
+BASE_SHA = "b" * 40
+BASE_TIME = 1_800_000_000.0
+
+
+def closed_issue(nodeids: list[str], **overrides: Any) -> dict[str, Any]:
+    # BASE_TIME is 2027-01-15T08:00:00Z; this closes an hour later.
+    fields = {"state": "closed", "state_reason": "completed", "closed_at": "2027-01-15T09:00:00Z"}
+    return {**issue(nodeids), **fields, **overrides}
+
+
+def carries(first: str, last: str) -> bool:
+    return first == last == "a" * 12
+
+
+def green(number: int, last: str) -> bool:
+    """The watcher closed ``number`` on a green run of a commit past ``last``."""
+    return last == "a" * 12
+
+
+def test_a_closed_issue_the_watcher_closed_on_no_later_green_commit_is_ignored() -> None:
+    asked: list[tuple[int, str]] = []
+
+    def not_green(number: int, last: str) -> bool:
+        asked.append((number, last))
+        return False
+
+    assert SKIP.closed_rows([closed_issue(THREE)], BASE_TIME, carries, not_green) == []
+    assert asked == [(900, "a" * 12)]
+    # Asked only once the base carries the issue: the answer costs an API read.
+    assert SKIP.closed_rows([closed_issue(THREE)], BASE_TIME, lambda *_s: False, not_green) == []
+    assert asked == [(900, "a" * 12)]
+
+
+def test_a_closed_issue_the_base_carries_deselects_its_tests() -> None:
+    rows = SKIP.closed_rows([closed_issue(THREE)], BASE_TIME, carries, green)
+    plan, reason = run_decide([], closed=rows)
+    assert plan == {"issue": 900, "nodeids": THREE}
+    assert "red on this run's base (closed since)" in reason
+
+
+def test_a_closed_red_the_base_carries_adds_to_an_unrelated_open_one() -> None:
+    rows = SKIP.closed_rows([closed_issue(THREE[:1], number=800)], BASE_TIME, carries, green)
+    plan, reason = run_decide([issue(THREE[1:])], closed=rows)
+    assert plan == {"issue": 900, "nodeids": THREE[1:] + THREE[:1]}
+    assert f"{REPO}/issues/900, https://github.com/{REPO}/issues/800" in reason
+    # The open issue's red is not described as one the run's base carried.
+    assert "red on main or on this run's base (closed since)" in reason
+    assert run_decide([issue(THREE[1:])], closed=rows, pr_body="Fixes #800")[0] is None
+    many = [f"test/test_many.py::test_{n}" for n in range(SKIP.MAX_DESELECT)]
+    assert run_decide([issue(many)], closed=rows)[0] is None
+
+
+def test_a_test_both_issues_name_counts_once_against_the_cap() -> None:
+    many = [f"test/test_many.py::test_{n}" for n in range(SKIP.MAX_DESELECT)]
+    rows = SKIP.closed_rows([closed_issue(many, number=800)], BASE_TIME, carries, green)
+    assert run_decide([issue(many)], closed=rows)[0] == {"issue": 900, "nodeids": many}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"closed_at": "2027-01-15T07:00:00Z"},
+        {"closed_at": "not a time"},
+        {"closed_at": None},
+        {"state_reason": "not_planned"},
+        {"state": "open"},
+        {"user": {"login": "someone", "type": "User"}},
+        {"body": "- `test/test_alpha.py::test_one`"},
+        {"labels": [{"name": "bug"}]},
+    ],
+    ids=[
+        "before-base",
+        "bad-time",
+        "no-time",
+        "not-planned",
+        "open",
+        "person",
+        "no-record",
+        "unlabelled",
+    ],
+)
+def test_a_closed_issue_that_does_not_cover_the_base_is_ignored(overrides: dict[str, Any]) -> None:
+    rows = SKIP.closed_rows([closed_issue(THREE, **overrides), "x"], BASE_TIME, carries, green)
+    plan, reason = run_decide([], closed=rows)
+    assert plan is None
+    assert "No open main-red issue" in reason
+
+
+def test_a_closed_issue_whose_first_red_the_base_lacks_is_ignored() -> None:
+    assert SKIP.closed_rows([closed_issue(THREE)], BASE_TIME, lambda *_shas: False, green) == []
+
+
+def fake_git(answers: dict[str, tuple[int, str]], ancestors: set[tuple[str, str]]) -> Any:
+    """``answers`` per git subcommand; ``merge-base`` holds only for ``ancestors`` pairs."""
+    calls: list[list[str]] = []
+
+    def run(*args: str) -> Any:
+        calls.append(list(args))
+        if args[0] == "merge-base":
+            return SimpleNamespace(returncode=0 if args[2:] in ancestors else 1, stdout="")
+        code, out = answers[args[0]]
+        return SimpleNamespace(returncode=code, stdout=out)
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+FIRST, LAST = "a" * 12, "c" * 12
+
+
+def red_streak_issue(
+    nodeids: list[str], number: int = 900, first_red: list[str] | None = None
+) -> dict[str, Any]:
+    """A closed issue whose record's red streak runs from FIRST (``first_red`` failing) to LAST."""
+    failures = {nodeid: "AssertionError: boom" for nodeid in nodeids}
+    url = "https://github.com/kirodotdev/KiroCrew/actions/runs/1"
+    earlier = {nodeid: "AssertionError: boom" for nodeid in first_red or nodeids}
+    first = WATCH.next_state(None, earlier, "a" * 40, 1, url)
+    state = WATCH.next_state(first, failures, "c" * 40, 2, url)
+    return closed_issue(nodeids, number=number, body=WATCH.render_body(state, [], number))
+
+
+# The merge commit the run checks out, the pull request's head, and a main commit
+# past LAST (the repair is in its history).
+MERGE, PR_HEAD, REPAIRED = "e" * 40, "f" * 40, "d" * 40
+# The repaired commit as the watcher's closing comment names it, and its history.
+GREEN = REPAIRED[:12]
+GREEN_AFTER_LAST = {(LAST, GREEN)}
+
+
+@functools.cache
+def watcher_close_text() -> str:
+    """The comment `main-red-watch.yml` writes as a green push run closes the issue."""
+    workflow = (ROOT / ".github" / "workflows" / "main-red-watch.yml").read_text(encoding="utf-8")
+    found = re.findall(r'--body "(Main is green again: [^"]+)"', workflow)
+    assert len(found) == 1, found
+    return str(found[0]).replace("\\`", "`")
+
+
+def close_comment(sha: str, login: str = "github-actions[bot]", passed: str = "its tests") -> Any:
+    """That comment as the REST API returns it, for a green run of ``sha``."""
+    words = {"$short_sha": sha, "$passed": passed, "$flaky": "a test"}
+    words["$RUN_URL"] = "https://github.com/kirodotdev/KiroCrew/actions/runs/3"
+    body = watcher_close_text()
+    for word, value in words.items():
+        body = body.replace(word, value)
+    return {"user": {"login": login, "type": "Bot"}, "body": body}
+
+
+def run_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    open_issues: list[Any],
+    closed: list[Any] | BaseException,
+    ancestors: set[tuple[str, str]],
+    first_parent: str = BASE_SHA,
+    comments: list[Any] | BaseException | None = None,
+) -> tuple[Any, list[dict[str, Any]]]:
+    """The step's plan and its issue reads. The event's base.sha is always BASE_SHA,
+    and the checked-out merge commit's first parent is ``first_parent``. Each closed
+    issue's comments are ``comments``, by default the watcher's close on GREEN."""
+    reads: list[dict[str, Any]] = []
+
+    def fetch(_repo: str, _token: str, **kwargs: Any) -> list[Any]:
+        reads.append(kwargs)
+        if not kwargs:
+            return open_issues
+        if "comments_of" in kwargs:
+            reply = [close_comment(GREEN)] if comments is None else comments
+        else:
+            reply = closed
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    parents = f"{MERGE} {first_parent} {PR_HEAD}\n"
+    git = fake_git({"show": (0, "1800000000\n"), "rev-list": (0, parents)}, ancestors)
+    monkeypatch.setattr(SKIP, "fetch_open_issues", fetch)
+    monkeypatch.setattr(SKIP, "_git", git)
+    monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
+    SKIP.cmd_decide(decide_env(tmp_path, BASE_SHA=BASE_SHA))
+    value = (tmp_path / "out").read_text()[len("main_red_skip=") :].strip()
+    return (json.loads(value) if value else None), reads
+
+
+AT_LAST = {(LAST, BASE_SHA), (BASE_SHA, LAST)}
+
+
+def test_the_step_deselects_a_closed_red_whose_last_red_commit_is_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    red = [red_streak_issue(THREE)]
+    plan, reads = run_step(tmp_path, monkeypatch, [], red, AT_LAST | GREEN_AFTER_LAST)
+    assert plan == {"issue": 900, "nodeids": THREE}
+    closed_read = {"since": "2027-01-15T08:00:00Z", "budget": 0}
+    assert reads == [{}, closed_read, {"budget": 0, "comments_of": 900}]
+
+
+def test_an_earlier_base_of_the_streak_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FIRST failed A; LAST repaired A and failed B, so the record names B only.
+    red = red_streak_issue(THREE[1:], first_red=THREE[:1])
+    inside = {(FIRST, BASE_SHA), (BASE_SHA, LAST)}
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red], inside)
+    assert plan is None
+
+
+def test_a_base_past_the_last_red_commit_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base holds the first red and the repair: the issue closed after it all the same.
+    repaired = {(FIRST, BASE_SHA), (LAST, BASE_SHA)}
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red_streak_issue(THREE)], repaired)
+    assert plan is None
+
+
+def test_a_push_after_main_was_repaired_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pull request opened on the last red commit and its event's base.sha
+    # stayed there. Main was repaired, the issue closed, and a later push's merge
+    # commit is built on the repaired main, which is what the run tests.
+    stale = AT_LAST | {(LAST, REPAIRED)}
+    red = red_streak_issue(THREE)
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red], stale, first_parent=REPAIRED)
+    assert plan is None
+
+
+def test_the_last_red_commit_is_matched_on_the_merge_commits_first_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The event's base.sha (BASE_SHA) is older than the main the merge commit is built on.
+    at_parent = {(LAST, "c" * 40), ("c" * 40, LAST)} | GREEN_AFTER_LAST
+    red = red_streak_issue(THREE)
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red], at_parent, first_parent="c" * 40)
+    assert plan == {"issue": 900, "nodeids": THREE}
+
+
+def test_an_old_base_adds_its_closed_red_to_an_unrelated_open_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    red_a = red_streak_issue(THREE[:1], number=800)
+    open_issues = [issue(THREE[1:])]
+    plan, reads = run_step(tmp_path, monkeypatch, open_issues, [red_a], AT_LAST | GREEN_AFTER_LAST)
+    assert plan == {"issue": 900, "nodeids": THREE[1:] + THREE[:1]}
+    assert len(reads) == 3
+
+
+def test_a_failed_closed_read_keeps_the_open_issue_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = SKIP.RateLimited("primary rate limit")
+    plan, _ = run_step(tmp_path, monkeypatch, [issue(THREE)], refusal, set())
+    assert plan == {"issue": 900, "nodeids": THREE}
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["green-rerun-same-commit", "no-close-comment", "not-the-watcher", "not-past-last", "unread"],
+)
+def test_a_closed_red_with_no_green_run_of_a_later_commit_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    # A re-run of the last red run went green on LAST itself; a person or a
+    # merged pull request closed it; or the comments could not be read.
+    comments = {
+        "green-rerun-same-commit": [close_comment(LAST)],
+        "no-close-comment": [],
+        "not-the-watcher": [close_comment(GREEN, login="someone")],
+        "not-past-last": [close_comment(GREEN)],
+        "unread": SKIP.RateLimited("primary rate limit"),
+    }[case]
+    # Git counts a commit as its own ancestor, so LAST "is" past LAST too.
+    ancestors = AT_LAST | {(LAST, LAST)}
+    ancestors |= set() if case == "not-past-last" else GREEN_AFTER_LAST
+    red = [red_streak_issue(THREE[:1], number=800)]
+    alone, beside = tmp_path / "alone", tmp_path / "beside"
+    alone.mkdir()
+    beside.mkdir()
+    plan, reads = run_step(alone, monkeypatch, [], red, ancestors, comments=comments)
+    assert plan is None
+    assert reads[-1] == {"budget": 0, "comments_of": 800}
+    open_issues = [issue(THREE[1:])]
+    plan, _ = run_step(beside, monkeypatch, open_issues, red, ancestors, comments=comments)
+    assert plan == {"issue": 900, "nodeids": THREE[1:]}
+
+
+def test_the_close_comment_names_the_green_commit() -> None:
+    assert SKIP.green_close_sha([close_comment(GREEN)]) == GREEN
+    job = close_comment(GREEN, passed="`Backend Lint & Type Check`")
+    assert SKIP.green_close_sha([job]) == GREEN
+    # The last close counts: a reopened issue closed again names its newer run.
+    assert SKIP.green_close_sha([close_comment(LAST), "x", close_comment(GREEN)]) == GREEN
+    rest_spelling = {**close_comment(GREEN), "user": {"login": "github-actions[bot]"}}
+    assert SKIP.green_close_sha([rest_spelling]) == GREEN
+    person = close_comment(GREEN, login="someone")
+    assert SKIP.green_close_sha([person, {"user": None, "body": None}]) is None
+    quoted = {**close_comment(GREEN), "body": "> " + close_comment(GREEN)["body"]}
+    assert SKIP.green_close_sha([quoted]) is None
+    assert SKIP.green_close_sha([]) is None
+
+
+def test_the_comment_read_asks_for_that_issues_comments() -> None:
+    urls: list[str] = []
+
+    def send(url: str, token: str) -> Any:
+        urls.append(url)
+        return answer(200, [close_comment(GREEN)])
+
+    comments = SKIP.fetch_open_issues(REPO, TOKEN, send=send, budget=0, comments_of=800)
+    assert SKIP.green_close_sha(comments) == GREEN
+    assert urls == [f"https://api.github.com/repos/{REPO}/issues/800/comments?per_page=100"]
+
+
+@pytest.mark.parametrize("named", ["last", "repaired", "unrelated"])
+def test_the_green_commit_must_follow_the_last_red_one_in_real_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "1800000000 +0000")
+    git = repo_git(tmp_path)
+    last = git.commit({"test/test_alpha.py": "red\n"})
+    shas = {
+        "last": last,
+        "repaired": git.commit({"test/test_alpha.py": "fixed\n"}, last),
+        "unrelated": git.commit({"test/test_alpha.py": "other\n"}),
+    }
+    monkeypatch.chdir(tmp_path)
+    url = "https://github.com/kirodotdev/KiroCrew/actions/runs/1"
+    state = WATCH.next_state(None, {THREE[0]: "AssertionError: boom"}, last, 1, url)
+    red = closed_issue(THREE[:1], body=WATCH.render_body(state, [], 900))
+
+    def fetch(_repo: str, _token: str, **kwargs: Any) -> list[Any]:
+        return [close_comment(shas[named][:12])] if "comments_of" in kwargs else [red]
+
+    monkeypatch.setattr(SKIP, "fetch_open_issues", fetch)
+    rows = SKIP.read_closed(REPO, TOKEN, last)
+    assert [row["number"] for row in rows] == ([900] if named == "repaired" else [])
+
+
+def test_commit_time_and_ancestry_refuse_odd_input_and_failed_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert SKIP.commit_time("HEAD; id") is None
+    assert not SKIP.is_ancestor("a" * 12, "HEAD")
+    assert not SKIP.is_ancestor("-x", BASE_SHA)
+    answers = {"show": (128, ""), "rev-list": (128, "")}
+    monkeypatch.setattr(SKIP, "_git", fake_git(answers, set()))
+    assert SKIP.commit_time(BASE_SHA) is None
+    assert not SKIP.is_ancestor("a" * 12, BASE_SHA)
+    assert SKIP.tested_base() is None
+    # A HEAD with one parent is no merge commit: the closed read adds nothing, unread.
+    one_parent = {"rev-list": (0, f"{MERGE} {BASE_SHA}\n")}
+    monkeypatch.setattr(SKIP, "_git", fake_git(one_parent, set()))
+    assert SKIP.tested_base() is None
+    monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a, **_k: pytest.fail("read"))
+    assert SKIP.read_closed(REPO, TOKEN, SKIP.tested_base()) == []
+
+
+def test_commit_time_and_ancestry_read_this_checkout() -> None:
+    head = SKIP._git("rev-parse", "HEAD").stdout.strip()
+    assert (SKIP.commit_time(head) or 0) > 0
+    assert SKIP.is_ancestor(head[:12], head)
+
+
+def test_the_tested_base_is_the_first_parent_of_a_real_merge_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        ).stdout.strip()
+
+    git("init", "-q")
+    tree = git("write-tree")
+    base = git("commit-tree", tree, "-m", "base")
+    moved = git("commit-tree", tree, "-p", base, "-m", "main moved on")
+    head = git("commit-tree", tree, "-p", base, "-m", "the pull request")
+    git("update-ref", "HEAD", git("commit-tree", tree, "-p", moved, "-p", head, "-m", "merge"))
+    monkeypatch.chdir(tmp_path)
+    assert SKIP.tested_base() == moved
+    git("update-ref", "HEAD", head)
+    assert SKIP.tested_base() is None
+
+
+def repo_git(cwd: Path) -> Any:
+    """``git`` in ``cwd``; ``commit`` writes one commit of ``files`` on ``parents``."""
+
+    def git(*args: str, stdin: str | None = None) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            input=stdin,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        ).stdout.strip()
+
+    def commit(files: dict[str, str], *parents: str) -> str:
+        git("read-tree", "--empty")
+        for path, text in files.items():
+            blob = git("hash-object", "-w", "--stdin", stdin=text)
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+        tree = git("write-tree")
+        return git("commit-tree", tree, *[arg for sha in parents for arg in ("-p", sha)], "-m", "c")
+
+    git("init", "-q")
+    git.commit = commit  # type: ignore[attr-defined]
+    return git
+
+
+@pytest.mark.parametrize("source", ["open", "closed"])
+def test_the_changed_files_are_read_against_the_tested_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    # The event's base.sha OLD is stale. Main moved on to TESTED, changing both
+    # test files, and the pull request puts test_alpha.py back as OLD had it.
+    # Against OLD the merge commit leaves test_alpha.py alone and changes
+    # test_beta.py; against TESTED, the main this run tests, it is the reverse.
+    # A later main commit, REPAIRED, went green and closed the closed issue.
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "1800000000 +0000")
+    git = repo_git(tmp_path)
+    alpha, beta = (nodeid.split("::")[0] for nodeid in THREE[:2])
+    old = git.commit({alpha: "old\n", beta: "old\n"})
+    tested = git.commit({alpha: "main\n", beta: "main\n"}, old)
+    repaired = git.commit({alpha: "main\n", beta: "fixed\n"}, tested)
+    pr_files = {alpha: "old\n", beta: "main\n", "src/kiro_crew/feature.py": "pr\n"}
+    head = git.commit(pr_files, tested)
+    git("update-ref", "HEAD", git.commit(pr_files, tested, head))
+    monkeypatch.chdir(tmp_path)
+    url = "https://github.com/kirodotdev/KiroCrew/actions/runs/1"
+    failures = {nodeid: "AssertionError: boom" for nodeid in THREE[:2]}
+    body = WATCH.render_body(WATCH.next_state(None, failures, tested, 1, url), [], 900)
+    reads = {"open": [issue(THREE[:2])], "closed": [closed_issue(THREE[:2], body=body)]}
+
+    def fetch(_repo: str, _token: str, **kwargs: Any) -> list[Any]:
+        if "comments_of" in kwargs:
+            return [close_comment(repaired[:12])]
+        if not kwargs:
+            return reads["open"] if source == "open" else []
+        return reads["closed"] if source == "closed" else []
+
+    monkeypatch.setattr(SKIP, "fetch_open_issues", fetch)
+    SKIP.cmd_decide(decide_env(tmp_path, BASE_SHA=old))
+    value = (tmp_path / "out").read_text()[len("main_red_skip=") :].strip()
+    assert json.loads(value) == {"issue": 900, "nodeids": [THREE[1]]}
+    assert "1 id(s) are in files this PR changes and run." in (tmp_path / "summary").read_text()
+
+
+def test_with_no_merge_commit_the_changed_files_are_read_against_the_event_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bases: list[str] = []
+    monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a: [issue(THREE)])
+    monkeypatch.setattr(SKIP, "changed_paths", lambda sha: bases.append(sha) or set())
+    monkeypatch.setattr(SKIP, "tested_base", lambda: None)
+    SKIP.cmd_decide(decide_env(tmp_path, BASE_SHA=BASE_SHA))
+    assert bases == [BASE_SHA]
+
+
+def test_the_closed_read_asks_for_closed_issues_and_never_waits() -> None:
+    urls: list[str] = []
+
+    def send(url: str, token: str) -> Any:
+        urls.append(url)
+        return refused()
+
+    def no_sleep(_seconds: float) -> None:
+        raise AssertionError("the closed read must never wait")
+
+    with pytest.raises(SKIP.RateLimited) as refusal:
+        SKIP.fetch_open_issues(
+            REPO,
+            TOKEN,
+            send=send,
+            clock=lambda: NOW,
+            sleep=no_sleep,
+            since="2027-01-15T07:00:00Z",
+            budget=0,
+        )
+    assert str(refusal.value) == (
+        "primary rate limit resets in 125s, past what is left of the 0s wait budget"
+        " (0s used); the read without a token got HTTP 403"
+    )
+    assert "state=closed" in urls[0] and "since=2027-01-15T07%3A00%3A00Z" in urls[0]
+
+
 # -- cmd_decide: the step's output, including the API-error path -------------
 
 
@@ -276,6 +777,9 @@ def test_the_step_writes_the_plan_for_a_bot_issue(
 ) -> None:
     monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a: [issue(THREE)])
     monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
+    # The open read only. A pull request's CI runs this file on a merge commit,
+    # whose first parent would start a closed read this test does not fake.
+    monkeypatch.setattr(SKIP, "tested_base", lambda: None)
     SKIP.cmd_decide(decide_env(tmp_path))
     out = (tmp_path / "out").read_text()
     assert out.startswith("main_red_skip=") and out.endswith("\n") and out.count("\n") == 1
@@ -362,6 +866,8 @@ class FakeApi:
         )
         monkeypatch.setattr(SKIP, "fetch_open_issues", wired)
         monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
+        # These answers script the open read only: no merge commit, no closed read.
+        monkeypatch.setattr(SKIP, "tested_base", lambda: None)
         assert SKIP.cmd_decide(decide_env(tmp_path, GH_TOKEN=TOKEN)) == 0
         out = (tmp_path / "out").read_text(encoding="utf-8")
         assert out.startswith("main_red_skip=") and out.count("\n") == 1
