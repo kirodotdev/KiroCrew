@@ -1714,8 +1714,17 @@ revision than the `PUT` returned, another tab wrote after this card and there is
 (`changed_since_apply`). The reads inside one step (the card's check and the preview,
 or the `PUT` and the post-apply read) share one walk of the skill catalog
 (`handlers/agent_capabilities.one_catalog_walk`, opened by the card hook for each step).
-Each read still reads the Bot's file, and the next step, each Undo step and every
-other request walk the catalog again. A `schedule.create` card's Undo deletes the schedule it made as a
+Each read still reads the Bot's file. The next step, each Undo step and every
+other request read the catalog again through the Abilities catalog cache
+(`agent_capabilities._catalog`): it keeps one walk per project and reuses it only while
+the skill roots are the same list and `SkillCatalogSnapshot.changed()` finds no recorded
+directory changed. That check and the walk run outside the cache lock, and a walk that
+skipped a path it could not verify (a failed listing or resolve, a sensitive-path refusal,
+which a stalled path resolution also gives) is never cached. The walk covers exactly the
+root list the cache keys, the folder a linked skill directory or `SKILL.md` points at is
+recorded too, a directory visited twice stays unverified if either visit failed,
+the cache keeps the 16 most recently read projects, and a walk over 4,096 skill roots,
+skills or directories is answered without being cached. A `schedule.create` card's Undo deletes the schedule it made as a
 compare-and-delete under the cron store lock (see
 [Cron Service](learn-cron-dashboard.md#cron-service-cronpy)): the live job is re-fingerprinted
 and removed only while it still matches what the card left, so an edit another tab lands

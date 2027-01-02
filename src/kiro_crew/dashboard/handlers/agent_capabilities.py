@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Generic, TypeVar, cast
 
@@ -20,9 +22,11 @@ from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_age
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read, shown_bot_file
 from kiro_crew.dashboard.handlers._shared import (
-    enumerate_skill_catalog,
+    SkillCatalogSnapshot,
+    _skill_key_roots,
     require_owner_dashboard_request,
     skill_uri_for_key,
+    walk_skill_catalog,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
@@ -37,6 +41,57 @@ _SERVICE = web.AppKey("member_capability_service", CapabilityService)
 #: project, in ``walked`` (:func:`one_catalog_walk`); ``None`` outside a step.
 _STEP_WALKS: ContextVar[SimpleNamespace | None] = ContextVar("capability_step_walks", default=None)
 
+_CatalogEntry = tuple[list[tuple[str, Path]], SkillCatalogSnapshot, dict[str, str]]
+
+_CATALOG_LOCK = threading.Lock()
+# Per project: the skill roots it walked, the walk, and the rendered mapping.
+# Oldest first: a publish past the count bound drops the least recently used one.
+_CATALOG_CACHE: dict[str, _CatalogEntry] = {}
+#: How many projects' catalogs the cache keeps.
+_CATALOG_CACHE_PROJECTS = 16
+#: The most skill roots, skills, or directories a walk read, one cached catalog may hold. A
+#: larger walk is answered as is and not cached, so its reads walk every time.
+_CATALOG_CACHE_MAX_PATHS = 4096
+#: The longest project path the cache keys; a longer one is answered uncached.
+_CATALOG_CACHE_MAX_KEY = 4096
+
+
+def _cacheable(
+    project: str,
+    roots: list[tuple[str, Path]],
+    snapshot: SkillCatalogSnapshot,
+    rendered: dict[str, str],
+) -> bool:
+    # A walk that skipped a path it could not verify is never cached:
+    # ``changed()`` would miss that path, so the short catalog would stick.
+    return (
+        snapshot.complete
+        and len(project) <= _CATALOG_CACHE_MAX_KEY
+        and len(roots) <= _CATALOG_CACHE_MAX_PATHS
+        and len(snapshot.dir_mtimes) <= _CATALOG_CACHE_MAX_PATHS
+        and len(rendered) <= _CATALOG_CACHE_MAX_PATHS
+    )
+
+
+def _publish(project: str, entry: _CatalogEntry) -> None:
+    """Store *entry* as the newest; evict past :data:`_CATALOG_CACHE_PROJECTS`. Caller holds the lock."""
+    _CATALOG_CACHE.pop(project, None)
+    _CATALOG_CACHE[project] = entry
+    while len(_CATALOG_CACHE) > _CATALOG_CACHE_PROJECTS:
+        del _CATALOG_CACHE[next(iter(_CATALOG_CACHE))]
+
+
+def _still_fresh(entry: _CatalogEntry | None, roots: list[tuple[str, Path]]) -> bool:
+    # A different root list (``skills.extra_paths`` edited) is a miss: ``changed()``
+    # only stats directories the earlier walk read, so it cannot see a new root.
+    return entry is not None and entry[0] == roots and not entry[1].changed()
+
+
+def _remember(walked: dict | None, project: str, found: dict[str, str]) -> dict[str, str]:
+    if walked is not None:
+        walked[project] = dict(found)
+    return dict(found)
+
 
 def _catalog(project: str) -> dict[str, str]:
     step = _STEP_WALKS.get()
@@ -47,11 +102,38 @@ def _catalog(project: str) -> dict[str, str]:
     view = cast(
         DashboardState, SimpleNamespace(_slots={"member": SimpleNamespace(project=project)})
     )
-    catalog = enumerate_skill_catalog(view, "member")
-    found = {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
-    if walked is not None:
-        walked[project] = dict(found)
-    return found
+    roots = _skill_key_roots(view, "member")
+    # Catalog validation and walking can outlive a request. Hold the lock only
+    # while reading or publishing cache state so filesystem I/O cannot poison later reads.
+    while True:
+        with _CATALOG_LOCK:
+            cached = _CATALOG_CACHE.get(project)
+        if cached is None:
+            break
+        fresh = _still_fresh(cached, roots)
+        with _CATALOG_LOCK:
+            if _CATALOG_CACHE.get(project) is not cached:
+                continue
+            if fresh:
+                _publish(project, cached)
+                return _remember(walked, project, cached[2])
+            break
+
+    snapshot = walk_skill_catalog(view, "member", roots)
+    catalog = snapshot.entries
+    rendered = {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    while True:
+        with _CATALOG_LOCK:
+            current = _CATALOG_CACHE.get(project)
+        current_fresh = _still_fresh(current, roots)
+        with _CATALOG_LOCK:
+            if _CATALOG_CACHE.get(project) is not current:
+                continue
+            if current is not None and current_fresh:
+                return _remember(walked, project, current[2])
+            if _cacheable(project, roots, snapshot, rendered):
+                _publish(project, (roots, snapshot, rendered))
+            return _remember(walked, project, rendered)
 
 
 @contextmanager
