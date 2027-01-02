@@ -557,6 +557,10 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
         "max_ms": round(max(first_ms)),
         "failures": sum(not row["ok"] for row in first),
         "first_try_timeouts": sum(bool(row.get("first_try_timeout")) for row in first),
+        # PROBE (never merged): each call's ms, answer and first-try timeout.
+        "call_rows": [
+            [round(row["ms"]), row["ok"], bool(row.get("first_try_timeout"))] for row in first
+        ],
     }
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
@@ -600,6 +604,11 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             if tool == "memory_recall":
                 # A recall the tool had to ask twice still ran out of time once.
                 line["first_try_timeouts"] = sum(bool(row.get("first_try_timeout")) for row in rows)
+                # PROBE (never merged): each call's ms, answer and first-try timeout.
+                line["call_rows"] = [
+                    [round(row["ms"]), row["ok"], bool(row.get("first_try_timeout"))]
+                    for row in rows
+                ]
                 for key in ("words_only", "words_only_est", "recall_empty"):
                     line[key] = sum(bool(row.get(key)) for row in rows)
             if tool == "learn_add":
