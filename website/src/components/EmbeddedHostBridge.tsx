@@ -148,6 +148,8 @@ export function parseHostModel(data: unknown): HostModel | null {
     dnd: d.dnd && typeof d.dnd === 'object' ? parseNotificationDnd(d.dnd) : undefined,
     // Absence -> false: an older host would drop the pane's request.
     crewActions: d.crewActions === true,
+    // Absence -> false: an older host omits `safe=1` from the pane URL.
+    paneStartup: d.paneStartup === true,
   }
 }
 

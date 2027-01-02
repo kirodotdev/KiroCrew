@@ -23,6 +23,12 @@ vi.mock('../lib/electron', async (importOriginal) => ({
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
 
+const safeReload = vi.hoisted(() => ({ on: false }))
+vi.mock('../lib/safeReload', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/safeReload')>()),
+  isSafeReload: () => safeReload.on,
+}))
+
 vi.mock('../api/client', () => ({
   ApiError: class ApiError extends Error {
     status: number
@@ -59,6 +65,7 @@ const warmCd1 = () =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  safeReload.on = false
   sessionStorage.clear()
   mockConnectedCd1()
 })
@@ -102,6 +109,13 @@ describe('InstancesViewport', () => {
   it('mounts the pane at once with no desktop bridge, as in a browser', () => {
     renderWithProviders(<InstancesViewport />, { store: warmCd1() })
     expect(document.querySelector('iframe')?.getAttribute('src')).toBe('http://localhost:7778/?token=tok')
+  })
+
+  it('loads a warm pane safe when this page is a safe reload', () => {
+    // A startup module that froze the pane must not be imported again on recovery.
+    safeReload.on = true
+    renderWithProviders(<InstancesViewport />, { store: warmCd1() })
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('http://localhost:7778/?token=tok&safe=1')
   })
 
   it('does not arm the load watchdog while the forward is still being tried', async () => {

@@ -187,6 +187,10 @@ export interface HostModel {
   dnd?: NotificationDnd
   /** The host opens its Remote Crews window on `mc-open-remote-crews`. False from an older host. */
   crewActions?: boolean
+  /** The host carries its safe reload into this pane's URL, so the pane may mount
+   *  app startup modules. False from an older host: a module that froze the pane
+   *  would be imported again on that host's recovery reload. */
+  paneStartup?: boolean
 }
 
 /**
