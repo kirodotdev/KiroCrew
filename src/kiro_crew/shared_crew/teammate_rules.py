@@ -27,6 +27,7 @@ from typing import Final
 
 __all__ = [
     "ANY",
+    "APPROVAL_BY_ID",
     "OWNER_RULES",
     "OwnerRule",
     "Reason",
@@ -113,6 +114,9 @@ STEER_KEEPS_CHAT_MODE: Final = "subagent.steer_keeps_chat_mode"
 #: Start, resume or trust a routine. Its paths are every job's, so only the job's handler,
 #: which has read the job, can say whether the row holds.
 ROUTINES_START: Final = "routines.start"
+#: Decide a tool approval by its request id alone, which names no card. The route also
+#: takes a named target, so only its handler can say whether the row holds.
+APPROVAL_BY_ID: Final = "approval.decide_by_id"
 
 _CHANNELS = (
     "slack",
@@ -462,6 +466,14 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/spawn/{agent_id}/steer",),
         methods=_POST,
         held_in="kiro_crew.dashboard.deny_override",
+    ),
+    # A request id recurs, so a stale answer by id alone can approve a newer request.
+    OwnerRule(
+        APPROVAL_BY_ID,
+        Reason.SECURITY,
+        ("/api/approvals/{id}/{action}",),
+        methods=_POST,
+        held_in="kiro_crew.dashboard.handlers.sessions_parts.live_turn",
     ),
     # -- gone for good -----------------------------------------------------------
     OwnerRule(

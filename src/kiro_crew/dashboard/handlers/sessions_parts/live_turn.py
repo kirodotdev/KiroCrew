@@ -34,6 +34,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
 )
 from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
+from kiro_crew.shared_crew.teammate_rules import APPROVAL_BY_ID, is_owner_only
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -304,11 +305,16 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         ok = False
     else:
         # Imported here: chat_handlers imports this package at module scope.
-        from kiro_crew.dashboard.chat_handlers import bare_approval_decide_allowed
+        from kiro_crew.dashboard.chat_handlers import (
+            _shared_crew_teammate,
+            bare_approval_decide_allowed,
+        )
 
-        if not bare_approval_decide_allowed(request):
+        teammate = is_owner_only(APPROVAL_BY_ID) and _shared_crew_teammate(request)
+        if teammate or not bare_approval_decide_allowed(request):
             # Only the dashboard owner's browser session may decide by id alone;
-            # any other caller names the request it means with the target above.
+            # any other caller, a Shared Crew teammate included, names the request
+            # it means (the target above, or the slot route's).
             return web.json_response(
                 {
                     "error": "an owner-bound approval target is required",

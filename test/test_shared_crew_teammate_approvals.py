@@ -25,6 +25,7 @@ from token_auth_helpers import clear_nonces  # noqa: F401 -- the autouse fixture
 
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
+from kiro_crew.dashboard.handlers.sessions import api_approval_resolve
 from kiro_crew.dashboard.kiro_relay.caller import CrewKind, HostBinding
 from kiro_crew.dashboard.kiro_relay.ingress import (
     RELAY_INGRESS_APP_KEY,
@@ -320,3 +321,18 @@ async def test_a_dashboard_session_no_sharing_path_admitted_is_still_refused(
     assert resp.status == 403
     assert not fut.done()
     assert _sel_outcomes(sel_log) == []
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_cannot_decide_by_id_alone_on_the_approvals_route(state, sel_log):
+    slot, fut = _pending(state, "rid-bare")
+    app = _relay_app(state)
+    app.router.add_post("/api/approvals/{id}/{action}", api_approval_resolve)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/approvals/rid-bare/approve", json={}, headers=_teammate(client)
+        )
+        body = await resp.json()
+    assert resp.status == 404, body
+    assert body["code"] == "approval_target_required"
+    assert not fut.done()
