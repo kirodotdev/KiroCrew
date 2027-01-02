@@ -76,6 +76,7 @@ import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, use
 import { useNativeHistoryStep } from './platform/nativeHistoryStep'
 import { useFullScreenExitHint } from './platform/fullScreenExitHint'
 import { useCrewAddressLink, usePaneOpenSlot } from '../lib/crewDeepLink'
+import { closeCrewWindow, currentCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
@@ -494,6 +495,16 @@ export function useAppShell() {
           const path = pathnameRef.current
           const onChat = path === '/chat' || path.startsWith('/chat/')
           if (!onChat || appStore.getState().chat.activeSlot !== slotKey) return false
+          // A Remote Crew, one still connecting too, or the window of one of its chats may cover this chat:
+          // nobody would see the text arrive. An open that a later pick replaced draws no cover (RelayCrewPaneHost),
+          // and one more pick for it would drop a closed session the person is opening here.
+          const state = appStore.getState()
+          const connecting = state.instances.relayOpening?.gen === (state.instances.pickSeq ?? 0)
+          if (localCovered(state) || connecting) dispatch(setActiveId(null))
+          // Closes without asking, by choice, as its Close button and a switch to another chat do: its typed draft
+          // is stored; an unsent edit of an older message and a staged quote go, as each time this window closes.
+          // Only an open one: a close call also stops a session still being created from opening.
+          if (currentCrewWindow()) closeCrewWindow()
           dispatch(stageToMainComposer({ slot: slotKey, text }))
           return true
         },
