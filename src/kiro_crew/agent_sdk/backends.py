@@ -341,6 +341,9 @@ with no row here.
    * - ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
      - driver-internal (whether an adapter-authored text chunk that ends a turn
        is the turn's provider failure rather than an answer)
+   * - ``ACP_BACKENDS_EXEC_SHELL_LINE``
+     - driver-internal (whether an exec call's command is the whole shell line,
+       so the reader puts the script back before any approval rule reads it)
    * - ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``
      - driver-internal (whether the text chunk just before a credential error is
        that error's text rather than an answer)
@@ -1522,6 +1525,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_COMPACTION_REPORTED,
     ACP_BACKENDS_COMPACTION_SUMMARY,
     ACP_BACKENDS_CONTEXT_RECYCLE,
+    ACP_BACKENDS_EXEC_SHELL_LINE,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_HARNESS_MANAGED_COMPACTION,
     ACP_BACKENDS_HARNESS_NOTICES,

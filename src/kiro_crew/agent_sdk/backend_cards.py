@@ -865,6 +865,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "whether a refusal card gains a category line. Visible, and nothing a "
         "reader can act on or would pick a harness for"
     ),
+    "ACP_BACKENDS_EXEC_SHELL_LINE": (
+        "how a harness whose exec calls state the whole shell line is read: the "
+        "reader puts the script back so approvals match as they do for every other "
+        "harness, so a reader choosing a harness loses nothing; a wrong membership "
+        "either asks again for a call already allowed or judges a line as its script, "
+        "which is a defect"
+    ),
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": (
         "how a harness that writes a turn's provider failure as message text is "
         "made to report it as a failure. Every harness ends such a turn on an error "

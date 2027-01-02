@@ -857,6 +857,124 @@ def _posix_wrapped_script(command: str) -> str | None:
     return words[2] if name in _POSIX_SHELLS and (shell == name or shell[0] == "/") else None
 
 
+#: The shells an exec frame's line may name for its script to be judged alone: by
+#: name (codex resolves it on its own ``PATH``) or at a system path. ``exec_command``
+#: takes a ``shell`` argument from the model, so any other path is a program the
+#: model chose, and the line stays as sent. zsh is not one: the read-only classifier
+#: reads bash, and zsh runs code from words bash reads as plain (``=(...)``, a
+#: glob's ``e[...]`` qualifier).
+_UNWRAPPED_SHELL_NAMES = ("sh", "bash")
+#: The system folders such a shell may be named at, from the root. These are names
+#: an adapter states on the wire, never paths this process opens.
+_UNWRAPPED_SHELL_DIRS = frozenset({"bin", "usr/bin", "usr/local/bin", "opt/homebrew/bin"})
+
+
+def _is_unwrapped_shell(shell: str) -> bool:
+    """Whether *shell* is a ``sh`` or ``bash`` by name or in a system folder."""
+    if shell in _UNWRAPPED_SHELL_NAMES:
+        return True
+    folder, _, name = shell.rpartition("/")
+    return (
+        name in _UNWRAPPED_SHELL_NAMES and folder[:1] == "/" and folder[1:] in _UNWRAPPED_SHELL_DIRS
+    )
+
+
+def _unwrapped_script(command: str) -> str | None:
+    """The script of *command* when it is exactly one shell wrapper, quoted plainly, else ``None``.
+
+    The wrapper's words must be the whole line, one space apart, the shell one of
+    :func:`_is_unwrapped_shell`, and the script's word must be written either as one
+    single-quoted string with no quote inside (POSIX single quotes take nothing
+    literally but the closing quote) or as ``shlex.quote`` writes it. Any other
+    spelling (double quotes, escapes, extra arguments, trailing text, a second
+    wrapper level read as one) is ``None``, so the line is judged as it stands. A
+    line too long for the command checks to scan is not split here, on the shared
+    reader, either: it stays as sent and is refused where those checks run.
+    """
+    from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+
+    if len(command) > MAX_SCANNABLE_COMMAND_CHARS:
+        return None
+    parts = command.split(" ", 2)
+    if len(parts) != 3 or not _is_unwrapped_shell(parts[0]):
+        return None
+    shell, flag = parts[0], parts[1]
+    script = _posix_wrapped_script(command)
+    if script is None or not script.strip():
+        return None
+    plain = f"'{script}'" if "'" not in script else None
+    for spelled in (plain, shlex.quote(script)):
+        if spelled is not None and command == f"{shell} {flag} {spelled}":
+            return script
+    return None
+
+
+#: The first codex-acp release measured stating the whole shell line on an exec
+#: frame. Before it the command is the model's own request, so a ``bash -lc`` there
+#: is a shell the model asked for and is not unwrapped.
+CODEX_SHELL_LINE_MIN_VERSION = (2, 16, 1)
+
+
+def codex_states_shell_line(agent_version: object) -> bool:
+    """Whether a codex-acp reporting *agent_version* states the whole shell line.
+
+    Only a plain release (``major.minor.patch``, nothing after it) at or above
+    :data:`CODEX_SHELL_LINE_MIN_VERSION` counts: a prerelease, a suffix or an
+    unread version keeps every line as the adapter sent it.
+    """
+    if not isinstance(agent_version, str):
+        return False
+    match = re.fullmatch(r"(\d{1,9})\.(\d{1,9})\.(\d{1,9})", agent_version)
+    if match is None:
+        return False
+    return tuple(int(g) for g in match.groups()) >= CODEX_SHELL_LINE_MIN_VERSION
+
+
+def unwrap_codex_shell_line(data: dict[str, Any]) -> None:
+    """Put back the script on a codex exec frame whose command is the whole shell line.
+
+    codex-acp 2.16.1 states an ``exec_command``'s ``rawInput.command``, and the
+    ``tool_call``'s first ``title``, as the line codex runs
+    (``/usr/bin/bash -lc '<script>'``) where 2.15.0 stated the script. Every
+    approval rule reads that command, and the wrapped line matches no read-only
+    command, glob, Always-allow pattern or Trust allow. In place,
+    on a ``session/update`` tool call and on a ``session/request_permission``'s
+    ``toolCall``: the command becomes the script (:func:`_unwrapped_script`), and a
+    title that was the same line becomes the script too. The script is then judged
+    whole, as a bare command is. Any frame or line that is not exactly that shape
+    is left as it arrived.
+    """
+    params = data.get("params")
+    if not isinstance(params, dict):
+        return
+    method = data.get("method")
+    if method == "session/update":
+        call = params.get("update")
+        if not isinstance(call, dict) or call.get("sessionUpdate") not in (
+            "tool_call",
+            "tool_call_update",
+        ):
+            return
+    elif method == "session/request_permission":
+        call = params.get("toolCall")
+    else:
+        return
+    if not isinstance(call, dict) or call.get("kind", "execute") != "execute":
+        return
+    raw_input = call.get("rawInput")
+    if not isinstance(raw_input, dict):
+        return
+    command = raw_input.get("command")
+    if not isinstance(command, str):
+        return
+    script = _unwrapped_script(command)
+    if script is None:
+        return
+    call["rawInput"] = {**raw_input, "command": script}
+    if call.get("title") == command:
+        call["title"] = script
+
+
 def _is_cached_command(own: str, cached: str) -> bool:
     """Whether an approval's ``command`` is the *cached* script in the shell that runs it.
 

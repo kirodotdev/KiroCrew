@@ -1552,6 +1552,25 @@ chunks (`"awk '{print "'$1}'"' f"`), which `stripShellPrefix` returns still quot
 both sides are read by the same split (#46883). Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
+codex-acp 2.16.1 puts the whole line codex runs (`/usr/bin/bash -lc '<script>'`) on
+an `exec_command`'s `rawInput.command`, on the `tool_call` and on its approval
+alike, where 2.15.0 put the script. On a codex process whose `initialize` reports
+a plain release of 2.16.1 or later (`codex_states_shell_line`; a prerelease counts as older; on an older or unread version the
+command is the model's own request, and a `bash -lc` there is a shell it asked for)
+the runtime's reader puts the script back before any reader sees the frame
+(`_dispatch_parts.permission_requests.unwrap_codex_shell_line`), so the read-only
+check, `auto_approve_tools` globs, Always-allow patterns, Trust allows, the card
+title and the reused-id check all read the script, judged whole as a bare command
+is. Only a line that is exactly one `sh` or `bash` wrapper, by name or at a system
+path (`_is_unwrapped_shell`; `exec_command` takes its `shell` from the model, so any
+other path stays), is rewritten. A zsh line stays: zsh runs code from words the bash
+read-only classifier reads as plain, such as `=(...)`. The line must be
+`_posix_wrapped_script`'s three words one space apart and no longer than the command
+checks scan, with the script single-quoted with no quote inside it
+or spelled as `shlex.quote` spells it. Any other line (extra arguments, trailing
+text, double quotes, escapes, codex's adjacent-chunk spelling) is left as it
+arrived, so it still asks.
+
 Both transports use `_dispatch.select_tool_title`; the direct client imports
 it as `_select_tool_title`. A confirmed shell call prefers `rawInput.description`,
 then its command, then the SDK title. A sub-agent call identified by a non-blank

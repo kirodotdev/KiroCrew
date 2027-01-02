@@ -1156,6 +1156,16 @@ ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # unless pi-acp answered authentication required (``acp.pi_steer_turn``).
 ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 
+# Backends whose adapter states an exec call's ``rawInput.command`` as the whole
+# shell line it runs (``/usr/bin/bash -lc '<script>'``) rather than the script, so
+# the runtime's reader puts the script back before any approval rule reads it
+# (``_dispatch_parts.permission_requests.unwrap_codex_shell_line``). codex is the
+# member: codex-acp 2.16.1 states the line on the ``tool_call`` and on its
+# ``session/request_permission``, where 2.15.0 stated the script; the reader also
+# reads the adapter's version (``codex_states_shell_line``). Every other harness
+# states the script or a structured call, and none was read stating the line.
+ACP_BACKENDS_EXEC_SHELL_LINE = frozenset({ACP_BACKEND_CODEX})
+
 # Backends that send a turn's provider failure as an ``agent_message_chunk`` and
 # then fail the prompt with a JSON-RPC error, so the failure reaches the client
 # twice: once as reply text, once as the error.
