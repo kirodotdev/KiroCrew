@@ -14225,6 +14225,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
 | `computer_use/atspi_bus.py` | Finding the AT-SPI bus: the environment, the runtime path, this user's processes' environments and the X root window's `AT_SPI_BUS`, in order, the client opened on it (`open_client`) and the bus state setup reports (`bus_state`); and whether an app's own process was started with `NO_AT_BRIDGE` set (`bridge_switched_off`), through the same bounded environment reader |
 | `computer_use/atspi_tree.py` | The AT-SPI client: finding the frame, the bounded walk, live node reads and the secure rule |
+| `computer_use/atspi_tree_errors.py` | The errors the AT-SPI client raises and the texts they carry, imported back by `atspi_tree`, which stays their import path and their `__module__` |
 | `computer_use/atspi_unseen.py` | The password fields among the parts an AT-SPI walk left out as out of view, asked of the app itself, whether other parts that are on the screen may be missing, and what each listed field is by the end of the walk |
 | `computer_use/atspi_rects.py` | How much two rectangles cover of each other, which matches an AT-SPI frame to its window |
 | `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
