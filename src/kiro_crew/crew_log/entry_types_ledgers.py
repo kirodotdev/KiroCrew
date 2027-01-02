@@ -457,6 +457,14 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "wake_ref",
+                JSON_STRING,
+                note=(
+                    "The ref of the owner's wake the item is for, set by create and "
+                    "repeated by close. The gateway stamps it; absent when it is for none."
+                ),
+            ),
+            Field(
                 "board_round",
                 JSON_INT,
                 note="The board's committed round, carried by a baseline entry.",
@@ -605,6 +613,11 @@ TYPES: tuple[EntryType, ...] = (
             ),
             Field("credits", JSON_FLOAT, note="What the closer billed. Absent is not zero."),
             Field("duration_ms", JSON_INT, note="How long the closer's work ran."),
+            Field(
+                "wake_ref",
+                JSON_STRING,
+                note="The ref of the owner's wake the worker's item is for, when it is for one.",
+            ),
         ),
         note=(
             "Written when a turn, subagent or background closer lands in a session bound "
