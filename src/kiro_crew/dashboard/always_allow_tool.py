@@ -384,12 +384,22 @@ def audit(
 
 
 def refuse(
-    request: Any, operation: str, code: str, message: str, status: int, *, ref: str = ""
+    request: Any,
+    operation: str,
+    code: str,
+    message: str,
+    status: int,
+    *,
+    ref: str = "",
+    tools: str = "",
 ) -> Any:
-    """Audit a refused grant change (``denied``, ``error=code``), then answer it."""
+    """Audit a refused grant change (``denied``, ``error=code``), then answer it, with the
+    *tools* it is about where the page names them."""
     from aiohttp import web
 
     audit(request, operation, "denied", resources=ref, error=code)
+    if tools:
+        return web.json_response({"error": message, "code": code, "tools": tools}, status=status)
     return web.json_response({"error": message, "code": code}, status=status)
 
 

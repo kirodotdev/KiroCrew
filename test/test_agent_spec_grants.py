@@ -61,7 +61,7 @@ def env(tmp_path, monkeypatch) -> dict[str, Path]:
     # What a check of the server would leave, which also keeps whom it asked.
     monkeypatch.setattr(
         "kiro_crew.dashboard.agent_spec_grants._checked_tools",
-        lambda name: agent_sdk.cached_mcp_tool_names(name) or [],
+        lambda name: agent_sdk.cached_mcp_tool_names(name) or None,
         raising=False,
     )
     return {"spec": spec_path, "store": home / "mcp.json", "home": home}
@@ -1219,15 +1219,17 @@ def test_a_list_checked_before_the_server_was_changed_is_not_used(monkeypatch):
     monkeypatch.setattr(mcp_discovery, "_probe_identity", lambda server: "now")
     monkeypatch.setattr(mcp_discovery, "_probe_keys", lambda server: "k")
     monkeypatch.setattr(mcp_discovery, "probe_metadata", lambda name: checked)
-    assert agent_spec_grants._checked_tools("notes") == []
+    assert agent_spec_grants._checked_tools("notes") is None
     checked.identity = "now"
-    assert agent_spec_grants._checked_tools("notes") == ["add"]
+    assert agent_spec_grants._checked_tools("notes") == ["add", "read ", "a/b"]
     checked.keys = "another tenant's"
+    assert agent_spec_grants._checked_tools("notes") is None
+    checked.keys, checked.tools = "k", []
     assert agent_spec_grants._checked_tools("notes") == []
-    checked.keys, checked.status = "k", "error"
-    assert agent_spec_grants._checked_tools("notes") == []
+    checked.status = "error"
+    assert agent_spec_grants._checked_tools("notes") is None
     monkeypatch.setattr(mcp_discovery, "probe_metadata", lambda name: None)
-    assert agent_spec_grants._checked_tools("notes") == []
+    assert agent_spec_grants._checked_tools("notes") is None
 
 
 @pytest.mark.asyncio
@@ -1392,3 +1394,405 @@ def test_a_rule_that_holds_back_all_but_some_tools_hides_no_exception(env):
     assert later_exceptions("notes")[0] == ["notes/*"]
     _edit_spec(env, permissions={"rules": [*allow, *_rules("ask", "notes/*")["rules"]]})
     assert later_exceptions("notes")[0] == []
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_lists_no_tools_yet_can_ask_first_for_its_first_one(env, monkeypatch):
+    """A check that found none is not a server nobody checked."""
+    from kiro_crew.dashboard import agent_spec_grants
+
+    _add(env)
+    monkeypatch.setattr("kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: None)
+    monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: None)
+    async with _client() as client:
+        before = env["store"].read_bytes()
+        resp = await _later(client, True)
+        assert (resp.status, (await resp.json())["code"]) == (409, "no_tool_list")
+        assert env["store"].read_bytes() == before
+        monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: [])
+        resp = await _later(client, True)
+        assert (resp.status, (await resp.json())["askLater"]) == (200, True)
+        assert _stored(env) == {**_ENTRY, MOUNT_ONLY_KEY: True, CHOSEN_TOOLS_KEY: []}
+        _gains(monkeypatch)
+        agent_mod.rebuild_agent_config()
+        assert _allowed(env) == []
+        # Off waits for a tool: no list says for certain that none of them asked before.
+        monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: [])
+        resp = await _later(client, False)
+        assert (resp.status, (await resp.json())["code"]) == (409, "no_tools_now")
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["docs:search", "files/read", "read me", "{a,b}", "x" * 129])
+async def test_a_name_that_cannot_be_kept_refuses_the_switch_and_says_which(env, monkeypatch, name):
+    _gains(monkeypatch, name)
+    _add(env)
+    before = env["store"].read_bytes(), env["spec"].read_bytes()
+    async with _client() as client:
+        resp = await _later(client, True)
+        body = await resp.json()
+        assert (resp.status, body.get("code"), body.get("tools")) == (
+            409,
+            "tool_name_not_kept",
+            name,
+        )
+        assert (env["store"].read_bytes(), env["spec"].read_bytes()) == before
+        # Off is the way out for every name: a tool that is off has no approval to lose.
+        off = {"mcpServers": {"notes": {**_ENTRY, "disabledTools": [name]}}}
+        env["store"].write_text(json.dumps(off), encoding="utf-8")
+        agent_mod.rebuild_agent_config()
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == _TOOLS
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_cannot_be_kept_and_asks_already_refuses_nothing(env, monkeypatch):
+    _gains(monkeypatch, "docs:search")
+    _add(env)
+    async with _client() as client:
+        ref = {"ref": "@notes/docs:search"}
+        assert (await client.post("/api/security/tool-grants/remove", json=ref)).status == 200
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == _TOOLS
+    assert _allowed(env) == ["@notes/add", "@notes/read", "@notes/word"]
+
+
+_MANY = [f"tool-{i:03}" for i in range(513)]
+
+
+def _restart(monkeypatch, *, kept: list[str] | None) -> None:
+    """Empty what a restart empties, and keep *kept* in the real store of tool names."""
+    from kiro_crew import mcp_tool_names_store as store
+    from kiro_crew.platform import operator_deny_grants
+
+    monkeypatch.setattr(operator_deny_grants, "_WRITTEN_FROM", {})
+    monkeypatch.setattr(operator_deny_grants, "_UNLISTED", set())
+    store.store_path().unlink(missing_ok=True)
+    if kept:
+        store.record_tool_names("notes", kept)
+    monkeypatch.setattr("kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: None)
+
+
+def _lists(monkeypatch, tools: list[str]) -> None:
+    monkeypatch.setattr("kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: list(tools))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", [True, False])
+async def test_a_restart_keeps_every_one_of_513_tools_on_its_rule(env, monkeypatch, later):
+    _lists(monkeypatch, _MANY)
+    _add(env)
+    async with _client() as client:
+        ref = {"ref": "@notes/tool-001"}
+        assert (await client.post("/api/security/tool-grants/remove", json=ref)).status == 200
+        assert (await _later(client, later)).status == 200
+    runs = sorted(f"@notes/{name}" for name in _MANY if name != "tool-001")
+    assert _allowed(env) == runs
+    _restart(monkeypatch, kept=_MANY)
+    agent_mod.rebuild_agent_config(clean=True)
+    assert _allowed(env) == runs
+
+
+@pytest.mark.asyncio
+async def test_the_saved_choice_holds_after_a_restart_that_lost_the_kept_names(env, monkeypatch):
+    """Its own rules still win: a tool that a rule denies, or one that asks every time."""
+    _add(env)
+    async with _client() as client:
+        assert (await _later(client, True)).status == 200
+    _restart(monkeypatch, kept=None)
+    agent_mod.rebuild_agent_config(clean=True)
+    assert _allowed(env) == ["@notes/add", "@notes/read", "@notes/word"]
+    _hooks(env, auto_deny_tools=["@notes/word"])
+    agent_mod.rebuild_agent_config(clean=True)
+    assert _allowed(env) == ["@notes/add", "@notes/read"]
+    _hooks(env, confirm_tools=["@notes/*"])
+    agent_mod.rebuild_agent_config(clean=True)
+    assert _allowed(env) == []
+
+
+@pytest.mark.asyncio
+async def test_the_switch_after_a_restart_saves_every_one_of_513_tools(env, monkeypatch):
+    """The check has listed them and no chat has started, so the spec is still the boot's."""
+    _lists(monkeypatch, _MANY)
+    _add(env)
+    async with _client() as client:
+        ref = {"ref": "@notes/tool-001"}
+        assert (await client.post("/api/security/tool-grants/remove", json=ref)).status == 200
+        _restart(monkeypatch, kept=_MANY)
+        agent_mod.rebuild_agent_config(clean=True)
+        _lists(monkeypatch, _MANY)
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == [name for name in _MANY if name != "tool-001"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over", [True, False])
+async def test_a_spec_built_without_the_names_waits_for_a_new_chat_before_a_choice_is_saved(
+    env, monkeypatch, over
+):
+    """More names than are kept, or none kept: the page shows what each tool does first."""
+    from kiro_crew import mcp_tool_names_store as store
+
+    monkeypatch.setattr(store, "_MAX_TOOLS", 2 if over else 4096)
+    monkeypatch.setattr(store, "SURE_TOOLS", 2 if over else 512, raising=False)
+    _add(env)
+    async with _client() as client:
+        ref = {"ref": "@notes/add"}
+        assert (await client.post("/api/security/tool-grants/remove", json=ref)).status == 200
+        _restart(monkeypatch, kept=_TOOLS if over else None)
+        agent_mod.rebuild_agent_config(clean=True)
+        assert _allowed(env) == (["@notes/read"] if over else [])
+        # Not checked yet: nothing is saved.
+        before = env["store"].read_bytes()
+        assert (await _later(client, True)).status == 409
+        _gains(monkeypatch)
+        spec = env["spec"].read_bytes()
+        for _ in range(2):
+            resp = await _later(client, True)
+            assert (resp.status, (await resp.json())["code"]) == (409, "new_chat_first")
+        # A refused request writes nothing and gives no tool a grant.
+        assert (env["store"].read_bytes(), env["spec"].read_bytes()) == (before, spec)
+        # What a new chat's start runs.
+        assert agent_mod.ensure_agent_materialized("kirocrew")
+        assert _allowed(env) == ["@notes/read", "@notes/word"]
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == ["read", "word"]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_gained_over_a_restart_that_the_page_says_asks_keeps_asking(env, monkeypatch):
+    _add(env)
+    async with _client() as client:
+        ref = {"ref": "@notes/add"}
+        assert (await client.post("/api/security/tool-grants/remove", json=ref)).status == 200
+        _restart(monkeypatch, kept=_TOOLS)
+        agent_mod.rebuild_agent_config(clean=True)
+        _gains(monkeypatch, "write")
+        listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
+        assert sorted(listed["agentAllows"]) == ["read", "word"]
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == ["read", "word"]
+
+
+@pytest.mark.parametrize(
+    ("approve", "rules", "named"),
+    [
+        # Held in part: named, with what holds the rest.
+        ("@notes/*", {"confirm_tools": ["@notes/del*"]}, {"@notes/*": ["@notes/del*"]}),
+        ("@notes/*", {"auto_deny_tools": ["delete_*"]}, {"@notes/*": ["delete_*"]}),
+        ("@notes/*", {"confirm_tools": ["@notes/[!r]*"]}, {"@notes/*": ["@notes/[!r]*"]}),
+        ("@no*/*", {"auto_deny_tools": ["mcp__*"]}, None),
+        # Held whole: not named.
+        ("@notes/re*", {"confirm_tools": ["@notes/re*"]}, None),
+        ("@notes/re?d*", {"confirm_tools": ["@notes/re*"]}, None),
+        ("@notes/re*", {"auto_deny_tools": ["r*"]}, None),
+        # No tool in common: no exception.
+        ("@notes/re*", {"confirm_tools": ["@notes/del*"]}, {"@notes/re*": []}),
+        ("@notes/re*", {"confirm_tools": ["@other/re*", "re*"]}, {"@notes/re*": []}),
+        # It matches through the server's name too, so a rule on tool names holds a part.
+        ("*note*", {"confirm_tools": ["@notes/*note*"]}, {"*note*": ["@notes/*note*"]}),
+        ("*tes*x", {"confirm_tools": ["@notes/*tes*x"]}, {"*tes*x": ["@notes/*tes*x"]}),
+        ("*read*", {"confirm_tools": ["@notes/*read*"]}, None),
+    ],
+)
+def test_a_pattern_is_named_with_what_holds_some_of_its_tools_back(env, approve, rules, named):
+    from kiro_crew.dashboard.agent_spec_grants import later_exceptions
+
+    _hooks(env, auto_approve_tools=[approve], **rules)
+    _add(env)
+    patterns, _, but = later_exceptions("notes")
+    assert {p: but.get(p, []) for p in patterns} == (named or {})
+
+
+@pytest.mark.parametrize(
+    ("rules", "but"),
+    [
+        ([("allow", "notes/*", ("notes/del*", "other/x"))], ["notes/del*"]),
+        ([("allow", "notes/re*", ("notes/x",))], []),
+        # A second rule with the same pattern lets through what the first one leaves out.
+        ([("allow", "notes/*", ("notes/a",)), ("allow", "notes/*", ("notes/b",))], []),
+        ([("allow", "notes/*", ("notes/a",)), ("ask", "notes/w*", ())], ["notes/a", "notes/w*"]),
+    ],
+)
+def test_a_rule_is_named_with_what_it_leaves_out(env, rules, but):
+    from kiro_crew.dashboard.agent_spec_grants import later_exceptions
+
+    _add(env)
+    block = [r for e, m, x in rules for r in _rules(e, m, exclude=x)["rules"]]
+    _edit_spec(env, permissions={"rules": block})
+    patterns, _, found = later_exceptions("notes")
+    assert patterns == [rules[0][1]] and found.get(rules[0][1], []) == but
+
+
+@pytest.mark.parametrize("left_out", ["notes/read_public", "notes/read*"])
+def test_a_tool_one_rule_leaves_out_and_another_allows_is_named_by_itself(env, left_out):
+    from kiro_crew.dashboard.agent_spec_grants import later_exceptions
+
+    _add(env)
+    wide = _rules("allow", "notes/*", exclude=(left_out,))["rules"]
+    one = _rules("allow", "notes/read_public", exclude=("notes/unused",))["rules"]
+    _edit_spec(env, permissions={"rules": [*wide, *one]})
+    patterns, _, but = later_exceptions("notes")
+    assert patterns == ["notes/*", "notes/read_public"] and but == {"notes/*": [left_out]}
+
+
+def test_a_tool_that_no_rule_lets_run_is_not_named_by_itself(env):
+    from kiro_crew.dashboard.agent_spec_grants import later_exceptions
+
+    _add(env)
+    wide = _rules("allow", "notes/*", exclude=("notes/read*",))["rules"]
+    none = _rules("allow", "notes/read_public", exclude=("notes/*",))["rules"]
+    _edit_spec(env, permissions={"rules": [*wide, *none]})
+    assert later_exceptions("notes")[0] == ["notes/*"]
+
+
+def test_a_rule_kiro_agent_drops_hides_no_other_pattern(env):
+    """A rule with more exceptions than are sent is left out, in this reading as well."""
+    from kiro_crew.dashboard.agent_spec_grants import later_exceptions
+
+    _add(env)
+    long = tuple(f"notes/x{i}" for i in range(65))
+    dropped = _rules("allow", "notes/w*", exclude=long)["rules"]
+    kept = _rules("allow", "notes/re*", exclude=("notes/red",))["rules"]
+    other = _rules("deny", "cal/x")["rules"]
+    # As written, 200 rules travel. Counting the dropped one as well would refuse the block.
+    _edit_spec(env, permissions={"rules": [*dropped, *kept]})
+    assert later_exceptions("notes")[0] == ["notes/re*"]
+    wide = _rules("deny", *(f"cal/y{i}" for i in range(65)))["rules"]
+    _edit_spec(env, permissions={"rules": [*dropped, *kept, *wide, *other * 197]})
+    assert later_exceptions("notes")[0] == ["notes/re*"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("chosen", [["read", "word"], []])
+async def test_a_tool_that_asked_still_asks_when_it_comes_back_to_an_empty_server(
+    env, monkeypatch, kept, chosen
+):
+    """Off is refused while the check finds no tools, whatever is known of the ones it had."""
+    from kiro_crew.dashboard import agent_spec_grants
+
+    entry = {**_ENTRY, MOUNT_ONLY_KEY: True, CHOSEN_TOOLS_KEY: chosen}
+    env["store"].write_text(json.dumps({"mcpServers": {"notes": entry}}), encoding="utf-8")
+    _restart(monkeypatch, kept=_TOOLS if kept else None)
+    agent_mod.rebuild_agent_config()
+    monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: [])
+    async with _client() as client:
+        resp = await _later(client, False)
+        assert (resp.status, (await resp.json())["code"]) == (409, "no_tools_now")
+    assert _stored(env) == entry
+    _gains(monkeypatch)
+    agent_mod.rebuild_agent_config()
+    assert _allowed(env) == [f"@notes/{name}" for name in chosen]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [None, [], ["files/read"], ["files/read", "read me/x"]])
+async def test_off_is_refused_while_no_tool_that_could_ask_is_listed(env, monkeypatch, listed):
+    """A list that is missing, empty or holds only names no list can keep tells nobody who asked."""
+    from kiro_crew.dashboard import agent_spec_grants
+
+    entry = {**_ENTRY, MOUNT_ONLY_KEY: True, CHOSEN_TOOLS_KEY: ["read"]}
+    env["store"].write_text(json.dumps({"mcpServers": {"notes": entry}}), encoding="utf-8")
+    agent_mod.rebuild_agent_config()
+    monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: listed)
+    async with _client() as client:
+        assert (await _later(client, False)).status == 409
+    assert _stored(env) == entry
+    agent_mod.rebuild_agent_config()
+    assert _allowed(env) == ["@notes/read"]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_check_puts_no_saved_choice_back_in_force(env, monkeypatch):
+    """The spec lacks the grant, so ``read`` asks now, whatever the saved list says."""
+    from kiro_crew.dashboard import agent_spec_grants
+
+    entry = {**_ENTRY, MOUNT_ONLY_KEY: True, CHOSEN_TOOLS_KEY: ["read"]}
+    env["store"].write_text(json.dumps({"mcpServers": {"notes": entry}}), encoding="utf-8")
+    agent_mod.rebuild_agent_config()
+    monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: [])
+    async with _client() as client:
+        # In force already: nothing to do, and nothing to refuse.
+        assert (await _later(client, True)).status == 200
+        _edit_spec(env, allowedTools=["@notes/ping"])
+        before = env["store"].read_bytes(), env["spec"].read_bytes()
+        resp = await _later(client, True)
+        assert (resp.status, (await resp.json()).get("code")) == (409, "no_tools_now")
+    assert (env["store"].read_bytes(), env["spec"].read_bytes()) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known_by", ["the kept names", "its Ask list", "its grants"])
+async def test_a_server_that_lost_its_tools_for_now_keeps_their_approvals(
+    env, monkeypatch, known_by
+):
+    from kiro_crew.dashboard import agent_spec_grants
+
+    _add(env)
+    async with _client() as client:
+        if known_by == "its Ask list":
+            ref = {"ref": "@notes/add"}
+            assert (await client.post("/api/security/tool-grants/remove", json=ref)).status == 200
+    if known_by == "its grants":
+        entry = {**_ENTRY, MOUNT_ONLY_KEY: True}
+        env["store"].write_text(json.dumps({"mcpServers": {"notes": entry}}), encoding="utf-8")
+        agent_mod.rebuild_agent_config()
+        _edit_spec(env, allowedTools=["@notes/re*"])
+    _restart(monkeypatch, kept=_TOOLS if known_by == "the kept names" else None)
+    monkeypatch.setattr(agent_spec_grants, "_checked_tools", lambda name: [])
+    before, runs = env["store"].read_bytes(), _allowed(env)
+    async with _client() as client:
+        resp = await _later(client, True)
+        assert (resp.status, (await resp.json())["code"]) == (409, "no_tools_now")
+    assert (env["store"].read_bytes(), _allowed(env)) == (before, runs) and runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "by", ["a rule that asks", "a rule that allows", "the owner's pattern", "a card's grant"]
+)
+async def test_a_name_that_loses_nothing_refuses_nothing(env, monkeypatch, by):
+    """It asks now, or another setting keeps letting it run."""
+    _gains(monkeypatch, "docs:search")
+    if by == "the owner's pattern":
+        _hooks(env, auto_approve_tools=["@notes/docs:*"])
+    elif by == "a card's grant":
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.always_allow_tool.list_grants", lambda: ["@notes/docs:search"]
+        )
+    _add(env)
+    if by == "a rule that asks":
+        _edit_spec(env, permissions=_rules("ask", "notes/docs:search"))
+    elif by == "a rule that allows":
+        _edit_spec(env, permissions=_rules("allow", "notes/docs:*", exclude=("notes/x",)))
+    async with _client() as client:
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == _TOOLS
+
+
+@pytest.mark.asyncio
+async def test_a_rule_that_makes_every_tool_ask_does_not_refuse_the_switch(env, monkeypatch):
+    """The spec has no grant because the rule withholds them, not for want of a tool list."""
+    _hooks(env, confirm_tools=["@notes/read"])
+    _add(env)
+    asks = {**_ENTRY, MOUNT_ONLY_KEY: True, ASK_TOOLS_KEY: ["add"]}
+    env["store"].write_text(json.dumps({"mcpServers": {"notes": asks}}), encoding="utf-8")
+    _restart(monkeypatch, kept=_TOOLS)
+    agent_mod.rebuild_agent_config()
+    _gains(monkeypatch)
+    async with _client() as client:
+        assert (await _later(client, True)).status == 200
+    assert _stored(env)[CHOSEN_TOOLS_KEY] == []
+
+
+def test_a_full_store_cuts_the_long_lists_before_it_drops_a_server(env, monkeypatch):
+    from kiro_crew import mcp_tool_names_store as store
+
+    monkeypatch.setattr(store, "_STORE_MAX_BYTES", 20_000)
+    store.record_tool_names("notes", _TOOLS)
+    for name in ("one", "two"):
+        store.record_tool_names(name, [f"{name}-{i:04}" for i in range(1_000)])
+    assert store.remembered_tool_names("notes") == _TOOLS
+    assert [len(store.remembered_tool_names(n)) for n in ("one", "two")] == [512, 512]

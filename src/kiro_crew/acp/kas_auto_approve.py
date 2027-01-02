@@ -65,7 +65,7 @@ _ANY_TOOL = "\x00"
 
 
 def mcp_runs_unasked(
-    spec: dict[str, Any], server: str, agent_id: str = ""
+    spec: dict[str, Any], server: str, agent_id: str = "", *, exceptions: bool = True
 ) -> tuple[Callable[[str], bool], bool, list[str]]:
     """Which tools of MCP *server* KAS runs under *spec* with no permission request.
 
@@ -78,6 +78,8 @@ def mcp_runs_unasked(
     access tool's ``ask``. Rules match as KAS compiles them (``rule_covers``), and the most
     restrictive one wins, so an authored ``ask`` or ``deny`` holds a grant. *spec* is the
     session's (``agent_sdk.kas_session_spec``): a server a spawn adds runs under it too.
+    Without *exceptions*, each rule that travels is read as if it had no ``exclude``, and one
+    that holds tools back with an ``exclude`` is left out.
     """
     # Deferred: the projection imports this module.
     from kiro_crew.acp.kas_aws_ask import with_access_ask
@@ -109,6 +111,10 @@ def mcp_runs_unasked(
     )
     policy = with_access_ask(policy)
     rules = [r for r in (policy["rules"] if policy else []) if rule_capability(r, "mcp")]
+    if not exceptions:
+        rules = [
+            {**r, "exclude": []} for r in rules if r["effect"] == "allow" or not r.get("exclude")
+        ]
     prefix = f"{server}/"
 
     def runs(tool: str) -> bool:

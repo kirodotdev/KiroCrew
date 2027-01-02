@@ -13,6 +13,7 @@ running as they did. :func:`set_later` keeps the opposite list instead
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -36,6 +37,23 @@ _UNSEEN_TOOL = "~" * 24
 
 class NoToolList(ValueError):
     """A wider grant has to be split and no check has listed the server's tools."""
+
+
+class SpecBehind(NoToolList):
+    """The agent spec grants fewer tools than the saved Ask list lets run: no check had
+    listed them when it was written."""
+
+
+class NoToolsNow(NoToolList):
+    """The last check found no tools, and which ones asked before is not known."""
+
+
+class NameNotKept(ValueError):
+    """Tools that run unasked now have names no single grant can hold: :attr:`tools`."""
+
+    def __init__(self, tools: list[str]) -> None:
+        super().__init__(", ".join(tools))
+        self.tools = tools
 
 
 class NotOffered(ValueError):
@@ -510,68 +528,105 @@ def later_tools(server: str) -> tuple[bool | None, bool]:
     return not unreadable and not wider and _asks_later(entry), unreadable
 
 
-def later_exceptions(server: str) -> tuple[list[str], list[str]]:
-    """``(patterns, where)``: the wildcards outside this page that can approve a tool *server*
-    gains later whatever :func:`set_later` saved, and the files or settings that hold them
-    (blocking I/O). They are ``hooks.auto_approve_tools`` and the default agent's own
-    ``permissions``."""
-    from kiro_crew.agent_sdk import kas_session_spec, mcp_runs_unasked
-    from kiro_crew.hooks import _tool_matches
-    from kiro_crew.mcp_utils import mcp_server_alias
-    from kiro_crew.platform.governance import _confirm_tool_patterns, _operator_denies
-    from kiro_crew.platform.server_pattern_reach import may_match_spelling
+def _tool_glob(pattern: str, alias: str) -> str:
+    """The part of an operator *pattern* that names a tool of *alias*, ``*`` where none does."""
+    text = pattern.strip().lower().removeprefix("running:").strip()
+    if "/" in text:
+        return text.partition("/")[2]
+    if text.startswith("mcp__"):
+        own = f"mcp__{alias}__".lower()
+        return text.removeprefix(own) if text.startswith(own) else _WHOLE_SERVER
+    return _WHOLE_SERVER if text.startswith("@") else text
 
-    alias = mcp_server_alias(server)
-    unknown = f"@{alias}/{_UNSEEN_TOOL}"
-    spelled = (unknown, f"Running: {unknown}", f"@{alias}")
-    confirm = _confirm_tool_patterns()
-    # The gate asks or refuses first where a rule names the whole server.
-    held = (
-        confirm is None
-        or any(_tool_matches(p, name) for p in confirm for name in spelled)
-        or _operator_denies(unknown)
+
+def _may_overlap(one: str, other: str) -> bool:
+    """Whether two patterns can match the same name: what each says before its first wildcard
+    and after its last one agrees. Errs toward yes."""
+
+    def ends(pattern: str) -> tuple[str, str]:
+        cuts = [i for i, ch in enumerate(pattern) if ch in "*?["]
+        if not cuts:
+            return pattern, pattern
+        return pattern[: cuts[0]], pattern[max(cuts[-1], pattern.rfind("]")) + 1 :]
+
+    (head, tail), (head2, tail2) = ends(one), ends(other)
+    return (head.startswith(head2) or head2.startswith(head)) and (
+        tail.endswith(tail2) or tail2.endswith(tail)
     )
+
+
+def _later_by_hooks(alias: str) -> dict[str, list[str]]:
+    """The ``hooks.auto_approve_tools`` wildcards that can approve a later tool of *alias*, each
+    with the ``confirm_tools`` and ``auto_deny_tools`` patterns that hold some of its tools back."""
+    from kiro_crew.hooks import _tool_matches
+    from kiro_crew.platform.governance import _auto_deny_tool_patterns, _confirm_tool_patterns
+    from kiro_crew.platform.server_pattern_reach import may_match_spelling, may_name_server_call
+
+    confirm, deny = _confirm_tool_patterns(), _auto_deny_tool_patterns()
+    if confirm is None or deny is None:
+        return {}
+    ref = f"@{alias}".lower()
 
     def reaches(pattern: str) -> bool:
         text = pattern.strip().lower().removeprefix("running: ")
         named, slash, _ = text.partition("/")
-        ref = f"@{alias}".lower()
         if slash:
             return fnmatchcase(ref, named)
         return may_match_spelling(text, (), (f"{ref}/",))
 
-    patterns = [] if held else _operator_patterns()
-    hooks = [p for p in patterns if set("*?[") & set(p) and reaches(p)]
+    def asks(pattern: str) -> bool:
+        heads = (f"{ref}/", f"running: {ref}/")
+        return may_match_spelling(pattern.strip().lower(), (ref,), heads)
+
+    holds = [*filter(asks, confirm), *(p for p in deny if may_name_server_call(p, alias))]
+
+    def held(tool: str) -> bool:
+        """Whether one pattern holds each name *tool* stands for: only its ``*`` takes the
+        character put there for a wildcard. One with ``?`` or a class may leave some out."""
+        asked = (f"@{alias}/{tool}", f"Running: @{alias}/{tool}", f"@{alias}")
+        refused = (*asked, f"mcp__{alias}__{tool}", tool)
+        return any(
+            _tool_matches(pattern, name)
+            for patterns, names in ((confirm, asked), (deny, refused))
+            for pattern in patterns
+            if not set("?[") & set(pattern)
+            for name in names
+        )
+
+    found: dict[str, list[str]] = {}
+    for pattern in _operator_patterns():
+        glob = _tool_glob(pattern, alias)
+        # With no server of its own, a pattern can match through the server's name.
+        words = re.split(r"[*?\[\]]+", pattern.strip().lower())
+        if "/" not in pattern and any(w and w in f"running: {ref}/" for w in words):
+            glob = _WHOLE_SERVER
+        if not set("*?[") & set(pattern) or not reaches(pattern):
+            continue
+        if not held(re.sub(r"\[[^\]]*\]|[*?]", "\0", glob)):
+            but = [p for p in holds if _may_overlap(_tool_glob(p, alias), glob)]
+            found[pattern] = list(dict.fromkeys(but))
+    return found
+
+
+def _later_by_rules(alias: str) -> tuple[dict[str, list[str]], list[Path]]:
+    """The same for the default agent's own ``permissions``, and its files: each wildcard with
+    what its rule leaves out and what a rule that asks or refuses takes from it."""
+    from kiro_crew.agent_sdk import kas_session_spec, mcp_runs_unasked
+
     agent, files, spec = _default_agent_spec()
     block = spec.get("permissions")
-    rules = block.get("rules") if isinstance(block, dict) else None
-    written = [
-        pattern
-        for rule in (rules if isinstance(rules, list) else [])
-        if isinstance(rule, dict) and isinstance(rule.get("match"), list)
-        for pattern in rule["match"]
-        if isinstance(pattern, str) and "*" in pattern
+    listed = block.get("rules") if isinstance(block, dict) else None
+    rules = [
+        {**rule, **{key: _texts(rule.get(key)) for key in ("match", "exclude")}}
+        for rule in (listed if isinstance(listed, list) else [])
+        if isinstance(rule, dict)
     ]
-    listed = spec.get("allowedTools")
-    others = [e for e in (listed if isinstance(listed, list) else []) if not _tool_part(e, alias)]
-    rest = {**spec, "allowedTools": others}
-    if isinstance(block, dict) and isinstance(rules, list):
-        # Exceptions can take the name tried below and not another one, or the other way round.
-        # So a rule that holds tools back with exceptions hides no pattern, and one that allows
-        # with exceptions is read with a single one that is no tool's name.
-        sure = [
-            (
-                {**rule, "exclude": [f"{alias}/-"]}
-                if isinstance(rule, dict) and rule.get("exclude")
-                else rule
-            )
-            for rule in rules
-            if not (
-                isinstance(rule, dict) and rule.get("exclude") and rule.get("effect") != "allow"
-            )
-        ]
-        rest["permissions"] = {**block, "rules": sure}
-    runs, _, _ = mcp_runs_unasked(kas_session_spec(agent, rest), alias, agent)
+    granted = spec.get("allowedTools")
+    others = [e for e in (granted if isinstance(granted, list) else []) if not _tool_part(e, alias)]
+    # Exceptions can take the name tried below and not another one, or the other way round.
+    rest = kas_session_spec(agent, {**spec, "allowedTools": others})
+    runs, _, _ = mcp_runs_unasked(rest, alias, agent, exceptions=False)
+    runs_now, _, _ = mcp_runs_unasked(rest, alias, agent)
 
     def later_name(pattern: str) -> str:
         """A tool of this server that only *pattern*'s ``*`` takes, or ``""``."""
@@ -580,18 +635,70 @@ def later_exceptions(server: str) -> tuple[list[str], list[str]]:
             return tail.replace("*", _UNSEEN_TOOL)
         return _UNSEEN_TOOL if fnmatchcase(f"{alias}/{_UNSEEN_TOOL}", pattern) else ""
 
-    # Kiro Agent's own reading of each rule, asked for one name the pattern takes.
-    named = [p for p in written if (name := later_name(p)) and runs(name)]
+    def touches(other: str, pattern: str) -> bool:
+        return _may_overlap(other, f"{alias}/*") and _may_overlap(other, pattern)
+
+    held = [
+        p
+        for r in rules
+        if r.get("effect") != "allow" and not r["exclude"]
+        for p in r["match"]
+        if r.get("capability") == "mcp"
+    ]
+    # An allow for more than MCP, or with no ``match``, does not travel.
+    allows = [r for r in rules if (r.get("effect"), r.get("capability")) == ("allow", "mcp")]
+    operator = _operator_allows(alias)
+    found: dict[str, list[str]] = {}
+    exact: dict[str, list[str]] = {}
+    for pattern in dict.fromkeys(p for rule in rules for p in rule["match"] if "*" in p):
+        if not (name := later_name(pattern)) or not runs(name):
+            continue
+        by = [r["exclude"] for r in allows if pattern in r["match"]]
+        # Two rules with one pattern leave out only what both of them do.
+        but = [
+            p
+            for p in (by[0] if by else [])
+            if all(p in left_out for left_out in by)
+            and not operator.tool(p.removeprefix(f"{alias}/"))
+        ]
+        found[pattern] = [p for p in dict.fromkeys([*but, *held]) if touches(p, pattern)]
+        # A tool left out here that another rule lets run by its name is named by itself.
+        for rule in allows:
+            for one in rule["match"]:
+                if "*" not in one and runs_now(one.removeprefix(f"{alias}/")):
+                    if any(_may_overlap(one, p) and p not in rule["exclude"] for p in but):
+                        exact[one] = []
+    return {**found, **exact}, files
+
+
+def _texts(value: Any) -> list[str]:
+    """The strings of a list read from a file, none for anything else."""
+    return [text for text in value if isinstance(text, str)] if isinstance(value, list) else []
+
+
+def later_exceptions(server: str) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """``(patterns, where, but)``: the wildcards outside this page that can approve a tool
+    *server* gains later whatever :func:`set_later` saved, the files or settings that hold them,
+    and for each pattern the ones that hold some of its tools back (blocking I/O). They are
+    ``hooks.auto_approve_tools`` and the default agent's own ``permissions``."""
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    alias = mcp_server_alias(server)
+    hooks = _later_by_hooks(alias)
+    named, files = _later_by_rules(alias)
     where = [_operator_source()] if hooks else []
-    return list(dict.fromkeys([*hooks, *named])), where + (
-        list(map(_source, files)) if named else []
+    found = {**hooks, **named}
+    return (
+        list(found),
+        where + (list(map(_source, files)) if named else []),
+        {pattern: but for pattern, but in found.items() if but},
     )
 
 
-def _checked_tools(server: str) -> list[str]:
+def _checked_tools(server: str) -> list[str] | None:
     """The tools the last check since the gateway started listed for *server* as the agent
-    spec sets it up: one from before its command, address or a sent value changed can be
-    another server's."""
+    spec sets it up, ``None`` with no such check: one from before its command, address or a
+    sent value changed can be another server's. An empty list is a server that has none."""
     from kiro_crew.mcp_discovery import list_servers
     from kiro_crew.mcp_discovery_probe_state import (
         _probe_identity,
@@ -602,12 +709,12 @@ def _checked_tools(server: str) -> list[str]:
     checked = probe_metadata(server)
     row = next((row for row in list_servers() if row.name == server), None)
     if checked is None or row is None or _probe_identity(row) != checked.identity:
-        return []
+        return None
     # Another header or env value can name another tenant's tools, and a check that failed
     # keeps the list of the one before it.
     if _probe_keys(row) != checked.keys or checked.status != "ok":
-        return []
-    return [name for name in checked.tools if isinstance(name, str) and tool_named(server, name)]
+        return None
+    return [name for name in checked.tools if isinstance(name, str)]
 
 
 def tool_named(server: str, name: str) -> bool:
@@ -635,6 +742,30 @@ def _set_up_alike(mount: Any, entry: dict[str, Any], alias: str) -> bool:
     return _one_launch(mounted, launch(entry), alias, mount=True, managed=True)
 
 
+def _only_by_spec(server: str, alias: str, tools: list[str]) -> list[str]:
+    """Those of *tools* that run without a card now, and by nothing but the agent spec."""
+    from kiro_crew.agent_sdk import kas_session_spec, mcp_runs_unasked
+    from kiro_crew.dashboard.always_allow_tool import list_grants
+
+    if not tools:
+        return []
+    agent, _, spec = _default_agent_spec()
+    granted = spec.get("allowedTools")
+    others = [e for e in (granted if isinstance(granted, list) else []) if not _tool_part(e, alias)]
+    runs, _, _ = mcp_runs_unasked(kas_session_spec(agent, spec), alias, agent)
+    rest = kas_session_spec(agent, {**spec, "allowedTools": others})
+    still_runs, _, _ = mcp_runs_unasked(rest, alias, agent)
+    operator = _operator_allows(alias)
+    listed = {ref.lower() for ref in list_grants()}
+    return [
+        name
+        for name in dict.fromkeys(tools)
+        if runs(name)
+        and not (still_runs(name) or operator.tool(name))
+        and f"@{server}/{name}".lower() not in listed
+    ]
+
+
 def set_later(server: str, ask: bool, still: Callable[[], bool]) -> None:
     """Save whether a tool *server* gains later asks first; :func:`later_holds` follows.
 
@@ -644,8 +775,11 @@ def set_later(server: str, ask: bool, still: Callable[[], bool]) -> None:
     which of them a person chose. Lists that cannot be read are replaced, with no tool
     approved.
     Blocking; run under the MCP config file lock. :class:`NoToolList`, with nothing written,
-    when the tools have to be told apart and :func:`_checked_tools` has none: the list kept
-    across restarts can be cut short.
+    when the tools have to be told apart and :func:`_checked_tools` knows of no check: the
+    list kept across restarts can be cut short. :class:`SpecBehind` where the grants to tell
+    them apart by were written from such a list, and :class:`NameNotKept` when a tool that runs
+    now would ask: both with nothing written. So is :class:`NoToolsNow`, for a server that
+    lists none, unless the switch goes on where no check ever listed one.
     *still* as in :func:`ask_first`.
     """
     from kiro_crew.agent import AGENT_FILENAME, agents_spec_lock, kiro_agents_dir_path
@@ -662,7 +796,9 @@ def set_later(server: str, ask: bool, still: Callable[[], bool]) -> None:
         chosen_tools,
         tool_choice_unreadable,
     )
+    from kiro_crew.mcp_tool_names_store import SURE_TOOLS, remembered_tool_names
     from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.platform.operator_deny_grants import built_without_list, grant_can_name
     from kiro_crew.user_json import loads_mcp_config
 
     alias = mcp_server_alias(server)
@@ -676,12 +812,16 @@ def set_later(server: str, ask: bool, still: Callable[[], bool]) -> None:
         if entry is None or mcp_entry_is_muted(entry) or mcp_entry_is_muted(mount):
             raise NotOffered(server)
         # Read under the locks, so no rebuild can change the server between the two looks.
-        listed_tools = _checked_tools(server) if _set_up_alike(mount, entry, alias) else []
+        checked = _checked_tools(server) if _set_up_alike(mount, entry, alias) else None
+        listed_tools = [name for name in checked or [] if tool_named(server, name)]
         unreadable = tool_choice_unreadable(entry)
         applied = not ask or not _wider_grant(server, cfg, alias, entry)
         if not unreadable and applied and _asks_later(entry) is ask:
             return
         runs = [] if unreadable else chosen_tools(entry)
+        # Tools it had can come back, and no list says for certain which of them asked.
+        if checked == [] and (not ask or runs):
+            raise NoToolsNow(f"{server} lists no tools")
         if runs is None:
             held = cfg.get("allowedTools")
             parts = [
@@ -689,12 +829,35 @@ def set_later(server: str, ask: bool, still: Callable[[], bool]) -> None:
                 for grant in (held if isinstance(held, list) else [])
                 if (part := _tool_part(grant, alias))
             ]
-            if parts and not listed_tools:
+            asks = ask_tools(entry)
+            if checked is None and (parts or asks is not None):
                 raise NoToolList(f"no tool list is known for {server}")
+            # Any of these says that it had tools, whose approvals an empty list would drop.
+            had = asks is not None or any(part != _WHOLE_SERVER for part in parts)
+            if checked == [] and (had or remembered_tool_names(server)):
+                raise NoToolsNow(f"{server} lists no tools")
+            # With an Ask list the spec names each other tool, so one written from the names
+            # kept across a restart lacks those that were lost or cut off.
+            if asks is not None and built_without_list(alias):
+                lacks = set(_asks_already(server, parts, listed_tools)) - set(asks)
+                if lacks and (not parts or len(listed_tools) > SURE_TOOLS):
+                    raise SpecBehind(f"the agent spec has no tool list for {server}")
             # Only what the server has now: a grant for a name it lacks is a later tool's.
             # A tool on the Ask list asks, also where no rebuild has applied that yet.
-            asked = ask_tools(entry) or ()
-            runs = [n for n in listed_tools if covers(parts, n) and n not in asked]
+            off = mount.get("disabledTools") if isinstance(mount, dict) else None
+            no_matter = {*(asks or ()), *_texts(off)}
+            lost = [
+                n
+                for n in checked or []
+                if covers(parts, n) and n not in no_matter and not grant_can_name(alias, n)
+            ]
+            if ask and (lost := _only_by_spec(server, alias, lost)):
+                raise NameNotKept(lost)
+            runs = [
+                n
+                for n in listed_tools
+                if covers(parts, n) and n not in (asks or ()) and grant_can_name(alias, n)
+            ]
         if not ask and not listed_tools:
             raise NoToolList(f"no tool list is known for {server}")
         if not still():

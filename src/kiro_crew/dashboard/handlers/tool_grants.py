@@ -24,6 +24,9 @@ from kiro_crew.dashboard import agent_spec_grants, always_allow_tool
 
 logger = logging.getLogger(__name__)
 
+#: How many tools a refusal names before it says there are more.
+_TOOLS_NAMED = 10
+
 
 def _list_refusal(server: str) -> str:
     """Overlay ownership blocks removal even when another rule blocks additions."""
@@ -43,7 +46,9 @@ def _snapshot(server: str, tool: str = "") -> dict:
     settings to change for that, and ``askRefusal`` a code when that is all of them.
     ``askLater`` is whether a tool the server gains later asks first, ``None`` where the page
     does not decide it, ``laterAllowedBy`` the patterns outside the page that approve one
-    all the same while it is on, ``laterAllowedIn`` the files or settings that hold them, and ``choicesUnreadable`` whether its saved tool lists are damaged.
+    all the same while it is on, ``laterAllowedIn`` the files or settings that hold them,
+    ``laterAllowedBut`` what holds some of a pattern's tools back, by pattern, and
+    ``choicesUnreadable`` whether its saved tool lists are damaged.
     """
     out: dict = {"grants": [{"ref": ref} for ref in always_allow_tool.list_grants()]}
     if server:
@@ -56,8 +61,10 @@ def _snapshot(server: str, tool: str = "") -> dict:
         locked = bool(held.tools) and held.locked == held.tools
         out["askRefusal"] = agent_spec_grants.ASK_REFUSAL_ALLOWED_ELSEWHERE if locked else ""
         out["askLater"], out["choicesUnreadable"] = agent_spec_grants.later_tools(server)
-        by, where = agent_spec_grants.later_exceptions(server) if out["askLater"] else ([], [])
-        out["laterAllowedBy"], out["laterAllowedIn"] = by, where
+        by, where, but = (
+            agent_spec_grants.later_exceptions(server) if out["askLater"] else ([], [], {})
+        )
+        out["laterAllowedBy"], out["laterAllowedIn"], out["laterAllowedBut"] = by, where, but
     return out
 
 
@@ -208,8 +215,11 @@ async def api_tool_grants_later(request: web.Request) -> web.Response:
     Whether a tool the server gains later asks first. Idempotent; the tools it has now keep
     running or asking as they do. The owner's and an admitted Shared Crew teammate's, as
     Ask is. Refused with 409 ``allowed_elsewhere`` where the page does not decide it (a server
-    it did not add, one that is off, another setting that allows every tool) and
-    ``no_tool_list`` when no check has listed the tools.
+    it did not add, one that is off, another setting that allows every tool),
+    ``no_tool_list`` when no check has listed the tools, ``no_tools_now`` when the last one
+    found none (but the switch goes on where none was ever listed), ``new_chat_first`` while
+    the agent spec was built without the tools' names, and ``tool_name_not_kept``, with the
+    names as ``tools``, when a tool that runs unasked now could not stay that way.
     """
     op = "security.tool_grants.later"
     from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
@@ -254,6 +264,28 @@ async def api_tool_grants_later(request: web.Request) -> web.Response:
     except agent_spec_grants.NotOffered:
         return always_allow_tool.refuse(
             request, op, elsewhere, "the server is off or not the page's own", 409, ref=server
+        )
+    except agent_spec_grants.NameNotKept as exc:
+        shown = ", ".join(
+            [*exc.tools[:_TOOLS_NAMED], *(["..."] if exc.tools[_TOOLS_NAMED:] else [])]
+        )
+        return always_allow_tool.refuse(
+            request,
+            op,
+            "tool_name_not_kept",
+            "the names of some always allowed tools cannot be kept",
+            409,
+            ref=server,
+            tools=shown,
+        )
+    except agent_spec_grants.NoToolsNow:
+        return always_allow_tool.refuse(
+            request, op, "no_tools_now", "the server lists no tools now", 409, ref=server
+        )
+    except agent_spec_grants.SpecBehind:
+        # Not rebuilt here: a refused request gives no tool a grant. A chat's start does it.
+        return always_allow_tool.refuse(
+            request, op, "new_chat_first", "the agent spec has no tool list yet", 409, ref=server
         )
     except agent_spec_grants.NoToolList:
         return always_allow_tool.refuse(

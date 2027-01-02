@@ -5828,7 +5828,18 @@ change card, and the server is written to the template's additions record
   asks on the Ask list, so only later tools change; both ways,
   telling the tools apart needs a check of the server as it is set up now, made since the
   gateway started (`_checked_tools`), because the list kept across restarts can be cut short
-  and one from before an edit is another server's. GET answers the
+  and one from before an edit is another server's. A check that found no tools counts: the
+  page shows the switch there too, and turning it on saves an empty list. A server that had
+  tools before, and one where it is to go off, answers 409 `no_tools_now` while it lists none:
+  its tools can come back, and which of them asked is not known. Until the first check after a
+  restart the saved list itself says which tools to grant. A server with an Ask list whose
+  spec was built without some of its tool names (none were kept, or the list was cut) answers
+  409 `new_chat_first`: the next chat's start rebuilds the spec, so the page shows each tool's
+  rule before the next try saves it, and the refused request itself grants nothing. Turning it on answers 409 `tool_name_not_kept`, with the names in
+  `tools`, and writes nothing while a tool that runs unasked has a name no single grant holds
+  (`docs:search`, `files/read`: `operator_deny_grants.grant_can_name`), unless that tool is off
+  or another setting lets it run as well.
+  GET answers the
   switch as `askLater`: true for any stamped entry with no Ask list, a card-added one included,
   unless the spec still grants more than single tools, or one that is not on the saved list (a
   saved choice no rebuild has applied, or a grant somebody wrote; one written with a space before
@@ -5839,7 +5850,10 @@ change card, and the server is written to the template's additions record
   narrower wildcard in `hooks.auto_approve_tools` (`@notes/read_*`) or in the default agent's
   own `permissions` is the owner's rule and keeps approving what it names; GET lists those as
   `laterAllowedBy`, with the files as `laterAllowedIn` (`later_exceptions`), and the page names
-  both under the switch while it is on. The
+  both under the switch while it is on. `laterAllowedBut` names, by pattern, what holds some of
+  its tools back: a `hooks.confirm_tools` or `hooks.auto_deny_tools` pattern, the rule's own
+  `exclude`, or another rule of that agent that asks or refuses. A pattern held back whole is
+  not listed. The
   route refuses those with 409 `allowed_elsewhere`, a server that is off too, because it holds
   no grant to tell its tools apart by, and answers 409 `no_tool_list` as Ask does.
 - **A tool list that cannot be read approves nothing.** An Ask or chosen list that is not a

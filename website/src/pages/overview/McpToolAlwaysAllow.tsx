@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
 import { api } from '../../api/client'
-import { apiErrorCode } from '../../api/apiError'
+import { apiErrorCode, apiErrorField } from '../../api/apiError'
 import type { McpToolGrants } from '../../api/client/mcp'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
@@ -83,7 +83,8 @@ class ToolStillAllowed extends Error {}
 export function toolGrantErrorText(error: unknown, server: string, otherwise: string): string {
   if (error instanceof ToolStillAllowed) return error.message
   const code = apiErrorCode(error)
-  return code === 'set_elsewhere' || code === 'allowed_elsewhere' || code === 'no_tool_list' ? refusalText(code, server) : otherwise
+  return code === 'set_elsewhere' || code === 'allowed_elsewhere' || code === 'no_tool_list' || code === 'no_tools_now' || code === 'new_chat_first' || code === 'tool_name_not_kept'
+    ? refusalText(code, server, apiErrorField(error, 'tools')) : otherwise
 }
 
 /** Take a tool's Always allow away, going by what the gateway holds now: another tab
@@ -118,8 +119,10 @@ export function McpToolGrantsNote({ server }: { server: string }) {
 /** Whether a tool the server gains later asks first, above its tool list. The tools it has
  *  now keep their rules. The switch shows only where the gateway says this page decides
  *  it, the note about damaged choices always. */
-export function McpLaterTools({ server, locked = false, handOff = true }: {
+export function McpLaterTools({ server, noTools = false, locked = false, handOff = true }: {
   server: string
+  /** The last check listed none, so there are no rules below to keep. */
+  noTools?: boolean
   locked?: boolean
   /** Off where leaving the page would lose a draft it cannot see. */
   handOff?: boolean
@@ -138,8 +141,12 @@ export function McpLaterTools({ server, locked = false, handOff = true }: {
   const offered = typeof data?.askLater === 'boolean'
   if (!data || (!offered && !data.choicesUnreadable)) return null
   const label = i18nT('pages.overview.mcpTab.ask_later')
-  const except = data.askLater && data.laterAllowedBy?.length
-    ? i18nT('pages.overview.mcpTab.ask_later_except', { patterns: fmtList(data.laterAllowedBy), setting: fmtList(data.laterAllowedIn ?? []) }) : ''
+  const named = (data.laterAllowedBy ?? []).map(pattern => {
+    const but = data.laterAllowedBut?.[pattern]
+    return but?.length ? i18nT('pages.overview.mcpTab.ask_later_pattern_but', { pattern, but: fmtList(but) }) : pattern
+  })
+  const except = data.askLater && named.length
+    ? i18nT('pages.overview.mcpTab.ask_later_except', { patterns: fmtList(named), setting: fmtList(data.laterAllowedIn ?? []) }) : ''
   const unreadable = [i18nT('pages.overview.mcpTab.choices_unreadable'), offered && !locked && i18nT('pages.overview.mcpTab.choices_unreadable_fix', { label })].filter(Boolean).join(' ')
   return (
     <div className="mb-1.5" data-testid="mcp-later-tools">
@@ -148,7 +155,7 @@ export function McpLaterTools({ server, locked = false, handOff = true }: {
         <span className="flex items-center gap-1">
           <label htmlFor={id} className="text-[13px] text-text">{label}</label>
           {/* Not over choices that cannot be read: turning it on then makes the tools ask. */}
-          {!data.choicesUnreadable && <InfoTip placement="top" text={i18nT('pages.overview.mcpTab.ask_later_hint')} />}
+          {!data.choicesUnreadable && !noTools && <InfoTip placement="top" text={i18nT('pages.overview.mcpTab.ask_later_hint')} />}
         </span>
         <Toggle id={id} checked={!!data.askLater} disabled={locked} busy={save.isPending} describedBy={except ? exceptId : undefined} onChange={ask => save.mutate(ask)} />
       </div>}

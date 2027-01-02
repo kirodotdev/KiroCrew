@@ -57,10 +57,10 @@ export default function McpToolsPanel({ server, tools, disabledTools, offInFile,
       <h4 id={headingId} className="m-0 mb-1.5 text-[13px] font-semibold text-text-strong">
         {i18nT('pages.mcpServers.tools')} <span className="ml-1 font-normal text-muted">{fmtNumber(tools.length)}</span>
       </h4>
-      {notice}
+      {tools.length > 0 && notice}
       <McpToolGrantsNote server={server} />
-      <McpLaterTools server={server} locked={locked} />
-      <div className="overflow-hidden rounded-lg border border-border">
+      <McpLaterTools server={server} noTools={!tools.length} locked={locked} />
+      {tools.length > 0 && <div className="overflow-hidden rounded-lg border border-border">
         {shown.map(t => (
           <ToolLine
             key={t}
@@ -78,7 +78,7 @@ export default function McpToolsPanel({ server, tools, disabledTools, offInFile,
             {i18nT('pages.mcpServers.show_all_tools', { n: fmtNumber(tools.length) })}
           </Btn>
         )}
-      </div>
+      </div>}
     </section>
   )
 }

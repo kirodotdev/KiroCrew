@@ -198,10 +198,10 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
         {!builtinLocked && <Fact label={i18nT('pages.mcpServers.fact_bots')}>{i18nT('pages.mcpServers.bots_note')}</Fact>}
       </dl>
       <McpRowClientSecret server={s} linked={linked} onDraftChange={onSecretDraft} />
-      {listsTools && s.tools && (
+      {listsTools && (
         <McpToolsPanel
           server={s.name}
-          tools={s.tools}
+          tools={s.tools ?? []}
           disabledTools={s.disabledTools || []}
           offInFile={s.disabledToolsShared || []}
           pendingTools={pendingTools}

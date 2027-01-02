@@ -36,9 +36,10 @@ vi.mock('../../api/client', () => ({
 vi.mock('../../i18n/t', async importOriginal => {
   const orig = await importOriginal<typeof import('../../i18n/t')>()
   // A rule is named after its tool and one reason after its source, one after its server, so those keys keep the names.
-  const named = ['pages.mcpServers.tool_rule_for', 'pages.overview.mcpTab.ask_refused_by_source', 'pages.overview.mcpTab.ask_refused_no_tool_list']
-  return { ...orig, i18nT: (key: string, opts?: { tool?: string; source?: string; server?: string }) =>
-    named.includes(key) ? `${key} ${opts?.tool ?? opts?.source ?? opts?.server}` : key }
+  const named = ['pages.mcpServers.tool_rule_for', 'pages.overview.mcpTab.ask_refused_by_source', 'pages.overview.mcpTab.ask_refused_no_tool_list', 'pages.overview.mcpTab.ask_later_name_not_kept', 'pages.overview.mcpTab.ask_later_except']
+  return { ...orig, i18nT: (key: string, opts?: { tool?: string; source?: string; server?: string; tools?: string; patterns?: string; pattern?: string; but?: string }) =>
+    key === 'pages.overview.mcpTab.ask_later_pattern_but' ? `${opts?.pattern} but ${opts?.but}`
+      : named.includes(key) ? `${key} ${opts?.tool ?? opts?.source ?? opts?.server ?? opts?.tools ?? opts?.patterns}` : key }
 })
 
 import { McpOtherToolGrants, toolGrantRef } from './McpToolAlwaysAllow'
@@ -658,12 +659,45 @@ describe('tools the server gains later', () => {
   it('names the patterns of the owner that still approve later tools, only while it is on', async () => {
     grants.mockResolvedValue(answer({ askLater: true, laterAllowedBy: ['@notes/re*'] }))
     const view = wrap(<ToolList />)
-    expect(await later()).toHaveAccessibleDescription('pages.overview.mcpTab.ask_later_except')
+    expect(await later()).toHaveAccessibleDescription('pages.overview.mcpTab.ask_later_except @notes/re*')
     view.unmount()
     grants.mockResolvedValue(answer({ laterAllowedBy: ['@notes/re*'] }))
     wrap(<ToolList />)
     expect(await later()).not.toHaveAccessibleDescription()
     expect(screen.getByTitle('pages.overview.mcpTab.ask_later_hint')).toBeInTheDocument()
+  })
+
+  it('names beside a pattern what holds some of its tools back', async () => {
+    grants.mockResolvedValue(answer({ askLater: true, laterAllowedBy: ['@notes/*', 'notes/re*'], laterAllowedBut: { '@notes/*': ['@notes/del*'] } }))
+    wrap(<ToolList />)
+    expect(await later()).toHaveAccessibleDescription(/ask_later_except @notes\/\* but @notes\/del\*.*notes\/re\*$/)
+  })
+
+  it('is offered on a server that lists no tools yet, with no list and no rules to keep', async () => {
+    grants.mockResolvedValue(answer({}))
+    wrap(<ToolList tools={[]} notice="a notice about turning a tool off" />)
+    expect(await later()).toBeEnabled()
+    expect(screen.queryByTitle('pages.overview.mcpTab.ask_later_hint')).toBeNull()
+    expect(screen.queryByText('a notice about turning a tool off')).toBeNull()
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it.each([['no_tools_now', 'ask_later_no_tools'], ['new_chat_first', 'ask_later_new_chat']])('says what to do after a refusal: %s', async (code, text) => {
+    grants.mockResolvedValue(answer({ askLater: true }))
+    setLater.mockRejectedValue(new ApiError(409, 'no', JSON.stringify({ error: 'no', code })))
+    wrap(<ToolList tools={[]} />)
+    fireEvent.click(await later())
+    expect(await screen.findByText(`pages.overview.mcpTab.${text}`)).toBeInTheDocument()
+    expect(await later()).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('names the tools whose Always allow cannot be kept', async () => {
+    grants.mockResolvedValue(answer({}))
+    setLater.mockRejectedValue(new ApiError(409, 'no', JSON.stringify({ error: 'no', code: 'tool_name_not_kept', tools: 'docs:search' })))
+    wrap(<ToolList />)
+    fireEvent.click(await later())
+    expect(await screen.findByText('pages.overview.mcpTab.ask_later_name_not_kept docs:search')).toBeInTheDocument()
+    expect(await later()).toHaveAttribute('aria-checked', 'false')
   })
 
   it('says when the choice was not saved', async () => {
