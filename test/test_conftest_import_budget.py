@@ -26,10 +26,11 @@ import pathlib
 import subprocess
 import sys
 
-#: Measured 41 on Linux; the slack (7) and ``platform_compat`` imports (the facade and
+#: Measured 42 on Linux; the slack (7) and ``platform_compat`` imports (the facade and
 #: every carved owner it imports) stay module level because a class and the
-#: collect-ignore hook need them at import.
-_BUDGET = 41
+#: collect-ignore hook need them at import. ``executors`` comes with them and is two
+#: modules, itself and ``cron_pool_calls``, which holds a part of its code.
+_BUDGET = 42
 
 _TEST_DIR = pathlib.Path(__file__).resolve().parent
 
