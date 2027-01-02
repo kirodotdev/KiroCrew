@@ -460,6 +460,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   running ones are kept.
 - **Show Channels**: Off hides Channels from the rail and search. Channels and their agents keep
   running.
+- **Terminal panel**: Off hides the Terminal everywhere and ends every running terminal shell. A
+  `config.local.json` entry can own this switch; change or remove it there.
 - **Font**: Font for the built-in terminal. Pick one installed on the machine you view the
   dashboard from, or type any font name: a Nerd Font renders Powerline and prompt-theme glyphs.
 - **Font size**: Text size in the built-in terminal, in pixels.

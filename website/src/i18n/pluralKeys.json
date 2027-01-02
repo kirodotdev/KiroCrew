@@ -544,5 +544,6 @@
   "pages.connectionsPage.copy_addresses",
   "components.frontmatterCard.heading",
   "components.wakeupsList.title",
-  "components.wakeupsList.chip_count"
+  "components.wakeupsList.chip_count",
+  "pages.settings.displayPanel.terminal_disable_confirm_body"
 ]

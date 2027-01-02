@@ -2706,6 +2706,15 @@
       "guidable": true
     },
     {
+      "id": "display.terminal-panel",
+      "label": "Terminal panel",
+      "tab": "display",
+      "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.enabled",
+      "configKey": "dashboard.terminal.enabled",
+      "searchWords": "turn off the terminal, disable terminal, enable terminal, terminal switch, terminal is off, console, command line, shell panel, hide the terminal button",
+      "guidable": true
+    },
+    {
       "id": "display.theme",
       "label": "Theme",
       "tab": "display",

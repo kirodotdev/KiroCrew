@@ -12,6 +12,7 @@ import { readModelRouteDerive } from '../../pages/settings/decisionsPreview'
 import { drawnPointSwitches, type SettingsSearchGovernance } from './settingsSearchCore'
 import { useCanSetApprovalModes } from '../approvalModeGate'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { useTerminalHostOwner } from '../TerminalOffNotice'
 
 /**
  * The governance answers every settings search reads (the command palette,
@@ -127,8 +128,10 @@ export function useSettingsSearchGovernance(
   const approvalModesShown = useCanSetApprovalModes(false, { fetch })
   // The gateway refuses the phone card's read to anyone but the owner, so it draws nothing for them.
   const phoneAccessShown = !useViewerIsNotOwner(undefined, fetch).notOwner
+  // The gate DisplayPanel draws the Terminal panel switch by.
+  const terminalSwitchShown = useTerminalHostOwner({ fetch })
   return useMemo(
-    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, phoneAccessShown, decisionsSwitchesDrawn }),
-    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, phoneAccessShown, decisionsSwitchesDrawn],
+    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, phoneAccessShown, terminalSwitchShown, decisionsSwitchesDrawn }),
+    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, phoneAccessShown, terminalSwitchShown, decisionsSwitchesDrawn],
   )
 }

@@ -10,9 +10,11 @@ import { useThemeSheetsPrewarm } from '../../hooks/themeSheetsPrewarm'
 import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
 import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle, SettingsLearnMore } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
+import { useTerminalHostOwner } from '../../components/TerminalOffNotice'
 import SimpleSelect from '../../components/SimpleSelect'
 import InfoTip from '../../components/InfoTip'
 import { Btn, Input } from '../../components/ui'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
 import Modal from '../../components/Modal'
 import { isElectron } from '../../lib/electron'
@@ -39,6 +41,9 @@ import { isFontInstalled, monospaceFontStack, proportionalFontStack } from '../.
 import { i18nT } from '../../i18n/t'
 import { CrewIndicatorSetting } from './CrewIndicatorSetting'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { publishTerminalEnabled, useTrustedTerminalAnswer } from '../../hooks/useTerminalEnabled'
+import { LockedByPolicyBadge } from '../../components/settingRef/LockedByPolicyBadge'
+import { withDeadline } from '../../lib/withDeadline'
 import { ThemeDroppedRulesNotice } from './ThemeDroppedRulesNotice'
 import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
@@ -98,9 +103,11 @@ function StatusIndicator({ label }: { label: string }) {
 }
 
 
+/** The locked-by-policy note under the Terminal panel switch, which its description points at. */
+const TERMINAL_LOCKED_NOTE_ID = 'terminal-locked-note'
 const CONTRAST_SETTING = SETTINGS_REGISTRY.find(e => e.id === 'display.contrast')
 
-export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
+export function DisplayPanel({ basePath, embed = false }: { basePath?: string; embed?: boolean } = {}) {
   const ime = useImeGuard()
   const { resolved: resolvedLanguage } = useLanguage()
   const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
@@ -285,7 +292,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       expand_linked_items?: boolean
       command_bar_enabled?: boolean
       milestones_enabled?: boolean
-      terminal?: { shell?: string; completion?: { enabled?: boolean }; reuse_current?: boolean; external_app?: string }
+      terminal?: { enabled?: boolean; shell?: string; completion?: { enabled?: boolean }; reuse_current?: boolean; external_app?: string }
       remote_editor?: { editor?: string; host?: string }
     }
   }
@@ -380,6 +387,81 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   // unavailable instead, with the stored value left untouched. A non-owner
   // reads the platform as unknown and keeps the plain switch.
   const completionUnavailable = useGatewayPlatform() === 'windows'
+
+  // The whole Terminal panel (dashboard.terminal.enabled), owner-only. The
+  // gateway keeps the switch, the shell and the external app for the owner
+  // (`config.security` in `OWNER_RULES`), and refuses all three through a relayed
+  // Remote Crew pane, so there the switch is hidden and those two rows are read-only. A missing
+  // key reads as on and any falsy value as off, the backend's rule. The accepted value is
+  // also written into the `terminal-enabled` query cache, whose mirror in the
+  // shell hides or shows this tab's rail and dock at once, and the list route is
+  // then asked again (the shell's restore probe is the query's active observer),
+  // since only it knows a policy lock. The PATCH expires the gateway's 30 s gate
+  // answer before it returns, so that read answers the written value.
+  const viewerIsOwner = useTerminalHostOwner()
+  // A security policy that refuses the terminal locks the switch; the list route
+  // says so, and a refused enable (403 below) says so too. A failed read is no
+  // ruling: the switch then shows the stored value and a real lock answers 403.
+  const lockAnswer = useTrustedTerminalAnswer().answer
+  const terminalLocked = lockAnswer?.enabled === false && lockAnswer.locked_by_policy === true
+  const terminalCfgEnabled = mcQ.data?.dashboard?.terminal?.enabled
+  const serverTerminalEnabled = terminalCfgEnabled === undefined ? true : !!terminalCfgEnabled
+  const shownTerminalEnabled = overlay.shown('dashboard.terminal.enabled', serverTerminalEnabled)
+  const [terminalEnabledError, setTerminalEnabledError] = useState<string | null>(null)
+  const { confirm: confirmTerminalOff, confirmDialog: terminalOffDialog } = useConfirm()
+  const [countingShells, setCountingShells] = useState(false)
+  const terminalEnabledMut = useMutation(overlay.mutationOpts<boolean>({
+    queryKey: ['kirocrewConfig'],
+    mutationFn: async (value: boolean) => {
+      const d = await api.patchConfig('dashboard.terminal.enabled', value)
+      qc.setQueryData(['terminal-enabled'], { enabled: value, sessions: [] })
+      await qc.invalidateQueries({ queryKey: ['terminal-enabled'] })
+      return d
+    },
+    path: () => 'dashboard.terminal.enabled',
+    displayValue: v => v,
+    applyToCache: (cached, value) =>
+      setConfigPathValue(cached as KirocrewCfg, 'dashboard.terminal.enabled', value),
+    onFailure: e => {
+      const code = e instanceof ApiError ? parseErrorCode(e.body) : undefined
+      if (code === 'terminal_locked_by_policy') {
+        void publishTerminalEnabled(qc, { enabled: false, locked_by_policy: true, sessions: [] })
+        setTerminalEnabledError(null)
+        return
+      }
+      setTerminalEnabledError(i18nT(
+        code === 'config_overlay_owned'
+          ? 'pages.settings.displayPanel.terminal_enabled_overlay_owned'
+          : 'pages.settings.displayPanel.terminal_enabled_save_failed',
+      ))
+    },
+    onSupersede: () => setTerminalEnabledError(null),
+  }))
+  // Off ends every running shell, so the switch always asks first. The gateway
+  // registry's count (the cross-window truth, not this tab's tabs) only picks
+  // the wording: the list skips a shell that is still opening, so zero, like a
+  // look that fails or is refused, uses the form that names no number.
+  const askToDisableTerminal = async () => {
+    let count: number | null = null
+    setCountingShells(true)
+    try {
+      const j = await withDeadline(10_000, undefined, async s => {
+        const r = await api.terminalSessions(s)
+        return r.ok ? r.json() : null
+      })
+      const alive = Array.isArray(j?.sessions) ? j.sessions.filter((x: { alive?: unknown }) => x?.alive === true).length : 0
+      if (alive > 0) count = alive
+    } catch { /* cannot rule: the form that names no number */ }
+    setCountingShells(false)
+    const off = await confirmTerminalOff({
+      title: i18nT('pages.settings.displayPanel.terminal_disable_confirm_title'),
+      body: count === null
+        ? i18nT('pages.settings.displayPanel.terminal_disable_confirm_body_unknown')
+        : i18nT('pages.settings.displayPanel.terminal_disable_confirm_body', { count }),
+      confirmLabel: i18nT('pages.settings.displayPanel.terminal_disable_confirm_ok'),
+    })
+    if (off) terminalEnabledMut.mutate(false)
+  }
 
   // Run-in-terminal tab reuse (dashboard.terminal.reuse_current). Server-side
   // and off by default — the run-in-terminal handler reads it on each click, so
@@ -1056,6 +1138,29 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           return (
       <SettingsSection title={i18nT('pages.settings.displayPanel.terminal')}>
         <SettingsCard>
+          {!embed && viewerIsOwner && (
+            <>
+              <SettingsToggle
+                label={i18nT('pages.settings.displayPanel.terminal_enabled')}
+                checked={shownTerminalEnabled && !terminalLocked}
+                onChange={v => { if (v) terminalEnabledMut.mutate(true); else void askToDisableTerminal() }}
+                disabled={!mcQ.isSuccess || terminalEnabledMut.isPending || terminalLocked || countingShells}
+                describedBy={terminalLocked ? TERMINAL_LOCKED_NOTE_ID : undefined}
+                configKey="dashboard.terminal.enabled"
+              />
+              {terminalLocked && (
+                <div id={TERMINAL_LOCKED_NOTE_ID} className="flex items-center gap-2 text-[12px] text-muted" data-testid="terminal-locked-note">
+                  <LockedByPolicyBadge />
+                  <span>{i18nT('components.lockedByPolicyBadge.tooltip')}</span>
+                </div>
+              )}
+              {/* No hand-off: `shellDraft` and `installValue` further down this
+                  panel are unsaved local state, and the hand-off's navigation
+                  unmounts the whole panel with them. */}
+              <ErrorNotice message={terminalEnabledError} variant="inline" />
+              {terminalOffDialog}
+            </>
+          )}
           {/* Detected families, not free text alone: the fonts that matter are the
               ones installed on the machine RENDERING the terminal, which is the
               browser's machine — xterm rasterizes client-side while the pty lives on
@@ -1153,7 +1258,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               value={shellDraft ?? shownShell}
               onChange={setShellDraft}
               onBlur={commitShell}
-              disabled={shellMut.isPending || !mcQ.isSuccess}
+              disabled={shellMut.isPending || !mcQ.isSuccess || !viewerIsOwner}
               configKey="dashboard.terminal.shell"
               aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
             />
@@ -1188,25 +1293,28 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice message={reuseCurrentError} variant="inline" />
           {showExternalAppPicker && (
             <>
-              <SettingsSelect
-                label={i18nT('pages.settings.displayPanel.terminal_external_app')}
-                description={
-                  externalAppsQ.isSuccess && externalApps.length === 0
-                    ? i18nT('pages.settings.displayPanel.terminal_external_app_none_found')
-                    : undefined
-                }
-                value={pickedExternalApp}
-                options={['', ...externalApps.map(a => a.id)]}
-                optionLabels={[i18nT('pages.settings.displayPanel.terminal_external_app_none'), ...externalApps.map(a => a.label)]}
-                onChange={v => externalAppMut.mutate(v)}
-                disabled={
-                  externalAppMut.isPending
-                  || !mcQ.isSuccess
-                  || !externalAppsQ.isSuccess
-                  || (externalApps.length === 0 && pickedExternalApp === '')
-                }
-                configKey="dashboard.terminal.external_app"
-              />
+              <OwnerOnly action="config.security">
+                <SettingsSelect
+                  label={i18nT('pages.settings.displayPanel.terminal_external_app')}
+                  description={
+                    externalAppsQ.isSuccess && externalApps.length === 0
+                      ? i18nT('pages.settings.displayPanel.terminal_external_app_none_found')
+                      : undefined
+                  }
+                  value={pickedExternalApp}
+                  options={['', ...externalApps.map(a => a.id)]}
+                  optionLabels={[i18nT('pages.settings.displayPanel.terminal_external_app_none'), ...externalApps.map(a => a.label)]}
+                  onChange={v => externalAppMut.mutate(v)}
+                  disabled={
+                    externalAppMut.isPending
+                    || !mcQ.isSuccess
+                    || !externalAppsQ.isSuccess
+                    || (externalApps.length === 0 && pickedExternalApp === '')
+                    || !viewerIsOwner
+                  }
+                  configKey="dashboard.terminal.external_app"
+                />
+              </OwnerOnly>
               {/* No hand-off: same unsaved-draft reason as the toggles above. */}
               <ErrorNotice message={externalAppError} variant="inline" />
               {/* A failed detection is reported, never shown as "nothing

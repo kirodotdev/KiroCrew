@@ -11,6 +11,7 @@
  * theme/font observers, and the teardown + delete-session exports.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { api } from '../api/client'
 import { screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
 import { renderWithProviders, renderHookWithProviders } from './helpers'
 import { i18nT } from '../i18n/t'
@@ -171,12 +172,14 @@ const registry = vi.hoisted(() => ({
   connStatus: { value: undefined as 'connected' | 'reconnecting' | 'disconnected' | undefined },
   manualRetry: { value: false },
   displaced: { value: false },
+  disabledByConfig: { value: false },
   invalidCwd: { value: false },
   wrongMachine: { value: false },
   atLimit: { value: false },
   useTerminalConnStatus: vi.fn<() => 'connected' | 'reconnecting' | 'disconnected' | undefined>(),
   useTerminalManualRetry: vi.fn<() => boolean>(),
   useTerminalDisplaced: vi.fn<() => boolean>(),
+  useTerminalDisabledByConfig: vi.fn<() => boolean>(),
   useTerminalInvalidCwd: vi.fn<() => boolean>(),
   useTerminalWrongMachine: vi.fn<() => boolean>(),
   useTerminalAtLimit: vi.fn<() => boolean>(),
@@ -193,6 +196,7 @@ const registry = vi.hoisted(() => ({
 registry.useTerminalConnStatus.mockImplementation(() => registry.connStatus.value)
 registry.useTerminalManualRetry.mockImplementation(() => registry.manualRetry.value)
 registry.useTerminalDisplaced.mockImplementation(() => registry.displaced.value)
+registry.useTerminalDisabledByConfig.mockImplementation(() => registry.disabledByConfig.value)
 registry.useTerminalInvalidCwd.mockImplementation(() => registry.invalidCwd.value)
 registry.useTerminalWrongMachine.mockImplementation(() => registry.wrongMachine.value)
 registry.useTerminalAtLimit.mockImplementation(() => registry.atLimit.value)
@@ -364,6 +368,7 @@ beforeEach(() => {
   registry.connStatus.value = undefined
   registry.manualRetry.value = false
   registry.displaced.value = false
+  registry.disabledByConfig.value = false
   registry.invalidCwd.value = false
   registry.wrongMachine.value = false
   registry.atLimit.value = false
@@ -1016,6 +1021,110 @@ describe('CliPanel disconnected banner', () => {
     mount()
     expect(screen.queryByTestId('cli-panel-displaced-enter-hint')).toBeNull()
     expect(screen.getByRole('button', { name: RECONNECT_LABEL })).not.toHaveAttribute('aria-keyshortcuts')
+  })
+
+  it('T11: names the configuration, not a failure, when the gateway said the terminal is off', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    const first = mount()
+    act(() => { first.queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    const notice = screen.getByTestId('cli-panel-disabled-by-config')
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice).toHaveTextContent(i18nT('components.cliPanel.terminal_off_message'))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByTestId('cli-panel-disconnected')).toBeNull()
+    expect(await screen.findByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') }))
+      .toHaveAttribute('href', expect.stringContaining('dashboard.terminal.enabled'))
+
+    // A policy lock, written into the cache by the look, names the policy instead.
+    act(() => { first.queryClient.setQueryData(['terminal-enabled'], { enabled: false, locked_by_policy: true, sessions: [] }) })
+    await waitFor(() => expect(screen.getByTestId('cli-panel-disabled-by-config'))
+      .toHaveTextContent(i18nT('components.cliPanel.terminal_off_policy_message')))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // The registry cleared the mark when the flag returned to true and redialled.
+    first.unmount()
+    registry.disabledByConfig.value = false
+    registry.connStatus.value = 'reconnecting'
+    mount()
+    expect(screen.queryByTestId('cli-panel-disabled-by-config')).toBeNull()
+  })
+
+  it('T42: a tab in the terminal pop-out names the configuration with no link, since that window has no Settings', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    window.history.replaceState(null, '', '/popout/terminal')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    const { queryClient } = mount()
+    expect(screen.getByTestId('cli-panel-disabled-by-config')).toHaveTextContent(i18nT('components.cliPanel.terminal_off_message'))
+    await waitFor(() => expect(queryClient.getQueryData(['shared-crew', 'viewer', 'owner-ok'])).toBe(true))
+    expect(screen.queryByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeNull()
+  })
+
+  it('T50: a refused tab whose list read has not answered offers no link, since a policy lock is not yet ruled out', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    const { queryClient } = mount()
+    await waitFor(() => expect(queryClient.getQueryData(['shared-crew', 'viewer', 'owner-ok'])).toBe(true))
+    expect(screen.getByTestId('cli-panel-disabled-by-config')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeNull()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeInTheDocument()
+  })
+
+  it('T53: a failed refetch keeps an older off answer, which offers no link, since the lock may postdate it', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    const { queryClient } = mount()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeInTheDocument()
+    await act(async () => {
+      await queryClient.fetchQuery({ queryKey: ['terminal-enabled'], queryFn: () => Promise.reject(new Error('terminal sessions 500')), retry: false, staleTime: 0 }).catch(() => {})
+    })
+    expect(queryClient.getQueryData(['terminal-enabled'])).toEqual({ enabled: false, sessions: [] })
+    await waitFor(() => expect(screen.queryByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeNull())
+  })
+
+  it('T54: a lock field that is not a boolean is no answer, so the banner offers no link', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    const { queryClient } = mount()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeInTheDocument()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, locked_by_policy: 'true', sessions: [] }) })
+    await waitFor(() => expect(screen.queryByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeNull())
+    expect(screen.getByTestId('cli-panel-disabled-by-config')).toBeInTheDocument()
+  })
+
+  it('T47: a tab under a policy lock names the policy with no link, since the lock greys out the switch', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    const { queryClient } = mount()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, locked_by_policy: true, sessions: [] }) })
+    await waitFor(() => expect(screen.getByTestId('cli-panel-disabled-by-config'))
+      .toHaveTextContent(i18nT('components.cliPanel.terminal_off_policy_message')))
+    await waitFor(() => expect(queryClient.getQueryData(['shared-crew', 'viewer', 'owner-ok'])).toBe(true))
+    expect(screen.queryByRole('link', { name: i18nT('components.terminalOffNotice.open_settings') })).toBeNull()
+  })
+
+  it('T35: a tab the configuration turned off offers no Reconnect, since a redial is refused again', () => {
+    registry.connStatus.value = 'disconnected'
+    registry.disabledByConfig.value = true
+    mount()
+    expect(screen.getByTestId('cli-panel-disabled-by-config')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: RECONNECT_LABEL })).toBeNull()
   })
 })
 

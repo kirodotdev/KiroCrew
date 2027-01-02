@@ -912,7 +912,7 @@ listener key, and any key segment starting `allow` or equal to `dm_policy`;
 segment starting `sandbox`, the keys a harness signs in with (`agent.deepseek_env`,
 `agent.strands_env`, `agent.strands_providers`), whose browser logins an agent acts with
 (`browser.choice`, `browser.isolation`, `dashboard.browser_local_origins`), a pod's use of
-the host's sign-in (`dashboard.feature_previews.pod_host_sign_in`), and the editable keys the settings page holds back for safety,
+the host's sign-in (`dashboard.feature_previews.pod_host_sign_in`), whether the Terminal runs and the programs it starts (`dashboard.terminal.enabled`, `dashboard.terminal.shell`, `dashboard.terminal.external_app`; a request a Remote Crew pane relays is refused these three too), and the editable keys the settings page holds back for safety,
 sign-in, reach or sharing (`config_all_settings.READONLY_REASONS`:
 `skills.approval_required`, `browser.local_network_access`, `agent.session_control` and
 others); `data_sharing.consent` is the `telemetry` subtree. A new allow-list or sandbox key is covered by its name, and
