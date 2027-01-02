@@ -72,7 +72,10 @@ class FakeBrowser:
             answer = self.page.get(method)
             return answer(*args) if callable(answer) else answer
         answer = self.helpers.get(helper)
-        return answer(**kwargs) if callable(answer) else answer
+        value = answer(**kwargs) if callable(answer) else answer
+        if helper == "landing_url" and value is not None:
+            return [[url, "F", "L"] for url in value]
+        return value
 
     async def sleep(self, seconds: float) -> None:
         self.clock += seconds
@@ -151,6 +154,7 @@ def test_page_frame_refs_are_optional(fake: FakeBrowser, frame_refs: bool) -> No
     from unittest.mock import AsyncMock
 
     frames = SimpleNamespace(
+        frame_of=lambda _tag: "F1",
         url_for_ref=AsyncMock(return_value="https://example.com/"),
         call=AsyncMock(return_value={"ok": True, "frame": True}),
     )

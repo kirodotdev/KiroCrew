@@ -415,7 +415,9 @@ async def test_the_question_leaves_no_session_open_in_a_frame(
             return reply
 
         tab.relay.send = notes
-        assert await tab.helper("landing_url", points=[(100, 60)] * 3) == [inner] * 3
+        assert [row[0] for row in await tab.helper("landing_url", points=[(100, 60)] * 3)] == [
+            inner
+        ] * 3
         opened = [sid for method, sid in seen if method == "Target.attachToTarget"]
         closed = [sid for method, sid in seen if method == "Target.detachFromTarget"]
         assert len(opened) == 2 and sorted(opened) == sorted(closed)
@@ -1098,7 +1100,7 @@ class _Answers:
 
     async def helper(self, name: str, **kw: Any) -> Any:
         self.asked.append((name, kw))
-        return None if self.url is None else [self.url]
+        return None if self.url is None else [[self.url, "F", "L"]]
 
 
 async def test_what_the_browser_cannot_name_is_refused() -> None:

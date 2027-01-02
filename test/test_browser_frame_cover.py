@@ -714,7 +714,7 @@ async def test_a_frame_that_moves_on_right_after_its_address_was_judged_is_not_r
             await async_wait_until(there)
             return url
 
-        def allowed(url: str) -> Awaitable[bool]:
+        def allowed(url: str, _frame: str) -> Awaitable[bool]:
             return asyncio.sleep(0, url != away)
 
         assert await tab.frames.coverage(1, allowed) == "", "the live view reads it"

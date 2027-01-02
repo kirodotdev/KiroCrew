@@ -310,6 +310,9 @@ class _StubFrames:
         self._url = url
         self.calls = 0
 
+    def frame_of(self, _tag: int) -> str:
+        return "F1"
+
     async def url_for_ref(self, _tag: int) -> str:
         return self._url
 

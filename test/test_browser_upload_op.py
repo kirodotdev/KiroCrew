@@ -62,10 +62,10 @@ def _set_files_calls(fake: FakeBrowser) -> list[dict[str, Any]]:
 
 def test_upload_is_an_advertised_op_with_its_helper_on_both_allowlists() -> None:
     assert "upload" in ops.OPS
-    assert supervisor.HELPERS["set_files"] == ("expression", "files")
+    assert supervisor.HELPERS["set_files"] == ("expression", "files", "judged")
     assert helper_worker._ALLOWLIST["set_files"] == (
         "_local_set_files",
-        ("expression", "files"),
+        ("expression", "files", "judged"),
     )
 
 

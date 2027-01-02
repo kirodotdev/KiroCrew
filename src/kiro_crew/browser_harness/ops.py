@@ -53,13 +53,17 @@ from typing import Any
 from kiro_crew.browser_harness.budgets import CHANGE_AFTER_S, CHANGE_BEFORE_S
 from kiro_crew.browser_harness.frames import (
     FRAME_READ_CAP,
+    Source,
     shown_text,
     split_frame_ref,
     walker_answer,
 )
 from kiro_crew.browser_harness.ops_walker import (  # noqa: F401 - ops is their import path
+    _DEPTH_MAX,
     WALKER_PATH,
     WALKER_SOURCE,
+    _depth,
+    format_outline,
 )
 from kiro_crew.browser_snapshots import SNAPSHOT_DIR_NAME
 from kiro_crew.browser_snapshots import prune as prune_snapshots
@@ -178,7 +182,11 @@ async def _no_host_check(_url: str) -> None:
     return None
 
 
-async def _never_inward(_url: str) -> bool:
+async def _no_document(_target: str = "") -> str:
+    return ""
+
+
+async def _never_inward(_url: str, _target: str = "", _frame: str = "", _loader: str = "") -> int:
     return False
 
 
@@ -234,9 +242,11 @@ class OpContext:
     #: The gate's second pass on a host NAME it admitted (``host_vet.check_url``): a
     #: ``HostCheck`` whose ``inward`` refuses the URL, or ``None`` (nothing to judge).
     check_host: Callable[[str], Awaitable[Any]] = _no_host_check
-    #: Whether the bound tab's document at a landing came from a non-public address
-    #: (``host_vet.landing_inward``); never, by default.
-    landing_inward: Callable[[str], Awaitable[bool]] = _never_inward
+    #: Source of the document in the given or bound tab, optionally pinned by frame and loader.
+    landing_inward: Callable[..., Awaitable[int]] = _never_inward
+    #: Which document the tab named first, else the bound one, shows now; ``""`` when every
+    #: document of the tab may be read (``CdpRelay.shown_document``).
+    shown_document: Callable[..., Awaitable[str]] = _no_document
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
@@ -354,45 +364,6 @@ def _number(value: Any) -> float | None:
     return float(value)
 
 
-def format_outline(nodes: list[dict[str, Any]]) -> str:
-    """Render walker nodes as the indented outline the model reads."""
-    lines: list[str] = []
-    for n in nodes:
-        if not isinstance(n, dict):
-            continue
-        indent = "  " * _depth(n.get("depth"))
-        # A role or label can hold a newline; one space per whitespace run keeps each node one row.
-        role = " ".join(str(n.get("role") or "generic").split())
-        name = "" if n.get("name") is None else " ".join(str(n.get("name")).split())
-        line = f'{indent}- {role} "{name}"'
-        if n.get("ref"):
-            line += f" [ref={n['ref']}]"
-        if n.get("frame"):
-            line += f" [frame {n['frame']}]"
-        st = n.get("state") or {}
-        if isinstance(st, dict):
-            if st.get("unread"):
-                line += " [cross-origin, not read]"
-            if st.get("password"):
-                line += " [password]"
-            if st.get("unusable") == "covered" or st.get("covered"):
-                line += " [covered]"
-            elif st.get("unusable"):
-                line += " [not usable yet]"
-            if st.get("file"):
-                line += " [file]"
-            if st.get("checked"):
-                line += " [checked]"
-            if st.get("disabled"):
-                line += " [disabled]"
-            if st.get("expanded") is True:
-                line += " [expanded]"
-            elif st.get("expanded") is False:
-                line += " [collapsed]"
-        lines.append(line)
-    return "\n".join(lines)
-
-
 class _PageRefused(Exception):
     """A URL refusal carried across an op's nested page reads."""
 
@@ -406,8 +377,13 @@ def _frame_document_url(url: str) -> bool:
     return url in ("about:blank", "about:srcdoc")
 
 
-async def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
-    return bool(url) and (_frame_document_url(url) or await url_passes(ctx, url))
+async def _frame_url_allowed(ctx: OpContext, url: str, frame: str = "") -> bool:
+    """Whether *frame*, now at *url*, may be read. With no *frame*, whether *url* passes."""
+    if not url:
+        return False
+    if _frame_document_url(url):
+        return not await ctx.landing_inward(url, "", frame)
+    return await (landing_passes(ctx, url, "", frame) if frame else url_passes(ctx, url))
 
 
 async def url_passes(ctx: OpContext, url: str, *, found: bool = False) -> bool:
@@ -423,23 +399,28 @@ async def url_passes(ctx: OpContext, url: str, *, found: bool = False) -> bool:
     return check is None or not (check.inward or (found and not check.addresses))
 
 
-async def landing_passes(ctx: OpContext, url: str) -> bool:
-    """Whether the page that a navigation left in the tab, at *url*, may be read."""
-    return await url_passes(ctx, url) and not await ctx.landing_inward(url)
+async def _landing_source(ctx: OpContext, url: str, target: str, frame: str, loader: str) -> int:
+    if _frame_document_url(url) or await url_passes(ctx, url):
+        return await ctx.landing_inward(url, target, frame, loader)
+    return Source.INWARD
+
+
+async def landing_passes(
+    ctx: OpContext, url: str, target: str = "", frame: str = "", loader: str = ""
+) -> bool:
+    """Whether the tab's current document, optionally pinned by frame and loader, may be read."""
+    return not await _landing_source(ctx, url, target, frame, loader)
 
 
 async def _refuse_current_url(ctx: OpContext) -> dict[str, Any] | None:
     """Judge the active tab before reading it, including a link's landing."""
     tab = await ctx.helper("current_tab")
     reported = tab.get("url") if isinstance(tab, dict) else None
-    # The gateway's empty recovery/new tab has no page content to expose, and a
-    # popup that has not committed its first document yet reports url "": sending
-    # it to about:blank would cancel the navigation its opener started. Only those
-    # exact strings pass; a malformed answer (no dict, no url, a non-string) is
-    # still judged, and refused.
-    if reported in ("about:blank", ""):
-        return None
-    return await _refuse_committed_url(ctx, str(reported or ""))
+    target = str(tab.get("targetId") or tab.get("target_id") or "") if isinstance(tab, dict) else ""
+    # A popup before its first commit has the empty address. Judge it as a blank
+    # document, but let a missing or malformed answer go through the URL gate.
+    url = "about:blank" if reported == "" else str(reported or "")
+    return await _refuse_committed_url(ctx, url, target=target)
 
 
 #: The walker counts the screenshot guards read: fields the person filled through a
@@ -561,11 +542,12 @@ async def _page(
     if framed is not None:
         frames = ctx.frames()
         if frames is not None:
+            frame = frames.frame_of(framed[0])
             url = await frames.url_for_ref(framed[0])
             if not url:
                 # An unknown or gone frame: nothing of it is read, and the tab stays.
                 return {"ok": False, "code": "ref_stale"}
-            refused = None if _frame_document_url(url) else await _refuse_committed_url(ctx, url)
+            refused = await _refuse_committed_url(ctx, url, frame)
             if refused is not None:
                 raise _PageRefused(refused)
         value = (
@@ -578,7 +560,7 @@ async def _page(
             url = await frames.url_for_ref(framed[0])
             if not url:
                 return {"ok": False, "code": "ref_stale"}
-            refused = None if _frame_document_url(url) else await _refuse_committed_url(ctx, url)
+            refused = await _refuse_committed_url(ctx, url, frame)
             if refused is not None:
                 raise _PageRefused(refused)
         return value if value is not None else {"ok": False, "code": "ref_stale"}
@@ -759,25 +741,55 @@ async def navigate_to(ctx: OpContext, url: str, *, label: str) -> dict[str, Any]
     if isinstance(started, dict) and started.get("errorText"):
         return refusal("nav_error", str(started["errorText"]))
     committed = await _wait_for_commit(ctx, token, url, start_href)
+    result = await _judged_state(ctx, committed)
+    if result["ok"]:
+        await _arm_console(ctx)
+    return result
+
+
+async def _judged_state(ctx: OpContext, committed: dict[str, Any]) -> dict[str, Any]:
+    """*committed* with the address and title of the very document that was judged."""
     if not committed["ok"]:
         return committed
-    refused = await _refuse_committed_url(ctx, committed["url"])
-    if refused is not None:
-        return refused
-    await _arm_console(ctx)
-    return {"ok": True, "url": committed["url"], "title": committed.get("title", "")}
+    for attempt in range(3):
+        document = await ctx.shown_document()
+        if document or attempt:
+            try:
+                state = await _page(ctx, "state")
+            except Exception:  # noqa: BLE001 - the context is torn down mid-navigation
+                state = None
+            if not isinstance(state, dict) or not state.get("href"):
+                await ctx.sleep(NAV_POLL_S)
+                continue
+            committed = {
+                "ok": True,
+                "url": str(state["href"]),
+                "title": str(state.get("title", "")),
+            }
+        refused = await _refuse_committed_url(ctx, committed["url"])
+        if refused is not None:
+            return refused
+        if await ctx.shown_document() == document:
+            return committed
+    return refusal("nav_timeout", "the page kept moving to another one while it was checked")
 
 
-async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | None:
-    """The gate, one hop past the request: judge where the navigation LANDED.
-
-    The shim judged the URL the agent asked for; a public page that redirects to a
-    loopback, private or link-local address would otherwise be read back through the
-    browser. The tab is moved to ``about:blank`` so the landed page is not left in
-    front of the live view or the next op, and the refusal names the host.
-    """
-    if await landing_passes(ctx, url):
+async def _refuse_committed_url(
+    ctx: OpContext, url: str, frame: str = "", target: str = ""
+) -> dict[str, Any] | None:
+    """Refuse an unknown source, or any in a *frame*, in place. A page confirmed as inward or
+    at a disallowed URL is blanked."""
+    source = await _landing_source(ctx, url, target, frame, "")
+    if not source:
         return None
+    if frame or source == Source.UNKNOWN:
+        # The page can hold what the person typed, so it stays; each later op refuses it too.
+        why, again = "that frame is on a page this browser may not use", ""
+        if not frame:
+            why = "this page loaded before its source could be told"
+            again = "; `navigate` to that address to load it once more"
+        why += f" ({url[:120]}), so nothing of it was read and the page was left as it is{again}"
+        return {**refusal("redirect_refused", why), "left_in_place": True}
     try:
         await ctx.helper("goto", url="about:blank")
     except Exception:  # noqa: BLE001 - the refusal stands even if the blank page fails
@@ -812,26 +824,11 @@ async def _back(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(went, dict) or not went.get("ok"):
         return refusal("no_history", "no previous page in history")
     committed = await _wait_for_commit(ctx, token, None, start_href)
-    if not committed["ok"]:
-        return committed
-    refused = await _refuse_committed_url(ctx, committed["url"])
-    if refused is not None:
-        return refused
-    return {"ok": True, "url": committed["url"], "title": committed.get("title", "")}
+    return await _judged_state(ctx, committed)
 
 
 #: The walker's node cap, shared by the page and every frame read after it.
 NODE_CAP = 1500
-
-
-_DEPTH_MAX = 64
-
-
-def _depth(value: Any) -> int:
-    """A walker node's depth, from page script: a small whole number or 0."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
-        return 0
-    return max(0, min(_DEPTH_MAX, int(value)))
 
 
 async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
@@ -858,11 +855,13 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
         frame_id = ids[slot] if slot < len(ids) and slot < FRAME_READ_CAP else ""
         read = None
         here = await frames.url(frame_id) if frames is not None and frame_id else ""
-        if frames is not None and await _frame_url_allowed(ctx, here):
+        if frames is not None and await _frame_url_allowed(ctx, here, frame_id):
             read = await frames.outline(frame_id, budget)
             # A frame that navigated during the read is judged again; a refused
             # landing drops what was read.
-            if read is not None and not await _frame_url_allowed(ctx, await frames.url(frame_id)):
+            if read is not None and not await _frame_url_allowed(
+                ctx, await frames.url(frame_id), frame_id
+            ):
                 read = None
             if read is not None and await frames.held(frame_id):
                 # It came to be in a secret field meanwhile: nothing it shows is listed.

@@ -60,10 +60,10 @@ def _check(url: str, names: frozenset[str] = MAPPED) -> Any:
 
 
 def _landing(url: str, names: frozenset[str] = MAPPED) -> bool:
-    async def remote_of(_host: str) -> tuple[str, int]:
-        return ("127.0.0.1", 3000)
+    async def came_inward() -> bool:
+        return True
 
-    return asyncio.run(browser_ops.listed_landing_inward(url, remote_of, names))
+    return asyncio.run(browser_ops.listed_landing_inward(url, came_inward, names))
 
 
 def test_listed_hostnames_are_the_dns_names_among_the_origins() -> None:

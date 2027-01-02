@@ -956,24 +956,30 @@ async def frame_of(ctx: _ops.OpContext, args: dict[str, Any]) -> str | dict[str,
         )
     frames = ctx.frames()
     url = str(await frames.url_for_ref(framed[0])) if frames is not None else ""
-    if not url:
+    if frames is None or not url:
         return _ops.refusal(
             "ref_stale", f"ref {args['ref']} is not on the current page; re-snapshot"
         )
-    return await _refuse_frame(ctx, url) or url
+    return await _refuse_frame(ctx, url, frames.frame_of(framed[0])) or url
 
 
-async def _refuse_frame(ctx: _ops.OpContext, url: str) -> dict[str, Any] | None:
-    """The refusal of files for a frame that is at *url* now, or ``None``.
+async def _refuse_frame(
+    ctx: _ops.OpContext, url: str, frame: str, loader: str = ""
+) -> dict[str, Any] | None:
+    """The refusal of files for the frame *frame*, which is at *url* now, or ``None``: with
+    *loader*, for that document of it only.
 
-    The browser's record of where a document came from is the tab's, and a frame that went
-    on by itself is not in it. So a site this computer cannot look up is refused here."""
+    The browser's record of where a document came from can miss one that loaded before the
+    relay was on its frame. So a site this computer cannot look up is refused here.
+    """
     host = browser_host_trust.page_host(url)
     if not host:
         return _ops.refusal(*_NO_SITE)
     if ctx.approved_host and host != ctx.approved_host:
         return browser_host_trust.scope_changed(ctx.approved_host)
-    if await _ops.url_passes(ctx, url, found=True):
+    if await _ops.url_passes(ctx, url, found=True) and not await ctx.landing_inward(
+        url, "", frame, loader
+    ):
         return None
     return _ops.refusal(
         "frame_refused",
@@ -986,14 +992,25 @@ async def _landing(
     ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any]
 ) -> dict[str, Any] | None:
     """The refusal of files that would now go to a page the session may not use, or ``None``.
-    A point is put in *found* as it is judged."""
+    The receiving document is recorded in *found* for the worker."""
+    if not ctx.sites and not (ctx.approved_host and via == "drop"):
+        return None
     if via == "input":
-        return await frame_check.refuse_refs(ctx, ref)
-    aimed = await frame_check.aim(ctx, (found["x"], found["y"]))
-    if isinstance(aimed, dict):
-        return aimed
-    ((found["x"], found["y"]),) = aimed
-    return None
+        where = frame_check._where(ctx, ref)
+        if not where:
+            return _ops.refusal("ref_stale", "the file field is not on the current page")
+        return await frame_check._refuse_landing(ctx, found, **where)
+    # _target already rounded the point for a site-bound session.
+    point = (int(found["x"]), int(found["y"]))
+    refused = await frame_check._refuse_landing(ctx, found, points=[point])
+    if (
+        ctx.approved_host
+        and via == "drop"  # a picker's own page is judged once it opens
+        and not refused
+        and browser_host_trust.page_host(found["judged"][0]) != ctx.approved_host
+    ):
+        return browser_host_trust.scope_changed(ctx.approved_host)
+    return refused
 
 
 async def _target(ctx: _ops.OpContext, via: str, ref: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1054,7 +1071,7 @@ async def _give_frame(
     frames: FrameOps,
     framed: tuple[int, str],
     files: list[str],
-    refuse: Callable[[str], Awaitable[dict[str, Any] | None]],
+    refuse: Callable[[str, str, str], Awaitable[dict[str, Any] | None]],
 ) -> dict[str, Any]:
     """Give the visible file field *framed* (a frame's tag and its own ref) the staged *files*.
 
@@ -1063,7 +1080,7 @@ async def _give_frame(
     field that is gone is ``{"ok": False}``. Nothing is awaited once the field has the
     files: a takeover that cut such a wait short would drop the copy the form still needs.
     """
-    from kiro_crew.browser_harness.relay import CdpError
+    from kiro_crew.browser_harness.relay import CdpError, _page_of
 
     tag, local_ref = framed
     frame_id = frames.frame_of(tag)
@@ -1073,25 +1090,35 @@ async def _give_frame(
     session, world = where
     script = f"{frames.walker}.fileInput({json.dumps(local_ref)}, true)"
     obj = None
+    root = ""
     try:
         out = await frames._send(
             "Runtime.evaluate", {"expression": script, "contextId": world}, session
         )
         found = out.get("result") or {}
         obj = found.get("objectId")
-        url = await frames.url(frame_id)
-        if found.get("subtype") != "node" or not obj or not url:
+        if found.get("subtype") != "node" or not obj:
             return {"ok": False}
-        if (refused := await refuse(url)) is not None:
+        root = await frames.field_root(session, obj)
+        url, owner, loader = await frames.field_document(session, root)
+        if not (url and owner and loader):
+            return {"ok": False}
+        if (refused := await refuse(url, owner, loader)) is not None:
             return refused
+        now, stands, loaded = await frames.field_document(session, root)
+        if (stands, loaded, _page_of(now)) != (owner, loader, _page_of(url)):
+            return {"ok": False}
+        if not await frames.field_matches(session, obj, root, url):
+            return {"ok": False}
         await frames._send("DOM.setFileInputFiles", {"files": files, "objectId": obj}, session)
-        obj = None  # freed with its document
+        obj = None  # freed with its document, as its root is
     except CdpError:  # the frame's document, and the field with it, is gone
         return {"ok": False}
     finally:
-        if obj:
-            with contextlib.suppress(Exception):  # gone with its document: nothing to free
-                await frames._send("Runtime.releaseObject", {"objectId": obj}, session)
+        for held in (root, obj) if obj else ():
+            if held:
+                with contextlib.suppress(Exception):  # gone with its document: nothing to free
+                    await frames._send("Runtime.releaseObject", {"objectId": held}, session)
     return {"ok": True}
 
 
@@ -1099,13 +1126,20 @@ async def _deliver(
     ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any], staged: Staged
 ) -> Any:
     files = [str(path) for path in staged.deliver]
-    if via == "chooser" and ctx.sites:
+    if via == "chooser" and (ctx.sites or ctx.approved_host):
         # The picker's input can be in another page than the button that opened it.
         picker = await ctx.helper("chooser_files", x=found["x"], y=found["y"])
         opened = picker.get("opened") if isinstance(picker, dict) else None
         if not opened:
             return picker
-        if refused := await frame_check.chooser_address_refusal(ctx, opened["address"]):
+        if (
+            ctx.approved_host
+            and browser_host_trust.page_host(opened["address"]) != ctx.approved_host
+        ):
+            return browser_host_trust.scope_changed(ctx.approved_host)
+        if refused := await frame_check.chooser_address_refusal(
+            ctx, opened["address"], opened["frame"], opened.get("loader")
+        ):
             return refused
         if len(files) > 1 and opened["mode"] != "selectMultiple":
             return {"ok": False, "code": "not_multiple"}
@@ -1113,16 +1147,21 @@ async def _deliver(
     if via == "chooser":
         return await ctx.helper("chooser_files", x=found["x"], y=found["y"], files=files)
     if via == "drop":
-        return await ctx.helper("drop_files", x=found["x"], y=found["y"], files=files)
+        return await ctx.helper(
+            "drop_files", x=found["x"], y=found["y"], files=files, judged=found.get("judged")
+        )
     if (framed := split_frame_ref(ref)) is not None:
         frames = ctx.frames()
         if frames is None:
             return {"ok": False}
-        return await _give_frame(frames, framed, files, lambda url: _refuse_frame(ctx, url))
+        return await _give_frame(
+            frames, framed, files, lambda url, owner, loader: _refuse_frame(ctx, url, owner, loader)
+        )
     return await ctx.helper(
         "set_files",
         expression=f"{_ops.WALKER_SOURCE}.fileInput({json.dumps(ref)}, true)",
         files=files,
+        judged=found.get("judged"),
     )
 
 

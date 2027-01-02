@@ -601,7 +601,7 @@ class _MediaTab:
         if name == "current_tab":
             return {"targetId": "T1", "url": self.url}
         if name == "landing_url":
-            return [self.url]
+            return [[self.url, "F", "L"]]
         if name == "click":
             self.clicked += 1
             return {}
@@ -625,8 +625,11 @@ def _ctx(tab: _MediaTab) -> harness_ops.OpContext:
     async def no_sleep(_s: float) -> None:
         return None
 
+    from unittest.mock import AsyncMock
+
+    relay = SimpleNamespace(inward_documents={}, came_from_inward=AsyncMock(return_value=0))
     ctx = ops_route.build_context(
-        "app-tunes-1", SimpleNamespace(call=tab.helper, relay=None), sites=tuple(SITES)
+        "app-tunes-1", SimpleNamespace(call=tab.helper, relay=relay), sites=tuple(SITES)
     )
     ctx.sleep = no_sleep
     return ctx

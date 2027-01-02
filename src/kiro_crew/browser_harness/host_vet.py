@@ -30,21 +30,18 @@ that hangs holds at most one of these threads per host and never the threads cha
 and other gateway work run on.
 
 A name that does not resolve here is admitted, as it was before this check: a
-network whose names only resolve elsewhere keeps browsing. Its page is judged
-after it loads instead, by the address the browser connected to
-(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). No proxy
+network whose names only resolve elsewhere keeps browsing. The page of every
+admitted name, resolved here or not, is also judged after it loads, by the address
+the browser connected to (:func:`remote_is_inward`, from CDP's
+``Network.responseReceived``): the browser does its own lookup. A page that came
+through a proxy is not judged by the proxy's address (``CdpRelay._note_route``).
+No proxy
 setting of this computer is consulted: Chrome routes by its own, and ``http_get``'s
 worker drops the pin itself when urllib sends a request to a proxy
 (``helper_worker._PinnedOpen``), so nothing here has to guess the route.
 ``http_get`` pins its direct connection to the addresses this lookup approved
 (``helper_worker._local_http_get``); for a name this lookup could not answer, its
 worker looks the name up itself and refuses an inward answer by the same rule.
-
-shortcut: a name that answers this lookup with a public address and the browser's
-own lookup moments later with an inward one (DNS rebinding) is not seen for a
-browser navigation; the remote-address check runs only for a name this lookup
-could not answer, because behind a proxy the system settings do not name (a PAC
-script) that address is the proxy's and would refuse every page.
 
 shortcut: a request sent through a proxy, Chrome's or ``http_get``'s, is looked up
 again by the proxy, so this rule binds it only as far as the proxy's own destination
@@ -252,16 +249,15 @@ def _port(parts: object) -> int:
     return int(port)
 
 
-def remote_is_inward(url: str, remote: tuple[str, int] | None) -> bool:
+def remote_is_inward(url: str, remote: tuple[str, int] | None, *, direct: bool = False) -> bool:
     """Whether a document for *url*'s host came from an inward address.
 
     Judged by the same rule as DNS answers (:func:`_answer_is_inward`), so a page
     admitted by its answers is not blanked by its landing.
 
-    *remote* is ``(remote address, remote port)`` of the tab's last document response
-    for that host (``CdpRelay.document_remote``), or ``None``. Judged only on the
-    URL's own port, so a document from the cache or a service worker (no address) or
-    through a proxy on its own port is not judged at all.
+    *remote* is ``(remote address, remote port)`` of that document's response, as the
+    browser reports it (``CdpRelay._note_document``), or ``None``. Judged only on the
+    URL's own port unless Chrome identifies the connection as direct.
     """
     if remote is None:
         return False
@@ -270,23 +266,18 @@ def remote_is_inward(url: str, remote: tuple[str, int] | None) -> bool:
         same_port = _port(urlsplit(url)) == remote_port
     except ValueError:
         return False
-    return bool(same_port and address) and _answer_is_inward(address)
+    return bool((direct or same_port) and address) and _answer_is_inward(address)
 
 
-async def landing_inward(
-    url: str, remote_of: Callable[[str], Awaitable[tuple[str, int] | None]]
-) -> bool:
-    """The landing check's remote-address half: only for a name that did not resolve.
+async def landing_inward(url: str, came_inward: Callable[[], Awaitable[int]]) -> int:
+    """The landing check's remote-address half, for every name the gate admitted.
 
-    A name that resolved was judged by its answers. For one that did not, *remote_of*
-    reads, for that host, the remote address of the judged tab's last document
-    response (``CdpRelay.document_remote``).
+    *came_inward* answers whether the judged document came from an inward address
+    (``CdpRelay.came_from_inward``).
     """
-    check = await check_url(url)
-    host = url_gate.public_dns_name(url)
-    if check is None or check.addresses or host is None:
-        return False
-    return remote_is_inward(url, await remote_of(host))
+    return (
+        url in ("about:blank", "about:srcdoc") or url_gate.public_dns_name(url) is not None
+    ) and await came_inward()
 
 
 __all__ = ["HostCheck", "check_url", "landing_inward", "remote_is_inward"]

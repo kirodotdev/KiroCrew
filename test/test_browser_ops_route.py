@@ -59,6 +59,7 @@ class _Supervisor:
         self.relay = MagicMock()
         self.relay.agent_targets.return_value = ["T1"]
         self.relay.context_of.return_value = ""  # every tab in the default context
+        self.relay.inward_documents = {}  # every document came from a public address
         self.tab = {"targetId": "T1", "url": "https://u", "title": "t"}
 
     def status(self) -> dict[str, Any]:
@@ -431,7 +432,7 @@ async def test_follow_current_tab_leaves_a_tab_with_no_document_yet_to_load(
     hub._session("k").stream = opener_stream
     judged: list[str] = []
 
-    async def _refuse(_ctx: Any, url: str) -> dict[str, Any] | None:
+    async def _refuse(_ctx: Any, url: str, *, target: str) -> dict[str, Any] | None:
         assert url, "an empty url must not be judged"
         judged.append(url)
         return harness_ops.refusal("redirect_refused", "refused")
@@ -459,7 +460,7 @@ async def test_follow_current_tab_still_judges_a_tab_with_no_url_string(
     _no_stream(monkeypatch)
     judged: list[str] = []
 
-    async def _refuse(_ctx: Any, url: str) -> dict[str, Any]:
+    async def _refuse(_ctx: Any, url: str, *, target: str) -> dict[str, Any]:
         judged.append(url)
         return harness_ops.refusal("redirect_refused", "refused")
 
@@ -1742,12 +1743,14 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
 
     monkeypatch.setattr(host_vet, "resolve", _unresolved)
     monkeypatch.setattr(host_vet, "_cache", {})
-    asked: list[tuple[str, str]] = []
+    asked: list[tuple[str, ...]] = []
 
     class _Relay:
-        def document_remote(self, target: str, host: str) -> Any:
-            asked.append((target, host))
-            return ("127.0.0.1", 80) if target == "T-new" else None
+        inward_documents: dict[Any, Any] = {"some": "document"}
+
+        async def came_from_inward(self, target: str, frame: str, *_rest: Any) -> bool:
+            asked.append((target, frame))
+            return target == "T-new"
 
     class _Sup:
         relay = _Relay()
@@ -1759,7 +1762,16 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
     hub.bind_target("k", "T-old")
     ctx = mod.build_context("k", _Sup(), hub)
     assert await ctx.landing_inward("http://nowhere.example/") is True
-    assert asked == [("T-new", "nowhere.example")]
+    assert await ctx.landing_inward("http://nowhere.example/", "T-old") is False
+    assert await ctx.landing_inward("http://nowhere.example:81/", "T-new", "F") is True
+    assert asked == [
+        ("T-new", ""),
+        ("T-old", ""),
+        ("T-new", "F"),
+    ]
+    _Relay.inward_documents = {}
+    assert not await ctx.landing_inward("http://nowhere.example/")
+    assert len(asked) == 3, "nothing is asked when no document came from inward"
 
 
 @pytest.mark.asyncio
@@ -1785,3 +1797,14 @@ async def test_mode_changed_inside_window_lock_refuses_op(
     body = json.loads(resp.body)
     assert body["code"] == "read_only_app" and "mode changed; try again" in body["error"]
     assert not sup.calls
+
+
+@pytest.mark.asyncio
+async def test_follow_checks_a_blank_document_by_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub, sup = hub_mod.LiveHub(), _Supervisor()
+    sup.tab = {"targetId": "P1", "url": "about:blank", "title": ""}
+    streams = _no_stream(monkeypatch)
+    gate = AsyncMock(return_value=harness_ops.refusal("redirect_refused", "left as it is"))
+    monkeypatch.setattr(mod.harness_ops, "_refuse_committed_url", gate)
+    assert await mod.follow_current_tab(hub, "k", sup) == gate.return_value
+    assert gate.await_args.kwargs["target"] == "P1" and not streams

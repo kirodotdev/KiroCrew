@@ -136,8 +136,9 @@ _LISTENING = re.compile(rb"DevTools listening on (ws://\S+)")
 
 
 @contextlib.asynccontextmanager
-async def chromium_relay(binary: str, profile: Path) -> AsyncIterator[CdpRelay]:
-    """A relay to a headless Chromium of its own, which ends with the block."""
+async def chromium_relay(binary: str, profile: Path, *flags: str) -> AsyncIterator[CdpRelay]:
+    """A relay to a headless Chromium of its own, started with *flags* too, which ends
+    with the block."""
     with unblocked_signals():
         proc = await asyncio.create_subprocess_exec(
             binary,
@@ -147,6 +148,7 @@ async def chromium_relay(binary: str, profile: Path) -> AsyncIterator[CdpRelay]:
             "--no-sandbox",
             "--remote-debugging-port=0",
             f"--user-data-dir={profile}",
+            *flags,
             "about:blank",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,

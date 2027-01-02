@@ -67,6 +67,11 @@ class Chrome:
     def _Page_getFrameTree(self, sid: str | None, _p: Any) -> Any:
         if sid not in self.trees:
             raise RuntimeError("Page.getFrameTree: Session with given id not found.")
+        pending = [self.trees[sid]]
+        while pending:
+            node = pending.pop()
+            node["frame"].setdefault("loaderId", "L" + node["frame"]["id"])
+            pending.extend(node.get("childFrames", []))
         return {"frameTree": self.trees[sid]}
 
     def _Page_createIsolatedWorld(self, _sid: Any, p: Any) -> Any:
@@ -86,7 +91,17 @@ class Chrome:
         return {"result": {"objectId": ref}}
 
     def _Runtime_callFunctionOn(self, _sid: Any, p: Any) -> Any:
-        return {"result": {"objectId": "doc:" + self.objects[p["objectId"]][1]}}
+        owner = self.objects[p["objectId"]][1]
+        if p.get("arguments"):
+            assert p["arguments"] == [{"objectId": "doc:" + owner}]
+            tree = self.trees[None]
+            frame = next(
+                node["frame"]
+                for node in [tree, *tree["childFrames"]]
+                if node["frame"]["id"] == owner
+            )
+            return {"result": {"value": frame["url"]}}
+        return {"result": {"objectId": "doc:" + owner}}
 
     def _DOM_describeNode(self, _sid: Any, p: Any) -> Any:
         named = p.get("objectId") or p["backendNodeId"]
@@ -130,8 +145,13 @@ def _no_waits(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(helper_worker, "_CHOOSER_WAIT_S", 0.0)
 
 
+def _urls(chrome: Chrome, **where: Any) -> list[str] | None:
+    rows = helper_worker._local_landing_url(chrome, **where)
+    return [row[0] for row in rows] if rows is not None else None
+
+
 def _at(chrome: Chrome, *points: tuple[float, float]) -> list[str] | None:
-    return helper_worker._local_landing_url(chrome, points=list(points or [(150, 150)]))
+    return _urls(chrome, points=list(points or [(150, 150)]))
 
 
 @pytest.mark.parametrize(
@@ -272,10 +292,10 @@ def test_what_goes_away_while_it_is_looked_at_is_no_failure_of_the_browser(
         chrome.refs["BOX"]["e1"] = ("P", "BOX")
         if went:
             want = [""] if "points" in asked else None
-            assert helper_worker._local_landing_url(chrome, **asked) == want
+            assert _urls(chrome, **asked) == want
         else:
             with pytest.raises(RuntimeError, match="socket"):
-                helper_worker._local_landing_url(chrome, **asked)
+                _urls(chrome, **asked)
 
 
 @pytest.mark.parametrize(
@@ -288,7 +308,7 @@ def test_a_wheel_names_each_document_around_the_one_it_is_over(hit: str, around:
     chrome.hits["s-AWAY"] = ("AWAY", "TO-DEEP" if hit == "DEEP" else "P")
     chrome.hits["s-DEEP"] = ("DEEP", "P")
     where = {"points": [(150, 150)], "scrolls": True}
-    assert helper_worker._local_landing_url(chrome, **where) == around
+    assert _urls(chrome, **where) == around
 
 
 def test_what_a_page_wrote_has_no_address_once_that_page_is_gone() -> None:
@@ -308,7 +328,7 @@ def test_what_a_page_wrote_has_no_address_once_that_page_is_gone() -> None:
     chrome._DOM_describeNode = left  # type: ignore[method-assign]
     assert _at(chrome) == [""]
     chrome.trees[None]["childFrames"] = [{"frame": {"id": "OWN", "url": OTHER}}]
-    assert helper_worker._local_landing_url(chrome, ref="e1", frame="BOX") is None
+    assert _urls(chrome, ref="e1", frame="BOX") is None
 
 
 def test_a_ref_whose_frame_left_while_it_was_looked_up_is_stale() -> None:
@@ -321,7 +341,7 @@ def test_a_ref_whose_frame_left_while_it_was_looked_up_is_stale() -> None:
         return look(sid, p)
 
     chrome._DOM_describeNode = left  # type: ignore[method-assign]
-    assert helper_worker._local_landing_url(chrome, ref="e1") is None
+    assert _urls(chrome, ref="e1") is None
 
 
 def test_a_failure_to_look_closes_what_was_opened() -> None:
@@ -355,7 +375,7 @@ def test_a_ref_names_the_page_it_shows_or_stands_in_and_all_around(
     chrome.trees[None]["childFrames"][0]["childFrames"] = [{"frame": {"id": "IN", "url": DEEP}}]
     chrome.refs[frame]["e1"] = (node, stands)
     where = {"ref": "e1", "frame": "" if frame == "TOP" else frame}
-    assert helper_worker._local_landing_url(chrome, **where) == urls
+    assert _urls(chrome, **where) == urls
     assert len(chrome.said("Runtime.releaseObjectGroup")) == 1
     assert not chrome.said("DOM.getNodeForLocation"), "it takes no geometry"
 
@@ -384,17 +404,17 @@ def test_the_page_of_a_ref_that_moved_on_meanwhile_has_its_new_address(
 
     chrome._DOM_describeNode = moved  # type: ignore[method-assign]
     where = {"ref": "e1", "frame": "" if frame == "TOP" else frame}
-    assert (helper_worker._local_landing_url(chrome, **where) or [])[0] == at
+    assert (_urls(chrome, **where) or [])[0] == at
 
 
 def test_a_ref_nobody_has_or_of_a_frame_that_left_is_gone() -> None:
     chrome = Chrome()
-    assert helper_worker._local_landing_url(chrome, ref="e9") is None
+    assert _urls(chrome, ref="e9") is None
     # One that left its page still says which page that was.
     chrome.refs["TOP"]["e1"] = ("P", "OWN")
     chrome.detached.add("e1")
-    assert helper_worker._local_landing_url(chrome, ref="e1") is None
-    assert helper_worker._local_landing_url(chrome, ref="e1", frame="LEFT") is None
+    assert _urls(chrome, ref="e1") is None
+    assert _urls(chrome, ref="e1", frame="LEFT") is None
 
 
 def test_the_viewer_of_a_pdf_has_the_address_of_what_holds_it() -> None:
@@ -430,16 +450,30 @@ def _picker(chrome: Chrome, frame: str) -> None:
 def test_a_picker_says_whose_it_is_and_takes_no_file_until_told() -> None:
     chrome = Chrome()
     _picker(chrome, "OWN")
+    chrome.trees[None]["childFrames"][0]["frame"]["loaderId"] = "L"
     out = helper_worker._local_chooser_files(chrome, 1, 2)
-    assert out["opened"] == {"node": 7, "frame": "OWN", "address": OTHER, "mode": "selectSingle"}
+    assert out["opened"] == {
+        "node": 7,
+        "frame": "OWN",
+        "address": OTHER,
+        "mode": "selectSingle",
+        "loader": "L",
+    }
     assert not chrome.said("DOM.setFileInputFiles")
 
 
 @pytest.mark.parametrize(
-    ("now_in", "sets"), [("OWN", True), ("TOP", False), ("", False), (None, False)]
+    ("now_in", "loader", "sets"),
+    [
+        ("OWN", "L", True),
+        ("OWN", "L2", False),
+        ("TOP", "L", False),
+        ("", "L", False),
+        (None, "L", False),
+    ],
 )
 def test_a_picker_gets_its_files_only_while_its_input_is_in_the_page_judged(
-    now_in: str | None, sets: bool, monkeypatch: pytest.MonkeyPatch
+    now_in: str | None, loader: str, sets: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chrome = Chrome()
 
@@ -451,7 +485,8 @@ def test_a_picker_gets_its_files_only_while_its_input_is_in_the_page_judged(
 
     monkeypatch.setattr(chrome, "_DOM_resolveNode", resolve)
     chrome.trees[None]["frame"]["url"] = OTHER  # another page at that address is another page
-    opened = {"node": 7, "frame": "OWN", "address": OTHER, "mode": "selectSingle"}
+    chrome.trees[None]["childFrames"][0]["frame"]["loaderId"] = loader
+    opened = {"node": 7, "frame": "OWN", "address": OTHER, "mode": "selectSingle", "loader": "L"}
     out = helper_worker._local_chooser_files(chrome, files=["/s/a"], opened=opened)
     assert out == (
         {"ok": True, "mode": "selectSingle"} if sets else {"ok": False, "code": "frame_refused"}
@@ -472,11 +507,18 @@ def test_a_picker_gets_its_files_while_its_page_has_the_origin_and_path_judged(
 ) -> None:
     chrome = Chrome()
     chrome.trees[None]["childFrames"][0]["frame"]["url"] = moved_to
+    chrome.trees[None]["childFrames"][0]["frame"]["loaderId"] = "L"
     chrome.objects["picked"] = ("P", "OWN")
     chrome._DOM_resolveNode = (  # type: ignore[method-assign]
         lambda _sid, _p: {"object": {"objectId": "picked"}}
     )
-    opened = {"node": 7, "frame": "OWN", "address": OTHER + "?step=1", "mode": "selectSingle"}
+    opened = {
+        "node": 7,
+        "frame": "OWN",
+        "address": OTHER + "?step=1",
+        "mode": "selectSingle",
+        "loader": "L",
+    }
     out = helper_worker._local_chooser_files(chrome, files=["/s/a"], opened=opened)
     assert out["ok"] is sets and bool(chrome.said("DOM.setFileInputFiles")) is sets
 
@@ -536,7 +578,10 @@ class Gateway:
         answer = self.answers.get(name)
         if isinstance(answer, Exception):
             raise answer
-        return answer(kw) if callable(answer) else answer
+        value = answer(kw) if callable(answer) else answer
+        if name == "landing_url" and value is not None:
+            return [[url, "F", "L"] for url in value]
+        return value
 
     def sent(self) -> list[tuple[str, dict[str, Any]]]:
         reads = ("landing_url", "js_isolated", "page_info", "closed_secret_count")
@@ -826,7 +871,7 @@ async def test_a_page_that_changed_while_the_files_were_copied_gets_none(
 async def test_a_picker_is_judged_by_the_page_its_input_is_in(
     note: dict[str, Any], address: str, code: str | None
 ) -> None:
-    opened = {"node": 7, "frame": "OWN", "address": address, "mode": "selectSingle"}
+    opened = {"node": 7, "frame": "OWN", "address": address, "mode": "selectSingle", "loader": "L"}
     browser = Gateway(
         chooser_files=lambda kw: {"ok": True} if "opened" in kw else {"ok": True, "opened": opened}
     )
@@ -843,7 +888,7 @@ async def test_a_picker_that_takes_one_file_is_told_so_and_one_that_did_not_open
 ) -> None:
     second = tmp_path / "second.txt"
     second.write_text("x", encoding="utf-8")
-    opened = {"node": 7, "frame": "TOP", "address": PAGE, "mode": "selectSingle"}
+    opened = {"node": 7, "frame": "TOP", "address": PAGE, "mode": "selectSingle", "loader": "L"}
     for answer, code in (
         ({"ok": True, "opened": opened}, "not_multiple"),
         ({"ok": False, "code": "no_chooser"}, "no_chooser"),
@@ -873,3 +918,70 @@ async def test_files_do_not_stay_behind_when_the_browser_fails_at_the_end(
 
     await async_wait_until(swept)
     assert note["rows"] == ["browser_error"]
+
+
+def test_hit_identifies_the_frame_and_loader() -> None:
+    chrome = Chrome()
+    chrome.trees[None]["frame"]["loaderId"] = "L1"
+    assert helper_worker._local_landing_url(chrome, points=[(5, 5)]) == [[PAGE, "TOP", "L1"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("via", "helper"), [("input", "set_files"), ("drop", "drop_files")])
+async def test_file_worker_receives_the_judged_document(
+    note: dict[str, Any], via: str, helper: str
+) -> None:
+    browser = Gateway(**{helper: {"ok": True}})
+    assert (await _upload(browser, note, via=via, ref="e1"))["ok"]
+    assert browser.sent()[-1][1]["judged"] == [PAGE, "F", "L"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["chooser", "drop"])
+async def test_site_grant_checks_the_receiving_document(note: dict[str, Any], via: str) -> None:
+    opened = {
+        "node": 7,
+        "address": "https://elsewhere.test/file",
+        "frame": "F",
+        "loader": "L",
+        "mode": "selectSingle",
+    }
+    browser = Gateway(
+        sites=False,
+        chooser_files={"ok": True, "opened": opened},
+        drop_files={"ok": True},
+        landing_url=[opened["address"]],
+    )
+    browser.ctx = dataclasses.replace(
+        browser.ctx, approved_host="app.example", url_allowed=lambda _: True
+    )
+    out = await _upload(browser, note, via=via, x=5, y=6)
+    assert out["code"] == "trust_scope_changed"
+    assert not any("files" in kw for _, kw in browser.sent())
+
+
+def test_hit_names_the_loader_of_the_address_it_gives() -> None:
+    """A page that is replaced before the hit is found is named whole: its address and its loader."""
+
+    class Loads(Chrome):
+        def _DOM_getNodeForLocation(self, sid: str | None, p: Any) -> Any:
+            self.trees[None]["frame"].update(url=OTHER, loaderId="L2")
+            return super()._DOM_getNodeForLocation(sid, p)
+
+    chrome = Loads()
+    chrome.trees[None]["frame"]["loaderId"] = "L1"
+    assert helper_worker._local_landing_url(chrome, points=[(5, 5)]) == [[OTHER, "TOP", "L2"]]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_is_for_the_page_that_gets_the_file_not_for_the_button(
+    note: dict[str, Any],
+) -> None:
+    opened = {"node": 7, "address": PAGE, "frame": "TOP", "loader": "L", "mode": "selectSingle"}
+    browser = Gateway(
+        landing_url=[DEEP],
+        chooser_files=lambda kw: {"ok": True} if "files" in kw else {"ok": True, "opened": opened},
+    )
+    browser.ctx = dataclasses.replace(browser.ctx, approved_host="app.example")
+    assert (await _upload(browser, note, via="chooser", x=5, y=6))["ok"] is True
+    assert browser.sent()[-1][1]["opened"] == opened

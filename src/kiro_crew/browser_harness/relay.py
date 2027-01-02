@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hmac
 import itertools
 import json
@@ -75,12 +76,13 @@ import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
-from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.browser_harness import host_vet, url_gate
+from kiro_crew.browser_harness.frames import Source, enable_auto_attach
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +92,65 @@ RELAY_ID_BASE = 1_000_000_000
 
 #: How long one relay-owned CDP request may wait for its reply.
 SEND_TIMEOUT_SECS = 15.0
-#: Most hosts one tab's document remote addresses are kept for; the oldest go first.
-DOC_REMOTE_HOSTS_MAX = 64
+#: Most documents kept for one tab, of those from an inward address and of those from elsewhere.
+#: The oldest go first. Once one from an inward address went, a page of that tab is read only
+#: where the relay saw it come from elsewhere.
+DOCUMENTS_MAX = 1024
+#: Most of a tab's last responses whose route (direct or through a proxy) is remembered.
+ROUTES_MAX = 1024
+#: How long a document waits for Chrome to say whether a proxy fetched it.
+ROUTE_WAIT_SECS = 1.0
+#: How long a popup that is loaded once more (:meth:`CdpRelay._reload_unseen`) may take.
+POPUP_RELOAD_SECS = 10.0
+#: The adoption whose callback is running: a check it makes does not wait for it.
+_ADOPTION: contextvars.ContextVar[asyncio.Task[Any] | None] = contextvars.ContextVar(
+    "browser_adoption", default=None
+)
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+#: A host and the remote address and port its document came from.
+_Source = tuple[str, str, int]
+_BLANK = ("about:blank", "about:srcdoc")
+#: What has the address of the page around it, as the worker reads it (``_NO_ADDRESS`` there).
+_NO_ADDRESS = ("about:", "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/")
+
+
+def _no_address(at: dict[str, Any]) -> bool:
+    url = str(at.get("url") or "")
+    return not url or url.startswith(_NO_ADDRESS)
+
+
+def _page_of(url: Any) -> str:
+    """*url* as a grant reads it: a page may change its query while it is open."""
+    return str(url or "").partition("#")[0].partition("?")[0]
+
+
+def _named(by_id: dict[Any, dict[str, Any]], at: dict[str, Any]) -> dict[str, Any] | None:
+    """The frame whose address *at* has: itself, or the nearest one around it with an address, else
+    the outermost. ``None`` when one around it is not in *by_id*."""
+    seen: set[str] = set()
+    while _no_address(at) and (parent := at.get("parentId")):
+        if parent in seen or parent not in by_id:
+            return None
+        seen.add(parent)
+        at = by_id[parent]
+    return at
+
+
+def _frames_in(tree: Any, top: str = "") -> list[dict[str, Any]]:
+    """The frame *top* of a ``Page.getFrameTree`` answer (else its root), then all those in it."""
+    nodes, left = [], [tree]
+    while left:
+        node = left.pop()
+        if not isinstance(node, dict) or not isinstance(node.get("frame"), dict):
+            continue
+        if top and node["frame"].get("id") == top:
+            return _frames_in(node)
+        nodes.append(node["frame"])
+        left += node.get("childFrames") or []
+    return [] if top else nodes
+
 
 #: What :meth:`CdpRelay.media_playing` runs in each document: reads, writes nothing.
 _MEDIA_PLAYING_JS = """function () {
@@ -427,10 +486,24 @@ class CdpRelay:
         #: The one adopting task per ledgered target, so two callers never attach two
         #: sessions (an override set on one could not be cleared from the other).
         self._adopting: dict[str, asyncio.Task[None]] = {}
-        #: Agent tab -> host -> ``(remote address, remote port)`` of the tab's last
-        #: document response from that host (any frame), from ``Network.responseReceived``
-        #: on the relay's own session.
-        self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
+        #: The documents Chrome itself fetched from an inward address
+        #: (``host_vet.remote_is_inward``): agent tab -> loader id, which is the request id of
+        #: a document too -> where it came from while its route is not known, else ``None``.
+        self.inward_documents: dict[str, dict[str, tuple[_Source, bool] | None]] = {}
+        #: Agent tab -> the loader ids of its other documents.
+        self._other_documents: dict[str, dict[str, None]] = {}
+        #: The loader of each tab's own last document, as opposed to those of its frames.
+        self._top_loader: dict[str, str] = {}
+        #: The agent tabs that :attr:`inward_documents` misses a document of.
+        self._documents_lost: set[str] = set()
+        #: Agent tab -> out-of-process frame -> the relay's own session on it.
+        self._frame_sessions: dict[str, dict[str, str]] = {}
+        #: Agent tab -> request id -> whether a proxy fetched that response.
+        self._proxied: dict[str, dict[str, bool]] = {}
+        #: Last route at each endpoint, for cache responses without route information.
+        self._source_routes: dict[_Source, bool] = {}
+        #: Agent tab -> the document that is being loaded once more, and until when it may.
+        self._reloading: dict[str, tuple[str, float]] = {}
         self._agent_targets: list[str] = []
         #: Whether the browser is one of ours with no window on a screen. The supervisor says so.
         self.headless = False
@@ -719,7 +792,13 @@ class CdpRelay:
             self._agent_targets.remove(target_id)
         self._adopted.pop(target_id, None)
         self._adopting.pop(target_id, None)
-        self._doc_remote.pop(target_id, None)
+        self._proxied.pop(target_id, None)
+        self._frame_sessions.pop(target_id, None)
+        self.inward_documents.pop(target_id, None)
+        self._other_documents.pop(target_id, None)
+        self._top_loader.pop(target_id, None)
+        self._documents_lost.discard(target_id)
+        self._reloading.pop(target_id, None)
         self._noted.pop(target_id, None)
         self._address.pop(target_id, None)
         self._coming.pop(target_id, None)
@@ -879,16 +958,23 @@ class CdpRelay:
         try:
             sid = await self.attach(target_id, self._tab_events(target_id))
             self._adopted[target_id] = sid
-            await self.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, sid)
             # The address each document came from, for the landing check
             # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
             with contextlib.suppress(CdpError, asyncio.TimeoutError):
                 await self.send("Network.enable", {}, sid)
+                await enable_auto_attach(self, sid)
+            await self.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, sid)
             if self.context_of(target_id) in self.bare_contexts:
                 with contextlib.suppress(CdpError, asyncio.TimeoutError):
                     await self.watch_dialogs(sid)
             if self.on_tab_adopted is not None:
-                await self.on_tab_adopted(target_id, sid)
+                token = _ADOPTION.set(asyncio.current_task())
+                try:
+                    await self.on_tab_adopted(target_id, sid)
+                finally:
+                    _ADOPTION.reset(token)
+            if target_id in self._openers:
+                await self._reload_unseen(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
             if target_id not in self._adopted:
                 # Not attached: a later :meth:`emulate` tries again.
@@ -908,47 +994,352 @@ class CdpRelay:
 
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
-            if msg.get("method") == "Network.responseReceived":
-                self._note_document(target_id, msg.get("params"))
+            own = self._adopted.get(target_id)
+            if own is None:
+                return  # the tab closed while this was on its way
+            method, params = msg.get("method"), msg.get("params") or {}
+            if method == "Network.responseReceived":
+                self._note_document(target_id, params)
                 return
+            if method == "Network.responseReceivedExtraInfo":
+                self._note_route(target_id, params)
+            elif method in ("Target.attachedToTarget", "Target.detachedFromTarget"):
+                self._note_frame(target_id, method, params)
+                return
+            if msg.get("sessionId") not in (None, own):
+                return  # what a frame's own session says is for the record alone
             if (
                 msg.get("method") == "Page.javascriptDialogOpening"
                 and self.context_of(target_id) in self.bare_contexts
-                and (own := self._adopted.get(target_id)) is not None
             ):
                 self._spawn_callback(self._dismiss_dialog(own, msg.get("params")), "cdp-dialog")
-            sid, hook = self._adopted.get(target_id), self.on_tab_event
-            if sid is not None and hook is not None:
-                await hook(target_id, sid, msg)
+            if self.on_tab_event is not None:
+                await self.on_tab_event(target_id, own, msg)
 
         return deliver
 
-    def _note_document(self, target_id: str, params: Any) -> None:
-        """Keep, per host, the remote address of *target_id*'s document responses."""
-        if not isinstance(params, dict) or params.get("type") != "Document":
+    def _note_frame(self, target_id: str, method: str, params: dict[str, Any]) -> None:
+        """Keep the relay's own session on an out-of-process frame, and listen on it."""
+        sid, frame = params.get("sessionId"), (params.get("targetInfo") or {}).get("targetId")
+        frames = self._frame_sessions.setdefault(target_id, {})
+        if method == "Target.attachedToTarget" and isinstance(frame, str) and isinstance(sid, str):
+            frames[frame] = sid
+            self._spawn_callback(self._watch_frame(sid), "cdp-watch-frame")
+        # A frame that went took the sessions of those in it along (:meth:`_drop_children`).
+        for gone in [f for f, s in frames.items() if s not in self._own_sessions]:
+            del frames[gone]
+
+    async def _watch_frame(self, sid: str) -> None:
+        """Have the relay told where the documents of the frame on session *sid* come from, and
+        of the out-of-process frames in it."""
+        with contextlib.suppress(CdpError, RelayClosed, asyncio.TimeoutError):
+            # No body is ever asked for, so the browser keeps none.
+            keep = {"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}
+            await self.send("Network.enable", keep, sid)
+            await enable_auto_attach(self, sid)
+
+    def _note_document(self, target_id: str, params: dict[str, Any]) -> None:
+        """Keep whether a document of *target_id*, of its page or of a frame, is one that Chrome
+        itself fetched from an inward address. What a frame shows is asked when it is judged."""
+        response, loader = params.get("response"), params.get("loaderId")
+        if (
+            params.get("type") != "Document"
+            or not isinstance(response, dict)
+            or not isinstance(loader, str)
+        ):
             return
-        response = params.get("response")
-        if not isinstance(response, dict):
+        if params.get("frameId") == target_id:
+            self._top_loader[target_id] = loader
+        url, port = str(response.get("url") or ""), response.get("remotePort")
+        address = str(response.get("remoteIPAddress") or "")
+        proxied, host = self._proxied.get(target_id, {}).get(loader), url_gate.public_dns_name(url)
+        if (
+            not isinstance(port, int)
+            or host is None
+            or not host_vet.remote_is_inward(url, (address, port), direct=True)
+        ):
+            self._note_other(target_id, loader)
             return
-        try:
-            host = (urlsplit(str(response.get("url") or "")).hostname or "").rstrip(".")
-        except ValueError:
+        source = (host, address, port)
+        cached = response.get("fromDiskCache") is True
+        if cached:
+            proxied = self._source_routes.get(source)
+        elif proxied is not None:
+            self._remember_route(source, proxied)
+        same_port = host_vet.remote_is_inward(url, (address, port))
+        pending = not cached and proxied is None and params.get("hasExtraInfo") is True
+        if proxied or (not pending and proxied is None and not same_port):
+            self._note_other(target_id, loader)
             return
-        if not host:
+        kept = self.inward_documents.setdefault(target_id, {})
+        if len(kept) >= DOCUMENTS_MAX:
+            del kept[next(iter(kept))]
+            self._documents_lost.add(target_id)
+        kept[loader] = (source, same_port) if pending else None
+
+    def _remember_route(self, source: _Source, proxied: bool) -> None:
+        self._source_routes.pop(source, None)
+        if len(self._source_routes) >= ROUTES_MAX:
+            del self._source_routes[next(iter(self._source_routes))]
+        self._source_routes[source] = proxied
+
+    def _note_other(self, target_id: str, loader: str) -> None:
+        others = self._other_documents.setdefault(target_id, {})
+        if len(others) >= DOCUMENTS_MAX:  # the page on show is kept, however much its frames load
+            top = self._top_loader.get(target_id)
+            del others[next(at for at in others if at != top)]
+        others[loader] = None
+
+    def _note_route(self, target_id: str, params: dict[str, Any]) -> None:
+        """Note whether a proxy fetched a response: then its remote address is the proxy's.
+
+        Chrome names the address space of each connection it made itself, and ``Unknown`` for
+        one through a proxy. A redirect's own answer is left out: the document after it has the
+        same request id and a route of its own.
+        """
+        request = params.get("requestId")
+        if not isinstance(request, str) or (
+            params.get("statusCode") in _REDIRECT_STATUSES
+            and any(str(name).lower() == "location" for name in params.get("headers") or ())
+        ):
             return
-        port = response.get("remotePort")
-        hosts = self._doc_remote.setdefault(target_id, {})
-        if host not in hosts and len(hosts) >= DOC_REMOTE_HOSTS_MAX:
-            hosts.pop(next(iter(hosts)))
-        hosts.pop(host, None)
-        hosts[host] = (
-            str(response.get("remoteIPAddress") or ""),
-            port if isinstance(port, int) and not isinstance(port, bool) else 0,
+        if not params.get("resourceIPAddressSpace"):
+            return
+        proxied = params["resourceIPAddressSpace"] == "Unknown"
+        routes = self._proxied.setdefault(target_id, {})
+        routes.pop(request, None)
+        if len(routes) >= ROUTES_MAX:
+            del routes[next(iter(routes))]
+        routes[request] = proxied
+        kept = self.inward_documents.get(target_id, {})
+        source = kept.get(request)
+        if source is None:
+            return
+        self._remember_route(source[0], proxied)
+        if not proxied:
+            kept[request] = None
+            return
+        del kept[request]
+        self._note_other(target_id, request)
+        if not kept and target_id not in self._documents_lost:
+            del self.inward_documents[target_id]
+
+    def _came_from(self, target_id: str, at: dict[str, Any]) -> bool | None:
+        """True for inward, or for one not seen where records are missing; False for a pending
+        route, None for a document that may be read."""
+        loader = str(at.get("loaderId"))
+        kept = self.inward_documents.get(target_id, {})
+        if loader in kept:
+            return kept[loader] is None
+        if target_id not in self._documents_lost:
+            return None
+        return (
+            True
+            if loader not in self._other_documents.get(target_id, {})
+            and url_gate.public_dns_name(str(at.get("url") or "")) is not None
+            else None
         )
 
-    def document_remote(self, target_id: str, host: str) -> tuple[str, int] | None:
-        """``(remote address, remote port)`` of the tab's last document from *host*, or ``None``."""
-        return self._doc_remote.get(target_id, {}).get(host.lower().rstrip("."))
+    async def _reload_unseen(self, target: str, sid: str) -> None:
+        """Load a popup's page once more when it came before the relay listened, so its
+        source is known. Never one that a form was sent to, or that holds text not sent."""
+        tree = await self.send("Page.getFrameTree", {}, sid)
+        frames = _frames_in(tree.get("frameTree"))
+        if not frames or self._came_from(target, frames[0]) is not True:
+            return
+        at = frames[0]
+        loader = at.get("loaderId")
+        if not loader or loader in self.inward_documents.get(target, {}):
+            return
+        history = await self.send("Page.getNavigationHistory", {}, sid)
+        entries, index = history.get("entries"), history.get("currentIndex")
+        if (
+            not isinstance(entries, list)
+            or not isinstance(index, int)
+            or not 0 <= index < len(entries)
+        ):
+            return
+        entry = entries[index]
+        if (
+            not isinstance(entry, dict)
+            or not entry.get("transitionType")
+            or entry["transitionType"] == "form_submit"
+        ):
+            return
+        if await self.holds_unsent(target):  # raises where a document gives no answer
+            return
+        self._reloading[target] = (loader, asyncio.get_running_loop().time() + POPUP_RELOAD_SECS)
+        await self.send("Page.reload", {"ignoreCache": True, "loaderId": loader}, sid)
+
+    async def _adoption_over(self, target_id: str) -> None:
+        """Wait until a popup is heard, unless its own adoption is what asks."""
+        adopting = self._adopting.get(target_id)
+        if (
+            target_id in self.inward_documents
+            and adopting
+            and not adopting.done()
+            and adopting not in (asyncio.current_task(), _ADOPTION.get())
+        ):
+            await asyncio.wait([adopting])
+
+    async def shown_document(self, target: str) -> str:
+        """The visible loader id, empty for an unrestricted tab, unique if not available."""
+        await self._adoption_over(target)
+        if target not in self.inward_documents:
+            return ""
+        try:
+            reply = await self.send("Page.getFrameTree", {}, self._adopted.get(target))
+            frames = _frames_in(reply.get("frameTree"))
+            if frames and frames[0].get("loaderId"):
+                return str(frames[0]["loaderId"])
+        except (CdpError, RelayClosed, asyncio.TimeoutError):
+            pass
+        return secrets.token_hex(16)
+
+    async def _shown_trees(self, target: str, frame: str) -> list[Any]:
+        """The trees that locate the frame and, for a blank document, its family."""
+        primary, sessions = self._adopted.get(target), self._frame_sessions.get(target, {})
+        # The frame's own session first: no other frame's has to answer once the page it is, or
+        # the one around it that gives its address, is found.
+        own = [sessions[frame]] if frame in sessions else []
+        trees: list[Any] = []
+        by_id: dict[Any, dict[str, Any]] = {}
+        for sid in dict.fromkeys([*own, primary, *sessions.values()]):
+            try:
+                reply = await self.send("Page.getFrameTree", {}, sid)
+            except CdpError:
+                if sid == primary or sid in self._own_sessions:
+                    raise
+                continue
+            tree = reply.get("frameTree")
+            if not isinstance(tree, dict) or not tree.get("frame"):
+                return []
+            trees.append(tree)
+            by_id.update((at.get("id"), at) for at in _frames_in(tree))
+            at = by_id.get(frame or trees[0]["frame"].get("id"))
+            if at and (named := _named(by_id, at)) and not _no_address(named):
+                return trees
+        return trees
+
+    @staticmethod
+    def _counted_frames(
+        trees: list[Any], frame: str, loader: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+        frames = [at for tree in trees for at in _frames_in(tree)]
+        by_id = {at.get("id"): at for at in frames}
+        root = by_id.get(frame) if frame else (frames[0] if frames else None)
+        if not root or (loader and root.get("loaderId") != loader):
+            return None
+        if (root := _named(by_id, root)) is None:
+            return None
+        if root.get("url") in _BLANK:
+            return root, frames
+        origin = root.get("securityOrigin")
+        return root, [
+            at
+            for tree in trees
+            for at in _frames_in(tree, root.get("id", ""))
+            if at is root
+            or (
+                origin
+                and origin != "null"
+                and not origin.endswith("://")
+                and at.get("securityOrigin") == origin
+            )
+        ]
+
+    async def _effective_origin(self, target: str, frame: str) -> str | None:
+        sid = self._adopted.get(target)
+        world = await self.send(
+            "Page.createIsolatedWorld", {"frameId": frame, "worldName": "kirocrew-origin"}, sid
+        )
+        if not isinstance(context := world.get("executionContextId"), int):
+            return None
+        reply = await self.send(
+            "Runtime.evaluate",
+            {"contextId": context, "expression": "self.origin", "returnByValue": True},
+            sid,
+        )
+        value = (reply.get("result") or {}).get("value")
+        return value if isinstance(value, str) and value else None
+
+    async def _document_source(
+        self,
+        target: str,
+        at: dict[str, Any],
+        deadline: float,
+        listed: Callable[[str], Awaitable[bool]] | None,
+    ) -> Source | None:
+        """The verdict on one document, or None while its route or reload is pending."""
+        if self._came_from(target, at) is not None and listed:
+            if await listed(str(at.get("url") or "")):
+                return Source.OPEN
+        if self._came_from(target, at) is None:  # read again: a route came meanwhile
+            return Source.OPEN
+        loader = str(at.get("loaderId"))
+        stored = self.inward_documents.get(target, {})
+        now = asyncio.get_running_loop().time()
+        if loader not in stored:
+            reload = self._reloading.get(target)
+            return None if reload and loader == reload[0] and now < reload[1] else Source.UNKNOWN
+        pending = stored[loader]
+        if pending is None:
+            return Source.INWARD
+        if now < deadline:
+            return None
+        return Source.INWARD if pending[1] else Source.OPEN
+
+    async def came_from_inward(
+        self,
+        target: str,
+        frame: str = "",
+        loader: str = "",
+        listed: Callable[[str], Awaitable[bool]] | None = None,
+        url: str = "",
+    ) -> Source:
+        """Judge the current frame and its readable documents against their recorded sources.
+        *url* is the address the caller judged: a document at another origin or path by now is
+        unknown.
+        With no such record and no *loader* to compare, the tab is open and nothing is asked."""
+        await self._adoption_over(target)
+        deadline = asyncio.get_running_loop().time() + ROUTE_WAIT_SECS
+        while target in self.inward_documents or loader:
+            try:
+                # A busy page may take this long for one look; then its source is unknown.
+                trees = await asyncio.wait_for(self._shown_trees(target, frame), SEND_TIMEOUT_SECS)
+                picked = self._counted_frames(trees, frame, loader)
+                if not picked or (url and _page_of(picked[0].get("url")) != _page_of(url)):
+                    return Source.UNKNOWN
+                root, counted = picked
+                blank = root.get("url") in _BLANK
+                origin: str | None = None
+                asked = waiting = False
+                verdict = Source.OPEN
+                for at in counted:
+                    source = await self._document_source(target, at, deadline, listed)
+                    if source is None:
+                        waiting = True
+                        continue
+                    if source == Source.OPEN:
+                        continue
+                    if blank and at is not root:
+                        if not asked:
+                            origin = await self._effective_origin(target, str(root["id"]))
+                            asked = True
+                        if origin is None:
+                            verdict = Source.UNKNOWN
+                            continue
+                        if origin == "null" or origin != at.get("securityOrigin"):
+                            continue
+                    if source == Source.INWARD:
+                        return source
+                    verdict = source
+                if not waiting:
+                    return verdict
+            except (CdpError, RelayClosed, asyncio.TimeoutError):
+                return Source.UNKNOWN if target in self.inward_documents or loader else Source.OPEN
+            await asyncio.sleep(0.02)
+        return Source.OPEN
 
     def adopted_sessions(self) -> dict[str, str]:
         """Agent tab -> the relay's own session on it."""
@@ -1348,6 +1739,8 @@ class CdpRelay:
         if len(self._openers) >= _OPENER_CAP:
             self._openers.pop(next(iter(self._openers)))
         self._openers[tid] = opener
+        self._documents_lost.add(tid)
+        self.inward_documents.setdefault(tid, {})
         # A page's window.open stays in its opener's browser context (per-chat isolation).
         await self._record_agent_target(tid, self._target_contexts.get(opener, ""))
 

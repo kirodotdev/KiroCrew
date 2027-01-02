@@ -285,16 +285,24 @@ class _Cdp:
     landed = 2
     scrolled = [0, 0]
     drop_frame = "TOP"
+    final_url = "https://example.test/"
 
     def cdp(self, method: str, **params: Any) -> Any:
         self.sent.append((method, params))
         if method == "DOM.describeNode":
             return {"node": {"attributes": self.attrs, "nodeName": self.hit}}
         if method == "Runtime.callFunctionOn":
+            if helper_worker._VIEW_JS in params["functionDeclaration"]:
+                return {"result": {"value": [[*self.scrolled, 800, 600], self.final_url]}}
             return {"result": {"value": self.landed}}
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "OBJ"}}
         if method == "Runtime.evaluate":
+            if (
+                "location.href" in params["expression"]
+                and helper_worker._VIEW_JS in params["expression"]
+            ):
+                return {"result": {"value": [[*self.scrolled, 800, 600], self.final_url]}}
             if params["expression"] == helper_worker._VIEW_JS:
                 return {"result": {"value": [*self.scrolled, 800, 600]}}
             return {"result": {"subtype": "node", "objectId": "OBJ"}}
@@ -1112,3 +1120,153 @@ def test_a_file_gone_between_its_check_and_its_count_is_refused_not_crashed(
     with pytest.raises(upload._PathRefused) as refused:
         upload.expand([str(path)])
     assert refused.value.code == "path_missing"
+
+
+@pytest.mark.parametrize("after", [0, 1, 2])
+def test_each_file_drag_event_requires_the_judged_document(after: int) -> None:
+    class Page(_Cdp):
+        def cdp(self, method: str, **params: Any) -> Any:
+            if method == "Page.getFrameTree":
+                events = sum(name == "Input.dispatchDragEvent" for name, _ in self.sent)
+                return {
+                    "frameTree": {
+                        "frame": {
+                            "id": "TOP",
+                            "url": "https://example.test/",
+                            "loaderId": "L" if events < after else "N",
+                        }
+                    }
+                }
+            return super().cdp(method, **params)
+
+    chrome = Page([])
+    assert helper_worker._local_drop_files(
+        chrome, 1, 2, ["/s/a"], judged=["https://example.test/", "TOP", "L"]
+    ) == {"ok": False, "code": "frame_refused"}
+    assert [p["type"] for m, p in chrome.sent if m == "Input.dispatchDragEvent"] == [
+        "dragEnter",
+        "dragOver",
+    ][:after] + (["dragCancel"] if after else [])
+
+
+def test_file_field_requires_the_judged_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    chrome = _Cdp([])
+    monkeypatch.setattr(helper_worker, "_standing_frame", lambda *_: ("OTHER", "root"))
+    assert helper_worker._local_set_files(
+        chrome, "W", ["/s/a"], judged=["https://example.test/", "TOP", "L"]
+    ) == {"ok": False}
+    assert not any(m == "DOM.setFileInputFiles" for m, _ in chrome.sent)
+
+
+def test_the_point_of_a_drop_is_looked_at_last() -> None:
+    chrome = _Cdp([])
+    chrome.tree = {"frame": {"id": "TOP", "url": "https://example.test/", "loaderId": "L"}}
+    judged = ["https://example.test/", "TOP", "L"]
+    assert helper_worker._local_drop_files(chrome, 1, 2, ["/s/a"], judged=judged) == {"ok": True}
+    sent = [method for method, _ in chrome.sent]
+    drops = [n for n, method in enumerate(sent) if method == "Input.dispatchDragEvent"]
+    assert len(drops) == 3
+    for before, at in zip([0, *drops], drops):
+        since = sent[before:at]
+        assert "DOM.getNodeForLocation" in since[since.index("Page.getFrameTree") :], since
+        assert since[-1] == "Runtime.callFunctionOn"
+        assert "location.href" in chrome.sent[at - 1][1]["functionDeclaration"]
+
+
+@pytest.mark.parametrize("after", [0, 1, 2])
+@pytest.mark.parametrize("final", ["/other", "?query", "new document"])
+def test_judged_drop_checks_the_final_view(
+    after: int, final: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://example.test/"
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0)
+
+    class Page(_Cdp):
+        hits_here = 0
+        shown = 1
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            events = sum(m == "Input.dispatchDragEvent" for m, _ in self.sent)
+            if events == after and method == "DOM.getNodeForLocation":
+                self.hits_here += 1
+                self.scrolled = [0, 1]
+                if self.hits_here == 2 and final == "new document":
+                    self.shown += 1  # at the same address, and its worlds count from one again
+                elif self.hits_here == 2:
+                    self.final_url = url + final
+            out = super().cdp(method, **params)
+            if method == "Runtime.evaluate" and params["expression"] == "document":
+                return {"result": {"objectId": f"document {self.shown}"}}
+            if params.get("objectId", "").startswith("document "):
+                if params["objectId"] != f"document {self.shown}":
+                    raise RuntimeError("Could not find object with given id")
+            return out
+
+    page = Page([])
+    page.tree = {"frame": {"id": "TOP", "url": url, "loaderId": "L"}}
+    files = ["/fixture"]
+    out = helper_worker._local_drop_files(page, 1, 2, files, judged=[url, "TOP", "L"])
+    assert page.hits_here == 2
+    assert out["ok"] is (final == "?query")
+    sent = [(p["type"], p["data"]["files"]) for m, p in page.sent if m == "Input.dispatchDragEvent"]
+    expected = [(kind, files) for kind in ("dragEnter", "dragOver", "drop")]
+    assert sent == (
+        expected if out["ok"] else expected[:after] + ([("dragCancel", [])] if after else [])
+    )
+
+
+@pytest.mark.parametrize("opened", [False, True])
+@pytest.mark.parametrize("address", [None, "https://example.test/other", "https://example.test/?q"])
+def test_held_field_checks_its_final_document(opened: bool, address: str | None) -> None:
+    url = "https://example.test/"
+
+    class Field(_Cdp):
+        def cdp(self, method: str, **params: Any) -> Any:
+            reply = super().cdp(method, **params)
+            if method == "Runtime.callFunctionOn" and params.get("arguments"):
+                assert params["arguments"] == [{"objectId": "root"}]
+                return {"result": {"value": address}}
+            if "ownerDocument" in params.get("functionDeclaration", ""):
+                return {"result": {"objectId": "root"}}
+            if method == "DOM.describeNode" and params.get("objectId") == "root":
+                return {"node": {"frameId": "TOP"}}
+            return reply
+
+    field = Field([])
+    field.tree = {"frame": {"id": "TOP", "url": url, "loaderId": "L"}}
+    if opened:
+        picker = dict(frame="TOP", address=url, loader="L", node=7, mode="selectSingle")
+        result = helper_worker._local_chooser_files(field, files=["/fixture"], opened=picker)
+    else:
+        result = helper_worker._local_set_files(field, "W", ["/fixture"], judged=[url, "TOP", "L"])
+    accepted = address == url + "?q"
+    assert result["ok"] is accepted
+    calls = [m for m, _ in field.sent]
+    assert ("DOM.setFileInputFiles" in calls) is accepted
+    if accepted:
+        assert calls[calls.index("DOM.setFileInputFiles") - 1] == "Runtime.callFunctionOn"
+
+
+@pytest.mark.parametrize("via", ["picker", "drop"])
+def test_files_that_arrived_stay_sent_when_the_cleanup_fails(
+    monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    """A page can close its tab as it gets them; then nothing is left to free."""
+    url = "https://example.test/"
+
+    class Closes(_Cdp):
+        def cdp(self, method: str, **params: Any) -> Any:
+            reply = super().cdp(method, **params)
+            if method == "Runtime.releaseObjectGroup":
+                raise RuntimeError("Session with given id not found.")
+            return reply
+
+    page = Closes([])
+    page.tree = {"frame": {"id": "TOP", "url": url, "loaderId": "L"}}
+    if via == "drop":
+        out = helper_worker._local_drop_files(page, 1, 2, ["/s/a"], judged=[url, "TOP", "L"])
+    else:
+        monkeypatch.setattr(helper_worker, "_field_matches", lambda *_: True)
+        opened = dict(frame="TOP", address=url, loader="L", node=7, mode="selectSingle")
+        out = helper_worker._local_chooser_files(page, files=["/s/a"], opened=opened)
+    assert out["ok"] is True

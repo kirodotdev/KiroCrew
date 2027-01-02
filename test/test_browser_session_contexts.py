@@ -128,7 +128,12 @@ def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Daemon, list[Any]
 
 
 #: The relay's own adoption of each tab it opens: not what these tests look at.
-_ADOPTION = ("Target.attachToTarget", "Emulation.setFocusEmulationEnabled", "Network.enable")
+_ADOPTION = (
+    "Target.attachToTarget",
+    "Emulation.setFocusEmulationEnabled",
+    "Network.enable",
+    "Target.setAutoAttach",
+)
 
 
 def _opened(opened: list[tuple[str, str]], params: Any) -> dict[str, Any]:

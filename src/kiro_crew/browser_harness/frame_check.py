@@ -58,7 +58,9 @@ async def frame_check(ctx: _ops.OpContext) -> tuple[int | None, str]:
     if frames is None:
         return unchecked, "no live view holds the tab, so nothing can look inside its frames"
     try:
-        why = await frames.coverage(unchecked, lambda url: _ops._frame_url_allowed(ctx, url))
+        why = await frames.coverage(
+            unchecked, lambda url, frame: _ops._frame_url_allowed(ctx, url, frame)
+        )
     except Exception:  # noqa: BLE001 - no proof: the frames stay unchecked
         return unchecked, "the frames could not be checked"
     if not isinstance(why, str):
@@ -108,7 +110,9 @@ async def focused_field(ctx: _ops.OpContext, top: dict[str, Any]) -> dict[str, A
     if top.get("frame") or await _focus_is_framed(ctx, frames, top):
         inner = None
         if frames is not None:
-            inner = await frames.focused(lambda url: _ops._frame_url_allowed(ctx, url))
+            inner = await frames.focused(
+                lambda url, frame: _ops._frame_url_allowed(ctx, url, frame)
+            )
             where = {"ref": inner.get("ref"), "frame": inner.get("at")} if inner else where
         # The page around a frame inside a secret field says so; the frame cannot. Of what holds
         # a frame in a closed root no page can tell: what is typed there is kept as a length.
@@ -153,12 +157,16 @@ async def refuse_named_key(ctx: _ops.OpContext, key: str) -> dict[str, Any] | No
     return _ops._frame_focus_refusal() if unread else None
 
 
-async def _refuse_landing(ctx: _ops.OpContext, **where: Any) -> dict[str, Any] | None:
+async def _refuse_landing(
+    ctx: _ops.OpContext, judged: dict[str, Any] | None = None, /, **where: Any
+) -> dict[str, Any] | None:
     """The refusal of input that lands *where* (``landing_url``'s arguments), or ``None``."""
     urls = await ctx.helper("landing_url", **where)
     if urls is None:
         return _ops.refusal("ref_stale", "that ref is not on the current page; re-snapshot")
     if await _all_allowed(ctx, urls):
+        if judged is not None:
+            judged["judged"] = urls[0]
         return None
     return _ops.refusal(
         "site_not_allowed",
@@ -169,9 +177,21 @@ async def _refuse_landing(ctx: _ops.OpContext, **where: Any) -> dict[str, Any] |
 
 
 async def _all_allowed(ctx: _ops.OpContext, urls: Any) -> bool:
-    for url in dict.fromkeys(urls):
-        if not await _ops._frame_url_allowed(ctx, str(url)):
+    if not isinstance(urls, list) or not urls:
+        return False
+    seen: set[tuple[str, str, str]] = set()
+    for row in urls:
+        if (
+            not isinstance(row, list)
+            or len(row) != 3
+            or not all(isinstance(v, str) and v for v in row)
+        ):
             return False
+        url, frame, loader = row
+        if (url, frame, loader) not in seen:
+            if not await _ops.landing_passes(ctx, url, "", frame, loader):
+                return False
+            seen.add((url, frame, loader))
     return True
 
 
@@ -208,9 +228,12 @@ async def aim(ctx: _ops.OpContext, *points: tuple[float, float], scrolls: bool =
     return await _refuse_landing(ctx, points=whole, **more) or whole
 
 
-async def chooser_address_refusal(ctx: _ops.OpContext, address: Any) -> dict[str, Any] | None:
-    """The refusal of files for the page at *address*, whose file picker opened, or ``None``."""
-    if await _ops._frame_url_allowed(ctx, str(address)):
+async def chooser_address_refusal(
+    ctx: _ops.OpContext, address: Any, frame: Any, loader: Any
+) -> dict[str, Any] | None:
+    """The refusal of files for the document *loader* of *frame*, at *address*, whose file
+    picker opened, or ``None``."""
+    if await _all_allowed(ctx, [[address, frame, loader]]):
         return None
     return _ops.refusal(
         "site_not_allowed",
