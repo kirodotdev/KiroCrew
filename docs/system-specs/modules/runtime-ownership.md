@@ -650,7 +650,12 @@ turn would wait minutes for Kiro Crew's own; it leaves as the first case below d
 the next start finds an engine with room. A chat that has answered nothing on this engine yet
 stays: its start was placed by that count, so one turn never leaves twice. Chats loaded again in
 the same second or two do not see each other there, since KAS lists none of their servers yet:
-counting them would send healthy chats away for nothing. On YES or an unreadable answer:
+counting them would send healthy chats away for nothing. Two kinds of chat load on an engine
+with no place left and wait there for Kiro Crew's own servers: one that must stay
+(`_must_stay`: a Slack or Discord chat, or live work) when a config change loads it again, and
+one with sub-agents attached whose message is edited and sent again, because its fresh
+conversation opens on the process they run on (`swap_conversation`). On YES or an unreadable
+answer:
 
 - **No live work: the chat leaves.** The session is closed with its record kept and the
   turn raises `EngineNativeLeave`, an `AcpError` marked `session_unknown` whose
