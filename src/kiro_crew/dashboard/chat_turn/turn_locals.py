@@ -157,6 +157,8 @@ class _ChatTurn:
     _outside_text: "bool"
     # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
     _listed_sender: "bool"
+    # With ``_card_origin``: an untrusted chat app sender's words, not a page's.
+    _outside_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -665,6 +667,7 @@ class _ChatTurn:
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         _listed_sender: "bool" = False,
+        _outside_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -731,6 +734,7 @@ class _ChatTurn:
         self._vouched_sender = ""
         self._outside_text = _outside_text
         self._listed_sender = _listed_sender
+        self._outside_sender = _outside_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed

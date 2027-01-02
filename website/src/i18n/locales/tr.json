@@ -1042,6 +1042,7 @@
         "workflows_off_note": "Kiro Workflows kapalı. Yeniden açılana kadar bir çalıştırmayı yalnızca durdurabilirsiniz.",
         "workflows_off_settings": "İş akışları ayarını aç",
         "panel_description": "Her çalıştırma Workflows klasöründe bir sohbet açar ve çalıştırma bittiğinde Kiro Agent oraya bir özet yazar.",
+        "allow_run_for": "Bu iş akışı bitene kadar izin ver: {{scopes}}",
         "pause": "Duraklat",
         "started_at": "Başlangıç: {{when}}",
         "starting_workflow": "İş akışı başlatılıyor",

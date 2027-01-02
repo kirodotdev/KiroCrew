@@ -5674,9 +5674,14 @@ service still asks, for that one. In Normal a yes covers the one call. Decisions
   a remote crew window, a teammate or an app page answers with Allow once and
   Reject.
 - **Unattended runs** (a headless sub-agent, a background relay source such as
-  cron or the task runner, a ladder with no attended responder, a KAS workflow
-  step) run the call as before and write one `tool_invocation` SEL row with
+  cron or the task runner, a ladder with no attended responder) run the call as
+  before and write one `tool_invocation` SEL row with
   outcome `soft_confirm_unattended` and the row id (`soft_confirm.audit_unattended`).
+  A KAS workflow step writes that row too and follows the chat that started its run:
+  under Trust it asks once per CLI and service for the chat's session (for the run alone
+  when a channel message started it or no record names its start), under YOLO and
+  in an app's chat no person has opened it does not ask
+  ([kas-workflows](kas-workflows.md), "A step's request").
   A relayed dashboard card (a sub-agent's, through `request_approval`) carries
   `soft_confirm` and `soft_confirm_why` on its coordinator record and draws the
   high-risk line. Every dashboard card that offers an allow for such a call, in

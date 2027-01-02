@@ -10,6 +10,7 @@
 import type {
   KasApproval,
   KasApprovalOption,
+  KasOptionGrant,
   KasNodeAction,
   KasQuestion,
   KasRunCapability,
@@ -21,6 +22,8 @@ import type {
 import type { ChatMessage } from '../../../types'
 import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
+import { fmtList } from '../../../i18n/format'
+import { isRelayedPane } from '../../../lib/basePath'
 import { sessionAllowLabel } from '../../chat-input/sessionAllow'
 
 /** True when the gateway's trusted tool identity (`meta.mcp_server`, from the
@@ -207,16 +210,35 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
   return option.kind === 'reject_once' || option.kind === 'reject_always'
 }
 
+/** What a yes with `grant` covers past the call, one scope a line, as the chat card's
+ *  `session_allow` says it (`sessionAllow.ts`). */
+function grantScopes(grant: KasOptionGrant | null | undefined): string {
+  return [
+    ...(grant?.sessionServices ?? []),
+    ...(grant?.runServices ?? []),
+    ...(grant?.sessionLimits ?? []).map(limit => `limit:${limit}`),
+  ].join('\n')
+}
+
+/** What the allows of a request cover (`grantScopes`). */
+export function approvalScopes(options: readonly Pick<KasApprovalOption, 'kind' | 'grant'>[]): string {
+  return grantScopes(options.find(o => !isRejectOption(o))?.grant)
+}
+
 /**
  * An approval's options split into its row of buttons and the rest, which go
  * under the "More answers" menu in the card's title row: both of two options,
  * else the first allow (the option drawn primary) and the first reject, each
- * list in the offered order.
+ * list in the offered order. A cloud command that cannot be undone (*irreversible*)
+ * is offered no "always" beside its allow, in any mode, and neither is a call whose
+ * allow already ends a Bot limit's asking for the session: there is nothing left to add.
  */
-export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  if (options.length <= ROW_BUTTONS) return { shown: [...options], more: [] }
-  const pair = [options.find(o => !isRejectOption(o)), options.find(isRejectOption)]
-  return { shown: options.filter(o => pair.includes(o)), more: options.filter(o => !pair.includes(o)) }
+export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' | 'grant'>>(options: readonly T[], irreversible = false): { shown: T[]; more: T[] } {
+  const once = options.some(o => o.kind === 'allow_once' && (irreversible || !!o.grant?.sessionLimits?.length))
+  const offered = once ? options.filter(o => o.kind !== 'allow_always') : options
+  if (offered.length <= ROW_BUTTONS) return { shown: [...offered], more: [] }
+  const pair = [offered.find(o => !isRejectOption(o)), offered.find(isRejectOption)]
+  return { shown: offered.filter(o => pair.includes(o)), more: offered.filter(o => !pair.includes(o)) }
 }
 
 /**
@@ -244,14 +266,20 @@ export function titleRepeatsCommand(approval: Pick<KasApproval, 'title' | 'comma
 
 /**
  * An option's words: Kiro Agent's own name, or the chat card's "Allow for this
- * session" with the Bot limits it covers when the gateway keeps the yes for the
- * chat's session (`grant.scope`). `sessionAllowLabel` reads one scope a line and
- * is empty in a relayed pane, where a yes covers one call.
+ * session" with what it covers when the gateway keeps the yes for the chat's
+ * session (`grant.scope`). `sessionAllowLabel` is empty in a relayed pane, where
+ * a yes covers one call. A yes kept for this run alone names the cloud services it
+ * covers. An "always" for the step that covers any of these as well keeps its own
+ * name in front. A yes to this one call reads "Allow once" where the command cannot be
+ * undone (*irreversible*), as the warning above it says.
  */
-export function approvalOptionLabel(option: Pick<KasApprovalOption, 'name' | 'grant'>): string {
-  if (option.grant?.scope !== 'session') return option.name
-  const scopes = ['1', ...(option.grant.sessionLimits ?? []).map(limit => `limit:${limit}`)]
-  return sessionAllowLabel(scopes.join('\n')) || option.name
+export function approvalOptionLabel({ name, grant, kind }: Pick<KasApprovalOption, 'name' | 'grant' | 'kind'>, irreversible = false): string {
+  const scopes = grantScopes(grant)
+  const covers = grant?.runServices?.length && !isRelayedPane()
+    ? i18nT('apps.workflows.kas.allow_run_for', { scopes: fmtList(grant.runServices.map(command => i18nT('components.chatInput.scope_commands', { command }))) })
+    : grant?.scope === 'session' || scopes ? sessionAllowLabel(['1', scopes].join('\n')) : ''
+  if (!covers) return irreversible && kind === 'allow_once' ? i18nT('components.chatInput.allow_once') : name
+  return grant?.scope === 'step' ? `${name} · ${covers}` : covers
 }
 
 /** One line of a plan approval's step list. */

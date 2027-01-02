@@ -257,6 +257,14 @@ class PendingApproval:
     #: The held Bot limits an allow covers for the owning chat's session, which the card
     #: names on each allow it offers (``router_gate._session_limits``).
     session_limits: tuple[str, ...] = ()
+    #: The cloud services (``aws ec2``) it covers there too, each for every command of it
+    #: that cannot be undone (``security.soft_confirm``, ``router_gate._covered_services``).
+    session_services: tuple[str, ...] = ()
+    #: The same for this run alone, where the run may not use the session's yeses.
+    run_services: tuple[str, ...] = ()
+    #: It runs a cloud command that cannot be undone (``policy.StepGate.irreversible``),
+    #: which the card says in every mode.
+    irreversible: bool = False
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -265,9 +273,11 @@ class PendingApproval:
 
         ``once`` for every option of a request whose command is unreadable, and
         for an "always" allow with no :attr:`grant_key` to match on; otherwise
-        :func:`_option_grant`. An allow that also covers held Bot limits for the chat's
-        session (:attr:`session_limits`) is not ``once``: it names each in
-        ``sessionLimits``.
+        :func:`_option_grant`. An allow that also covers held Bot limits or cloud
+        services for the chat's session (:attr:`session_limits`,
+        :attr:`session_services`) is not ``once``: it names them in ``sessionLimits`` and
+        ``sessionServices``. Nor is one that covers cloud services for the run
+        (:attr:`run_services`): it names them in ``runServices``, and ``once`` reads ``run``.
         """
         if self.is_plan:
             return None
@@ -276,12 +286,21 @@ class PendingApproval:
             grant: dict[str, Any] = {"scope": "once", "match": None}
         else:
             grant = _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
-        if self.session_limits and kind in ("allow_once", "allow_always"):
+        if kind not in ("allow_once", "allow_always"):
+            return grant
+        if self.session_limits or self.session_services:
             from kiro_crew.dashboard.session_approvals import limit_text
 
             if grant["scope"] == "once":
                 grant["scope"] = "session"
-            grant["sessionLimits"] = [limit_text(limit) for limit in self.session_limits]
+            if self.session_services:
+                grant["sessionServices"] = [*self.session_services]
+            if self.session_limits:
+                grant["sessionLimits"] = [limit_text(limit) for limit in self.session_limits]
+        elif self.run_services:
+            if grant["scope"] == "once":
+                grant["scope"] = "run"
+            grant["runServices"] = [*self.run_services]
         return grant
 
     def to_payload(self) -> dict[str, Any]:
@@ -293,6 +312,7 @@ class PendingApproval:
             "path": self.path,
             "command": self.command,
             "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
+            "irreversible": self.irreversible,
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,
@@ -456,6 +476,19 @@ class HeldOrigin:
 #: read when a run is first seen (``note_chat_session``).
 TurnChannelReader = Callable[[], "RunOrigin | HeldOrigin"]
 
+#: ``() -> bool``: whether a Dashboard card's turn runs on the owning chat's session
+#: NOW; read when a run is first seen (``note_chat_session``).
+CardTurnReader = Callable[[], bool]
+
+#: ``() -> bool``: whether nobody drives the owning chat's turns NOW (an app's chat
+#: no person has opened, ``slot.unattended``); read when a step asks.
+UnattendedReader = Callable[[], bool]
+
+#: ``(session_id) -> bool``: whether a background job's wake that takes no Trust or YOLO
+#: runs NOW on the owning chat's KAS session *session_id*, by the frames read so far;
+#: read on the reader loop when a run is first noted (``note_chat_session``).
+JobWakeReader = Callable[[str], bool]
+
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the
 #: held rules and the PreToolUse hooks (``policy.step_gate``).
@@ -563,6 +596,9 @@ class DashboardHooks:
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
+    - ``mark_others_wrote(slot_key)``: the note of a run that is not the chat's own
+      reached the chat with no turn to carry it (a step's note that wakes no turn),
+      so the chat's ``_others_wrote`` and ``_wake_foreign_wrote`` are set.
 
     Every hook is best effort: a missing one or one that raises costs the
     signal, never the run.
@@ -573,6 +609,7 @@ class DashboardHooks:
     append_marker: Callable[[str, str, Mapping[str, Any]], bool] | None = None
     changed: Callable[[int], None] | None = None
     transcript_changed: Callable[[str, str], None] | None = None
+    mark_others_wrote: Callable[[str], None] | None = None
 
 
 async def _name_grant_refusal(command: str) -> Any:

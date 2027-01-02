@@ -1387,6 +1387,7 @@
         "watch_terminal": "Достигнуто целевое состояние",
         "watch_idle": "Пока ничего нового",
         "needs_approval": "Нужно одобрение",
+        "allow_run_for": "Разрешить {{scopes}} до конца этого рабочего процесса",
         "started_at": "Запущено {{when}}",
         "starting_workflow": "Запуск рабочего процесса",
         "event_completed": "Рабочий процесс {{name}} завершён за {{duration}}.",

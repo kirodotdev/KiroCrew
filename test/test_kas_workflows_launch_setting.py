@@ -818,11 +818,12 @@ async def test_one_start_marks_a_refused_tools_notice_and_sends_the_pick(
     await _remember("delegate-all")
     runtime, _, _ = _make_runtime()
     runtime._acp_backend = ACP_BACKEND_KAS
+    runtime._harness.bundle_engine_version = "0.66.187-node22.23.4"
     runtime._workflow_sink = MagicMock()
 
     async def _agents(agent, **_kw):
         return SessionExtras(
-            custom_agents=[{"id": agent, "prompt": "", "tools": []}],
+            custom_agents=[{"id": agent, "prompt": "", "tools": ["*"]}],
             withheld_credentials_notice="a line",
             notice_names_refusal=True,
         )

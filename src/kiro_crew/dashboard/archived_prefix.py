@@ -110,6 +110,8 @@ class RequestMarks(NamedTuple):
     senders: tuple[str, ...] = ()
     #: A row says a teammate's words reached it and nobody here can say whose.
     unnamed: bool = False
+    #: A card mark in them is a page's, not an untrusted sender's (``card_send.is_sender_row``).
+    page: bool = False
 
     def above(self, older: RequestMarks) -> RequestMarks:
         """These, completed from the marks of the rows before them."""
@@ -126,12 +128,17 @@ class RequestMarks(NamedTuple):
             self.app or older.app,
             merge(self.senders, older.senders),
             self.unnamed or older.unnamed,
+            self.page or older.page,
         )
 
     def is_card(self) -> bool:
         """Whether the request takes a card's limits: also when it cannot be found, unless
         the crew's own row opened the turn and says that it took the chat's mode."""
         return self.card or (self.unknown and self.crew is not False)
+
+    def is_page(self) -> bool:
+        """Whether a card's limits it takes (:meth:`is_card`) are a page's."""
+        return self.page or (self.unknown and self.crew is not False)
 
     def is_outside(self) -> bool:
         """Whether the request takes an outside one's limits: also when nothing says."""
@@ -149,11 +156,11 @@ def request_marks(
     Sets *app_seen* as soon as a row gives the ``app`` mark, for a caller whose read fails later.
     """
     from kiro_crew.dashboard import outside_text
-    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY, is_sender_row
     from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refused
     from kiro_crew.shared_crew import turn_sender
 
-    card = app = unnamed = False
+    card = page = app = unnamed = False
     outside: bool | None = None
     crew: bool | None = None
     senders: list[turn_sender.Senders] = []
@@ -168,7 +175,8 @@ def request_marks(
             outside = said if outside is None else outside
             crew = said if crew is None and not user else crew
         meta = row.get("meta")
-        card = card or (isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True)
+        if isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True:
+            card, page = True, page or not is_sender_row(slot, row)
         if not user:
             continue
         app = app or app_row_replay_refused(slot, row)
@@ -178,10 +186,10 @@ def request_marks(
             if outside is None:
                 outside = outside_text._another_persons_row(row, owner_id)
             return RequestMarks(
-                card, outside, crew, True, False, app, turn_sender.merge(*senders), unnamed
+                card, outside, crew, True, False, app, turn_sender.merge(*senders), unnamed, page
             )
     return RequestMarks(
-        card, outside, crew, False, False, app, turn_sender.merge(*senders), unnamed
+        card, outside, crew, False, False, app, turn_sender.merge(*senders), unnamed, page
     )
 
 
@@ -309,7 +317,11 @@ def _live_marks_before(
             break
         marks = marks.above(request_marks(rows, owner_id, slot, app_seen))
         end -= len(rows)
-    return marks._replace(card=marks.card or card is True, unknown=not marks.opened and stop > 0)
+    return marks._replace(
+        card=marks.card or card is True,
+        page=marks.page or (card is True and not marks.card),
+        unknown=not marks.opened and stop > 0,
+    )
 
 
 def _marks_before(

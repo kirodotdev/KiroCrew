@@ -1317,6 +1317,7 @@
         "watch_terminal": "अपनी लक्ष्य स्थिति पर पहुँचा",
         "watch_idle": "अभी कुछ नया नहीं",
         "needs_approval": "अनुमति चाहिए",
+        "allow_run_for": "यह वर्कफ़्लो खत्म होने तक अनुमति दो: {{scopes}}",
         "started_at": "{{when}} को शुरू हुआ",
         "starting_workflow": "वर्कफ़्लो शुरू हो रहा है",
         "event_completed": "वर्कफ़्लो {{name}} {{duration}} में पूरा हुआ।",

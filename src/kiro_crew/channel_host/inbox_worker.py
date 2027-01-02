@@ -93,7 +93,7 @@ def _grant_holds(orch: Any, slot: Any) -> bool:
     from kiro_crew.channel_host.boot import workflows_on
     from kiro_crew.channel_host.deliver import _session_has_workflows, _slot_trusted, _yolo_holds
 
-    return (workflows_on(orch) or _session_has_workflows(slot)) and (
+    return (workflows_on(orch) or _session_has_workflows(orch.dashboard_state, slot)) and (
         _yolo_holds(slot) or _slot_trusted(slot)
     )
 

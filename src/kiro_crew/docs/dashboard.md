@@ -698,8 +698,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   computer that you connect. Turning this off stops sharing and never removes files.
 - **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
   started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
-  the whole gateway, not for one device. A chat picks up a change when its next session starts. It
-  has no effect until the agent backend is Kiro Agent. With it on, a chat's live Kiro Agent runs
+  the whole gateway, not for one device. A chat picks up a change with its next message. It has no
+  effect until the agent backend is Kiro Agent. With it on, a chat's live Kiro Agent runs
   show in a dock above the message box. A run the agent started with its `run_workflow` tool
   also gets a card in the transcript; one started with `/workflow-run` or the launch form has
   its controls in the dock only. The dock is not drawn with no live run, or when the only live

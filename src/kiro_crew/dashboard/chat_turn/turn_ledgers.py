@@ -36,6 +36,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_approval_opener,
     stamp_channel_replies,
     stamp_live_sender,
+    stamp_outside_sender,
     stamp_source_channels,
     stamp_typed_for_check,
 )
@@ -453,6 +454,8 @@ def _queue_recovery(
         # The same message again: it may still be answered where it came from, as the
         # client that retries it mounts that facade (``channel_host.reply_grant``).
         stamp_channel_replies(slot, _recovery_qid, frozenset(turn._channel_replies))
+    if turn._outside_sender:
+        stamp_outside_sender(slot, _recovery_qid)
     # And a late approval of this turn's call is its retry's to use.
     stamp_approval_opener(slot, _recovery_qid, opener_of_retry(slot, turn))
     if _restamp:

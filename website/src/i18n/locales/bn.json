@@ -1316,6 +1316,7 @@
         "watch_new_activity": "নতুন কার্যকলাপ",
         "watch_terminal": "লক্ষ্য অবস্থায় পৌঁছেছে",
         "watch_idle": "এখনও নতুন কিছু নেই",
+        "allow_run_for": "এই ওয়ার্কফ্লো শেষ না হওয়া পর্যন্ত অনুমতি দাও: {{scopes}}",
         "needs_approval": "অনুমোদন দরকার",
         "started_at": "{{when}} শুরু হয়েছে",
         "starting_workflow": "ওয়ার্কফ্লো শুরু হচ্ছে",

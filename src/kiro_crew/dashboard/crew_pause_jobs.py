@@ -26,7 +26,8 @@ def turn_runs(row: Mapping[str, Any]) -> bool:
 
 
 def _waits_on_person(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("pending_approval") or row.get("needs_input"))
+    # The chat's own question, not a workflow run's wait: only the first blocks its turn.
+    return bool(row.get("pending_approval") or row.get("own_needs_input"))
 
 
 def _provider(state: Any, slot: Any) -> Any:

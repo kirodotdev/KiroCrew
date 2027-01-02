@@ -6,13 +6,15 @@ Trust reads approves nothing that already waits, and a Trust, Trust reads or YOL
 press on one of the chat's permission requests answers that one request. A held
 step gets the same: the picker set to Trust approves it, the other changes leave it
 held. Every change still judges a held step again, so a rule that refuses it now
-rejects it.
+rejects it. The picker set to YOLO also runs a step that only the question before
+a cloud command that cannot be undone holds, as a live YOLO would not have asked.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
@@ -29,7 +31,8 @@ from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
 from kiro_crew.dashboard.chat_runner import _kas_step_identity_reader, _kas_step_mode_reader
 from kiro_crew.dashboard.state import SlotOrigin, row_mid
-from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows import router_gate, wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -225,6 +228,106 @@ async def test_the_picker_set_to_trust_approves_a_held_step(state, held):
     await _pick(state, "trust")
     # Then: the step is approved, as the chat's own held calls are
     await async_wait_until(lambda: rt.responses)
+    assert _sent(rt) == ["yes"] and router.approvals() == []
+
+
+_CLOUD = "gcloud compute instances delete vm-1"
+
+
+async def _hold_cloud(state, held, base: str) -> tuple:
+    """Under *base* (``normal`` or ``trust``, picked first), a cloud command that cannot be
+    undone of a step of the chat's own run waits for the person."""
+    router, rt, slot, refuse, sink = held
+    router_gate._note_run_origin(router, "w0", RunOrigin.CHAT)
+    if base == "trust":
+        await _pick(state, "trust")
+    sink.on_step_request(1, "s0", PERM, _shell(_CLOUD))
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+    return router, rt
+
+
+@pytest.fixture
+def cloud_asks():
+    """The soft confirm row of :data:`_CLOUD` on, so the command asks once."""
+    from test_soft_confirm import _off
+
+    from kiro_crew.security import soft_confirm
+
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        yield
+
+
+@pytest.fixture
+def gateway_yolo(monkeypatch):
+    """YOLO is on the whole gateway in Settings, so the picker's YOLO is not refused."""
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+
+
+@pytest.mark.parametrize("base", ["normal", "trust"])
+@pytest.mark.asyncio
+async def test_the_picker_set_to_yolo_runs_a_step_only_its_cloud_question_holds(
+    state, held, cloud_asks, gateway_yolo, base
+):
+    # Given: under Normal or Trust, a step's irreversible cloud command waits on its question
+    router, rt = await _hold_cloud(state, held, base)
+    # When: the person sets the chat's mode picker to YOLO
+    await _pick(state, "yolo")
+    # Then: the step goes ahead, as a live YOLO would have run it without asking
+    await async_wait_until(
+        lambda: rt.responses, describe=lambda: f"the step still waits: {router.approvals()}"
+    )
+    assert _sent(rt) == ["yes"] and router.approvals() == []
+
+
+def _second_hold(monkeypatch, kind: str) -> list[bool]:
+    """A second hold of *kind* on the step's call, on while the returned flag is true."""
+    from kiro_crew import mate_held_rules, web_ask_rule
+
+    on = [True]
+    if kind == "held-phrase":
+        monkeypatch.setattr(
+            web_ask_rule,
+            "held_phrases",
+            lambda _e: ["the organization's policy asks"] if on[0] else [],
+        )
+    else:
+        monkeypatch.setattr(
+            mate_held_rules,
+            "held_for",
+            lambda *_a, **_kw: ["ask before any shell"] if on[0] else [],
+        )
+    return on
+
+
+@pytest.mark.parametrize("kind, runs", [("held-phrase", False), ("bot-limit", True)])
+@pytest.mark.asyncio
+async def test_the_picker_set_to_yolo_answers_what_yolo_answers_on_the_chats_own_turn(
+    state, held, cloud_asks, gateway_yolo, monkeypatch, kind, runs
+):
+    # Given: a step's irreversible cloud command that an organization's ask, which only a
+    # person answers, or a moved Bot's held limit, which YOLO answers, also covers
+    _second_hold(monkeypatch, kind)
+    router, rt = await _hold_cloud(state, held, "normal")
+    # When: the person sets the chat's mode picker to YOLO
+    await _pick(state, "yolo")
+    # Then: the step goes ahead only where YOLO answers both holds
+    assert _sent(rt) == (["yes"] if runs else [])
+    assert len(router.approvals()) == (0 if runs else 1)
+
+
+@pytest.mark.asyncio
+async def test_the_picker_set_to_yolo_judges_a_waiting_cloud_step_by_the_holds_of_now(
+    state, held, cloud_asks, gateway_yolo, monkeypatch
+):
+    # Given: a step's cloud command an organization's ask also held when it asked,
+    # an ask that is lifted before the picker is set
+    on = _second_hold(monkeypatch, "held-phrase")
+    router, rt = await _hold_cloud(state, held, "normal")
+    on[0] = False
+    # When: the person sets the chat's mode picker to YOLO
+    await _pick(state, "yolo")
+    # Then: it goes ahead, as the same request made now would
     assert _sent(rt) == ["yes"] and router.approvals() == []
 
 

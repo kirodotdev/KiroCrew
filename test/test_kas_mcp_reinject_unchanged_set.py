@@ -22,6 +22,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
+from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
@@ -441,6 +442,39 @@ async def test_the_kept_session_takes_the_composed_snapshot_holds(monkeypatch) -
     assert provider._handle is old
     assert old.kas_launch_snapshots == ["snap-first", "snap-second"]
     provider.reclaim.assert_called_once_with()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_keeps_the_session_keeps_its_workflow_tools_on_record(
+    monkeypatch,
+) -> None:
+    """A kept session keeps the workflow tools it was loaded with on record, so the
+    switch still reaches it once it is off."""
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    # Given: a chat loaded on Kiro Agent with the workflow tools, then the switch off
+    monkeypatch.setattr(kas_chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(kas_chat, "_SWITCHABLE_CHATS", {})
+    switch = SimpleNamespace(on=True)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: switch.on)
+    provider, sent, batch = _session(monkeypatch)
+    batch[0][0]["tools"] = "*"
+    provider._runtime._workflow_sink = MagicMock()
+    # An engine at Kiro Crew's minimum for workflows.
+    floor = ".".join(map(str, KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION))
+    provider._runtime._harness.bundle_engine_version = f"{floor}-node22.23.4"
+    await _reinject(provider)
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert kas_chat.started_with_workflows("dashboard:abc", provider._handle.session_id)
+    sent.clear()
+    switch.on = False
+
+    # When: a refresh that changes no tools applies
+    await _reinject(provider)
+
+    # Then: the session is kept, and the record still says it has the tools
+    assert sent == []
+    assert kas_chat.has_kas_workflows("dashboard:abc", SimpleNamespace(client=provider))
 
 
 class TestTheFingerprint:

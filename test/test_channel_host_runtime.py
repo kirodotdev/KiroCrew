@@ -1563,7 +1563,11 @@ class TestDeliverLookups:
         monkeypatch.setattr(deliver, "FLUSH_RETRY_FIRST_SECS", 0.0)
         closes = iter([slot, None])
         state = SimpleNamespace(
-            is_yolo_active=lambda: False, flush_slot_now=flush, get_slot=get_slot
+            is_yolo_active=lambda: False,
+            flush_slot_now=flush,
+            get_slot=get_slot,
+            # No live session under any key: no chat's session has the workflow tools.
+            sessions=SimpleNamespace(get_provider=lambda key: None),
         )
         assert await deliver.deliver_to_session(lambda: state, "dashboard:s", "hi")
 
@@ -1625,7 +1629,12 @@ class TestUntrustedPeerTurn:
         assert outcome == session_deliver.DELIVERED_TURN
         # No channel conversation named, so the turn may reply nowhere without asking.
         assert runs == [
-            {"_sound_automation": True, "_card_origin": True, "_channel_replies": frozenset()}
+            {
+                "_sound_automation": True,
+                "_card_origin": True,
+                "_outside_sender": True,
+                "_channel_replies": frozenset(),
+            }
         ]
         assert metas[0][CARD_ORIGIN_META_KEY] is True
 

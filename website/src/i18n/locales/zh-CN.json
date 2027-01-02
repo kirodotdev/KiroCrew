@@ -1282,6 +1282,7 @@
         "watch_terminal": "已达到目标状态",
         "watch_idle": "暂无新内容",
         "needs_approval": "需要批准",
+        "allow_run_for": "允许{{scopes}}，直到此工作流结束",
         "started_at": "{{when}} 开始",
         "starting_workflow": "正在启动工作流",
         "event_completed": "工作流 {{name}} 在 {{duration}} 内完成。",

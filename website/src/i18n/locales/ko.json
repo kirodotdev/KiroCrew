@@ -1363,6 +1363,7 @@
         "watch_new_activity": "새 활동",
         "watch_terminal": "목표 상태에 도달함",
         "watch_idle": "아직 새로운 것 없음",
+        "allow_run_for": "이 워크플로가 끝날 때까지 {{scopes}} 허용",
         "needs_approval": "승인 필요",
         "started_at": "{{when}}에 시작",
         "starting_workflow": "워크플로 시작 중",

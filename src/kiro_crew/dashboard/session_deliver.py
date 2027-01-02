@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
-from kiro_crew.dashboard.slot_queue_repository import stamp_channel_replies, stamp_live_sender
+from kiro_crew.dashboard.slot_queue_repository import (
+    stamp_channel_replies,
+    stamp_live_sender,
+    stamp_outside_sender,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -746,6 +750,8 @@ def _queue_entry(
             # Rides onto the row the drain writes, as every entry meta key does.
             entry_meta[DELIVERY_ID_META_KEY] = origin.delivery_id
         qid = slot.queue_append(text, kind=WEBHOOK_MESSAGE_KIND, meta=entry_meta)
+        if origin.untrusted:
+            stamp_outside_sender(slot, qid)
         slot.append(
             "queued",
             text,
@@ -892,6 +898,7 @@ async def _deliver_peer(
                 prompt,
                 _sound_automation=True,
                 _card_origin=True,
+                _outside_sender=True,
                 _channel_replies=origin.replies_to,
             )
         elif origin.owner:
@@ -948,6 +955,9 @@ async def _deliver_peer(
     if not started and origin.replies_to:
         for queue_id in {item["id"] for item in slot._queue} - ids_before:
             stamp_channel_replies(slot, queue_id, origin.replies_to)
+    if not started and origin.untrusted:
+        for queue_id in {item["id"] for item in slot._queue} - ids_before:
+            stamp_outside_sender(slot, queue_id)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED

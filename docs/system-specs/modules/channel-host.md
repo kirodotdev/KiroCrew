@@ -1512,10 +1512,13 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   (`boot.workflows_on`, read per message from the live config; Kiro bot
   messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat
-  whose session was started with the workflow tools and keeps them after the
-  switch is turned off (`deliver._session_has_workflows`, asked by the key the
-  chat's turns claim). A listed sender's turn follows the grant itself and is
-  not held (#55103; the router change is #53194). (An MCP event's wake is always
+  whose session still has the workflow tools after the switch is turned off,
+  until Kiro Agent accepted the switch for it (`deliver._session_has_workflows`, asked by the key the
+  chat's turns claim, with the live session under that key:
+  `chat.has_kas_workflows`). A listed sender's turn follows the grant itself and
+  is not held (#55103), and a workflow run it starts follows the same grants: the
+  chat's Trust and a YOLO turned on in Settings, never the chat's own YOLO
+  (`RunOrigin.CHANNEL`, [kas-workflows](kas-workflows.md)). (An MCP event's wake is always
   held under either grant: the auto events shim passes `hold_under_grants`.)
   Under `hold_under_grants` the YOLO that holds is the dashboard's gateway grant
   or the session's own per-chat YOLO (`deliver._yolo_holds`); another chat's own

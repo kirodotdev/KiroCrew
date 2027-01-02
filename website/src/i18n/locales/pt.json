@@ -1352,6 +1352,7 @@
         "watch_terminal": "Atingiu o estado-alvo",
         "watch_idle": "Nada novo ainda",
         "needs_approval": "Precisa de aprovação",
+        "allow_run_for": "Permitir {{scopes}} até este fluxo de trabalho terminar",
         "started_at": "Iniciado {{when}}",
         "starting_workflow": "Iniciando fluxo de trabalho",
         "event_completed": "Fluxo de trabalho {{name}} concluído em {{duration}}.",

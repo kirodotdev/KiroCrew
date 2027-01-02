@@ -24,7 +24,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
 ``_sandbox_wrapped_by_crew``, ``_scratch_dir``, ``_session_label_elements``,
 ``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
-``_workflow_sink``, ``_write_remote_token``.
+``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -96,7 +96,6 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
-from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -734,19 +733,18 @@ async def create_session(
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
-    # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (``kas_workflows.chat.start_setting``).
+    # KAS's own workflow surface for a dashboard chat (``kas_workflows.chat.start_setting``).
     # Asked only on a harness that brings the engine (Kiro Agent): every other
     # harness's start is the one it was without workflows (harness-parity H13).
     wire_agents = kas_agents
     workflow_setting: dict[str, Any] | None = None
-    kas_workflows_on = False
+    kas_workflow_start = None
     if self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS:
         # Imported only here, so a runtime on another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
-        kas_workflows_on, wire_agents, workflow_setting = await kas_chat.start_setting(
-            session_key, kas_agents, active_agent, lambda: routes_runs(self._workflow_sink)
+        kas_workflow_start, wire_agents, workflow_setting = await kas_chat.start_setting(
+            self, session_key, kas_agents, active_agent
         )
     params = build_session_new_params(
         session_work_dir,
@@ -943,6 +941,9 @@ async def create_session(
         if not session_id:
             # One failed start, one sample: the ``except`` below records it.
             raise AcpRuntimeError(f"session/new did not return sessionId: {resp}")
+        if kas_workflow_start is not None:
+            # Recorded once Kiro Agent accepted the session.
+            kas_chat.note_accepted_start(session_key, session_id, kas_workflow_start)
         record_start_sample(ok=True)
     except AcpRuntimeDead as exc:
         permit.release()
@@ -1107,7 +1108,7 @@ async def create_session(
                 if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT
                 else ""
             ),
-            kas_workflows_on=kas_workflows_on,
+            kas_workflows_on=kas_workflow_start is not None and kas_workflow_start.on,
         )
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.

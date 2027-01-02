@@ -16,6 +16,7 @@ import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { COMMAND_WRAP } from '../../../components/chat-input/commandWrap'
+import { SessionRiskLine } from '../../../components/HighRiskLine'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
@@ -25,6 +26,7 @@ import {
   approvalAsker,
   approvalButtonOptions,
   approvalOptionLabel,
+  approvalScopes,
   approvalsFor,
   isRejectOption,
   orderRuns,
@@ -254,7 +256,9 @@ export function KasApprovalCard({
   const planNodes = approval.isPlan ? planTreeNodes(approval.plan) : []
   const planText = approval.planText ?? (typeof approval.plan?.text === 'string' ? approval.plan.text : null)
   const firstAllow = approval.options.find(o => !isRejectOption(o))
-  const answers = approvalButtonOptions(approval.options)
+  // A cloud command that cannot be undone: the chat card's warning, and no filled allow.
+  const risky = !!approval.irreversible
+  const answers = approvalButtonOptions(approval.options, risky)
   // A plan handoff titles itself and shows KAS's plain-text plan verbatim; the
   // offered buttons stay as KAS sent them (a plan is never auto-approved).
   const title = approval.isPlan
@@ -286,7 +290,7 @@ export function KasApprovalCard({
         {answers.more.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Btn className="!px-1.5 shrink-0" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
+              <Btn className="border-border-strong !px-1.5 shrink-0" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
                 <MoreHorizontal size={14} aria-hidden="true" />
               </Btn>
             </DropdownMenuTrigger>
@@ -337,18 +341,20 @@ export function KasApprovalCard({
           </ol>
         </div>
       ) : null}
+      {risky && <SessionRiskLine softConfirm sessionAllow={approvalScopes(approval.options)} />}
       <div className="flex flex-wrap items-center gap-1.5">
         {answers.shown.map(option => (
           <Btn
             key={option.optionId}
-            primary={option === firstAllow}
+            primary={option === firstAllow && !risky}
             danger={isRejectOption(option)}
             disabled={pending}
             onClick={() => onAnswer(option.optionId)}
-            className={`text-left ${COMMAND_WRAP}`}
+            // On the warning's fill the plain border hardly shows in a dark theme.
+            className={`text-left ${COMMAND_WRAP}${option === firstAllow && !risky ? '' : ' border-border-strong'}`}
             data-option-kind={option.kind}
           >
-            {approvalOptionLabel(option)}
+            {approvalOptionLabel(option, risky)}
           </Btn>
         ))}
       </div>

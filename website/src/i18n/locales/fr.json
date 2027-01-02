@@ -1435,6 +1435,7 @@
         "watch_new_activity": "Nouvelle activité",
         "watch_terminal": "A atteint son état cible",
         "watch_idle": "Rien de nouveau pour l'instant",
+        "allow_run_for": "Autoriser {{scopes}} jusqu’à la fin de ce workflow",
         "needs_approval": "Approbation requise",
         "started_at": "Démarré {{when}}",
         "starting_workflow": "Démarrage du workflow",

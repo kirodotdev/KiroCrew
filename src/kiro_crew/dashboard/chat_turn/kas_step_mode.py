@@ -125,6 +125,63 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
     return read
 
 
+def _kas_card_turn_reader(slot: Any) -> Callable[[], bool]:
+    """Whether a Dashboard card's turn runs on the chat's session, read when a run is first seen.
+
+    The mark the card's turn holds for its whole length (``card_send.card_turn``), on
+    the key its turns run on. The router stops a run first seen while it is set. An
+    untrusted sender's turn holds the mark too, and its run goes on: no mode answers
+    for it (:func:`_turn_works_for_another`), so each call waits for a person.
+    """
+    from kiro_crew.dashboard import card_send
+
+    def read() -> bool:
+        return card_send.page_turn_running(effective_session_key(slot))
+
+    return read
+
+
+def _kas_step_unattended_reader(slot: Any) -> Callable[[], bool]:
+    """Whether nobody drives the chat's turns, read when a KAS workflow step asks.
+
+    ``slot.unattended``, as this chat's own tool calls read it (``tool_approval``'s
+    soft confirm): an app's chat no person has opened runs a cloud command that
+    cannot be undone with an audit row instead of asking, and so does its step.
+    """
+
+    def read() -> bool:
+        return slot.unattended is True
+
+    return read
+
+
+def _kas_turn_job_wake_reader(slot: Any) -> Callable[[str], bool]:
+    """Whether a background job's wake with no Trust or YOLO runs on the chat's KAS session.
+
+    The chat a job's wake takes neither in (``background_tasks.wake_withholds_grants``),
+    read when this is. The router reads it on the reader loop when a run is first noted,
+    usually at its ``run_workflow`` call's first frame, with the KAS session that frame
+    names, and no mode answers that run's steps.
+
+    The wake runs from the ``turn_start`` the job store took as one
+    (``kas_background_jobs.observe_frame``) to Kiro Agent's ``turn_end``
+    (``BackgroundTaskStore.in_wake_turn``), so a run started before the chat's turn
+    marks the wake, or after a Stop ended that turn while Kiro Agent's goes on, is
+    read as the wake's. The turn's own mark is :func:`_kas_turn_channel_reader`'s
+    (``background_tasks.running_wake_takes_no_grant``), which leaves an app's own chat out
+    too.
+    """
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_tasks
+
+    def read(session_id: str) -> bool:
+        if not session_id or slot_is_apps(slot) or not bt.STORE.in_wake_turn(session_id):
+            return False
+        return background_tasks.wake_withholds_grants(slot)
+
+    return read
+
+
 def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
     """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 

@@ -225,9 +225,12 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
 from kiro_crew.dashboard.chat_turn.host_refusals import _fold_host_refusals
 from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
+    _kas_card_turn_reader,
     _kas_step_identity_reader,
     _kas_step_mode_reader,
+    _kas_step_unattended_reader,
     _kas_turn_channel_reader,
+    _kas_turn_job_wake_reader,
 )
 from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
 from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
@@ -718,10 +721,9 @@ SESSION_NOT_FOUND_GIVE_UP_TEXT = (
     "or start a new chat if this keeps happening."
 )
 
-# The synthetic recovery message constants live in chat_utils_injected_rows and chat_utils_turn_recovery (single source
-# of truth shared with the queue/merge predicates — is_system_injection must
-# classify them identically to the turn logic here). Re-exported here so
-# callers importing them from chat_runner resolve them.
+# The synthetic recovery message constants live in chat_utils_injected_rows and
+# chat_utils_turn_recovery (one source of truth with the queue/merge predicates: is_system_injection
+# must classify them as the turn logic here does). Re-exported for callers that import them here.
 from kiro_crew.dashboard.chat_utils import (  # noqa: E402, F401
     _POSTTOKEN_RECOVER_MSG,
     CRON_NOTIFICATION_KIND,
@@ -934,7 +936,9 @@ def _hands_off_queue_on_exit(
         from kiro_crew.dashboard import card_send
 
         card_mark = (
-            card_send.card_turn(effective_session_key(slot))
+            card_send.card_turn(
+                effective_session_key(slot), outside_sender=kwargs.get("_outside_sender") is True
+            )
             if kwargs.get("_card_origin") is True or _grant_of(slot)
             else None
         )
@@ -1240,6 +1244,8 @@ async def _run_chat(
     # live message, or a wake-up its turn set (``deny_override.turn_is_listed_senders``).
     _outside_text: bool = False,
     _listed_sender: bool = False,
+    # With *_card_origin*: an untrusted chat app sender's words, not a page's.
+    _outside_sender: bool = False,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1312,6 +1318,7 @@ async def _run_chat(
         _approval_opener=_approval_opener,
         _outside_text=_outside_text,
         _listed_sender=_listed_sender,
+        _outside_sender=_outside_sender,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,

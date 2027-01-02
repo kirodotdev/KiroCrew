@@ -542,6 +542,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         outside_text.note_row(turn, _current_replay_message)
         # Who it rests on, for a Continue or Regenerate of this row.
         turn_sender.note_row(slot, _current_replay_message, turn_sender.of_turn(slot))
+        if turn._outside_sender:
+            from kiro_crew.dashboard import card_send
+
+            card_send.note_sender_row(slot, _current_replay_message)
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.
