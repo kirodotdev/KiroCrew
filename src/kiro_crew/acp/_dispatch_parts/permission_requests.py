@@ -901,6 +901,21 @@ def _shell_words(line: str) -> list[str] | None:
         return None
 
 
+def _stated_command_spellings(command: str) -> tuple[str, ...]:
+    """The scripts *command* runs, followed by its exact spelling."""
+    return tuple(
+        dict.fromkeys(
+            spelling
+            for spelling in (
+                _approved_script(command),
+                _posix_wrapped_script(command),
+                command,
+            )
+            if spelling
+        )
+    )
+
+
 def build_permission_event(
     msg: JsonRpcMessage,
     *,
@@ -1109,6 +1124,60 @@ def build_permission_event(
     # same-origin repeat frames (re-ask after reject_once, mode-change
     # re-prompt) still find their entry.
     _ck = scoped_tool_cache_key(cache_scope, tool_call_id)
+    # Codex masks secret data in the command on its tool_call frame and asks
+    # approval for the exact command. A request that differs only by that mask is
+    # judged on its own untrusted arguments. Each hidden span is accepted only when
+    # codex_command_masking places it as plain data in a POSIX argument.
+    #
+    # The approval card is rebuilt from the request's own spelling. Codex's mask is
+    # applied to the same spans, then Crew's redactor runs over the result. A hidden
+    # value repeated outside those spans in the command, or in another argument,
+    # refuses the request. A copy in the title, purpose or option labels is display
+    # text that the shell does not run, so those fields mask it before display.
+    # The independent display cache is not read: a tool_call_update can replace it
+    # without replacing the structured command. If the request cannot be rendered,
+    # raw_params_cache stays live and the reuse check below refuses it. The exact
+    # command and each script it runs remain deny targets.
+    # Imported at the one call, so the dispatch facade re-binds no name for it.
+    from kiro_crew.acp_backends import ACP_BACKEND_CODEX
+
+    _mask_stated: tuple[str, ...] = ()
+    _codex_hidden_values: tuple[str, ...] = ()
+    if (
+        harness_backend == ACP_BACKEND_CODEX
+        and envelope is None
+        and tool_call_id
+        and raw_params_cache is not None
+        and shell_cache is not None
+        and shell_cache.get(_ck) is True
+    ):
+        # Imported at the one call, so the dispatch facade re-binds no name for it.
+        from kiro_crew.acp.codex_command_masking import (
+            _codex_masked_rendering,
+            _mask_codex_option_labels,
+            _mask_hidden_values,
+            codex_masked_title,
+            only_the_mask_differs,
+        )
+
+        _stated_args = next(
+            (v for v in (tool_call.get(k) for k in ("rawInput", "input", "params")) if v),
+            None,
+        )
+        _shown_args = raw_params_cache.get(_ck)
+        if isinstance(_stated_args, dict) and only_the_mask_differs(_stated_args, _shown_args):
+            _codex_rendered = _codex_masked_rendering(_stated_args, _shown_args)
+            if _codex_rendered is not None:
+                _shown, _fallback_title, _hidden_values = _codex_rendered
+                _codex_hidden_values = _hidden_values
+                tool_input_cache, tool_input_redacted_cache = {_ck: _shown}, {_ck: True}
+                _line = _stated_args["command"]
+                _mask_stated = _stated_command_spellings(_line)
+                title = codex_masked_title(title, _mask_stated) or _fallback_title
+                title = _mask_hidden_values(redact_text(title), _hidden_values)
+                _mask_codex_option_labels(options, engine_options, _hidden_values)
+                tool_call = {**tool_call, "input": _stated_args}
+                raw_params_cache = diff_path_cache = None
     # The id is the model's, so a cached entry is evidence about the call that wrote
     # it, not about this request. A request that states its OWN arguments and they
     # are not the cached ones names a different call under a reused id, and neither
@@ -1238,7 +1307,7 @@ def build_permission_event(
     # toolCallId; fallback: an inline dict on the permission frame itself.
     _resolved_raw_params: dict | None = None
     _raw_params_trusted = False
-    _stated_commands: tuple[str, ...] = ()
+    _stated_commands: tuple[str, ...] = _mask_stated
     _stated_input = ""
     if tool_call_id and raw_params_cache is not None:
         # .get() (not .pop()), matching the sibling shell/MCP/tool-name caches:
@@ -1269,8 +1338,8 @@ def build_permission_event(
             elif isinstance(_line, str) and _line:
                 # As the frame of any other command has it: the script, without its quoting.
                 # The line around it, a PowerShell by name, is a text the rules read too.
-                _script = _approved_script(_line) or _line
-                _stated_commands = tuple(dict.fromkeys((_script, _line)))
+                _script = _approved_script(_line) or _posix_wrapped_script(_line) or _line
+                _stated_commands = _stated_command_spellings(_line)
                 # A yes runs the PowerShell too, by a path the agent chose: the card shows it.
                 _shown = _script if _shell_words(_line) == [_script] else _line
                 _text = _dumps_degraded({**_stated, "command": _shown}, indent=2)
@@ -1722,6 +1791,11 @@ def build_permission_event(
     )
     if _purpose:
         _purpose = _redact(_purpose)
+        if _codex_hidden_values:
+            # Imported at the one call, so the dispatch facade re-binds no name for it.
+            from kiro_crew.acp.codex_command_masking import _mask_hidden_values
+
+            _purpose = _mask_hidden_values(_purpose, _codex_hidden_values)
 
     # codex-acp's read/search command frames carry no params; its approval request
     # states the command. Picked out here as an untrusted candidate only; the

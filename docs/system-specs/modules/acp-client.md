@@ -1552,6 +1552,68 @@ chunks (`"awk '{print "'$1}'"' f"`), which `stripShellPrefix` returns still quot
 both sides are read by the same split (#46883). Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
+**Codex masks secret-like text in the frame, not in the approval.** Codex shows a
+command in its tool_call frame with each span its secret patterns match replaced by
+`[REDACTED_SECRET]` (`redact_secrets`), and asks approval for the exact command. On
+codex, a request whose arguments are a command-classified frame's but for that mask
+(`acp.codex_command_masking.only_the_mask_differs`) is not refused. Either side can
+carry the script in any POSIX spelling the reuse check reads as one call: bare, as one
+shell-quoted word, or as the `sh|bash|zsh -c|-lc` line. It is built from its own
+arguments with the params and diff-path caches read as a miss. So `raw_params_trusted`
+is false and every rule reads the exact command. `stated_commands` holds the exact
+command and each script it runs, so a deny that matches the script refuses the call.
+The card body is built from the request's own arguments in its own spelling, with
+Codex's mask on exactly the spans it hides and Kiro Crew's redactor on top, and
+`tool_input_redacted` set, so no durable grant is built from it. The display cache is
+not read on this path, because a same-id `tool_call_update` can replace it. The title
+gets Codex's mask too (`codex_masked_title`). If a piece of a hidden span is still in
+the title in any spelling of the command, or the title's own mask hides text that is
+not secret data, the card shows the masked command as its title. A hidden value that
+also occurs elsewhere in the command, in its wrapper or in another argument refuses
+the call, because a mask on that copy could hide what runs. A copy in the title, the
+purpose or an option label is masked, and such a label becomes the plain label of its
+kind with the same option id. The frame's shell verdict and tool identity stay.
+
+Each span the mask hides must be secret data where its reader takes it as data, so the
+masked copy hides no code from the person who reads it. Read without an earlier pass's
+mask, the span is letters, digits and `_.+=-` only, and does not start with `-` or
+`=`. In the script the POSIX shell runs, the span is one of two things. It is the value
+of a `NAME=value` word that the shell assigns, before the program or after `export`.
+`NAME` holds `key`, `token`, `secret`, `pass`, `cred` or `auth` in any case, and it is
+not one of the few bash or zsh variables with such a name, such as `KEYTIMEOUT`. So
+`NAME` is never a variable that the shell reads by itself, as `cd` reads `HOME`,
+`CDPATH` and `OLDPWD`. Or it is the value of a header that `curl -H` or `curl --header` sends, after the
+visible `Name: ` or `Name: Bearer ` head. Any other argument is refused, because its
+program can read it as code, as `git -c alias.x=<span>` and `python3 -c` do. No span
+is accepted in a script that can read a hidden value back through the shell and use it
+as a file or a command, as `rm "${_#*=}"` does after `export TOKEN=<span>`. Such a
+script has a `$` or a backquote in any quoting, a function definition, an array
+assignment, a `PATH` assignment, `((` or `[[`. Or it has `eval`, `let`, `declare`,
+`typeset`, `local`, `nameref`, `printenv`, `set` with no option, or `env` or `export`
+with no assignment after it. A builtin or reserved word in the program's place must be
+one that reads no variable, script text, job or history (`cd`, `echo`, `export`,
+`printf`, `test`, `if`, `while` and a few others), so `alias`, `trap`, `fc`, `history`,
+`jobs` and `source` refuse every span. `set` takes only `-e`, `-u` and `-o pipefail`.
+A `NAME=value` span is also refused when the script names the variable again in any
+word. After a word that can expand to nothing, no word is read as `NAME=value`, because
+the shell can run that word as the program. A scan of quote state and word starts
+places each span, not a shell parser. The scan stops at the first construct it does not
+model (`$(`, backticks, `${`, a here-document), and then every span in the script is
+refused. The scan reads each script once, in time linear in its length. A command that
+runs in or names PowerShell or `cmd.exe` is refused. One case stays open. A program
+that gets the value, from its environment or as a header, can use it as it wants. Any
+program can also read the shell's command line, which holds each hidden value, from the
+process table. The scan does not follow a name that code builds at run time, or the
+output of a program, such as `curl -v` printing the headers it sends. The card shows
+each program and its visible arguments. A span that is refused, a command over the scan ceiling, and any
+other difference stay refused. A key that only one side states, such as an
+`additionalPermissions` ask, is such a difference. Equal commands, a frame with no mask
+and a command over the ceiling are turned away before either side is split, because the
+split runs on the event loop and its time grows with the square of one word's length.
+An AWS access key id that Codex masks stays shown on the card, in its title, purpose
+and option labels, because the Crew redactor shows such ids
+(docs/decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
+
 Both transports use `_dispatch.select_tool_title`; the direct client imports
 it as `_select_tool_title`. A confirmed shell call prefers `rawInput.description`,
 then its command, then the SDK title. A sub-agent call identified by a non-blank
