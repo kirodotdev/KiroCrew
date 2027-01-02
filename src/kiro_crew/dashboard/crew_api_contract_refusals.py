@@ -1,10 +1,10 @@
 """One error shape for the chat routes that change something, whatever layer refuses.
 
-Those of :data:`_ROUTES`: make a chat, send to one, stop, close and reopen one, and take back
-or run a message that waits in one. A middleware can refuse each before its handler runs, in
-the dashboard's flat shape or in plain text,
-which a client of the Crew API cannot read. This one rewrites such an answer into the
-contract's error body. Who is refused, the status and the headers stay as they are.
+Those of :data:`_ROUTES`: make a chat, send to one, stop, continue, close and reopen one, and
+take back or run a message that waits in one. A middleware can refuse each before its handler
+runs, in the dashboard's flat shape or in plain text, which a client of the Crew API cannot
+read. This one rewrites such an answer into the contract's error body. Who is refused, the
+status and the headers stay as they are.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ _ROUTES: Final = frozenset(
         ("POST", "/v1/crew/chats/{chat_id}/close"),
         ("POST", "/v1/crew/chats/{chat_id}/reopen"),
         ("POST", "/v1/crew/chats/{chat_id}/cancel"),
+        ("POST", "/v1/crew/chats/{chat_id}/continue"),
         ("DELETE", "/v1/crew/chats/{chat_id}/queue/{message_id}"),
         ("POST", "/v1/crew/chats/{chat_id}/queue/{message_id}/run"),
     }

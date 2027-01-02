@@ -1132,6 +1132,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # started.
     # Contract test: test_crew_api_chat_cancel.py.
     ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
+    # Continues one of those chats (crew_api_chat_continue), through the dashboard's own
+    # Continue: the owner gate and then the machine owner alone; no app. Starts a turn.
+    # Contract test: test_crew_api_chat_continue.py.
+    ("POST", crew_api_chat_names.CONTINUE_PATH): RouteAccess("crew_api.chats.continue", PREVIEW),
     # Lists, takes back and runs the messages that wait in one of those chats
     # (crew_api_chat_queue), through the dashboard's own queue handlers: the machine owner,
     # and an app with chats:write on what it queued. Contract test: test_crew_api_chat_queue.py.

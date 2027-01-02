@@ -37,6 +37,7 @@ OWNER_SERVED = {
     "background",
     "bot_health",
     "chat_cancel",
+    "chat_continue",
     "chat_close",
     "chat_create",
     "chat_edit",

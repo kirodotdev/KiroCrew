@@ -1496,6 +1496,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub chat_close: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: whether POST /v1/crew/chats/{chat_id}/continue continues a chat. False to an app credential: the route is the machine owner's."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_continue: ::std::option::Option<bool>,
     #[doc = "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed)."]
     #[serde(
         default,
@@ -1808,6 +1815,71 @@ impl ::std::str::FromStr for ChatClosedObject {
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
             "chat.closed" => Ok(Self::ChatClosed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "A chat that goes on. Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatContinue {
+    #[doc = "The chat that was continued."]
+    pub chat: ::std::string::String,
+    pub object: ChatContinueObject,
+    #[doc = "An open set. accepted: the turn was asked for. It can still fail to open; the chat's stream names it once it has."]
+    pub status: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatContinueObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatContinueObject {
+    #[serde(rename = "chat.continue")]
+    ChatContinue,
+}
+impl ::std::convert::TryFrom<&str> for ChatContinueObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatContinueObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatContinueObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatContinue => f.write_str("chat.continue"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatContinueObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.continue" => Ok(Self::ChatContinue),
             _ => Err("invalid value".into()),
         }
     }

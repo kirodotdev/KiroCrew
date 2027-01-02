@@ -85,7 +85,7 @@ def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
     assert len(NAMES) == len(set(NAMES.values()))
     assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
     for new in NAMES.values():
-        assert re.match(r"^(list|get|create|update|delete|decide|answer|renew|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$", new), new
+        assert re.match(r"^(list|get|create|update|delete|decide|answer|renew|revoke|cancel|resume|run|search|rotate|close|reopen|continue)[A-Z][A-Za-z]+$", new), new
 
 
 @pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
@@ -444,6 +444,21 @@ def test_a_chat_cancel_names_the_turn_and_reads_the_200() -> None:
     [request] = seen
     assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/cancel")
     assert json.loads(request.content) == {"response_id": turn}
+
+
+def test_a_continue_sends_no_body_and_reads_the_202() -> None:
+    seen: list[httpx.Request] = []
+    answer = {"object": "chat.continue", "chat": "chat_" + "0" * 32, "status": "accepted"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(202, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    assert api.continue_chat(crew, "chat_1", idempotency_key="key-1").status == "accepted"
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/continue")
+    assert request.headers["idempotency-key"] == "key-1" and request.content == b""
 
 
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:

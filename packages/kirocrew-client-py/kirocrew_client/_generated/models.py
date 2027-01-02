@@ -209,6 +209,10 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
     """
+    chat_continue: bool | None = None
+    """
+    Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: whether POST /v1/crew/chats/{chat_id}/continue continues a chat. False to an app credential: the route is the machine owner's.
+    """
     chat_create: bool | None = None
     """
     Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
@@ -334,6 +338,22 @@ class ChatClosed(BaseModel):
     The chat's id. It stays the same while the chat is closed and once it is reopened.
     """
     object: Literal["chat.closed"]
+
+
+class ChatContinue(BaseModel):
+    """
+    A chat that goes on. Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat that was continued.
+    """
+    object: Literal["chat.continue"]
+    status: Annotated[str, Field(examples=["accepted"])]
+    """
+    An open set. accepted: the turn was asked for. It can still fail to open; the chat's stream names it once it has.
+    """
 
 
 class ChatInstance(BaseModel):

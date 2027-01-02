@@ -70,7 +70,8 @@ owner alone (``crew_api_chat_items``). ``PATCH /v1/crew/chats/{chat_id}`` change
 thing about a listed chat for the machine owner alone (``crew_api_chat_edit``).
 ``/v1/crew/chats/{chat_id}/messages`` sends one of them a message and ``.../cancel`` stops
 its running turn, for the machine owner alone (``crew_api_chat_send``,
-``crew_api_chat_cancel``); ``/close`` and ``/reopen`` close one and open it again
+``crew_api_chat_cancel``); ``/continue`` continues one, for the machine owner alone
+(``crew_api_chat_continue``); ``/close`` and ``/reopen`` close one and open it again
 (``crew_api_chat_close``); the paths under ``/v1/crew/chats/{chat_id}/queue`` list, take
 back and run the messages that wait there, for the machine owner alone
 (``crew_api_chat_queue``). ``/v1/crew/knowledge/search`` searches the
@@ -139,6 +140,7 @@ from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wak
 from kiro_crew.dashboard.crew_api_bots import api_bots
 from kiro_crew.dashboard.crew_api_chat_cancel import api_chat_turn_cancel
 from kiro_crew.dashboard.crew_api_chat_close import api_chat_close, api_chat_reopen
+from kiro_crew.dashboard.crew_api_chat_continue import api_chat_continue
 from kiro_crew.dashboard.crew_api_chat_create import api_chat_create
 from kiro_crew.dashboard.crew_api_chat_edit import api_chat_edit
 from kiro_crew.dashboard.crew_api_chat_events import open_chat_event_streams
@@ -146,6 +148,7 @@ from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
 from kiro_crew.dashboard.crew_api_chat_names import CANCEL_PATH as CHAT_CANCEL_PATH
 from kiro_crew.dashboard.crew_api_chat_names import CHAT_PATH
 from kiro_crew.dashboard.crew_api_chat_names import CLOSE_PATH as CHAT_CLOSE_PATH
+from kiro_crew.dashboard.crew_api_chat_names import CONTINUE_PATH as CHAT_CONTINUE_PATH
 from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH as CHAT_MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
@@ -479,6 +482,7 @@ def register(app: web.Application) -> None:
     app.router.add_post(CHAT_CLOSE_PATH, api_chat_close)
     app.router.add_post(CHAT_REOPEN_PATH, api_chat_reopen)
     app.router.add_post(CHAT_CANCEL_PATH, api_chat_turn_cancel)
+    app.router.add_post(CHAT_CONTINUE_PATH, api_chat_continue)
     app.router.add_get(CHAT_QUEUE_PATH, api_chat_queue)
     app.router.add_delete(CHAT_QUEUED_PATH, api_chat_queue_delete)
     app.router.add_post(CHAT_RUN_QUEUED_PATH, api_chat_queue_run)

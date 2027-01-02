@@ -642,6 +642,16 @@ What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 20
 | `closed_workers` | array of string | yes | The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named. |
 | `failed_workers` | array of string | yes | The ids of the workers that could not be closed. Each is still open; close it by its own id. |
 
+## ChatContinue
+
+A chat that goes on. Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.continue` | yes |  |
+| `chat` | string | yes | The chat that was continued. |
+| `status` | string | yes | An open set. accepted: the turn was asked for. It can still fail to open; the chat's stream names it once it has. |
+
 ## ChatInstance
 
 | Field | Type | Required | Description |

@@ -765,3 +765,63 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
+
+## POST /v1/crew/chats/{chat_id}/continue
+
+Continue one of the user's chats.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Public |
+| Stability | preview |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: Continues one of the user's dashboard chats, as Continue in the dashboard does. For the machine owner only; no scope reaches it. (1) A turn that was cut off is picked up, and a chat whose last turn ended goes on. (2) The turn runs under the approval rules Continue in the dashboard has. No field changes them: the body is empty or {}, and any field is 400 invalid_request. (3) The answer is 202 with status accepted and no response_id. The turn is normally the chat's next one, and it and its id are on GET /v1/crew/chats/{chat_id}/stream. It can still fail to open, so a client that needs certainty reads the chat's items. (4) An approval whose turn went on without the answer does not stop the Continue. When a restart cut the turn, messages that waited through the restart do not stop it either: the turn is picked up and they keep waiting. (5) Where Continue in the dashboard hands back a worker that Pause all stopped, this route answers 409 crew_paused: the owner does that in the dashboard. (6) A turn that a usage limit ended, or that a rate limit ended once the gateway stopped trying it again, leaves the chat idle, and the chat can be continued; before the limit resets, the new turn can end the same way. (7) One Idempotency-Key continues the chat at most once within its 24 hours, a gateway restart included. A retry gets the first 202 again; a refusal is not kept, so the same key can be sent again after it.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `chat_id` | string | yes | A chat id GET /v1/crew/chats lists to the machine owner. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back. |
+
+Response `202`: The chat goes on. The turn can still fail to open; the chat's stream names it.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [ChatContinue](schemas.md#chatcontinue):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.continue` | yes |  |
+| `chat` | string | yes | The chat that was continued. |
+| `status` | string | yes | An open set. accepted: the turn was asked for. It can still fail to open; the chat's stream names it once it has. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers. |
+| 403 | `owner_only`, `lts_gate_closed`, `origin_not_allowed` | 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. No turn was started. |
+| 404 | `not_found`, `idempotency_result_gone` | 404: not_found, no chat the list shows the machine owner has this id, or the chat closed before it was continued. idempotency_result_gone, the first request with this key was cut off: the chat may or may not have been continued, and this retry started no turn. |
+| 409 | `chat_busy`, `crew_paused` | 409, and no turn was started. chat_busy: a turn of the chat runs, waits for an approval, waits to be tried again by itself, or is being stopped; ask again after Retry-After. slot_queue_pending: a message waits in the chat's queue. slot_subagents_running: a sub-agent of the chat works or waits. slot_approval_pending: an approval that a turn waits on is open although no turn runs. crew_paused: Pause all holds the chat. Each of these can work once that is over. slot_empty: the chat has nothing to continue. session_start_repeat: its session failed to start twice in a row, so it needs a new message. app_message_replay_refused: its last request came from an app and may not run again. chat_read_only: it only shows a finished record. Waiting does not help with these four. idempotency_key_in_use: the first request with this key still runs; ask again after Retry-After. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type`, `unsupported_content_encoding` | 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. No turn was started. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
