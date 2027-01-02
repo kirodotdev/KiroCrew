@@ -34,10 +34,18 @@ Bot's own thread is the Bot's `bot_id` (`events/bot_rows.py`), alone: `agents.<n
 create writes into the new entry, an adopt included
 (`persist_member_config`). It holds no slug, no `member_id` and no person, so it stays the
 same through a rename or a change of who owns the Bot, and nothing reuses one. A Bot made
-before `bot_id` gets one at its first subscribe (`channel_host/bot_id.py`), written only
-while its entry has none (or the empty one a whole-record save writes) and no live row at
-its address has an owner: then its `bot_id` was lost, and a new one would end those rows, so
-the subscribe is refused until it is put back. An update of the Bot keeps the stored
+before `bot_id` gets one at the next gateway start (`bot_id.give_each_bot_one`, a start pass
+after the Bots move onto their own files, in `start_around_tabs`), or at its first subscribe
+if that comes first; both go through one writer (`bot_id._write_missing`), which writes only
+while the entry has none (or the empty one a whole-record save writes). The start makes one
+write for every Bot missing one and none when no Bot is; a write that fails is logged once
+per Bot and tried again at the next start or subscribe. Neither writes while a live row at
+the Bot's address has an owner: then its `bot_id` was lost, and a new one would end those
+rows, so the Bot is left as it is (logged once) and its subscribe is refused until it is put
+back. An id that exists but reads as unknown, or that another entry holds too, is never
+written over. The start's write changes only `agents.<name>.bot_id`, which no applier
+reads and no field of which takes a restart, so what a Bot answers is the same as with an
+id its first subscribe wrote. An update of the Bot keeps the stored
 `bot_id`, even one written from an older read. The row carries it as `source.owner`; its
 address `bot:<slug>` names the Bot whose `bot_id` it must match, so a Bot that is still there
 with a `bot_id` that cannot be read is told apart from one that is gone. `made_by` is the

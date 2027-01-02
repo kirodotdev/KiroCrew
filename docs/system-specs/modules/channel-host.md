@@ -2229,7 +2229,8 @@ workers' servers are never used, so until the gateway-owned `kirocrew-watch` ser
 has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
 while `mcp_gateway.event_subscriptions.enabled` is. A `to="bot"` row is owned by the Bot's
 `bot_id` alone (`channel_host/bot_id.py`, `events/bot_rows.py`): `agents.<name>.bot_id`, a
-random value each create writes (a Bot made before `bot_id` gets one at its first subscribe),
+random value each create writes (a Bot made before `bot_id` gets one at the next gateway
+start, or at its first subscribe if that comes first),
 kept through a rename and never reused. The same Bot lists and cancels it from any of its
 session keys; another Bot, or one that adopted a deleted Bot's kept memory and so has its
 `member_id`, never does. The row sends nothing once its owner is not the `bot_id` of the Bot
