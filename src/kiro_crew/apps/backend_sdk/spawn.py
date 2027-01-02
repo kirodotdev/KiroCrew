@@ -498,6 +498,7 @@ class SpawnOptions(TypedDict, total=False):
     """The mask keywords one spawn hands the gateway's chokepoint."""
 
     extra_hidden_dirs: tuple[str, ...]
+    extra_hidden_dir_ids: tuple[tuple[str, int, int], ...]
     extra_private_dirs: tuple[str, ...]
     extra_private_dir_ids: tuple[tuple[str, int, int], ...]
     extra_readonly_windows: tuple[str, ...]
@@ -511,10 +512,12 @@ class SpawnMasks:
     ``hidden`` is every mask. The other fields are set only by ``hide_data_home``
     (:mod:`~kiro_crew.apps.backend_sdk.data_home_mask`): the working directory's
     window and its identity, the ceilings' read-only window and files, and ``cwd``,
-    the resolved directory the child starts in, which is also the window's path.
+    the resolved directory the child starts in, which the window opens. ``hidden_ids`` are
+    the identities of the data home's masks that go by a name with a link in it.
     """
 
     hidden: tuple[str, ...] = ()
+    hidden_ids: tuple[tuple[str, int, int], ...] = ()
     private_dirs: tuple[str, ...] = ()
     private_dir_ids: tuple[tuple[str, int, int], ...] = ()
     readonly_windows: tuple[str, ...] = ()
@@ -527,6 +530,8 @@ class SpawnMasks:
         options: SpawnOptions = {}
         if self.hidden:
             options["extra_hidden_dirs"] = self.hidden
+        if self.hidden_ids:
+            options["extra_hidden_dir_ids"] = self.hidden_ids
         if self.private_dirs:
             options["extra_private_dirs"] = self.private_dirs
         if self.private_dir_ids:

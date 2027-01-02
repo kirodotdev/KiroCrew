@@ -721,6 +721,7 @@ def sandboxed_spawn_argv(
     env: dict[str, str] | None = None,
     strip_python_env: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
@@ -754,6 +755,9 @@ def sandboxed_spawn_argv(
             the strip holds even on the fail-open path where no launcher runs.
         extra_hidden_dirs: Additional absolute directory trees the caller needs
             hidden in both the macOS Seatbelt and Linux namespace profiles.
+        extra_hidden_dir_ids: ``(path, st_dev, st_ino)`` for ``extra_hidden_dirs`` entries
+            the caller statted itself; the backend refuses the spawn when the name reaches
+            another directory.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
@@ -814,6 +818,7 @@ def sandboxed_spawn_argv(
                 mode=mode,
                 strip_python_env=strip_python_env,
                 extra_hidden_dirs=extra_hidden_dirs,
+                extra_hidden_dir_ids=extra_hidden_dir_ids,
                 extra_visible_dirs=extra_visible_dirs,
                 extra_private_dirs=extra_private_dirs,
                 extra_private_dir_ids=extra_private_dir_ids,
@@ -982,6 +987,7 @@ async def sandboxed_spawn_argv_async(
     env: dict[str, str] | None = None,
     strip_python_env: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
@@ -1008,6 +1014,8 @@ async def sandboxed_spawn_argv_async(
         options["strip_python_env"] = True
     if extra_hidden_dirs:
         options["extra_hidden_dirs"] = extra_hidden_dirs
+    if extra_hidden_dir_ids:
+        options["extra_hidden_dir_ids"] = extra_hidden_dir_ids
     if extra_visible_dirs:
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:

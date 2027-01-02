@@ -1225,6 +1225,7 @@ def _spawn_plan(
     take, gathered into one :class:`~kiro_crew.sandbox_plan.SandboxRequest`.
     """
     from kiro_crew.sandbox_app_seal import split_own_app_dirs  # call-time, as above
+    from kiro_crew.sandbox_window_rules import refuse_a_window_that_drops_a_rule
 
     own_app_dirs, extra_writable_dirs = split_own_app_dirs(extra_writable_dirs)
     request = sandbox_plan.SandboxRequest(
@@ -1258,6 +1259,7 @@ def _spawn_plan(
     )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
+    refuse_a_window_that_drops_a_rule(plan)
     for name, folder, reason in plan.broken_hook_folders:
         if reason:
             _warn_link_once(

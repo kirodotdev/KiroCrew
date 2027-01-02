@@ -4225,7 +4225,18 @@ The backend SDK's `hide_data_home` (App Kit seam level 71,
 sandbox, never a wider one. `apps/backend_sdk/data_home_mask.py` adds every resolved root
 the data home is reached at to the caller's masks (after everything
 `hide_data_home_secrets` hides), and re-opens exactly two things inside them, both with
-the existing narrowing primitives and never `extra_visible_dirs`:
+the existing narrowing primitives and never `extra_visible_dirs`. On a home that is a
+link (`/home/u -> /mnt/home/u`) the Linux launcher is given each of these paths as
+`config_dir()` is written through that link, not resolved (`_launcher_names`): it looks
+the data home's leaves up by that name. Each of those masks carries the identity of the
+folder the SDK resolved (`extra_hidden_dir_ids`, `sandbox: BLOCKED` on a mismatch), so a
+home link re-aimed meanwhile starts no child. The launcher also puts the masks and seals
+below an open window back by name, so such a spawn is refused when its working directory
+or the `profiles` window holds one the host records resolved (a policy file a variable
+names, a `KIRO_HOME` or `DOCKER_CONFIG` kept there), or lies in one
+(`sandbox_window_rules.refuse_a_window_that_drops_a_rule`). Seatbelt keeps the resolved
+paths.
+What is re-opened:
 
 - **The four ceilings** (`READABLE_CEILING_LEAVES`), because a hidden ceiling resolves
   to the permissive default. Linux restores each file as a 0444 copy in the root's
