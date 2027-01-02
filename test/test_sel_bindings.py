@@ -63,6 +63,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_compute_hash": ("function", False, "e00b66d886a5", "sel_trust_root"),
     "_decr_pending": ("function", False, "7722f6b4d0a5", "sel"),
     "_drop_unsigned": ("function", False, "5707dd0b01c5", "sel"),
+    "_end": ("data", False, "", ""),
     "_ends_without_newline": ("function", False, "a6632a57e602", "sel_append"),
     "_enforce_segment_retention_locked": ("function", False, "fa6cfecd5574", "sel_rotation"),
     "_ensure_segment_dir": ("function", False, "a6632a57e602", "sel_rotation"),
@@ -121,7 +122,9 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
 #: Class-level annotations: the two BASE ones, and the fields first set from a member an
 #: owner defines, declared in the class so type checkers know them. An annotation creates no
 #: attribute.
-_ANNOTATED = frozenset({"_hmac_key", "_hmac_key_file", "_initialized", "_instance", "_last_hash"})
+_ANNOTATED = frozenset(
+    {"_end", "_hmac_key", "_hmac_key_file", "_initialized", "_instance", "_last_hash"}
+)
 
 _FACADE = "kiro_crew.sel"
 

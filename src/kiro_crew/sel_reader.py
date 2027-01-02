@@ -125,7 +125,10 @@ def verify_integrity(
     the rotated segments were not checked and "intact over the live log
     alone" must not be able to hide that, and when the cross-file check
     above fails. A directory that simply does not exist yet stays
-    verifiable — a fresh install has no history to vouch for.
+    verifiable — a fresh install has no history to vouch for. It is also
+    ``False``, with ``end_missing`` set, when the last entry the gateway saw is
+    gone from the log (``audit_end``). In the gateway that question is a look of
+    its own: it takes the chain lock and may save the record.
     """
     if getattr(self, "_no_write", False):
         # A process in an app backend's tree holds no key, so no row can be checked.
@@ -200,6 +203,17 @@ def verify_integrity(
         # pinned directory while the tree on disk is now a different one.
         reason = "segment directory was replaced during verification"
     reason = reason or gap
+    if not reason and total == valid:  # entries that fail their own check are told first
+        from kiro_crew import audit_end  # circular import: audit_end imports this module
+
+        try:
+            missing = audit_end.missing_entry(self)
+            reason = audit_end.describe(missing) if missing is not None else ""
+        except audit_end.Hidden:
+            reason = audit_end.NOT_CHECKED
+        except (OSError, ValueError):
+            logger.warning("SEL could not check the end of the log", exc_info=True)
+            reason = audit_end.UNSURE
     return SelVerification(total=total, valid=valid, history_verifiable=not reason, reason=reason)
 
 
@@ -914,6 +928,20 @@ class SelVerification(NamedTuple):
     valid: int
     history_verifiable: bool
     reason: str
+
+    @property
+    def end_unsure(self) -> bool:
+        """The chain is whole, and whether its end is missing was not or could not be checked."""
+        from kiro_crew.audit_end import NOT_CHECKED, UNSURE  # circular import
+
+        return self.reason in (NOT_CHECKED, UNSURE)
+
+    @property
+    def end_missing(self) -> bool:
+        """The reason is that the last entry the gateway saw is gone (``audit_end``)."""
+        from kiro_crew.audit_end import TITLE  # circular import
+
+        return self.reason.startswith(TITLE)
 
     @property
     def status(self) -> str:

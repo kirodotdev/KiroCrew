@@ -389,7 +389,10 @@ def start(args: argparse.Namespace, *, began: float | None = None) -> None:
         sign_in_refused = refused
     finally:
         try:
-            _gw_lock.release()
+            from kiro_crew import audit_end
+
+            if audit_end.stop():  # only the lock's holder records where the log ends
+                _gw_lock.release()
         finally:
             restore_console()
     # Once the lock is released: the sign-in screen takes its own.

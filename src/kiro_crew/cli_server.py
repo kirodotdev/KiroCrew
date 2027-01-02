@@ -234,6 +234,17 @@ async def _repair_launchd_launcher() -> None:
         )
 
 
+async def _watch_log_end() -> None:
+    """Remember where the security log ends; no part of the start waits for it."""
+
+    def start() -> None:
+        from kiro_crew import audit_end
+
+        audit_end.start()
+
+    await asyncio.to_thread(start)
+
+
 async def _gateway(
     *,
     no_dashboard: bool = False,
@@ -372,7 +383,7 @@ async def _gateway(
         approval_mode=approval_mode,
         test_mode=test_mode,
         node_check=node_check,
-        after_ready=(_repair_launchd_launcher,),
+        after_ready=(_repair_launchd_launcher, _watch_log_end),
         listener=listener,
     )
 

@@ -375,6 +375,9 @@ export interface PostureControl {
   /** Why the security log is dropping events right now. Sent on `audit_surfaces`
    *  only, and only while it is; a gateway that predates the field never sends it. */
   recording_problem?: string
+  /** What was seen when the last entry the gateway knew is gone from the security log.
+   *  Sent on `audit_surfaces` only, until a person confirms it in a terminal. */
+  history_notice?: string
 }
 
 /** What the process sandbox does to a new session's process, as the gateway's

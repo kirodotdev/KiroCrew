@@ -3886,6 +3886,7 @@ jobs:
             test/test_app_tree_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
+            test/test_audit_end_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
             test/test_channel_host_proof_real_sandbox.py \
             test/test_deployed_hosts_real_sandbox.py \

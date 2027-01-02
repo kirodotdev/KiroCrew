@@ -222,7 +222,12 @@ def register_security_parser(sub: _Commands) -> None:
             "instead of the events"
         ),
     )
-    sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
+    verify = sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
+    verify.add_argument(
+        "--accept-end",
+        action="store_true",
+        help="Confirm that you know why the end of the log is missing, and clear the notice",
+    )
     report = sec_sub.add_parser(
         "report", help="Write one evidence file of the security facts; changes no security setting"
     )

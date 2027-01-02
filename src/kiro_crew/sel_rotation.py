@@ -795,6 +795,9 @@ def _rewrite_live(log: SecurityEventLog) -> int:
                         continue
                     tmp_f.write(line)
                     tmp_f.write("\n")
+            # On disk before it replaces the log, so a power loss cannot empty the log.
+            tmp_f.flush()
+            os.fsync(tmp_f.fileno())
         replace_with_retry(tmp_path, log._path)
     except BaseException:
         # Clean up temp file on any failure

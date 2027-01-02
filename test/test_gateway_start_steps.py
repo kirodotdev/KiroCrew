@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import cli_server
+from kiro_crew import audit_end, cli_server
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.service import macos as svc_macos
 from kiro_crew.testing.wait import await_until, default_timeout, finished
@@ -57,6 +57,7 @@ def order(monkeypatch, tmp_path: Path) -> list[str]:
     monkeypatch.setattr("kiro_crew.cli._ensure_node", lambda **_: seen.append("node install"))
     monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
     monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **_: seen.append("launcher"))
+    monkeypatch.setattr(audit_end, "start", lambda: seen.append("log end"))
     # Off: ``_gateway`` installs the developer usage fake when set, and nothing undoes it.
     monkeypatch.delenv(ENV_FAKE_USAGE_FILE, raising=False)
     return seen
@@ -73,6 +74,7 @@ def test_the_start_steps_come_in_order_and_the_launcher_repair_after_ready(
         "node install",
         "run_gateway",
         "launcher",
+        "log end",
     ]
 
 

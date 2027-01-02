@@ -9,24 +9,30 @@ to the full parser, and pin that the short way loads no other command.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from own_thread_patch_helpers import patch_on_this_thread
+from sel_helpers import _make_event
 
-from kiro_crew import _bootstrap, cli, gateway_entry
+import kiro_crew.sel as sel_mod
+from kiro_crew import _bootstrap, cli, cli_server, gateway_entry
 from kiro_crew.cli_gateway_arguments import add_gateway_arguments
 from kiro_crew.sandbox_precreate import _LIVE_TARGET_PRECREATE_CONTENT
+from kiro_crew.sel import SecurityEventLog
 from kiro_crew.service import live_target
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 SRC = str(Path(gateway_entry.__file__).resolve().parents[1])
 
@@ -221,6 +227,35 @@ def test_both_ways_run_the_same_steps_in_the_same_order(run_steps) -> None:
     assert steps.index("lock taken") < steps.index("_start_gateway_log_after_lock")
     assert env["KIROCREW_SANDBOX_ACTIVE"] is None and env["KIROCREW_SANDBOX_LEVEL"] is None
     assert env["KIROCREW_PROJECT_DIR"]
+
+
+def test_a_start_remembers_where_the_security_log_ends(
+    run_steps, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The step after the start, and the gateway's own stop: a log cut after that is told."""
+    monkeypatch.setattr(SecurityEventLog, "_instance", None)
+    log = SecurityEventLog(base_dir=tmp_path / "log", sync=True)
+    monkeypatch.setattr(sel_mod, "sel", lambda: log)
+    for i in range(4):
+        now = datetime.now(tz=timezone.utc).isoformat()  # an old entry is not taken as the end
+        log.log(_make_event(event_id=f"e{i}", timestamp=now))
+    record = log._dir / "crew-log" / "audit-end" / "end.json"
+
+    def serve(*_args: object, **_kwargs: object) -> None:
+        assert not record.exists()  # no part of the start before the gateway serves does this
+        with asyncio.Runner() as runner:
+            runner.run(cli_server._watch_log_end())
+        wait_until(record.exists)
+
+    def start() -> None:
+        with patch_on_this_thread("asyncio.run", side_effect=serve):
+            cli.main()
+
+    run_steps(start)
+    assert "sel-end" not in {thread.name for thread in threading.enumerate()}
+    lines = log._path.read_bytes().splitlines(keepends=True)
+    log._path.write_bytes(b"".join(lines[:-2]))
+    assert log.verify_integrity(detailed=True).status == "unverifiable"
 
 
 @pytest.mark.parametrize("fits", [True, False])

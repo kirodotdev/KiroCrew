@@ -255,12 +255,15 @@ def _append_lines_locked(
     """
     # Use os.open with explicit 0o600 mode to prevent other users
     # from reading the security audit log.
-    fd = os.open(
-        self._path,
-        # O_BINARY: the bytes below already carry os.linesep (text_bytes).
-        os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_BINARY", 0),
-        0o600,
-    )
+    # O_BINARY: the bytes below already carry os.linesep (text_bytes).
+    flags = os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    try:
+        # The gateway also reads the last entry it knows through it (``audit_end``).
+        fd = os.open(self._path, flags | (os.O_RDWR if self._end else os.O_WRONLY), 0o600)
+    except PermissionError:
+        if self._end is None:
+            raise
+        fd = os.open(self._path, flags | os.O_WRONLY, 0o600)  # the event matters more
     # Owner-only before any byte is written, re-asserted on every append so a log
     # that pre-existed with a wider mode or DACL is repaired too. Calling-thread
     # rule of ``write_config_atomically``: on the event loop on Windows a
@@ -288,6 +291,8 @@ def _append_lines_locked(
         actual = os.fstat(fd)
         if expect is not None and _identity_changed(expect, actual):
             raise _LiveLogReplaced("live log was replaced between chaining and appending")
+        if self._end is not None:
+            self._end.before_append(fd)
         # If a crash mid-append left a truncated tail line WITHOUT a
         # trailing newline, writing directly (O_APPEND) would glue
         # this record onto the corrupt fragment, forming a single
@@ -336,6 +341,8 @@ def _append_lines_locked(
         # appended to is the one we must remember, so the NEXT append's guard
         # can see that it has moved on.
         written = os.fstat(fd)
+        if self._end is not None:
+            self._end.after_append(text_bytes(lines[-1]), size + len(data))
     finally:
         os.close(fd)
     self._live_seen = (written.st_dev, written.st_ino, written.st_size)

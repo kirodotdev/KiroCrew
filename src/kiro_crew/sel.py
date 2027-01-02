@@ -83,6 +83,9 @@ from kiro_crew.sel_rotation import _SEGMENT_SUBDIR, _no_rotation
 from kiro_crew.sel_trust_root import _HMAC_KEY_MIN_BYTES, SelHmacKeyTooShort, _trust_root_key_loads
 from kiro_crew.trust_root_path import _HMAC_KEY_FILE, _TRUST_SUBDIR
 
+if TYPE_CHECKING:
+    from kiro_crew.audit_end import EndWatch
+
 logger = logging.getLogger(__name__)
 
 
@@ -310,6 +313,8 @@ class SecurityEventLog:
     #: ``_spawned_tree_key``).
     _no_write = False
     _no_write_warned = False
+    #: What the gateway process remembers of the log's end (``audit_end``); ``None`` in any other.
+    _end: EndWatch | None = None
 
     def __new__(cls, base_dir: Path | None = None, sync: bool = False) -> SecurityEventLog:
         if cls._instance is None:
@@ -1462,7 +1467,12 @@ def flush_audit_queue(timeout: float = _HARD_EXIT_FLUSH_TIMEOUT_SECS) -> None:
     if inst is None:
         return
     try:
-        inst.flush(timeout=timeout)
+        if inst._end is None:
+            inst.flush(timeout=timeout)
+        else:
+            from kiro_crew.audit_end import flush_and_record  # circular import
+
+            flush_and_record(inst, timeout)
     except Exception:
         logger.debug("SEL flush before hard exit failed", exc_info=True)
 

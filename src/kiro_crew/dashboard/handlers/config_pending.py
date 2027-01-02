@@ -474,10 +474,12 @@ def _settled(state: Any, pending: list[dict]) -> list[dict]:
 async def _sync(state: Any) -> None:
     from kiro_crew.notifications import (
         agent_overrides_note,
+        audit_end_note,
         config_history_note,
         config_loss_notes,
     )
 
+    await audit_end_note.publish(state)
     await config_history_note.publish(state)
     await config_loss_notes.publish(state)
     await agent_overrides_note.publish(state)
