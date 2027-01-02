@@ -68,10 +68,15 @@ too short to scroll moves only by what no longer fits. The hook writes
 `scrollTop` only where the height changes, to the offset the browser or the
 virtualizer would reach anyway.
 
+**A decision card's reply box moves on the same spring.** The open card stands on the
+keyboard, so the tray (`decisionCards/tray/DecisionTray.tsx`) moves it with the curve, the
+start time and the stored keyboard height of the hook above (`keyboardPace` in `tray/pace.ts`).
+The chat under the card keeps its full height meanwhile.
+
 **A tap on the composer must not pan the page.** iOS scrolls the page up to show a
 focused field before it reports the keyboard. `utils/focusWithoutPan.ts` focuses
 the field while it is placed above the screen, inside the tap. It does so for the
-chat composer only. If the field does not take focus, the same tap goes on to the
+chat composer and the reply box of a decision card only. If the field does not take focus, the same tap goes on to the
 phone. If no keyboard follows, the next tap does. Either way the phone handles
 every later tap itself until the page is loaded again.
 
