@@ -369,6 +369,11 @@ fetch shows an `ErrorNotice` there instead.
 It is `isolate` so WelcomeView's own z-indexes order its cards against each other
 and never against the composer's, and its column uses `safe center` and compact
 rows under 600px tall so a short window still fits both rows above the dock.
+Under the hero sits `TranscriptBackdrop`: an empty, inert `.chat-container`
+over the box the transcript scroller fills (the whole viewport, under the dock,
+with the scroller's gutter, overflow axes and dock clearance). It is there so a
+theme's `.chat-container` art paints the welcome screen in the same place it
+paints the transcript and does not move when the first message lands.
 
 `ChatPane.tsx` (split panes and a Bot's chat) floats its composer the same
 way: one dock root (`composer-dock-root`) over the scroller's bottom edge holding
