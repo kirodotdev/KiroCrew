@@ -540,3 +540,7 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         await _apply_pending_mcp_reinjection(self)
     finally:
         self._mcp_reinject_applying = False
+        if runtime_fabric_on():
+            from kiro_crew.acp.engine_native_leave import loaded_again  # noqa: PLC0415
+
+            loaded_again(self)

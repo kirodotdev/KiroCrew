@@ -648,9 +648,11 @@ the engine (`lacks_a_web_place`: the count a start is placed by, `StartLoad.web_
 less what the chat itself asks for there). The load connects each of its servers again, so its
 turn would wait minutes for Kiro Crew's own; it leaves as the first case below describes, and
 the next start finds an engine with room. A chat that has answered nothing on this engine yet
-stays: its start was placed by that count, so one turn never leaves twice. Chats loaded again in
-the same second or two do not see each other there, since KAS lists none of their servers yet:
-counting them would send healthy chats away for nothing. Two kinds of chat load on an engine
+stays: its start was placed by that count, so one turn never leaves twice. A chat loaded again
+counts there from the moment its load begins, as a start does (`waits_for_a_web_place(begins=True)`,
+`loaded_again`), since KAS lists none of its servers before that load is under way. So of many
+chats loaded again in one second, some open another engine also where every server is healthy,
+once their remote servers together ask for all 16 places. Two kinds of chat load on an engine
 with no place left and wait there for Kiro Crew's own servers: one that must stay
 (`_must_stay`: a Slack or Discord chat, or live work) when a config change loads it again, and
 one with sub-agents attached whose message is edited and sent again, because its fresh
@@ -806,7 +808,7 @@ own connection to every remote server"), so a few chats with a few such servers 
 16. A start therefore goes to an engine only while fewer than 16 places are asked for there
 (`StartLoad.web_places`):
 
-- by each web server of a start whose session is not up yet;
+- by each web server of a start, or of a chat loaded again, whose session is not up yet;
 - by each one KAS lists as connecting in a session, however old the session is, because a chat
   has its failed servers tried again; once for a chat and its sub-agents and steps in one
   folder, which use one connection;

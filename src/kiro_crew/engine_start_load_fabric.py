@@ -149,6 +149,8 @@ class StartLoad:
         start = self.starts.get(lease)
         if start is None:
             return
+        if start.watch is not None:  # loaded again: its new report counts alone
+            start.watch.cancel()
         ahead = self._in_queue()
         if ahead < _SLOTS:
             # A free slot: no queue stood here, so its speed is measured from now.
@@ -189,12 +191,12 @@ class StartLoad:
         self, now: float, *, waited: float = 0.0, but: Any = None, beside: Collection[str] = ()
     ) -> int:
         """How many of KAS's :data:`WEB_SLOTS` places web servers ask for here: each one of a
-        start whose session is not up yet; each one KAS lists as connecting in a session, also
-        long after its start, when its chat asks for a failed one again (a session that just
-        came up counts in both for a moment); and each of the arriving start's that another
-        chat here still waits for, since it may hang. Sub-agents and steps on their chat's
-        engine use its connections (``kas_mcp_session_scope``), which KAS makes once for each
-        folder, so a server they all wait for is one.
+        start, or of a chat loaded again, whose session is not up yet; each one KAS lists as
+        connecting in a session, also long after its start, when its chat asks for a failed one
+        again (a session that just came up counts in both for a moment); and each of the arriving
+        start's that another chat here still waits for, since it may hang. Sub-agents and steps
+        on their chat's engine use its connections (``kas_mcp_session_scope``), which KAS makes
+        once for each folder, so a server they all wait for is one.
 
         *waited*: only the servers of sessions that began as long ago, which are not about to
         come up. *but*: the report of the session that is loaded again, left out. *beside*: the

@@ -13,6 +13,7 @@ table is the fabric's own, and the agent files are read from disk.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sys
 from types import SimpleNamespace
@@ -44,6 +45,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import per_session_fields
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_settings_mcp import excluded_whole, finish_settings_mcp
+from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
@@ -123,6 +125,8 @@ class _Shared:
         for key in (OTHER, KEY):
             got = await ro.table().acquire("k", key, self.spawn, cap=64)
             ro.table().mark_started(got.lease)
+            if key == OTHER:
+                self.neighbour = got.lease
         self.provider._runtime_lease = got.lease
         self.provider._shared_runtime = True
 
@@ -284,6 +288,47 @@ async def test_a_chat_leaves_where_servers_that_hang_hold_every_connection(
     await ro.table().release(shared.provider._runtime_lease)
     with arriving(7, _web(5)):
         assert not (await ro.table().acquire("k", KEY, runtime_spawner(), cap=64)).joined
+
+
+@fabric
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.asyncio
+async def test_a_chat_loaded_again_counts_from_the_moment_its_load_begins(
+    shared, agents, monkeypatch, cut
+):
+    """It has 16 web servers, which are all the places there are. KAS lists none of them before
+    the load is under way, so a neighbour loaded again in that moment would wait behind them."""
+    url = {"url": "https://web.example/mcp"}
+    agents("mine", False, tools=["read"], mcpServers=dict.fromkeys(_web(16), url))
+    await shared.place()
+    shared.provider._handle._last_stop_reason = "end_turn"
+    send, at_the_load = shared.runtime._send_and_await, []
+
+    def full_for_the_neighbour() -> bool:
+        return ro.table().waits_for_a_web_place(shared.neighbour, None)
+
+    async def look(method: str, params: dict, timeout: float | None = None) -> dict:
+        if method == METHOD_SESSION_LOAD:
+            at_the_load.append(full_for_the_neighbour())
+            if cut:
+                raise asyncio.CancelledError
+        return await send(method, params, timeout)
+
+    monkeypatch.setattr(shared.runtime, "_send_and_await", look)
+    monkeypatch.setattr(McpSessionReport, "still_starting", lambda self, names: ("web-0",))
+    # The quiet move onto the shared front asks without loading.
+    assert not await leave.lacks_a_web_place(shared.provider, "mine")
+    assert not full_for_the_neighbour()
+
+    with pytest.raises(asyncio.CancelledError) if cut else contextlib.nullcontext():
+        await shared.turn()
+
+    assert at_the_load == [True]
+    assert not full_for_the_neighbour()
+    # From here on by what the session that came up still connects.
+    [entry] = ro.table()._entries
+    loaded = [] if cut else [shared.provider._handle._mcp_report]
+    assert [start.report for start in entry.load.starts.values()] == loaded
 
 
 # ── The close goes unanswered ────────────────────────────────────────────────────

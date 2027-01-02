@@ -115,14 +115,17 @@ async def _must_stay(session_key: str) -> bool:
         return True
 
 
-async def lacks_a_web_place(self: AcpSessionProvider, agent: str | None) -> bool:
+async def lacks_a_web_place(
+    self: AcpSessionProvider, agent: str | None, *, begins: bool = False
+) -> bool:
     """Whether *self*'s session, loaded again on its shared engine now, would wait for minutes.
 
     The load connects each of its servers again. KAS connects few web servers at a time
     for all its sessions, and other chats' ones that never answer may hold every place
     (``engine_start_load_fabric``), while the turn waits for Kiro Crew's own. Never for a
     chat that answered nothing here yet: its start was placed by this count, so a chat
-    that left cannot leave again before it ran its turn.
+    that left cannot leave again before it ran its turn. *begins*: that load begins now, so
+    its servers count for the next chat, as a start's do, until :func:`loaded_again`.
     """
     old = self._handle
     if not getattr(old, "_last_stop_reason", ""):
@@ -131,7 +134,17 @@ async def lacks_a_web_place(self: AcpSessionProvider, agent: str | None) -> bool
     servers = await asyncio.to_thread(count_declared_servers, agent or "", cwd)
     with arriving(*servers):
         fabric = cast("FabricRuntimeOwnership", table())
-        return fabric.waits_for_a_web_place(self._runtime_lease, old.mcp_session_report())
+        return fabric.waits_for_a_web_place(
+            self._runtime_lease, old.mcp_session_report(), begins=begins
+        )
+
+
+def loaded_again(self: AcpSessionProvider) -> None:
+    """*self*'s load has ended: what its session still connects on a shared engine counts by
+    its MCP report."""
+    if getattr(self, "_shared_runtime", False) is True:
+        fabric = cast("FabricRuntimeOwnership", table())
+        fabric.mark_started(self._runtime_lease, getattr(self._handle, "_mcp_report", None))
 
 
 async def settle_engine_native(self: AcpSessionProvider, agent: str | None) -> None:
@@ -155,7 +168,7 @@ async def settle_engine_native(self: AcpSessionProvider, agent: str | None) -> N
         )
         if native is Tri.NO:
             _defer(runtime._harness, key, False)
-            if await lacks_a_web_place(self, agent) and not await _must_stay(key):
+            if await lacks_a_web_place(self, agent, begins=True) and not await _must_stay(key):
                 await _leave(self, old, key, EngineNativeLeave(_NO_PLACE))
             return
         # Held back already with an earlier close still unanswered: a chat a start brought

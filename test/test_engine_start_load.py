@@ -406,6 +406,26 @@ def test_a_sub_agent_takes_no_place_for_a_connection_of_its_chat():
     assert asyncio.run(run()) == [4, 4, 8, 12]
 
 
+@pytest.mark.parametrize("counted", [True, False])
+def test_a_session_loaded_again_counts_by_its_new_report_alone(counted):
+    """*counted*: its load counted from the beginning, which one of a chat that had answered
+    nothing yet does not."""
+
+    async def run():
+        chat = await _hanging("0", 4, runtime_spawner())
+        [entry] = ro.table()._entries
+        first = entry.load.starts[chat.lease].watch
+        if counted:
+            with load.arriving(6, _web(4)):
+                ro.table().waits_for_a_web_place(chat.lease, None, begins=True)
+        del chat.runtime._session_mcp_reports[chat.lease]
+        ro.table().mark_started(chat.lease, _kas_lists(chat, _web(3)))
+        await asyncio.wait({first}, timeout=5)
+        return first.cancelled(), entry.load.starts[chat.lease].connecting()
+
+    assert asyncio.run(run()) == (True, 3)
+
+
 @pytest.mark.parametrize(("web", "engines"), [(3, 2), (5, 2), (6, 3), (8, 4)])
 def test_chats_starting_together_share_out_the_places_of_their_web_servers(web, engines):
     """Also on an engine that is launching. Up to five cost no engine beside the burst's."""
