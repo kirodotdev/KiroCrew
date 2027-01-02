@@ -29,6 +29,7 @@ import { KasStepsTree } from './KasStepsTree'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasChatDockView, dockHeadline } from './KasChatDock'
+import { clearKasDrafts } from './kasDrafts'
 import { KasDockModeSetting } from './KasWorkflowSettings'
 import { KAS_DOCK_MODE_KEY, readKasDockMode } from './useKasWorkflows'
 import { DURABLE_PREF_KEYS } from '../../../lib/uiPrefsKeys'
@@ -57,6 +58,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearKasDrafts()
   vi.restoreAllMocks()
   localStorage.removeItem(KAS_DOCK_MODE_KEY)
 })
@@ -463,7 +465,7 @@ describe('8. question card', () => {
     expect(reason.closest('[role="alert"]')).toHaveTextContent('Couldn’t dismiss this question. Try again.')
   })
 
-  it('two mounted copies of one question answer apart', () => {
+  it('two mounted copies of one question show one answer, whichever it was picked in', () => {
     // Given: the same question drawn twice, as the in-chat card and the run view draw it
     renderWithProviders(
       <>
@@ -474,9 +476,9 @@ describe('8. question card', () => {
     const [first, second] = screen.getAllByTestId('kas-question-card')
     // When: the person clicks an option's label in the second copy
     fireEvent.click(within(second).getByText('Everything flagged'))
-    // Then: the second copy's option is picked and the first copy's is not
+    // Then: that option is picked in both, each copy's radio in a group of its own
     expect(within(second).getByRole('radio', { name: /everything flagged/i })).toBeChecked()
-    expect(within(first).getByRole('radio', { name: /everything flagged/i })).not.toBeChecked()
+    expect(within(first).getByRole('radio', { name: /everything flagged/i })).toBeChecked()
   })
 
   it('sends one choice per question, several for multi-select', async () => {

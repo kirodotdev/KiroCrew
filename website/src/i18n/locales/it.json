@@ -1424,7 +1424,7 @@
         "composer_placeholder_agent": "Rispondi a {{agent}}…",
         "composer_placeholder": "Invia un messaggio…",
         "composer_running_hint": "Potrai rispondere quando questo passaggio richiederà il tuo input.",
-        "composer_request_hint": "Rispondi prima alla richiesta di questo passaggio.",
+        "composer_request_hint": "Consenti o nega prima la richiesta di questo passaggio.",
         "composer_idle_hint": "Questo passaggio non è in attesa di una risposta.",
         "reply_open": "Rispondi"
       }
@@ -12213,7 +12213,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Apri prima una chat per controllare un workflow.",
         "kas_cmd_no_run": "Nessun workflow è in corso in questa chat.",
-        "kas_cmd_ambiguous": "Diversi workflow sono in corso. Aggiungi l'id dell'esecuzione dopo il comando.",
+        "kas_cmd_ambiguous": "Diversi workflow sono in corso. Aggiungi il nome del workflow dopo il comando o usa il menu \"...\" dell'esecuzione.",
         "kas_cmd_no_recipe": "Nessun workflow chiamato {{name}} nel progetto di questa chat.",
         "kas_cmd_several_recipes": "Diversi workflow si chiamano {{name}}. Digita invece il suo percorso completo."
       },

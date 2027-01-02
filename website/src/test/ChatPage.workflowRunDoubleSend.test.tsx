@@ -15,8 +15,8 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setActiveSlot } from '../store/chatSlice'
-import dashboardReducer from '../store/dashboardSlice'
+import chatReducer, { setActiveSlot, startServerTurn, switchSlot } from '../store/chatSlice'
+import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { resetSendRaceForTests } from '../api/sendRace'
 import { resetSendRevisionSeedForTests } from '../hooks/sharedCrew/sendRevisionSeed'
@@ -81,6 +81,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { launchKasWorkflow } from '../components/workflows/kas/launchKasWorkflow'
 import { KAS_ENGINE_KEY } from '../components/workflows/kas/useKasWorkflows'
@@ -106,7 +107,7 @@ function makeStore() {
         slotHasMore: false, slotOldestIndex: 0, loadingOlder: false,
         slotStatusDetail: {}, slotContextPct: {}, slotActivity: {}, slotHistory: [],
         historyOffset: 0, _wsChunkedDuringFetch: false,
-        slotMessages: {}, slotLoading: false,
+        slotMessages: {}, slotLoading: false, slotRun: {},
       } as unknown as RootState['chat'],
       notifications: { items: [] } as unknown as RootState['notifications'],
     },
@@ -151,6 +152,7 @@ beforeEach(() => {
   sendChat.mockReset()
   sendChat.mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) })
   launch.mockReset()
+  vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 } as never)
   resetSendRaceForTests()
   resetSendRevisionSeedForTests()
   queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
@@ -199,7 +201,10 @@ describe('pressing Send more than once on one /workflow-run', { timeout: 20_000 
 })
 
 describe('a launch refused after the person opened another chat', { timeout: 20_000 }, () => {
-  it('is not shown over that chat, and is shown when they come back to the one that sent it', async () => {
+  it.each([
+    ['', false],
+    [', though that chat is in the middle of a turn', true],
+  ])('is not shown over that chat, and is shown when they come back to the one that sent it%s', async (_case, midTurn) => {
     // Given: a launch from slot-a that has not answered
     let refuse!: () => void
     launch.mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('launch refused')) }))
@@ -214,7 +219,13 @@ describe('a launch refused after the person opened another chat', { timeout: 20_
     expect(screen.queryByText("Couldn't start the run")).toBeNull()
     expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe('')
     // When: they go back to slot-a
-    await act(async () => { pageStore.dispatch(setActiveSlot('slot-a')) })
+    vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [], running: midTurn, has_more: false, total: 0 } as never)
+    if (midTurn) {
+      pageStore.dispatch(sseSlots(pageStore.getState().dashboard.slots.map(s => ({ ...s, running: s.key === 'slot-a' }))))
+      pageStore.dispatch(startServerTurn({ slot: 'slot-a', epoch: 0 }))
+    }
+    await act(async () => { await pageStore.dispatch(switchSlot('slot-a')) })
+    expect(pageStore.getState().chat.slotRunning).toBe(midTurn)
     // Then: the refusal is there with the command it is about
     expect(await screen.findByText("Couldn't start the run")).toBeTruthy()
     await waitFor(() => expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe(COMMAND))

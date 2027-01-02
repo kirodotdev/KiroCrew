@@ -1424,7 +1424,7 @@
         "composer_placeholder_agent": "Responder a {{agent}}…",
         "composer_placeholder": "Enviar un mensaje…",
         "composer_running_hint": "Podrás responder cuando este paso solicite tu información.",
-        "composer_request_hint": "Responde primero a la solicitud de este paso.",
+        "composer_request_hint": "Permite o deniega primero la solicitud de este paso.",
         "composer_idle_hint": "Este paso no está esperando una respuesta.",
         "reply_open": "Responder"
       }
@@ -12213,7 +12213,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Abre primero un chat para controlar un flujo de trabajo.",
         "kas_cmd_no_run": "No hay ningún flujo de trabajo en ejecución en este chat.",
-        "kas_cmd_ambiguous": "Hay varios flujos de trabajo en ejecución. Añade el id de la ejecución después del comando.",
+        "kas_cmd_ambiguous": "Hay varios flujos de trabajo en ejecución. Añade el nombre del flujo de trabajo después del comando o usa el menú \"...\" de la ejecución.",
         "kas_cmd_no_recipe": "No hay ningún flujo de trabajo llamado {{name}} en el proyecto de este chat.",
         "kas_cmd_several_recipes": "Hay varios flujos de trabajo llamados {{name}}. Escribe su ruta completa en su lugar."
       },

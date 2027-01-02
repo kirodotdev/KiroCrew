@@ -195,7 +195,8 @@ export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: Ka
     <div className="flex flex-col gap-1" data-testid="kas-step-decision">
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         {awaitsReply ? (
-          <span className="text-[12px] text-muted" data-testid="kas-step-decision-hint">
+          // On its own line: it speaks for both buttons.
+          <span className="basis-full text-right text-[12px] text-muted" data-testid="kas-step-decision-hint">
             {i18nT('apps.workflows.kas.end_step_no_reply')}
           </span>
         ) : null}

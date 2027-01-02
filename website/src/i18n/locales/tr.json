@@ -1100,7 +1100,7 @@
         "composer_placeholder_agent": "{{agent}} ajanına yanıt yazın…",
         "composer_placeholder": "Bir ileti gönderin…",
         "composer_running_hint": "Bu adım girdinizi istediğinde yanıt verebilirsiniz.",
-        "composer_request_hint": "Önce bu adımın isteğini yanıtlayın.",
+        "composer_request_hint": "Önce bu adımın isteğine izin verin veya isteği reddedin.",
         "composer_idle_hint": "Bu adım bir yanıt beklemiyor.",
         "reply_open": "Yanıtla",
         "needs_approval": "Onay gerekiyor",
@@ -11407,7 +11407,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Bir iş akışını denetlemek için önce bir sohbet açın.",
         "kas_cmd_no_run": "Bu sohbette çalışan bir iş akışı yok.",
-        "kas_cmd_ambiguous": "Birden fazla iş akışı çalışıyor. Komuttan sonra çalıştırma kimliğini ekleyin.",
+        "kas_cmd_ambiguous": "Birden fazla iş akışı çalışıyor. Komuttan sonra iş akışının adını ekleyin veya çalıştırmanın \"...\" menüsünü kullanın.",
         "kas_cmd_no_recipe": "Bu sohbetin projesinde {{name}} adlı bir iş akışı yok.",
         "kas_cmd_several_recipes": "Birden fazla iş akışının adı {{name}}. Bunun yerine tam yolunu yazın."
       },

@@ -1468,7 +1468,7 @@
         "composer_placeholder_agent": "An {{agent}} antworten…",
         "composer_placeholder": "Nachricht senden…",
         "composer_running_hint": "Du kannst antworten, sobald dieser Schritt deine Eingabe anfordert.",
-        "composer_request_hint": "Beantworte zuerst die Anfrage dieses Schritts.",
+        "composer_request_hint": "Erlaube zuerst die Anfrage dieses Schritts oder lehne sie ab.",
         "composer_idle_hint": "Dieser Schritt wartet nicht auf eine Antwort.",
         "reply_open": "Antworten"
       }
@@ -11946,7 +11946,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Öffne zuerst einen Chat, um einen Workflow zu steuern.",
         "kas_cmd_no_run": "In diesem Chat läuft kein Workflow.",
-        "kas_cmd_ambiguous": "Mehrere Workflows laufen. Füge die Lauf-ID nach dem Befehl hinzu.",
+        "kas_cmd_ambiguous": "Mehrere Workflows laufen. Füge den Namen des Workflows nach dem Befehl hinzu oder nutze das Menü \"...\" des Laufs.",
         "kas_cmd_no_recipe": "Im Projekt dieses Chats gibt es keinen Workflow namens {{name}}.",
         "kas_cmd_several_recipes": "Mehrere Workflows heißen {{name}}. Gib stattdessen den vollständigen Pfad ein."
       },

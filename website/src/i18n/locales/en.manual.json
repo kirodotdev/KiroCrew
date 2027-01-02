@@ -627,7 +627,7 @@
         "composer_placeholder_agent": "Reply to {{agent}}…",
         "composer_placeholder": "Send a message…",
         "composer_running_hint": "You can reply once this step asks for your input.",
-        "composer_request_hint": "Answer this step's request first.",
+        "composer_request_hint": "Allow or deny this step's request first.",
         "composer_idle_hint": "This step isn't waiting for a reply.",
         "reply_open": "Reply"
       }
@@ -7456,7 +7456,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Open a chat first to control a workflow.",
         "kas_cmd_no_run": "No workflow is running in this chat.",
-        "kas_cmd_ambiguous": "Several workflows are running. Add the run id after the command.",
+        "kas_cmd_ambiguous": "Several workflows are running. Add the workflow's name after the command, or use the run's \"...\" menu.",
         "kas_cmd_no_recipe": "No workflow named {{name}} in this chat's project.",
         "kas_cmd_several_recipes": "Several workflows are named {{name}}. Type its full path instead."
       },

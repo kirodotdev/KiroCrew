@@ -15,6 +15,7 @@ import type { ComponentProps, ReactNode } from 'react'
 
 import type { ChatMessage } from '../../../types'
 import { isToolCallRow, stripToolCallLead } from '../../../lib/toolRowContract'
+import { isKasMarkerRow } from '../../../utils/kasMarkerRow'
 import { i18nT } from '../../../i18n/t'
 import { lazyRetry } from '../../lazyRetry'
 import { ContentSkeleton } from '../../ui'
@@ -69,19 +70,8 @@ export type KasTurnMarker =
   | { kind: 'reconnect' }
   | { kind: 'observe'; name: string; status: string }
 
-/** Whether the gateway wrote this `user` row, rather than a person, an app, a
- *  cron job or another session whose text has a marker's shape. The gateway marks
- *  the row of every marker it sends (`meta.kas_marker`, `KAS_MARKER_META_KEY` in
- *  `chat_utils_injected_rows.py`), and no client can: `/api/chat` drops the key. No
- *  other mark counts, since a client can send some of them and any row a person did
- *  not type carries others. A marker row saved before the gateway marked them shows
- *  its text. A row that says it holds a person's words (`human`) is not one. */
-function writtenByGateway(meta: ChatMessage['meta']): boolean {
-  return meta?.kas_marker === true && meta.human !== true
-}
-
 export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content' | 'meta'>): KasTurnMarker | null {
-  if (message.role !== 'user' || typeof message.content !== 'string' || !writtenByGateway(message.meta)) return null
+  if (typeof message.content !== 'string' || !isKasMarkerRow(message)) return null
   const text = message.content
   const m = OBSERVE_RE.exec(text)
   if (m) return { kind: 'observe', name: m[1] || 'workflow', status: m[2] }

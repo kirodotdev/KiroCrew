@@ -1346,7 +1346,7 @@
         "composer_placeholder_agent": "回复 {{agent}}…",
         "composer_placeholder": "发送消息…",
         "composer_running_hint": "当此步骤请求你输入时即可回复。",
-        "composer_request_hint": "请先回应此步骤的请求。",
+        "composer_request_hint": "请先允许或拒绝此步骤的请求。",
         "composer_idle_hint": "此步骤未在等待回复。",
         "reply_open": "回复"
       }
@@ -11679,7 +11679,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "请先打开一个对话以控制工作流。",
         "kas_cmd_no_run": "此对话中没有正在运行的工作流。",
-        "kas_cmd_ambiguous": "有多个工作流正在运行。请在命令后加上运行 id。",
+        "kas_cmd_ambiguous": "有多个工作流正在运行。请在命令后加上工作流名称，或使用该运行的“...”菜单。",
         "kas_cmd_no_recipe": "此对话的项目中没有名为 {{name}} 的工作流。",
         "kas_cmd_several_recipes": "有多个工作流名为 {{name}}。请改为输入其完整路径。"
       },

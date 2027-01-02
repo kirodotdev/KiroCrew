@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../api/client'
+import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 import { renderWithProviders } from '../../test/helpers'
 import { kasApproval, kasRow } from '../../test/kasFixtures'
 import { runStartClock, runTitle, stepName } from '../workflows/kas/kasModel'
@@ -64,5 +65,14 @@ describe('KasComposerApprovals', () => {
     // Then: the card names the file beside the title
     const card = await screen.findByRole('region', { name: /Read File/ })
     expect(within(card).getByTestId('kas-approval-subject')).toHaveTextContent('docs/note.txt')
+  })
+
+  it('keeps a long request inside the pane, as the chat\'s own approval card does', async () => {
+    // Given/When: a step approval waits above the composer
+    await renderHeldApproval()
+    // Then: the stack is one of the composer's measured cards, scrolls, and has their height cap
+    const stack = screen.getByTestId('kas-composer-approvals')
+    expect(stack).toHaveAttribute(DOCK_CARD_ATTR)
+    expect(stack).toHaveClass('overflow-y-auto', DOCK_CARD_MAX_H)
   })
 })

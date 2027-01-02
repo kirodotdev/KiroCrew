@@ -108,6 +108,17 @@ describe('resolveRunTarget (gap 15)', () => {
     expect(resolveRunTarget(null, [run('wf_1', 'completed')])).toEqual({ ok: false, reason: 'none' })
     expect(resolveRunTarget(null, [run('wf_1', 'running'), run('wf_2', 'paused')])).toEqual({ ok: false, reason: 'ambiguous' })
   })
+
+  it("takes the run's name, which the chat shows, and looks at the paused runs first for a resume", () => {
+    const named = (id: string, status: string, name: string) => ({ ...run(id, status), name })
+    const runs = [named('wf_1', 'running', 'deploy'), named('wf_2', 'paused', 'Code Review'), named('wf_3', 'completed', 'deploy')]
+    expect(resolveRunTarget('Code Review', runs)).toEqual({ ok: true, runId: 'wf_2' })
+    expect(resolveRunTarget('deploy', runs)).toEqual({ ok: true, runId: 'wf_1' })
+    expect(resolveRunTarget('deploy', [...runs, named('wf_4', 'running', 'deploy')])).toEqual({ ok: false, reason: 'ambiguous' })
+    expect(resolveRunTarget('wf_2', runs)).toEqual({ ok: true, runId: 'wf_2' })
+    expect(resolveRunTarget(null, runs, 'resume')).toEqual({ ok: true, runId: 'wf_2' })
+    expect(resolveRunTarget(null, runs, 'cancel')).toEqual({ ok: false, reason: 'ambiguous' })
+  })
 })
 
 describe('runKasWorkflowCommand (gap 15)', () => {

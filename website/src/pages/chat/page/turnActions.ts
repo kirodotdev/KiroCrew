@@ -332,9 +332,15 @@ export function useRegenerate({
   }, [regenerating, slotRunning, replacingMids])
   // A refusal that came for this chat while another was on screen shows now.
   useEffect(() => { setRefusedPress(takeParkedRefusal(activeSlot)) }, [activeSlot, setRefusedPress])
-  // A turn that actually starts retires the refusal: whatever the slot was busy
-  // with is over, so the old reason would now describe a state that passed.
-  useEffect(() => { if (slotRunning) setRefusedPress(null) }, [slotRunning, setRefusedPress])
+  // A turn that starts in the chat on screen retires the refusal: whatever the slot was
+  // busy with is over, so the old reason would now describe a state that passed. A switch
+  // to a chat already mid-turn starts none, and keeps the one that waited there.
+  const refusalSlotRef = useRef<string | null>(null)
+  useEffect(() => {
+    const sameChat = refusalSlotRef.current === activeSlot
+    refusalSlotRef.current = activeSlot
+    if (slotRunning && sameChat) setRefusedPress(null)
+  }, [slotRunning, activeSlot, setRefusedPress])
   // Reads `messagesRef`, not `messages`: the array is new on every streamed
   // frame, and this callback feeds the transcript renderers memo, so a
   // `messages` dep re-rendered every mounted row on every frame.

@@ -19,6 +19,7 @@ import { userResendText } from '../userMessageText'
 import { findQuotedReply } from '../quotedReply'
 import { mayEdit } from '../../../api/editRule'
 import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
+import { isKasMarkerRow } from '../../../utils/kasMarkerRow'
 import { pinNoticeText } from '../pinNotices'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 
@@ -252,8 +253,8 @@ export function useTranscriptPins({
     const msgs = messagesRef.current
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (msgs[i].role !== 'user') continue
-      // A steer taken back draws no bubble, so it has nothing to edit.
-      if (msgs[i].meta?.steerState === 'retracted') continue
+      // A steer taken back, and a workflow's marker row, draw no bubble to edit.
+      if (msgs[i].meta?.steerState === 'retracted' || isKasMarkerRow(msgs[i])) continue
       // A decision card's answer is not the owner's to edit (`utils/decisionCardAnswer`).
       if (answersDecisionCard(msgs[i].meta)) continue
       // Only the viewer's own rows are editable (`api/editRule`): the newest of those.

@@ -19,6 +19,7 @@
  * without a store or a network.
  */
 import type { KasRecipe, KasRunAction, KasRunRow } from '../../api/client'
+import { runTitle } from '../workflows/kas/kasModel'
 
 /** The four KAS workflow commands, as the menu lists them. */
 export const KAS_WORKFLOW_COMMAND_NAMES = [
@@ -124,20 +125,23 @@ export interface KasWorkflowCommandResult {
 const TERMINAL = new Set(['completed', 'failed', 'aborted'])
 
 /**
- * Resolve which run a bare `/workflow-resume` / `/workflow-cancel` (no id)
- * targets: a run id wins if given; otherwise the chat's single live run. Zero
- * or several live runs with no id is ambiguous — the caller reports it rather
- * than guessing.
+ * Which run `/workflow-resume` or `/workflow-cancel` is for. `named` is what was typed
+ * after it: a run's id, or its name as the chat shows it, since no row shows an id.
+ * With nothing typed it is the chat's single live run, where a resume looks at the
+ * paused ones first. Several that fit are reported, never guessed between.
  */
 export function resolveRunTarget(
-  runId: string | null,
+  named: string | null,
   runs: readonly KasRunRow[],
+  verb: 'resume' | 'cancel' = 'cancel',
 ): { ok: true; runId: string } | { ok: false; reason: 'none' | 'ambiguous' } {
-  if (runId) return { ok: true, runId }
-  const live = runs.filter(r => !TERMINAL.has(r.status))
-  if (live.length === 0) return { ok: false, reason: 'none' }
-  if (live.length > 1) return { ok: false, reason: 'ambiguous' }
-  return { ok: true, runId: live[0].workflowId }
+  const live = runs.filter(r => !TERMINAL.has(r.status) && (!named || runTitle(r) === named))
+  const paused = verb === 'resume' ? live.filter(r => r.status === 'paused') : []
+  const fits = paused.length > 0 ? paused : live
+  if (fits.length > 1) return { ok: false, reason: 'ambiguous' }
+  if (fits.length === 1) return { ok: true, runId: fits[0].workflowId }
+  // No live run has that name: taken as an id, which the gateway answers for.
+  return named ? { ok: true, runId: named } : { ok: false, reason: 'none' }
 }
 
 /** Run a parsed KAS workflow command. Returns a plain result the caller maps
@@ -181,7 +185,7 @@ export async function runKasWorkflowCommand(
   }
   if (!ctx.slot) return { failed: true, error: reasons.noSlot }
   const runs = await ctx.listRuns()
-  const target = resolveRunTarget(cmd.runId, runs)
+  const target = resolveRunTarget(cmd.runId, runs, cmd.verb)
   if (!target.ok) {
     return { failed: true, error: target.reason === 'none' ? reasons.noRun : reasons.ambiguous }
   }

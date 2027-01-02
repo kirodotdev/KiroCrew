@@ -11,7 +11,7 @@
  * each time the gateway reports the step's transcript changed
  * (`useKasStepTranscript`).
  */
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   Brain,
   CheckCircle2,
@@ -39,6 +39,9 @@ import { Btn, SendBtn } from '../../../components/ui'
 import { loadChatConfig } from '../../../pages/chat/ChatSettings'
 import { fmtCredits, fmtElapsed, fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
+import { activeElementIsEditable } from '../../../utils/editableTarget'
+import { isTouchDevice } from '../../../utils/isTouchDevice'
+import { useKasDraft } from './kasDrafts'
 import { foldReplies, parseParentMessage, spanMs, type StepChip } from './kasModel'
 import { SessionMessageCard } from '../../../pages/chat/SessionMessageCard'
 import { stepStatusLabel, useNow } from './KasRunBits'
@@ -341,6 +344,8 @@ function StepComposer({
   stepRunning,
   needsApproval,
   onDraft,
+  opened,
+  stepLabel,
   agent,
   model,
   effort,
@@ -353,22 +358,35 @@ function StepComposer({
   stepRunning: boolean
   needsApproval: boolean
   onDraft?: () => void
+  opened: boolean
+  stepLabel: string | null
   agent: string | null
   model: string | null
   effort: string | null
   actions?: ReactNode
 }) {
-  const [draft, setDraft] = useState('')
+  const [kept, keep] = useKasDraft<string>(`reply:${workflowId}:${path ?? nodeId}`)
+  const draft = kept ?? ''
   // Its own id per mounted composer, so a second copy's label never names this box.
   const inputId = useId()
   const reply = useKasReplyToStep(workflowId, nodeId, path)
   const trimmed = draft.trim()
   const disabled = !canReply || reply.isPending || trimmed.length === 0
+  const box = useRef<HTMLTextAreaElement>(null)
+  // A reader who opened a waiting step ("Reply", or its row) lands in the box. The view
+  // that moved here by itself, a caret already in another field and a phone keep theirs.
+  useEffect(() => {
+    if (opened && canReply && !isTouchDevice() && !activeElementIsEditable()) box.current?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the box opens
+  }, [])
   const modelLine = [model, effort].filter(Boolean).join(' · ')
+  const to = stepLabel ?? agent
 
   const send = () => {
     if (disabled) return
-    reply.mutate(trimmed, { onSuccess: () => setDraft('') })
+    // The promise, not the call's own callback: that one is dropped once the box is gone,
+    // and a reply that was sent would be there again.
+    reply.mutateAsync(trimmed).then(() => keep(null), () => {})
   }
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -393,24 +411,29 @@ function StepComposer({
           {i18nT('apps.workflows.kas.reply_label')}
         </label>
         <textarea
+          ref={box}
           id={inputId}
           className="w-full min-h-[2.75rem] resize-y rounded-t-lg bg-transparent text-text text-[12.5px] px-2.5 py-2 border-none focus-visible:outline-none disabled:opacity-60"
           value={draft}
           onChange={e => {
             if (!draft && e.target.value) onDraft?.()
-            setDraft(e.target.value)
+            keep(e.target.value || null)
           }}
           onKeyDown={onKeyDown}
           disabled={!canReply || reply.isPending}
-          // A reader who opened a waiting step via "Reply" lands in the box.
-          autoFocus={canReply}
-          placeholder={agent ? i18nT('apps.workflows.kas.composer_placeholder_agent', { agent }) : i18nT('apps.workflows.kas.composer_placeholder')}
+          placeholder={to ? i18nT('apps.workflows.kas.composer_placeholder_agent', { agent: to }) : i18nT('apps.workflows.kas.composer_placeholder')}
           aria-label={i18nT('apps.workflows.kas.reply_label')}
         />
         <div className="flex items-center gap-2 px-2 py-1.5 border-t border-border" data-testid="kas-step-reply-actions">
           {/* The chips take what Send leaves: on a narrow pane they wrap onto
               a second line and truncate, and Send keeps its width. */}
           <span className="min-w-0 flex-1 flex flex-wrap items-center gap-1" data-testid="kas-composer-chips">
+            {/* Parallel steps can share an agent: the step's own name tells which one this box answers. */}
+            {stepLabel ? (
+              <span className="min-w-0 max-w-full truncate text-[11.5px] font-medium text-text" data-testid="kas-composer-step">
+                {stepLabel}
+              </span>
+            ) : null}
             {agent ? (
               <span className="min-w-0 max-w-full truncate rounded px-1.5 py-px text-[10.5px] font-mono bg-bg-hover text-muted border border-border" data-testid="kas-composer-agent">
                 {agent}
@@ -472,6 +495,7 @@ export function KasStepChat({
   needsYou = false,
   needsApproval = false,
   onDraft,
+  opened = false,
   chatTitle,
   agent,
   stepLabel = null,
@@ -497,6 +521,8 @@ export function KasStepChat({
   needsApproval?: boolean
   /** The person began a reply. */
   onDraft?: () => void
+  /** The person chose this step; false when the run's view picked it. */
+  opened?: boolean
   /** The parent chat's title, for the breadcrumb; null when unknown. */
   chatTitle: string | null
   /** The step's agent from the run tree, until the transcript names one. */
@@ -577,10 +603,10 @@ export function KasStepChat({
     <section className="flex flex-col gap-2 min-w-0" aria-label={i18nT('apps.workflows.kas.step_chat')} data-testid="kas-step-chat">
       <p className="m-0 text-[11.5px] text-muted truncate" data-testid="kas-step-breadcrumb">
         {i18nT('apps.workflows.kas.from_chat', { chat: chatTitle || i18nT('apps.workflows.kas.this_chat') })}
-        {agentName ? (
+        {stepLabel ?? agentName ? (
           <>
             {' › '}
-            <span className="text-text font-medium">{agentName}</span>
+            <span className="text-text font-medium">{stepLabel ?? agentName}</span>
           </>
         ) : null}
       </p>
@@ -595,6 +621,8 @@ export function KasStepChat({
             stepRunning={!!running}
             needsApproval={needsApproval}
             onDraft={onDraft}
+            opened={opened}
+            stepLabel={stepLabel}
             agent={agentName}
             model={transcript.model ?? model}
             effort={transcript.model ? transcript.effort ?? null : effort}

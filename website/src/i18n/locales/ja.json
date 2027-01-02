@@ -1428,7 +1428,7 @@
         "composer_placeholder_agent": "{{agent}} に返信…",
         "composer_placeholder": "メッセージを送信…",
         "composer_running_hint": "このステップが入力を求めたら返信できます。",
-        "composer_request_hint": "先にこのステップのリクエストに答えてください。",
+        "composer_request_hint": "先にこのステップのリクエストを許可または拒否してください。",
         "composer_idle_hint": "このステップは返信を待っていません。",
         "reply_open": "返信"
       }
@@ -11679,7 +11679,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "ワークフローを操作するには、まずチャットを開いてください。",
         "kas_cmd_no_run": "このチャットでは実行中のワークフローはありません。",
-        "kas_cmd_ambiguous": "複数のワークフローが実行中です。コマンドの後に実行 ID を追加してください。",
+        "kas_cmd_ambiguous": "複数のワークフローが実行中です。コマンドの後にワークフローの名前を追加するか、その実行の「...」メニューを使ってください。",
         "kas_cmd_no_recipe": "このチャットのプロジェクトに {{name}} という名前のワークフローはありません。",
         "kas_cmd_several_recipes": "{{name}} という名前のワークフローが複数あります。代わりにフルパスを入力してください。"
       },

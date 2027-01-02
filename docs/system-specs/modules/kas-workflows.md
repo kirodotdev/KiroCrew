@@ -1449,11 +1449,13 @@ leads to shows no run then.
   began in the same second (`twinMarks` in `kasModel.ts`), and their controls are
   named with it; the Stop, Delete and Run again confirms always name the run and
   when it began. A
-  held step approval is answered above the composer (`KasComposerApprovals.tsx`),
+  held step approval is answered above the composer (`KasComposerApprovals.tsx`, which
+  scrolls within the height cap of the chat's own approval card),
   the reconnect and observe rows and KAS's other workflow tools draw as
   short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a user row is such
   a notice only when its meta holds the gateway's own mark, `kas_marker`, and no
-  `human`, `writtenByGateway` in `kasChatParts.tsx`; no other mark counts, since a
+  `human`, `isKasMarkerRow` in `utils/kasMarkerRow.ts`, which also keeps such a row
+  out of arrow-up recall, edit-last and the pinned prompt; no other mark counts, since a
   client can send `drains_alone` and any row no person typed carries
   `personAuthorityWithheld`, so an app's, a cron job's or another session's text of
   a marker's shape, a marker saved before that key existed and an old launch row
@@ -1482,7 +1484,10 @@ leads to shows no run then.
   drawer, the view keeps it: `SidePanel`'s `coversChat`), and the selected step's chat
   with its reply composer (`KasStepChat.tsx`). With no step picked the view follows the
   step that waits (`defaultStep`); the first words of a reply pick that reply's step, so
-  the draft stays when another step starts to wait. Mark done and Mark failed are in a
+  the draft stays when another step starts to wait. The box names its step, and takes
+  the caret only when the person opened that step and is typing nowhere else. A reply
+  and a question's picks not yet sent are kept in memory for the life of the page
+  (`kasDrafts.ts`), so they are there when the tab or the card is opened again. Mark done and Mark failed are in a
   row of their own under it; while the step waits for a reply that row says
   ending the step this way sends no reply. Each mark first asks for a confirm
   (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`) that names the step and
@@ -1527,7 +1532,7 @@ leads to shows no run then.
   `pages/chat/refusedPressTitles.ts` with the notice's other titles). When another
   chat is on screen by then, the command goes back to the draft of the chat that
   sent it and the notice waits there (`parkRefusal`), shown when that chat is
-  opened again;
+  opened again, also in the middle of a turn;
   in a chat Pause all holds the reason is "This crew is paused. Resume it from
   the Board.". A pane (Split View, the Crew page) draws no dock, and the side
   panel shows the main chat's runs, so a pane refuses `/workflow-run` and
@@ -1541,7 +1546,9 @@ leads to shows no run then.
   name or path with spaces goes in double quotes (`/workflow-run "<name>"
   key=value…`) and is read whole up to the closing quote; without quotes the
   name is the first word, which is also how an unclosed quote is read. A
-  `/workflow-resume` or `/workflow-cancel` that cannot control a run (no chat,
+  `/workflow-resume` or `/workflow-cancel` takes a run's shown name or its id after the
+  command (`resolveRunTarget`), and needs neither with one live run. One that cannot
+  control a run (no chat,
   no live run or several, a failed read of the runs, a control Kiro Agent
   refuses) stays in the composer under "Workflow request failed" with the
   reason (stage `workflow_control`, which `/workflow-status` shares). A

@@ -375,8 +375,9 @@ describe('Kiro Workflows turned off', () => {
     // When: the chat page draws its dock
     renderWithProviders(<DockPart slotKey="chat-abc" />)
     const row = await screen.findByTestId('kas-dock-row', undefined, dockLoad())
-    // Then: the row's one control is "...", which holds Stop run alone, and Stop run stops the run
+    // Then: the row says why, and its one control is "...", which holds Stop run alone, and Stop run stops the run
     expect(row).toHaveTextContent('Docs pass')
+    expect(within(row).getByTestId('kas-dock-off-note')).toHaveTextContent('Kiro Workflows is off. Until it is on again, you can only stop a run.')
     expect(within(row).getAllByRole('button').map(b => b.getAttribute('data-testid'))).toEqual(['kas-run-more'])
     fireEvent.pointerDown(within(row).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     const items = within(await screen.findByRole('menu')).getAllByRole('menuitem')

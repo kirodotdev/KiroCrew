@@ -5,13 +5,14 @@
  * not sent, the guard lets an edit over a live run through, or the disabled
  * edit still opens the editor.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 
 import type { KasQuestionItem } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import UserMessage from '../../../pages/chat/UserMessage'
 import { KasQuestionForm, answerOf, initialDraft } from './KasQuestionCard'
+import { clearKasDrafts } from './kasDrafts'
 import { kasRewindGuard } from './kasRewindGuard'
 
 const rich: KasQuestionItem = {
@@ -30,6 +31,8 @@ const rich: KasQuestionItem = {
   multiSelect: false,
   freeText: false,
 }
+
+afterEach(clearKasDrafts)
 
 describe('rich questions (gap 13): the answer the form sends', () => {
   it('opens on the recommended answer with every sub-option on', () => {
@@ -76,6 +79,22 @@ describe("a step's own words that every object also has", () => {
 })
 
 describe('rich questions (gap 13): the question form', () => {
+  it('keeps what was picked when its card leaves the page and comes back, each question its own', () => {
+    // Given: a question whose card the transcript drops as it scrolls out of sight
+    const plain: KasQuestionItem = { ...rich, options: [{ label: 'A' }, { label: 'B' }] }
+    const form = (key: string) => <KasQuestionForm question={{ key, questions: [plain] }} title="Kiro asks" pending={false} onSubmit={() => {}} onDismiss={() => {}} />
+    const first = renderWithProviders(form('kept'))
+    fireEvent.click(screen.getByRole('radio', { name: 'B' }))
+    first.unmount()
+    // When: it is drawn again
+    const again = renderWithProviders(form('kept'))
+    // Then: the pick is there, and another question has none of it
+    expect(screen.getByRole('radio', { name: 'B' })).toBeChecked()
+    again.unmount()
+    renderWithProviders(form('other'))
+    expect(screen.getByRole('radio', { name: 'B' })).not.toBeChecked()
+  })
+
   it('shows the badge and sub-options, is ready to send, and sends the toggles', () => {
     const submit = vi.fn()
     renderWithProviders(<KasQuestionForm question={{ key: 'req-1', questions: [rich] }} title="Q" pending={false} onSubmit={submit} onDismiss={() => {}} />)

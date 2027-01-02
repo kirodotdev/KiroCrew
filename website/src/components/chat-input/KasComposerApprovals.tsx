@@ -10,6 +10,7 @@
  * so the run's card in this chat does not offer the same buttons again
  * (`kasComposerCopy.ts`).
  */
+import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 import { KasRunApproval } from '../workflows/kas/KasRunView'
 import { useNoteComposerApprovals } from '../workflows/kas/kasComposerCopy'
 import { useKasComposerApprovals } from '../workflows/kas/useKasWorkflows'
@@ -19,7 +20,9 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
   useNoteComposerApprovals(slotId, approvals.map(approval => approval.key))
   if (!slotId || approvals.length === 0) return null
   return (
-    <div className="px-4 mb-1 flex flex-col gap-2" data-testid="kas-composer-approvals">
+    // Capped as the chat's own approval card is (`ToolApprovalCard`): a long plan, or many
+    // requests, scroll here and never pass the pane's clipped top.
+    <div {...{ [DOCK_CARD_ATTR]: '' }} className={`px-4 pt-2 mb-1 flex flex-col gap-2 overflow-y-auto ${DOCK_CARD_MAX_H}`} data-testid="kas-composer-approvals">
       {approvals.map(approval => (
         <KasRunApproval key={approval.key} approval={approval} asker={approval.asker} />
       ))}

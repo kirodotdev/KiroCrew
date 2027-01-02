@@ -12,13 +12,14 @@
  * Shown under the run's in-chat card and in the run detail, so a step that
  * asks the person something is answered where the run is read.
  */
-import { useId, useState } from 'react'
+import { useId } from 'react'
 import { MessageCircleQuestionMark, Send } from 'lucide-react'
 
 import type { KasQuestion, KasQuestionAnswers, KasQuestionItem } from '../../../api/client'
 import { Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { i18nT } from '../../../i18n/t'
+import { useKasDraft } from './kasDrafts'
 import { questionAnswered } from './kasModel'
 import { useKasParityActions } from './useKasWorkflows'
 
@@ -30,6 +31,9 @@ export interface KasQuestionOption {
   subOptionsLabel?: string | null
   subOptions?: { label: string; description?: string | null }[]
 }
+
+/** One object for "nothing touched yet", so a render compares equal to the last. */
+const NO_DRAFTS: Record<string, never> = Object.freeze({})
 
 interface Draft {
   picked: string[]
@@ -228,7 +232,8 @@ export function KasQuestionForm({
   onSubmit: (answers: KasQuestionAnswers) => void
   onDismiss: () => void
 }) {
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const [kept, keep] = useKasDraft<Record<string, Draft>>(`question:${question.key}`)
+  const drafts = kept ?? NO_DRAFTS
   const formId = useId()
   // A question nobody touched yet reads as its initial draft (the recommended
   // answer picked), so Send is ready the moment the card opens on one.
@@ -262,7 +267,7 @@ export function KasQuestionForm({
           formId={formId}
           draft={draftOf(q)}
           disabled={pending}
-          onChange={d => setDrafts(cur => ({ ...cur, [q.id]: d }))}
+          onChange={d => keep({ ...drafts, [q.id]: d })}
         />
       ))}
       {/* No hand-off: the picked answers and the typed text above are a draft not yet sent. */}

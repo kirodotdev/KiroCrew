@@ -99,8 +99,8 @@ const ROW_LINE = 'flex-1 min-w-0 flex items-center gap-2 p-0 border-0 rounded te
 /**
  * One run's line in the dock. Its open target takes one of the row's two
  * places, so all the run's controls sit under its "..." menu. With `stopOnly`
- * (the switch is off) that menu holds Stop, and the line opens nothing: its
- * tooltip says why. `mark` tells the row from another run of the same title.
+ * (the switch is off) that menu holds Stop, and the line opens nothing: a second
+ * line says why. `mark` tells the row from another run of the same title.
  */
 function DockRow({ row, mark, slotKey, now, stopOnly }: { row: KasRunRow; mark: string | undefined; slotKey: string; now: number; stopOnly: boolean }) {
   const dispatch = useAppDispatch()
@@ -136,9 +136,7 @@ function DockRow({ row, mark, slotKey, now, stopOnly }: { row: KasRunRow; mark: 
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 min-w-0" data-testid="kas-dock-row" data-workflow-id={row.workflowId}>
       {stopOnly ? (
-        <div className={ROW_LINE} title={i18nT('apps.workflows.kas.workflows_off_note')}>
-          {line}
-        </div>
+        <div className={ROW_LINE}>{line}</div>
       ) : (
         <Btn
           type="button"
@@ -150,6 +148,9 @@ function DockRow({ row, mark, slotKey, now, stopOnly }: { row: KasRunRow; mark: 
         </Btn>
       )}
       {controls}
+      {stopOnly ? (
+        <p className="m-0 basis-full text-[11.5px] text-muted" data-testid="kas-dock-off-note">{i18nT('apps.workflows.kas.workflows_off_note')}</p>
+      ) : null}
       {/* Hand-off on: the composer beneath persists its draft per chat, and
           the dock holds none. */}
       <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" askAgent className="basis-full" testId="kas-control-error" />

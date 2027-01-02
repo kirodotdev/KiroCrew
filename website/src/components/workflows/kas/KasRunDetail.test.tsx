@@ -10,6 +10,7 @@ import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscr
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
 import { useNoteComposerApprovals } from './kasComposerCopy'
+import { clearKasDrafts } from './kasDrafts'
 import { foldReplies } from './kasModel'
 import { kasStepTranscriptPrefix } from './useKasWorkflows'
 
@@ -20,6 +21,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  clearKasDrafts()
 })
 
 const renderDetail = (row = kasRow(), extra: Partial<Parameters<typeof KasRunDetail>[0]> = {}, store = createTestStore()) => {
@@ -122,7 +124,7 @@ describe('KasRunDetail', () => {
     expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('1/3 steps')
     expect(screen.getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /open chat/i })).toBeNull()
-    expect(screen.getByText('Review').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
+    expect(within(screen.getByTestId('kas-steps-tree')).getByText('Review').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'review', 'loop/review'))
     fireEvent.click(screen.getByTestId('kas-detail-back'))
     expect(onBack).toHaveBeenCalled()
@@ -187,7 +189,7 @@ describe('KasRunDetail', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ nodeId: 'plan' }))
     renderDetail(kasRow(), { selectedNodeId: 'plan' })
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'plan', 'plan'))
-    expect(screen.getByText('Plan').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
+    expect(within(screen.getByTestId('kas-steps-tree')).getByText('Plan').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
   })
 
   it("opens a loop step named by its id alone on the pass that ran it, not the loop's definition row", async () => {
@@ -229,13 +231,13 @@ describe('KasRunDetail', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('names the parent chat in the breadcrumb, from the store', async () => {
+  it('names the parent chat and the step in the breadcrumb, as the steps list names it', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const store = createTestStore()
     const base = store.getState().dashboard
     const seeded = createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-abc', title: 'Workflow launch' } as never] } })
     renderDetail(kasRow(), {}, seeded)
-    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent('From Workflow launch › reviewer')
+    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent('From Workflow launch › Review')
   })
 
   it('lays the steps tree as a full-width table above the step chat', async () => {
@@ -543,7 +545,62 @@ describe('KasRunDetail: a reply the person has begun', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'running' }))
     renderWithProviders(<Detail row={twoSteps('second', { status: 'running', waitingFor: 'approval' })} />)
     expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(/Needs approval$/)
-    expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent("Answer this step's request first.")
+    expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent("Allow or deny this step's request first.")
+  })
+
+  it('names the step it answers, also while text is typed: parallel steps can share an agent', async () => {
+    renderWithProviders(<Detail row={twoSteps('second')} />)
+    fireEvent.change(await box(), { target: { value: 'blue' } })
+    expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('Second')
+    expect(screen.getByTestId('kas-step-breadcrumb')).toHaveTextContent(/Second$/)
+    expect((await box()).placeholder).toBe('Reply to Second…')
+  })
+
+  it('comes back after the panel tab was left, and is gone once it was sent, also when the tab was left first', async () => {
+    let sent!: () => void
+    vi.spyOn(api, 'kasReplyToStep').mockReturnValue(new Promise(resolve => { sent = () => resolve({ sent: true }) }))
+    // Given: a reply half typed, and the panel showing another tab
+    const first = renderWithProviders(<Detail row={twoSteps('second')} />)
+    fireEvent.change(await box(), { target: { value: 'use the small one' } })
+    first.unmount()
+    // When: the person comes back
+    const second = renderWithProviders(<Detail row={twoSteps('second')} />)
+    // Then: the text is there
+    expect((await box()).value).toBe('use the small one')
+    // When: they send it and leave before the answer
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    second.unmount()
+    await act(async () => { sent() })
+    // Then: it is not offered a second time
+    renderWithProviders(<Detail row={twoSteps('second')} />)
+    expect((await box()).value).toBe('')
+  })
+
+  it('takes the caret when the person opened the step, and never when the view moved there by itself or they type elsewhere', async () => {
+    const Page = ({ row, chosen }: { row: ReturnType<typeof kasRow>; chosen?: string }) => (
+      <>
+        <textarea aria-label="chat composer" />
+        <KasRunDetail row={row} approvals={[]} slotKey="chat-abc" selectedNodeId={chosen} selectedPath={chosen} onSelectStep={() => {}} onBack={() => {}} />
+      </>
+    )
+    // Given: a run opened with no step chosen, and the caret nowhere
+    const view = renderWithProviders(<Page row={twoSteps('second')} />)
+    // When: its waiting step shows, and then another step waits
+    await box()
+    view.rerender(<Page row={twoSteps('first')} />)
+    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('First'))
+    // Then: the box did not take it
+    expect(document.body).toHaveFocus()
+    // When: the person types in the chat and a step they chose earlier opens again
+    screen.getByLabelText('chat composer').focus()
+    view.rerender(<Page row={twoSteps('first')} chosen="second" />)
+    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('Second'))
+    expect(screen.getByLabelText('chat composer')).toHaveFocus()
+    // When: they choose a step with the caret in no field
+    screen.getByLabelText('chat composer').blur()
+    view.rerender(<Page row={twoSteps('first')} chosen="first" />)
+    // Then: they land in its box
+    await waitFor(() => expect(screen.getByLabelText('Reply to this step')).toHaveFocus())
   })
 })
 

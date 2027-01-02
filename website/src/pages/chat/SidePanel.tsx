@@ -1278,8 +1278,8 @@ export default function SidePanel({
             unmounting a live browser for that moment would destroy its page. */}
         {tabs.map(t => {
           const isActive = t.id === activeId
-          // Category views mount only while active (VIEW_KINDS below): they hold
-          // no editable buffer, so unmounting an inactive one loses nothing, and
+          // Category views mount only while active (VIEW_KINDS below): what a person
+          // types in one is kept outside it, so unmounting it loses nothing, and
           // it keeps exactly one panel-level Escape handler live at a time. Files
           // and Command Center are kept mounted instead, each for its own reason.
           // App tabs render from `allAppTabs` below (one stable key for every slot);

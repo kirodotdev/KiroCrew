@@ -201,6 +201,7 @@ export function KasRunDetail({
           // The view follows the step that waits; once a reply is begun it stays on
           // that reply's step, or the draft would go when another step starts to wait.
           onDraft={chosenPath == null && stepId && stepPath ? () => onSelectStep(stepId, stepPath) : undefined}
+          opened={chosenPath != null}
           chatTitle={chatTitle}
           agent={step?.agent ?? null}
           stepLabel={step?.label ?? null}
