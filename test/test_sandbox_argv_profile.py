@@ -29,6 +29,7 @@ from kiro_crew.sandbox import (
     detect_backend,
     wrap_argv,
 )
+from kiro_crew.security.paths_lists import _DESKTOP_PROFILE_COOKIE_FILES
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Several tests of this suite spawn real child interpreters (subprocess.run([sys.executable,
@@ -393,6 +394,43 @@ class TestBuildSeatbeltProfile:
         wrote = _run_sandboxed(profile, "/bin/sh", "-c", f": > '{beside}'", cwd=home)
         assert wrote.returncode == 0, wrote.stderr
         assert beside.exists()
+
+    @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
+    def test_the_kernel_hides_the_desktop_profile_files(self, level, monkeypatch, tmp_path):
+        """Run the rendered profile under the real ``sandbox-exec`` (macOS only).
+
+        Each cookie file directly in a desktop profile cannot be read, overwritten or
+        moved, and its profile folder cannot be renamed; ``logs`` beside it stays
+        readable. Only a temporary HOME with made-up files is used.
+        """
+        _require_live_sandbox_exec()
+        # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
+        home = (tmp_path / "home").resolve()
+        files = [home / rel for rel in _DESKTOP_PROFILE_COOKIE_FILES]
+        for stored in files:
+            (stored.parent / "logs").mkdir(parents=True, exist_ok=True)
+            (stored.parent / "logs" / "main.log").write_text("log line\n")
+            stored.write_text("stored")
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(level)
+
+        # One sandboxed shell tries everything: each ``sandbox-exec`` start takes a while.
+        attempts = """
+        for stored in "$@"; do
+            folder=$(dirname "$stored")
+            cat "$stored" && echo "read $stored"
+            echo x > "$stored" && echo "overwrote $stored"
+            mv "$stored" moved && echo "moved $stored"
+            mv "$folder" moved && echo "renamed $folder"
+            cat "$folder/logs/main.log"
+        done
+        """
+        ran = _run_sandboxed(profile, "/bin/sh", "-c", attempts, "sh", *map(str, files), cwd=home)
+
+        assert ran.stdout.decode().splitlines() == ["log line"] * len(files), ran.stderr
+        assert [stored.read_text() for stored in files] == ["stored"] * len(files)
+        assert not (home / "moved").exists()
 
     @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
     def test_the_kernel_keeps_hidden_credential_entries_at_their_paths(

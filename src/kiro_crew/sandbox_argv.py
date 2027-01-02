@@ -804,7 +804,10 @@ def _live_plan_host(
     # it, so the NEXT spawn would read the desktop app's cookie jar under the new name:
     # each existing data folder that holds one is pinned like a hidden leaf's parent.
     # Call-time import, as for ``dataclasses`` below.
-    from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS
+    from kiro_crew.security.paths_lists import (
+        _DESKTOP_COOKIE_DIRS,
+        _DESKTOP_PROFILE_COOKIE_FILES,
+    )
 
     cookie_jar_parents = (
         tuple(
@@ -1113,6 +1116,7 @@ def _live_plan_host(
             *_crew_home_entries(_RELOCATED_CREW_HIDDEN_LEAVES),
             *app_hidden,
             *_DESKTOP_COOKIE_DIRS,
+            *_DESKTOP_PROFILE_COOKIE_FILES,
         ),
         sealed_mask_dirs=sealed_mask_dirs,
         unreadable_mask_leaves=tuple(_CREW_UNREADABLE_MASK_LEAVES),

@@ -6,6 +6,9 @@ spawn reads it there. Each test spawns a child under the real namespace sandbox 
 judges by what is on disk afterwards. Seatbelt's half is a plan check: its masks are
 path rules, so a renamed parent would expose the leaf in the same session.
 
+The desktop app's cookie files directly in its profile are checked here too: hidden in
+every tier, while the app outside the sandbox still moves them.
+
 Linux needs unprivileged user and mount namespaces, which the namespace-sandbox CI job
 provides and the shard runners do not, so there these tests skip with that reason.
 """
@@ -14,8 +17,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -25,7 +32,11 @@ from kiro_crew import sandbox, sandbox_plan
 from kiro_crew.apps import credential_masks
 from kiro_crew.sandbox import userns_available
 from kiro_crew.sandbox_leaves import _CREW_HOME_PREFIXES, MD_NOTEBOOK_APP_NAME
+from kiro_crew.security.paths_lists import _DESKTOP_PROFILE_COOKIE_FILES
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+# Each test starts real interpreters, so they share one worker with the suite's others.
+pytestmark = pytest.mark.xdist_group(name="subprocess_spawn")
 
 _NAMESPACE = [
     pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only"),
@@ -147,6 +158,116 @@ class TestTheNamespaceChildCannotRenameAParent:
         report = _run(home, scratch, [tokens], extra_visible_dirs=lifted)
 
         assert report["renames"] == ["renamed"], report
+
+
+# A session that looks at the desktop profile files, waits while the test acts as the
+# desktop app outside the sandbox, and looks again.
+_DESKTOP_CHILD = r"""
+import errno, json, os, sys
+
+def outcome(act, *args):
+    try:
+        return act(*args)
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+files = sys.argv[1:]
+logs = [os.path.join(os.path.dirname(f), "logs", "main.log") for f in files]
+moved = [os.path.join(os.path.dirname(f), "Network", os.path.basename(f)) for f in files]
+report = {
+    "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
+    "files": [outcome(read, f) for f in files],
+    "logs": [outcome(read, f) for f in logs],
+    "renames": [outcome(os.rename, f, f + "-moved") for f in files],
+}
+print("READY", flush=True)
+sys.stdin.readline()
+report["files_later"] = [outcome(read, f) for f in files]
+report["network_later"] = [outcome(read, f) for f in moved]
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+def _desktop_session(
+    home: Path, tier: str, files: list[Path], while_open: Callable[[], None]
+) -> dict:
+    """Run :data:`_DESKTOP_CHILD` in a *tier* sandbox, calling *while_open* in the middle.
+
+    The whole session is killed at the deadline, which ends the output and fails the test.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+    argv = [sys.executable, "-c", _DESKTOP_CHILD, *map(str, files)]
+    output = []
+    with subprocess.Popen(
+        sandbox.namespace_argv(argv, tier),
+        cwd=home,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        start_new_session=True,
+    ) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        deadline = threading.Timer(FALLBACK_TIMEOUT_SECS, os.killpg, (proc.pid, signal.SIGKILL))
+        deadline.start()
+        try:
+            for line in proc.stdout:
+                output.append(line)
+                if line == "READY\n":
+                    while_open()
+                    proc.stdin.write("go\n")
+                    proc.stdin.flush()
+            proc.wait()
+        finally:
+            deadline.cancel()
+    assert proc.returncode == 0, "".join(output)
+    (line,) = [ln for ln in output if ln.startswith("REPORT ")]
+    report = json.loads(line[len("REPORT ") :])
+    assert report["marker"] == "1", output
+    return report
+
+
+@pytest.mark.parametrize("tier", ["standard", "cc", "strict"])
+class TestTheNamespaceChildCannotReadTheDesktopProfileFiles:
+    """Made-up files stand in for the desktop app's cookie store directly in its profile."""
+
+    pytestmark = _NAMESPACE
+
+    def test_they_are_hidden_while_the_app_can_still_move_them(self, home, tier):
+        # One channel's profile has none: the session starts all the same and makes none.
+        every = [Path.home() / rel for rel in _DESKTOP_PROFILE_COOKIE_FILES]
+        absent = [path for path in every if path.parent.name == "kirocrew-desktop-lts"]
+        files = [path for path in every if path not in absent]
+        assert absent and files
+        for stored in files:
+            for folder in ("logs", "Network"):
+                (stored.parent / folder).mkdir(parents=True, exist_ok=True)
+            (stored.parent / "logs" / "main.log").write_text("log line", encoding="utf-8")
+            stored.write_text(f"made-up {stored.name}", encoding="utf-8")
+
+        def the_app_moves_its_files() -> None:
+            for stored in files:
+                shutil.copy2(stored, stored.parent / "Network" / stored.name)
+                stored.unlink()
+
+        report = _desktop_session(home, tier, [*files, *absent], the_app_moves_its_files)
+
+        gone = ["ENOENT"] * len(absent)
+        assert report["files"] == [""] * len(files) + gone, report
+        assert report["logs"] == ["log line"] * len(files) + gone, report
+        assert report["renames"] == ["EBUSY"] * len(files) + gone, report
+        assert report["files_later"] == ["ENOENT"] * len(every), report
+        assert report["network_later"] == ["ENOENT"] * len(every), report
+        for stored in files:
+            kept = stored.parent / "Network" / stored.name
+            assert kept.read_text(encoding="utf-8") == f"made-up {stored.name}"
+        assert not [path for path in every if path.exists()]
 
 
 class TestSeatbeltGuardsTheParentsOfACoreHiddenLeaf:

@@ -387,7 +387,20 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
             # The desktop app's data folder also holds the ``logs`` that ``kirocrew
-            # desktop`` reads, so only its ``Network`` cookie jar is held.
+            # desktop`` reads, so only its ``Network`` cookie jar and the cookie files
+            # beside it are held.
+            "~/.config/kirocrew-desktop/Cookies",
+            "~/.config/kirocrew-desktop/Cookies-journal",
+            "~/.config/kirocrew-desktop-nightly/Cookies",
+            "~/.config/kirocrew-desktop-nightly/Cookies-journal",
+            "~/.config/kirocrew-desktop-lts/Cookies",
+            "~/.config/kirocrew-desktop-lts/Cookies-journal",
+            "~/Library/Application Support/kirocrew-desktop/Cookies",
+            "~/Library/Application Support/kirocrew-desktop/Cookies-journal",
+            "~/Library/Application Support/kirocrew-desktop-nightly/Cookies",
+            "~/Library/Application Support/kirocrew-desktop-nightly/Cookies-journal",
+            "~/Library/Application Support/kirocrew-desktop-lts/Cookies",
+            "~/Library/Application Support/kirocrew-desktop-lts/Cookies-journal",
             "~/.config/kirocrew-desktop/Network",
             "~/.config/kirocrew-desktop-nightly/Network",
             "~/.config/kirocrew-desktop-lts/Network",
